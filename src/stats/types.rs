@@ -852,14 +852,26 @@ pub struct Retarget {
 pub struct NotableTxInfo {
     pub txid: String,
     pub notable_type: String,
+    #[serde(default)]
+    pub flags: u32,
     pub fee: u64,
     pub vsize: u32,
     pub value: u64,
     pub max_output_value: u64,
     pub value_usd: f64,
+    #[serde(default)]
+    pub effective_value: u64,
+    #[serde(default)]
+    pub effective_value_usd: f64,
+    #[serde(default)]
+    pub matched_output_value: u64,
     pub input_count: u64,
     pub output_count: u64,
     pub witness_bytes: u64,
+    #[serde(default)]
+    pub inscription_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inscription_mime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub op_return_text: Option<String>,
     pub first_seen: u64,

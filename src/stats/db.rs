@@ -342,6 +342,92 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_notable_confirmed_height ON notable_txs(confirmed_height);",
     )?;
 
+    // Lookout v2 schema evolution (ALTER TABLE only, never DROP TABLE).
+    {
+        let has_flags = conn
+            .prepare("SELECT flags FROM notable_txs LIMIT 0")
+            .is_ok();
+        if !has_flags {
+            tracing::info!(
+                "Migrating: adding Lookout v2 columns to notable_txs"
+            );
+            conn.execute_batch(
+                "ALTER TABLE notable_txs ADD COLUMN flags INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE notable_txs ADD COLUMN effective_value INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE notable_txs ADD COLUMN effective_value_usd REAL NOT NULL DEFAULT 0;
+                 ALTER TABLE notable_txs ADD COLUMN matched_output_value INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE notable_txs ADD COLUMN inscription_bytes INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE notable_txs ADD COLUMN inscription_mime TEXT;
+                 ALTER TABLE notable_txs ADD COLUMN classifier_version INTEGER NOT NULL DEFAULT 0;
+                 UPDATE notable_txs SET
+                   flags = CASE notable_type
+                     WHEN 'whale'             THEN 1
+                     WHEN 'fee_outlier'       THEN 2
+                     WHEN 'consolidation'     THEN 4
+                     WHEN 'fan_out'           THEN 8
+                     WHEN 'large_inscription' THEN 16
+                     WHEN 'round_number'      THEN 32
+                     WHEN 'op_return_msg'     THEN 64
+                     ELSE 0
+                   END,
+                   effective_value = value,
+                   effective_value_usd = value_usd,
+                   matched_output_value = CASE
+                     WHEN notable_type = 'round_number' THEN max_output_value
+                     ELSE 0
+                   END,
+                   inscription_bytes = CASE
+                     WHEN notable_type = 'large_inscription' THEN witness_bytes
+                     ELSE 0
+                   END
+                 WHERE flags = 0;",
+            )?;
+        }
+        // Individual column guards in case an earlier partial migration ran.
+        for (col, def) in [
+            ("effective_value", "INTEGER NOT NULL DEFAULT 0"),
+            ("effective_value_usd", "REAL NOT NULL DEFAULT 0"),
+            ("matched_output_value", "INTEGER NOT NULL DEFAULT 0"),
+            ("inscription_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("inscription_mime", "TEXT"),
+            ("classifier_version", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if conn
+                .prepare(&format!("SELECT {col} FROM notable_txs LIMIT 0"))
+                .is_err()
+            {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE notable_txs ADD COLUMN {col} {def}"
+                ))?;
+            }
+        }
+        // Seven partial indexes matching literal bitmask predicates in
+        // query_notable_txs / count_notable_txs for sub-ms category seeks,
+        // plus effective_value_usd leaderboard index.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_notable_flag_whale       ON notable_txs(first_seen DESC) WHERE (flags & 1)  != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_fee_outlier ON notable_txs(first_seen DESC) WHERE (flags & 2)  != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_consol      ON notable_txs(first_seen DESC) WHERE (flags & 4)  != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_fan_out     ON notable_txs(first_seen DESC) WHERE (flags & 8)  != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_inscription ON notable_txs(first_seen DESC) WHERE (flags & 16) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_round       ON notable_txs(first_seen DESC) WHERE (flags & 32) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_op_return   ON notable_txs(first_seen DESC) WHERE (flags & 64) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_eff_value_usd    ON notable_txs(effective_value_usd DESC, first_seen DESC);
+             CREATE TABLE IF NOT EXISTS daily_prices (
+                 date      TEXT PRIMARY KEY,
+                 price_usd REAL NOT NULL,
+                 source    TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS notable_backfill_state (
+                 id                 INTEGER PRIMARY KEY CHECK (id = 1),
+                 classifier_version INTEGER NOT NULL,
+                 tip_at_start       INTEGER NOT NULL,
+                 next_chunk_end     INTEGER NOT NULL,
+                 updated_at         INTEGER NOT NULL
+             );",
+        )?;
+    }
+
     // A height alone cannot identify which branch confirmed a historical row.
     // NULL preserves those claims without attributing them to today's chain.
     for table in ["mempool_txs", "notable_txs"] {
@@ -3218,20 +3304,27 @@ pub struct MempoolTxRow {
 // Notable Transactions (Whale Watch): persistent, long-lived table
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// A notable transaction record used for the Whale Watch feature.
+/// A notable transaction record used for the Whale Watch / Lookout feature.
 /// Derives Default so filters and partial queries are easy.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct NotableTx {
     pub txid: String,
     pub notable_type: String,
+    pub flags: u32,
     pub fee: u64,
     pub vsize: u32,
     pub value: u64,
     pub max_output_value: u64,
     pub value_usd: f64,
+    pub effective_value: u64,
+    pub effective_value_usd: f64,
+    pub matched_output_value: u64,
     pub input_count: u64,
     pub output_count: u64,
     pub witness_bytes: u64,
+    pub inscription_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inscription_mime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub op_return_text: Option<String>,
     pub first_seen: u64,
@@ -3241,51 +3334,352 @@ pub struct NotableTx {
     pub confirmed_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_hash: Option<String>,
+    pub classifier_version: u32,
 }
 
-/// Input data for [`insert_notable_tx`]. Use `..Default::default()` in tests.
+/// Input data for [`insert_notable_tx`] and [`upsert_notable_tx`].
+/// Use `..Default::default()` in tests.
 #[derive(Debug, Clone, Default)]
 pub struct NotableTxInsert<'a> {
     pub txid: &'a str,
     pub notable_type: &'a str,
+    pub flags: u32,
     pub fee: u64,
     pub vsize: u32,
     pub value: u64,
     pub max_output_value: u64,
     pub value_usd: f64,
+    pub effective_value: u64,
+    pub effective_value_usd: f64,
+    pub matched_output_value: u64,
     pub input_count: u64,
     pub output_count: u64,
     pub witness_bytes: u64,
+    pub inscription_bytes: u64,
+    pub inscription_mime: Option<&'a str>,
     pub op_return_text: Option<&'a str>,
     pub first_seen: u64,
+    pub confirmed_height: Option<u64>,
+    pub confirmed_at: Option<u64>,
+    pub confirmed_hash: Option<&'a str>,
+    pub classifier_version: u32,
 }
 
-/// Insert a notable tx. Uses INSERT OR IGNORE so duplicates on reconnect are safe.
+const NOTABLE_SELECT_COLS: &str =
+    "txid, notable_type, flags, fee, vsize, value, max_output_value, value_usd,
+     effective_value, effective_value_usd, matched_output_value,
+     input_count, output_count, witness_bytes, inscription_bytes,
+     inscription_mime, op_return_text, first_seen, confirmed_height,
+     confirmed_at, confirmed_hash, classifier_version";
+
+fn notable_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NotableTx> {
+    Ok(NotableTx {
+        txid: row.get(0)?,
+        notable_type: row.get(1)?,
+        flags: row.get::<_, i64>(2)? as u32,
+        fee: row.get(3)?,
+        vsize: row.get(4)?,
+        value: row.get(5)?,
+        max_output_value: row.get(6)?,
+        value_usd: row.get(7)?,
+        effective_value: row.get(8)?,
+        effective_value_usd: row.get(9)?,
+        matched_output_value: row.get(10)?,
+        input_count: row.get(11)?,
+        output_count: row.get(12)?,
+        witness_bytes: row.get(13)?,
+        inscription_bytes: row.get(14)?,
+        inscription_mime: row.get(15)?,
+        op_return_text: row.get(16)?,
+        first_seen: row.get(17)?,
+        confirmed_height: row.get(18)?,
+        confirmed_at: row.get(19)?,
+        confirmed_hash: row.get(20)?,
+        classifier_version: row.get::<_, i64>(21)? as u32,
+    })
+}
+
+fn resolved_flags_for_insert(tx: &NotableTxInsert<'_>) -> u32 {
+    if tx.flags != 0 {
+        tx.flags
+    } else {
+        super::notable::flag_bit_for_slug(tx.notable_type).unwrap_or(0)
+    }
+}
+
+fn resolved_effective_for_insert(tx: &NotableTxInsert<'_>) -> (u64, f64) {
+    if tx.effective_value > 0
+        || tx.effective_value_usd > 0.0
+        || tx.classifier_version >= 2
+    {
+        (tx.effective_value, tx.effective_value_usd)
+    } else {
+        (tx.value, tx.value_usd)
+    }
+}
+
+/// Insert a tentative notable tx (mempool arrival). Uses INSERT OR IGNORE so
+/// duplicates on reconnect never overwrite an existing canonical row.
 pub fn insert_notable_tx(
     conn: &Connection,
     tx: &NotableTxInsert<'_>,
 ) -> rusqlite::Result<()> {
+    let flags = resolved_flags_for_insert(tx);
+    let (eff_val, eff_usd) = resolved_effective_for_insert(tx);
     conn.execute(
         "INSERT OR IGNORE INTO notable_txs
-         (txid, notable_type, fee, vsize, value, max_output_value, value_usd,
-          input_count, output_count, witness_bytes, op_return_text, first_seen)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         (txid, notable_type, flags, fee, vsize, value, max_output_value, value_usd,
+          effective_value, effective_value_usd, matched_output_value,
+          input_count, output_count, witness_bytes, inscription_bytes,
+          inscription_mime, op_return_text, first_seen,
+          confirmed_height, confirmed_at, confirmed_hash, classifier_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         params![
             tx.txid,
             tx.notable_type,
+            flags as i64,
             tx.fee,
             tx.vsize,
             tx.value,
             tx.max_output_value,
             tx.value_usd,
+            eff_val,
+            eff_usd,
+            tx.matched_output_value,
             tx.input_count,
             tx.output_count,
             tx.witness_bytes,
+            tx.inscription_bytes,
+            tx.inscription_mime,
             tx.op_return_text,
-            tx.first_seen
+            tx.first_seen,
+            tx.confirmed_height,
+            tx.confirmed_at,
+            tx.confirmed_hash,
+            tx.classifier_version as i64,
         ],
     )?;
     Ok(())
+}
+
+/// Canonical upsert used by confirmed-block reconciliation (`getblock(..., 3)`)
+/// and historical backfill. Preserves an earlier mempool `first_seen` timestamp
+/// when reconciling a tentative live row, and overwrites all classification
+/// fields with the canonical confirmed values.
+pub fn upsert_notable_tx(
+    conn: &Connection,
+    tx: &NotableTxInsert<'_>,
+) -> rusqlite::Result<()> {
+    let flags = resolved_flags_for_insert(tx);
+    let (eff_val, eff_usd) = resolved_effective_for_insert(tx);
+    conn.execute(
+        "INSERT INTO notable_txs
+         (txid, notable_type, flags, fee, vsize, value, max_output_value, value_usd,
+          effective_value, effective_value_usd, matched_output_value,
+          input_count, output_count, witness_bytes, inscription_bytes,
+          inscription_mime, op_return_text, first_seen,
+          confirmed_height, confirmed_at, confirmed_hash, classifier_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+         ON CONFLICT(txid) DO UPDATE SET
+           notable_type         = excluded.notable_type,
+           flags                = excluded.flags,
+           fee                  = excluded.fee,
+           vsize                = excluded.vsize,
+           value                = excluded.value,
+           max_output_value     = excluded.max_output_value,
+           value_usd            = excluded.value_usd,
+           effective_value      = excluded.effective_value,
+           effective_value_usd  = excluded.effective_value_usd,
+           matched_output_value = excluded.matched_output_value,
+           input_count          = excluded.input_count,
+           output_count         = excluded.output_count,
+           witness_bytes        = excluded.witness_bytes,
+           inscription_bytes    = excluded.inscription_bytes,
+           inscription_mime     = excluded.inscription_mime,
+           op_return_text       = excluded.op_return_text,
+           first_seen           = MIN(notable_txs.first_seen, excluded.first_seen),
+           confirmed_height     = COALESCE(excluded.confirmed_height, notable_txs.confirmed_height),
+           confirmed_at         = COALESCE(excluded.confirmed_at, notable_txs.confirmed_at),
+           confirmed_hash       = COALESCE(excluded.confirmed_hash, notable_txs.confirmed_hash),
+           classifier_version   = excluded.classifier_version",
+        params![
+            tx.txid,
+            tx.notable_type,
+            flags as i64,
+            tx.fee,
+            tx.vsize,
+            tx.value,
+            tx.max_output_value,
+            tx.value_usd,
+            eff_val,
+            eff_usd,
+            tx.matched_output_value,
+            tx.input_count,
+            tx.output_count,
+            tx.witness_bytes,
+            tx.inscription_bytes,
+            tx.inscription_mime,
+            tx.op_return_text,
+            tx.first_seen,
+            tx.confirmed_height,
+            tx.confirmed_at,
+            tx.confirmed_hash,
+            tx.classifier_version as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Delete a single unconfirmed (or false-tentative) `notable_txs` row by txid.
+pub fn delete_unconfirmed_notable_tx(
+    conn: &Connection,
+    txid: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM notable_txs WHERE txid = ?1 AND confirmed_height IS NULL",
+        params![txid],
+    )
+}
+
+/// Delete unconfirmed `notable_txs` rows older than `first_seen_before` that
+/// are no longer present in `live_mempool_txids` (RBF-replaced or fee-evicted
+/// ghosts). Confirmed rows are never touched.
+pub fn prune_evicted_unconfirmed_notable_txs(
+    conn: &Connection,
+    live_mempool_txids: &std::collections::HashSet<String>,
+    first_seen_before: u64,
+    max_delete: usize,
+) -> rusqlite::Result<u64> {
+    let mut stmt = conn.prepare(
+        "SELECT txid FROM notable_txs
+         WHERE confirmed_height IS NULL AND first_seen < ?1
+         LIMIT ?2",
+    )?;
+    let candidates: Vec<String> = stmt
+        .query_map(
+            params![first_seen_before as i64, (max_delete * 4).max(200) as i64],
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut deleted = 0u64;
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut del = tx.prepare(
+            "DELETE FROM notable_txs WHERE txid = ?1 AND confirmed_height IS NULL",
+        )?;
+        for txid in candidates {
+            if !live_mempool_txids.contains(&txid) {
+                deleted += del.execute(params![txid])? as u64;
+                if deleted as usize >= max_delete {
+                    break;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(deleted)
+}
+
+/// Read-only helper: compute the median `blocks.median_fee_rate` over the
+/// preceding `window` blocks (`[height.saturating_sub(window), height)`),
+/// excluding empty (coinbase-only) blocks.
+pub fn query_rolling_median_fee_rate(
+    conn: &Connection,
+    height: u64,
+    window: u64,
+) -> rusqlite::Result<f64> {
+    if height == 0 || window == 0 {
+        return Ok(0.0);
+    }
+    let start = height.saturating_sub(window);
+    let end = height - 1;
+    let mut stmt = conn.prepare_cached(
+        "SELECT median_fee_rate FROM blocks
+         WHERE height BETWEEN ?1 AND ?2 AND tx_count > 1
+         ORDER BY median_fee_rate ASC",
+    )?;
+    let rates: Vec<f64> = stmt
+        .query_map(params![start as i64, end as i64], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rates.is_empty() {
+        Ok(0.0)
+    } else {
+        Ok(rates[rates.len() / 2])
+    }
+}
+
+/// Resumable descending-chunk backfill cursor for Lookout v2 (`notable_backfill_state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotableBackfillState {
+    pub classifier_version: u32,
+    pub tip_at_start: u64,
+    /// Exclusive upper bound of the next descending chunk to process.
+    /// Reaches `0` when the full `0..=tip_at_start` sweep is complete.
+    pub next_chunk_end: u64,
+    pub updated_at: u64,
+}
+
+pub fn get_notable_backfill_state(
+    conn: &Connection,
+) -> rusqlite::Result<Option<NotableBackfillState>> {
+    match conn.query_row(
+        "SELECT classifier_version, tip_at_start, next_chunk_end, updated_at
+         FROM notable_backfill_state WHERE id = 1",
+        [],
+        |r| {
+            Ok(NotableBackfillState {
+                classifier_version: r.get::<_, i64>(0)? as u32,
+                tip_at_start: r.get::<_, i64>(1)? as u64,
+                next_chunk_end: r.get::<_, i64>(2)? as u64,
+                updated_at: r.get::<_, i64>(3)? as u64,
+            })
+        },
+    ) {
+        Ok(s) => Ok(Some(s)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn set_notable_backfill_state(
+    conn: &Connection,
+    state: NotableBackfillState,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO notable_backfill_state
+         (id, classifier_version, tip_at_start, next_chunk_end, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+           classifier_version = excluded.classifier_version,
+           tip_at_start       = excluded.tip_at_start,
+           next_chunk_end     = excluded.next_chunk_end,
+           updated_at         = excluded.updated_at",
+        params![
+            state.classifier_version as i64,
+            state.tip_at_start as i64,
+            state.next_chunk_end as i64,
+            state.updated_at as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Static literal SQL predicate matching one of the 7 partial indexes on
+/// `notable_txs.flags`. Using a literal bit constant (not a bound parameter)
+/// is required for SQLite's query planner to use the corresponding partial
+/// index.
+fn notable_type_predicate(notable_type: &str) -> Option<&'static str> {
+    match notable_type {
+        "whale" => Some("(flags & 1) != 0"),
+        "fee_outlier" => Some("(flags & 2) != 0"),
+        "consolidation" => Some("(flags & 4) != 0"),
+        "fan_out" => Some("(flags & 8) != 0"),
+        "large_inscription" => Some("(flags & 16) != 0"),
+        "round_number" => Some("(flags & 32) != 0"),
+        "op_return_msg" => Some("(flags & 64) != 0"),
+        _ => None,
+    }
 }
 
 /// Filter parameters for notable tx queries.
@@ -3308,10 +3702,16 @@ pub fn query_notable_txs(
 ) -> rusqlite::Result<Vec<NotableTx>> {
     let mut conditions: Vec<String> = Vec::new();
     let mut idx = 1usize;
+    let mut bind_unknown_type = false;
 
-    if filter.notable_type.is_some() {
-        conditions.push(format!("notable_type = ?{idx}"));
-        idx += 1;
+    if let Some(ref t) = filter.notable_type {
+        if let Some(flag_pred) = notable_type_predicate(t) {
+            conditions.push(flag_pred.to_string());
+        } else {
+            conditions.push(format!("notable_type = ?{idx}"));
+            idx += 1;
+            bind_unknown_type = true;
+        }
     }
     if filter.since.is_some() {
         conditions.push(format!("first_seen >= ?{idx}"));
@@ -3322,7 +3722,7 @@ pub fn query_notable_txs(
         idx += 1;
     }
     if filter.min_value_usd.is_some() {
-        conditions.push(format!("value_usd >= ?{idx}"));
+        conditions.push(format!("effective_value_usd >= ?{idx}"));
         idx += 1;
     }
     if filter.confirmed_only {
@@ -3341,9 +3741,7 @@ pub fn query_notable_txs(
     let limit_idx = idx;
     let offset_idx = idx + 1;
     let sql = format!(
-        "SELECT txid, notable_type, fee, vsize, value, max_output_value, value_usd,
-                input_count, output_count, witness_bytes, op_return_text,
-                first_seen, confirmed_height, confirmed_at, confirmed_hash
+        "SELECT {NOTABLE_SELECT_COLS}
          FROM notable_txs {where_clause}
          ORDER BY first_seen DESC
          LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
@@ -3351,9 +3749,11 @@ pub fn query_notable_txs(
 
     let mut stmt = conn.prepare(&sql)?;
     let mut param_idx = 1usize;
-    if let Some(ref t) = filter.notable_type {
-        stmt.raw_bind_parameter(param_idx, t.as_str())?;
-        param_idx += 1;
+    if bind_unknown_type {
+        if let Some(ref t) = filter.notable_type {
+            stmt.raw_bind_parameter(param_idx, t.as_str())?;
+            param_idx += 1;
+        }
     }
     if let Some(s) = filter.since {
         stmt.raw_bind_parameter(param_idx, s as i64)?;
@@ -3373,23 +3773,7 @@ pub fn query_notable_txs(
     let mut rows = stmt.raw_query();
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
-        result.push(NotableTx {
-            txid: row.get(0)?,
-            notable_type: row.get(1)?,
-            fee: row.get(2)?,
-            vsize: row.get(3)?,
-            value: row.get(4)?,
-            max_output_value: row.get(5)?,
-            value_usd: row.get(6)?,
-            input_count: row.get(7)?,
-            output_count: row.get(8)?,
-            witness_bytes: row.get(9)?,
-            op_return_text: row.get(10)?,
-            first_seen: row.get(11)?,
-            confirmed_height: row.get(12)?,
-            confirmed_at: row.get(13)?,
-            confirmed_hash: row.get(14)?,
-        });
+        result.push(notable_from_row(row)?);
     }
     Ok(result)
 }
@@ -3401,10 +3785,16 @@ pub fn count_notable_txs(
 ) -> rusqlite::Result<u64> {
     let mut conditions: Vec<String> = Vec::new();
     let mut idx = 1usize;
+    let mut bind_unknown_type = false;
 
-    if filter.notable_type.is_some() {
-        conditions.push(format!("notable_type = ?{idx}"));
-        idx += 1;
+    if let Some(ref t) = filter.notable_type {
+        if let Some(flag_pred) = notable_type_predicate(t) {
+            conditions.push(flag_pred.to_string());
+        } else {
+            conditions.push(format!("notable_type = ?{idx}"));
+            idx += 1;
+            bind_unknown_type = true;
+        }
     }
     if filter.since.is_some() {
         conditions.push(format!("first_seen >= ?{idx}"));
@@ -3415,7 +3805,7 @@ pub fn count_notable_txs(
         idx += 1;
     }
     if filter.min_value_usd.is_some() {
-        conditions.push(format!("value_usd >= ?{idx}"));
+        conditions.push(format!("effective_value_usd >= ?{idx}"));
         #[allow(unused_assignments)]
         {
             idx += 1;
@@ -3437,9 +3827,11 @@ pub fn count_notable_txs(
     let sql = format!("SELECT COUNT(*) FROM notable_txs {where_clause}");
     let mut stmt = conn.prepare(&sql)?;
     let mut param_idx = 1usize;
-    if let Some(ref t) = filter.notable_type {
-        stmt.raw_bind_parameter(param_idx, t.as_str())?;
-        param_idx += 1;
+    if bind_unknown_type {
+        if let Some(ref t) = filter.notable_type {
+            stmt.raw_bind_parameter(param_idx, t.as_str())?;
+            param_idx += 1;
+        }
     }
     if let Some(s) = filter.since {
         stmt.raw_bind_parameter(param_idx, s as i64)?;
@@ -3466,7 +3858,7 @@ pub fn count_notable_txs(
 pub struct NotableStats {
     pub total_count: u64,
     pub total_value_usd: f64,
-    pub by_type: Vec<(String, u64, f64)>, // (type, count, total_usd)
+    pub by_type: Vec<(String, u64, f64)>, // (type, count, total_effective_usd)
     pub top_value_usd: f64,
     pub top_txid: Option<String>,
 }
@@ -3480,14 +3872,20 @@ impl From<NotableTx> for super::types::NotableTxInfo {
         Self {
             txid: r.txid,
             notable_type: r.notable_type,
+            flags: r.flags,
             fee: r.fee,
             vsize: r.vsize,
             value: r.value,
             max_output_value: r.max_output_value,
             value_usd: r.value_usd,
+            effective_value: r.effective_value,
+            effective_value_usd: r.effective_value_usd,
+            matched_output_value: r.matched_output_value,
             input_count: r.input_count,
             output_count: r.output_count,
             witness_bytes: r.witness_bytes,
+            inscription_bytes: r.inscription_bytes,
+            inscription_mime: r.inscription_mime,
             op_return_text: r.op_return_text,
             first_seen: r.first_seen,
             confirmed_height: r.confirmed_height,
@@ -3496,84 +3894,89 @@ impl From<NotableTx> for super::types::NotableTxInfo {
     }
 }
 
-/// Top notable txs by USD value first seen since `since`.
-///
-/// Lives here rather than inline in `server_fns.rs`, which had the only raw
-/// `conn.prepare` outside this module. A second home for SQL means a second
-/// place to look when a column changes.
+/// Top notable txs by effective (change/peel-adjusted) USD value first seen
+/// since `since`.
 pub fn query_notable_top(
     conn: &Connection,
     since: u64,
     limit: u64,
 ) -> rusqlite::Result<Vec<NotableTx>> {
-    let mut stmt = conn.prepare(
-        "SELECT txid, notable_type, fee, vsize, value, max_output_value, value_usd,
-                input_count, output_count, witness_bytes, op_return_text,
-                first_seen, confirmed_height, confirmed_at, confirmed_hash
+    let sql = format!(
+        "SELECT {NOTABLE_SELECT_COLS}
          FROM notable_txs
          WHERE first_seen >= ?1
-         ORDER BY value_usd DESC
-         LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![since as i64, limit as i64], |row| {
-        Ok(NotableTx {
-            txid: row.get(0)?,
-            notable_type: row.get(1)?,
-            fee: row.get(2)?,
-            vsize: row.get(3)?,
-            value: row.get(4)?,
-            max_output_value: row.get(5)?,
-            value_usd: row.get(6)?,
-            input_count: row.get(7)?,
-            output_count: row.get(8)?,
-            witness_bytes: row.get(9)?,
-            op_return_text: row.get(10)?,
-            first_seen: row.get(11)?,
-            confirmed_height: row.get(12)?,
-            confirmed_at: row.get(13)?,
-            confirmed_hash: row.get(14)?,
-        })
-    })?;
+         ORDER BY effective_value_usd DESC
+         LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows =
+        stmt.query_map(params![since as i64, limit as i64], notable_from_row)?;
     rows.collect()
 }
 
 /// Get aggregate stats for notable txs in a time window.
+/// Counts multi-tag transactions in every category bit they carry.
 pub fn query_notable_stats(
     conn: &Connection,
     since: u64,
 ) -> rusqlite::Result<NotableStats> {
-    // Total count + total USD
+    // Total count + total effective USD
     let (total_count, total_value_usd): (u64, f64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(value_usd), 0)
+        "SELECT COUNT(*), COALESCE(SUM(effective_value_usd), 0)
          FROM notable_txs WHERE first_seen >= ?1",
-        params![since],
+        params![since as i64],
         |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, f64>(1)?)),
     )?;
 
-    // By type
-    let mut stmt = conn.prepare(
-        "SELECT notable_type, COUNT(*), COALESCE(SUM(value_usd), 0)
-         FROM notable_txs WHERE first_seen >= ?1
-         GROUP BY notable_type
-         ORDER BY COUNT(*) DESC",
+    // Multi-tag counts across the 7 category bits in a single scan over the window.
+    let mut by_type: Vec<(String, u64, f64)> = conn.query_row(
+        "SELECT
+           SUM(CASE WHEN (flags & 1)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 1)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 2)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 2)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 4)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 4)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 8)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 8)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 16) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 16) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 32) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 32) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 64) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 64) != 0 THEN effective_value_usd ELSE 0 END), 0)
+         FROM notable_txs WHERE first_seen >= ?1",
+        params![since as i64],
+        |r| {
+            let slugs = [
+                "whale",
+                "fee_outlier",
+                "consolidation",
+                "fan_out",
+                "large_inscription",
+                "round_number",
+                "op_return_msg",
+            ];
+            let mut v = Vec::new();
+            for (i, slug) in slugs.iter().enumerate() {
+                let cnt = r.get::<_, Option<i64>>(i * 2)?.unwrap_or(0) as u64;
+                let usd = r.get::<_, Option<f64>>(i * 2 + 1)?.unwrap_or(0.0);
+                if cnt > 0 {
+                    v.push(((*slug).to_string(), cnt, usd));
+                }
+            }
+            Ok(v)
+        },
     )?;
-    let by_type: Vec<(String, u64, f64)> = stmt
-        .query_map(params![since], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, f64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    by_type.sort_by_key(|b| std::cmp::Reverse(b.1));
 
-    // Top single tx
+    // Top single tx by effective USD value
     let top: Option<(String, f64)> = conn
         .query_row(
-            "SELECT txid, value_usd FROM notable_txs
+            "SELECT txid, effective_value_usd FROM notable_txs
              WHERE first_seen >= ?1
-             ORDER BY value_usd DESC LIMIT 1",
-            params![since],
+             ORDER BY effective_value_usd DESC LIMIT 1",
+            params![since as i64],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
         )
         .ok();

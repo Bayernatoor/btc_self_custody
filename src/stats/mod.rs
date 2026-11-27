@@ -24,6 +24,8 @@ pub mod classifier;
 #[cfg(feature = "ssr")]
 pub mod config;
 #[cfg(feature = "ssr")]
+pub mod daily_prices;
+#[cfg(feature = "ssr")]
 pub mod db;
 #[cfg(feature = "ssr")]
 pub mod error;
@@ -36,9 +38,13 @@ pub mod ingest;
 #[cfg(feature = "ssr")]
 pub mod notable;
 #[cfg(feature = "ssr")]
+pub mod notable_ingest;
+#[cfg(feature = "ssr")]
 pub mod rpc;
 #[cfg(feature = "ssr")]
 pub mod rpc_cache;
+#[cfg(feature = "ssr")]
+pub mod script_parse;
 #[cfg(feature = "ssr")]
 pub mod startup;
 #[cfg(feature = "ssr")]

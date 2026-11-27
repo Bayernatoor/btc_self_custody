@@ -199,6 +199,12 @@ pub async fn init() -> Option<(
         heartbeat_tx,
         heartbeat_store: Arc::new(super::heartbeat_state::HeartbeatStore::new()),
         heartbeat_blocks: Default::default(),
+        peel_tracker: Arc::new(std::sync::Mutex::new(
+            super::notable::PeelTracker::with_default_capacity(),
+        )),
+        fee_outlier_rbf_guard: Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )),
         sse_connections: std::sync::atomic::AtomicUsize::new(0),
     });
 
@@ -319,23 +325,85 @@ pub fn spawn_background_tasks(
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             // Initial fetch immediately so whale detection works from startup
+            let mut last_price_day: Option<String> = None;
             match state.rpc.fetch_price().await {
                 Ok(price) => {
                     tracing::info!(
                         "Price cache initialized: ${:.2}",
                         price.usd
                     );
+                    let usd = price.usd;
                     state.price_cache.insert((), price);
+                    let today = super::daily_prices::unix_to_utc_date(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs(),
+                    );
+                    let db = state.db.clone();
+                    let today_c = today.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(conn) = db.get() {
+                            let _ = super::daily_prices::upsert_daily_price(
+                                &conn,
+                                &today_c,
+                                usd,
+                                "mempool.space",
+                            );
+                        }
+                    })
+                    .await;
+                    last_price_day = Some(today);
                 }
                 Err(e) => tracing::warn!("Initial price fetch failed: {e}"),
             }
             loop {
                 tokio::time::sleep(PRICE_REFRESH_INTERVAL).await;
                 match state.rpc.fetch_price().await {
-                    Ok(price) => state.price_cache.insert((), price),
+                    Ok(price) => {
+                        let usd = price.usd;
+                        state.price_cache.insert((), price);
+                        let today = super::daily_prices::unix_to_utc_date(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs(),
+                        );
+                        if last_price_day.as_deref() != Some(today.as_str()) {
+                            let db = state.db.clone();
+                            let today_c = today.clone();
+                            tokio::task::spawn_blocking(move || {
+                                if let Ok(conn) = db.get() {
+                                    let _ =
+                                        super::daily_prices::upsert_daily_price(
+                                            &conn,
+                                            &today_c,
+                                            usd,
+                                            "mempool.space",
+                                        );
+                                }
+                            });
+                            last_price_day = Some(today);
+                        }
+                    }
                     Err(e) => tracing::debug!("Price refresh failed: {e}"),
                 }
             }
+        });
+    }
+
+    // Warm up Lookout v2's live PeelTracker over the last 144 blocks on startup
+    // so active peel chains survive daemon restarts.
+    {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            super::notable_ingest::warmup_live_peel_tracker(
+                &state.rpc,
+                &state.db,
+                &state.peel_tracker,
+                super::notable_ingest::BACKFILL_WARMUP_BLOCKS,
+            )
+            .await;
         });
     }
 
@@ -361,12 +429,30 @@ pub fn spawn_background_tasks(
                 // ZMQ hashblock handler invalidates the same window of
                 // block_hash_cache entries: otherwise a reorg at a depth
                 // verified but not invalidated would be silently missed.
-                ingest::verify_recent_blocks(
+                let replaced = ingest::verify_recent_blocks(
                     &state.rpc,
                     &state.db,
                     super::rpc::REORG_DETECTION_DEPTH,
                 )
                 .await;
+                if !replaced.is_empty() {
+                    let live_price = state
+                        .price_cache
+                        .get(&())
+                        .map(|p| p.usd)
+                        .unwrap_or(0.0);
+                    for (height, hash) in replaced {
+                        super::notable_ingest::reconcile_live_block(
+                            &state.rpc,
+                            &state.db,
+                            height,
+                            &hash,
+                            live_price,
+                            &state.peel_tracker,
+                        )
+                        .await;
+                    }
+                }
 
                 // Check if new blocks were added; if so, clear stale caches
                 let new_height = state
@@ -586,6 +672,24 @@ pub fn spawn_background_tasks(
                                 Ok(_) => {}
                                 Err(e) => tracing::warn!(
                                     "Mempool reconcile: confirmed prune failed: {e}"
+                                ),
+                            }
+                            // Fast unconfirmed ghost pruning for notable_txs:
+                            // remove unconfirmed rows older than 2 hours that
+                            // are no longer in Core's live mempool (RBF/evicted).
+                            let evicted_before = now.saturating_sub(7200);
+                            match db::prune_evicted_unconfirmed_notable_txs(
+                                &conn,
+                                &current,
+                                evicted_before,
+                                1000,
+                            ) {
+                                Ok(n) if n > 0 => tracing::info!(
+                                    "Mempool reconcile: pruned {n} evicted unconfirmed notable txs"
+                                ),
+                                Ok(_) => {}
+                                Err(e) => tracing::warn!(
+                                    "Mempool reconcile: notable ghost prune failed: {e}"
                                 ),
                             }
                             db::count_unconfirmed_mempool_txs(&conn).ok()

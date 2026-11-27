@@ -34,8 +34,12 @@ use super::api::StatsState;
 use super::db;
 use super::error::StatsError;
 use super::notable::{
-    classify_notable, extract_readable_text, has_inscription_marker, ParsedTx,
+    classify_tx, extract_readable_op_return, hash_script_pubkey,
+    ClassifyContext, Outpoint, ParsedTx, TxInputView, TxOutputView,
+    FAN_OUT_MIN_AVG_SATS, TAPROOT_ACTIVATION_HEIGHT, WHALE_THRESHOLD_BTC_SATS,
+    WHALE_THRESHOLD_USD,
 };
+use super::script_parse;
 
 #[path = "heartbeat_block_jobs.rs"]
 mod block_jobs;
@@ -403,14 +407,23 @@ struct EnrichedTx {
     event: HeartbeatEvent,
     /// Compact notable + protocol/X-Ray bitmask for Heartbeat v2 `TxDetails`.
     flags_bits: u32,
-    /// Highest-priority notable label, if any.
+    /// Notable-only bitmask (`TxFlags` bits 0..=6) for `notable_txs.flags`.
+    notable_flags_bits: u32,
+    /// Rarer-first primary notable label, if any.
     notable_type: Option<&'static str>,
     /// Whether any notable flag fired.
     is_notable: bool,
     /// Total output value in USD (0.0 when not notable or price unknown).
     value_usd: f64,
+    /// Self-change-adjusted transfer value (sats).
+    effective_value: u64,
+    /// Self-change-adjusted transfer value (USD).
+    effective_value_usd: f64,
+    /// Matched round-number output target (sats), or 0.
+    matched_output_value: u64,
 }
 
+#[cfg(test)]
 fn enrich_tx(
     parsed: &ParsedTx,
     fee: u64,
@@ -418,30 +431,48 @@ fn enrich_tx(
     price_usd: f64,
     now: u64,
 ) -> EnrichedTx {
-    let fee_rate = if vsize > 0 {
+    enrich_tx_with_context(
+        parsed,
+        Some(fee),
+        vsize,
+        price_usd,
+        5.0,
+        TAPROOT_ACTIVATION_HEIGHT + 200_000,
+        now,
+    )
+}
+
+fn enrich_tx_with_context(
+    parsed: &ParsedTx,
+    fee_opt: Option<u64>,
+    vsize: u32,
+    price_usd: f64,
+    baseline_sat_vb: f64,
+    height: u64,
+    now: u64,
+) -> EnrichedTx {
+    let fee = fee_opt.unwrap_or(0);
+    let fee_rate = if vsize > 0 && fee_opt.is_some() {
         fee as f64 / vsize as f64
     } else {
         0.0
     };
 
-    let flags = classify_notable(parsed, fee, fee_rate, price_usd);
-    let flags_bits = parsed.protocol_flags
-        | super::heartbeat_sync::TxFlags::from_bools(
-            flags.whale,
-            flags.fee_outlier,
-            flags.consolidation,
-            flags.fan_out,
-            flags.large_inscription,
-            flags.round_number,
-            flags.op_return_msg,
-        );
-    let notable_type = flags.primary_type();
-    let is_notable = flags.is_notable();
+    let view = parsed.to_tx_view(fee_opt, vsize);
+    let ctx = ClassifyContext {
+        height,
+        price_usd,
+        baseline_sat_vb,
+    };
+    let cls = classify_tx(&view, &ctx, None);
+    let flags = cls.flags;
+    let flags_bits = parsed.protocol_flags | cls.flags_bits;
+    let notable_type = cls.primary_type;
+    let is_notable = cls.flags_bits != 0;
 
-    // Total output value (what users expect to see); the whale threshold
-    // check itself already happened inside classify_notable.
-    let value_usd = if is_notable && price_usd > 0.0 {
-        parsed.value as f64 * price_usd / 100_000_000.0
+    let value_usd = if is_notable { cls.value_usd } else { 0.0 };
+    let effective_value_usd = if is_notable {
+        cls.effective_value_usd
     } else {
         0.0
     };
@@ -470,127 +501,261 @@ fn enrich_tx(
     EnrichedTx {
         event,
         flags_bits,
+        notable_flags_bits: cls.flags_bits,
         notable_type,
         is_notable,
         value_usd,
+        effective_value: cls.effective_value,
+        effective_value_usd,
+        matched_output_value: cls.matched_output_value,
     }
 }
 
-/// Process one rawtx: fetch its fee, broadcast to SSE, then persist. Runs in a
-/// spawned task under a semaphore permit. Broadcasts BEFORE persisting so the
-/// visual path is gated only by the fee RPC, not by SQLite. A failed lookup
-/// (tx already confirmed/evicted) simply drops the tx.
+/// Process one rawtx: fetch its fee, enrich candidate whales with exact
+/// `gettxout` prevout scripts, broadcast to SSE, then persist. Runs in a
+/// spawned task under a semaphore permit. Even if `getmempoolentry` fails
+/// (already confirmed or evicted), the 6 non-fee Lookout categories are still
+/// evaluated using the raw-computed vsize.
 async fn process_rawtx(
     state: &Arc<StatsState>,
     sender: &broadcast::Sender<HeartbeatEvent>,
-    parsed: ParsedTx,
+    mut parsed: ParsedTx,
     now: u64,
     tx_count: &AtomicU64,
     rpc_fail: &AtomicU64,
 ) {
-    let (fee, vsize) = match state.rpc.get_mempool_entry(&parsed.txid).await {
-        Ok(entry) => (entry.fee, entry.vsize),
+    let mempool_meta = match state.rpc.get_mempool_entry(&parsed.txid).await {
+        Ok(entry) => Some((entry.fee, entry.vsize)),
         Err(_) => {
             let n = rpc_fail.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 5 {
                 tracing::debug!(
-                    "ZMQ: getmempoolentry failed for {} (may be already confirmed)",
+                    "ZMQ: getmempoolentry failed for {} (evaluating non-fee categories)",
                     parsed.txid
                 );
             }
-            return;
+            None
         }
     };
 
+    let (fee_opt, vsize) = match mempool_meta {
+        Some((f, v)) => (Some(f), v),
+        None => (None, parsed.computed_vsize),
+    };
+
     let price_usd = state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
-    let enriched = enrich_tx(&parsed, fee, vsize, price_usd, now);
+
+    // For candidate whales (~10-30/hour), look up input prevout scriptPubKeys
+    // via `gettxout` (capped at <= 20 inputs) so exact same-address self-change
+    // is subtracted in real time with parity to confirmed `getblock(..., 3)`.
+    let raw_usd = if price_usd > 0.0 {
+        parsed.value as f64 * price_usd / 100_000_000.0
+    } else {
+        0.0
+    };
+    if (raw_usd >= WHALE_THRESHOLD_USD
+        || parsed.value >= WHALE_THRESHOLD_BTC_SATS)
+        && !parsed.inputs.is_empty()
+        && parsed.inputs.len() <= 20
+    {
+        for inp in &mut parsed.inputs {
+            if let Some(op) = inp.prev_outpoint {
+                let prev_hex: String =
+                    op.txid.iter().map(|b| format!("{b:02x}")).collect();
+                if let Ok(Some(spk_hex)) =
+                    state.rpc.get_txout_spk_hex(&prev_hex, op.vout).await
+                {
+                    if let Some(spk_bytes) = script_parse::decode_hex(&spk_hex)
+                    {
+                        inp.prevout_spk_hash =
+                            Some(hash_script_pubkey(&spk_bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    // Only query rolling 144-block fee baseline when the tx's fee could
+    // plausibly trigger `fee_outlier` (avoids DB reads on 99.9% of ZMQ txs).
+    let (baseline_sat_vb, approx_height) = match fee_opt {
+        Some(fee)
+            if vsize > 0
+                && (fee as f64 / vsize as f64 >= 50.0 || fee >= 500_000) =>
+        {
+            let db = state.db.clone();
+            tokio::task::spawn_blocking(move || {
+                let Ok(conn) = db.get() else {
+                    return (5.0, TAPROOT_ACTIVATION_HEIGHT + 200_000);
+                };
+                let tip = db::max_height(&conn)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(TAPROOT_ACTIVATION_HEIGHT + 200_000);
+                let med = db::query_rolling_median_fee_rate(
+                    &conn,
+                    tip.saturating_add(1),
+                    super::notable_ingest::FEE_BASELINE_WINDOW_BLOCKS,
+                )
+                .unwrap_or(5.0);
+                (med, tip.saturating_add(1))
+            })
+            .await
+            .unwrap_or((5.0, TAPROOT_ACTIVATION_HEIGHT + 200_000))
+        }
+        _ => (5.0, TAPROOT_ACTIVATION_HEIGHT + 200_000),
+    };
+
+    let enriched = enrich_tx_with_context(
+        &parsed,
+        fee_opt,
+        vsize,
+        price_usd,
+        baseline_sat_vb,
+        approx_height,
+        now,
+    );
 
     if let Some(nt) = enriched.notable_type {
         tracing::info!(
-            "ZMQ: notable tx [{}] {} — {:.4} BTC, {fee} sat fee, {}in/{}out, {}B witness",
+            "ZMQ: notable tx [{}] {} — {:.4} BTC (eff {:.4} BTC), {:?} sat fee, {}in/{}out, {}B witness",
             nt,
             parsed.txid,
             parsed.value as f64 / 100_000_000.0,
+            enriched.effective_value as f64 / 100_000_000.0,
+            fee_opt,
             parsed.input_count,
             parsed.output_count,
             parsed.witness_bytes,
         );
     }
 
-    // Publish details only into the v2 store (never admits membership).
-    state.heartbeat_store.enrich_tx(
-        parsed.txid.clone(),
-        fee,
-        vsize,
-        parsed.value,
-        enriched.flags_bits,
-        parsed.op_return_text.clone(),
-    );
-
-    // Broadcast first: the SSE visual path shouldn't wait on the DB.
-    let _ = sender.send(enriched.event);
-
-    let n = tx_count.fetch_add(1, Ordering::Relaxed) + 1;
-    if n == 1 {
-        tracing::info!("ZMQ: first tx processed — {fee} sats fee, {vsize} vB");
-    } else if n.is_multiple_of(100) {
-        tracing::info!(
-            "ZMQ: processed {n} transactions (rpc_fail={})",
-            rpc_fail.load(Ordering::Relaxed)
+    // Only publish to Heartbeat v2 store & SSE when `getmempoolentry` succeeded
+    // (preserving Heartbeat membership/fee invariants).
+    if let Some((fee, vsize)) = mempool_meta {
+        state.heartbeat_store.enrich_tx(
+            parsed.txid.clone(),
+            fee,
+            vsize,
+            parsed.value,
+            enriched.flags_bits,
+            parsed.op_return_text.clone(),
         );
+
+        let _ = sender.send(enriched.event);
+
+        let n = tx_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 {
+            tracing::info!(
+                "ZMQ: first tx processed — {fee} sats fee, {vsize} vB"
+            );
+        } else if n.is_multiple_of(100) {
+            tracing::info!(
+                "ZMQ: processed {n} transactions (rpc_fail={})",
+                rpc_fail.load(Ordering::Relaxed)
+            );
+        }
     }
 
-    // Persist off the hot path. r2d2 checkout + SQLite write are blocking, so
-    // run them on the blocking pool rather than an async worker thread.
+    // Track RBF replacement for unconfirmed fee_outliers so bidding wars
+    // supersede the prior unconfirmed row instead of stacking dead ghosts.
+    let mut superseded_fee_txids: Vec<String> = Vec::new();
+    if (enriched.notable_flags_bits
+        & super::heartbeat_sync::TxFlags::FEE_OUTLIER)
+        != 0
+    {
+        if let Ok(mut guard) = state.fee_outlier_rbf_guard.lock() {
+            if guard.len() > 10_000 {
+                guard.clear();
+            }
+            for inp in &parsed.inputs {
+                if let Some(op) = inp.prev_outpoint {
+                    if let Some(prev_txid) =
+                        guard.insert(op, parsed.txid.clone())
+                    {
+                        if prev_txid != parsed.txid
+                            && !superseded_fee_txids.contains(&prev_txid)
+                        {
+                            superseded_fee_txids.push(prev_txid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Persist off the hot path.
     let db = state.db.clone();
     let notable_type = enriched.notable_type;
     let is_notable = enriched.is_notable;
     let value_usd = enriched.value_usd;
+    let effective_value = enriched.effective_value;
+    let effective_value_usd = enriched.effective_value_usd;
+    let matched_output_value = enriched.matched_output_value;
+    let notable_flags_bits = enriched.notable_flags_bits;
     let tx_flags = enriched.flags_bits;
     tokio::task::spawn_blocking(move || {
         let conn = match db.get() {
             Ok(c) => c,
             Err(_) => return,
         };
-        let value_usd_opt = if is_notable && value_usd > 0.0 {
-            Some(value_usd)
-        } else {
-            None
-        };
-        let _ = db::insert_mempool_tx(
-            &conn,
-            &db::MempoolTxInsert {
-                txid: &parsed.txid,
-                fee,
-                vsize,
-                value: parsed.value,
-                first_seen: now,
-                notable_type,
-                value_usd: value_usd_opt,
-                input_count: parsed.input_count,
-                output_count: parsed.output_count,
-                op_return_text: parsed.op_return_text.as_deref(),
-                tx_flags,
-            },
-        );
+        if let Some((fee, vsize)) = mempool_meta {
+            let value_usd_opt = if is_notable && effective_value_usd > 0.0 {
+                Some(effective_value_usd)
+            } else {
+                None
+            };
+            let _ = db::insert_mempool_tx(
+                &conn,
+                &db::MempoolTxInsert {
+                    txid: &parsed.txid,
+                    fee,
+                    vsize,
+                    value: parsed.value,
+                    first_seen: now,
+                    notable_type,
+                    value_usd: value_usd_opt,
+                    input_count: parsed.input_count,
+                    output_count: parsed.output_count,
+                    op_return_text: parsed.op_return_text.as_deref(),
+                    tx_flags,
+                },
+            );
+        }
 
-        // Also persist to notable_txs (separate table, never pruned).
+        for old_txid in &superseded_fee_txids {
+            let _ = db::delete_unconfirmed_notable_tx(&conn, old_txid);
+        }
+
+        // Persist tentative notable tx (canonical block reconciliation will
+        // upsert/promote or delete it once confirmed).
         if is_notable {
             let _ = db::insert_notable_tx(
                 &conn,
                 &db::NotableTxInsert {
                     txid: &parsed.txid,
                     notable_type: notable_type.unwrap_or(""),
-                    fee,
+                    flags: notable_flags_bits,
+                    fee: fee_opt.unwrap_or(0),
                     vsize,
                     value: parsed.value,
                     max_output_value: parsed.max_output_value,
                     value_usd,
+                    effective_value,
+                    effective_value_usd,
+                    matched_output_value,
                     input_count: parsed.input_count,
                     output_count: parsed.output_count,
                     witness_bytes: parsed.witness_bytes,
+                    inscription_bytes: parsed.max_inscription_bytes,
+                    inscription_mime: parsed.inscription_mime.as_deref(),
                     op_return_text: parsed.op_return_text.as_deref(),
                     first_seen: now,
+                    confirmed_height: None,
+                    confirmed_at: None,
+                    confirmed_hash: None,
+                    // Tentative unconfirmed row; canonical confirmed-block
+                    // reconciliation stamps CLASSIFIER_VERSION (2).
+                    classifier_version: 0,
                 },
             );
         }
@@ -698,12 +863,33 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     // Input count
     let input_count = read_varint(data, &mut cursor)?;
 
-    // Walk inputs: inspect sequence for BIP-125 RBF and scriptSig for revealed
-    // P2SH multisig redeemScript.
+    // Walk inputs: capture outpoints, inspect sequence for BIP-125 RBF, and
+    // scriptSig for revealed P2SH multisig redeemScript.
     let mut is_rbf = false;
     let mut has_multisig = false;
+    let mut inputs = Vec::with_capacity((input_count as usize).min(4096));
     for _ in 0..input_count {
-        cursor = cursor.checked_add(36)?; // prev txid (32) + prev vout (4)
+        if cursor + 36 > data.len() {
+            return None;
+        }
+        let mut prev_txid = [0u8; 32];
+        prev_txid.copy_from_slice(&data[cursor..cursor + 32]);
+        prev_txid.reverse();
+        let prev_vout = u32::from_le_bytes([
+            data[cursor + 32],
+            data[cursor + 33],
+            data[cursor + 34],
+            data[cursor + 35],
+        ]);
+        inputs.push(TxInputView {
+            prev_outpoint: Some(Outpoint {
+                txid: prev_txid,
+                vout: prev_vout,
+            }),
+            prevout_spk_hash: None,
+            prevout_value: None,
+        });
+        cursor += 36;
         let script_len = read_varint(data, &mut cursor)? as usize;
         let script_end = cursor.checked_add(script_len)?;
         if script_end > data.len() {
@@ -734,12 +920,18 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     // Parse outputs for value, track max output, and classify objective output scripts.
     let mut total_value = 0u64;
     let mut max_output_value = 0u64;
+    let mut value_output_count = 0u64;
+    let mut non_dust_output_count = 0u64;
     let mut op_return_text: Option<String> = None;
-    for _ in 0..output_count {
+    let mut outputs = Vec::with_capacity((output_count as usize).min(4096));
+    for vout_idx in 0..output_count {
         let value = read_u64_le(data, &mut cursor)?;
         total_value = total_value.saturating_add(value);
         if value > max_output_value {
             max_output_value = value;
+        }
+        if value > 0 {
+            value_output_count += 1;
         }
         let script_len = read_varint(data, &mut cursor)? as usize;
         let script_end = cursor.checked_add(script_len)?;
@@ -747,24 +939,35 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
             return None;
         }
         let spk = &data[cursor..script_end];
+        let is_op_return = spk.first() == Some(&0x6a);
+        if !is_op_return && value >= FAN_OUT_MIN_AVG_SATS {
+            non_dust_output_count += 1;
+        }
         if spk.len() == 34 && spk[0] == 0x51 && spk[1] == 0x20 {
             protocol_flags |= TxFlags::TAPROOT;
         } else if spk == [0x51, 0x02, 0x4e, 0x73] {
             protocol_flags |= TxFlags::P2A;
-        } else if spk.first() == Some(&0x6a) {
+        } else if is_op_return {
             protocol_flags |= TxFlags::OP_RETURN;
             if spk.get(1) == Some(&0x5d) {
                 protocol_flags |= TxFlags::RUNES;
             }
-            // Detect readable ASCII message in OP_RETURN.
+            // Detect readable human message via Lookout v2 pushdata parser.
             if op_return_text.is_none() && spk.len() >= 4 {
-                if let Some(text) = extract_readable_text(&spk[1..]) {
-                    op_return_text = Some(text);
-                }
+                op_return_text = extract_readable_op_return(
+                    spk,
+                    TAPROOT_ACTIVATION_HEIGHT + 200_000,
+                );
             }
         } else if !has_multisig && is_bare_multisig_bytes(spk) {
             has_multisig = true;
         }
+        outputs.push(TxOutputView {
+            vout: vout_idx as u32,
+            value,
+            spk_hash: hash_script_pubkey(spk),
+            is_op_return,
+        });
         cursor = script_end;
     }
 
@@ -779,24 +982,21 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     // Build it by stripping segwit marker/flag and witness data.
     let mut total_witness_bytes = 0u64;
     let mut has_inscription = false;
-    let txid = if is_segwit {
+    let mut max_inscription_bytes = 0u64;
+    let mut inscription_mime: Option<String> = None;
+    let (txid, computed_vsize) = if is_segwit {
         // Non-witness serialization: version(4) + vin + vout + locktime(4).
-        // Reconstruct it from the original data.
         let mut stripped = Vec::with_capacity(data.len());
         stripped.extend_from_slice(&data[0..4]); // version
-
-        // Copy from after segwit marker to start of witness data
-        // The witness data starts after all outputs, which is at `cursor`
-        stripped.extend_from_slice(&data[6..cursor]); // skip 4 (version) + 2 (marker+flag)
+        stripped.extend_from_slice(&data[6..cursor]); // skip marker + flag
 
         // Walk witness data to find locktime, tracking total witness bytes,
-        // Ordinals inscription envelopes, and revealed P2WSH/Tapscript multisig spends.
+        // BIP-341 Ordinals inscription envelopes, and revealed multisig spends.
         let mut wit_cursor = cursor;
         for _ in 0..input_count {
             let wit_count = read_varint(data, &mut wit_cursor)?;
-            let mut prev2: Option<&[u8]> = None;
-            let mut prev1: Option<&[u8]> = None;
-            let mut last_item: Option<&[u8]> = None;
+            let mut wit_items: Vec<&[u8]> =
+                Vec::with_capacity((wit_count as usize).min(64));
             for _ in 0..wit_count {
                 let item_len = read_varint(data, &mut wit_cursor)? as usize;
                 let item_end = wit_cursor.checked_add(item_len)?;
@@ -805,39 +1005,34 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 }
                 let item = &data[wit_cursor..item_end];
                 total_witness_bytes += item_len as u64;
-                if !has_inscription && has_inscription_marker(item) {
-                    has_inscription = true;
-                }
-                prev2 = prev1;
-                prev1 = last_item;
-                last_item = Some(item);
+                wit_items.push(item);
                 wit_cursor = item_end;
             }
-            if !has_multisig && wit_count >= 2 {
-                // Strip optional Taproot annex (starts with 0x50 when >= 2 items remain).
-                let (top, below) = match (last_item, prev1, prev2) {
-                    (Some(ann), Some(t), b)
-                        if wit_count >= 3 && ann.first() == Some(&0x50) =>
-                    {
-                        (Some(t), b)
+            if wit_items.len() >= 2 {
+                for env in
+                    script_parse::parse_inscriptions_from_witness(&wit_items)
+                {
+                    has_inscription = true;
+                    let pb = env.payload_bytes as u64;
+                    if pb > max_inscription_bytes {
+                        max_inscription_bytes = pb;
+                        inscription_mime = env.content_type;
                     }
-                    (t, b, _) => (t, b),
-                };
-                if let (Some(cb), Some(leaf)) = (top, below) {
-                    let is_tr_ctrl = cb.len() >= 33
-                        && (cb.len() - 33).is_multiple_of(32)
-                        && (cb[0] & 0xfe) == 0xc0;
-                    if is_tr_ctrl {
-                        // Taproot script-path multisig uses OP_CHECKSIGADD (0xba).
+                }
+                if !has_multisig {
+                    if let Some(leaf) =
+                        script_parse::extract_tapscript(&wit_items)
+                    {
                         if script_has_opcode(leaf, &[0xba]) {
                             has_multisig = true;
                         }
-                    } else if wit_count >= 3
-                        && cb.len() >= 37
-                        && script_has_opcode(cb, &[0xae, 0xaf])
-                    {
-                        // P2WSH multisig witnessScript uses OP_CHECKMULTISIG[VERIFY].
-                        has_multisig = true;
+                    } else if wit_items.len() >= 3 {
+                        let last = wit_items[wit_items.len() - 1];
+                        if last.len() >= 37
+                            && script_has_opcode(last, &[0xae, 0xaf])
+                        {
+                            has_multisig = true;
+                        }
                     }
                 }
             }
@@ -849,10 +1044,13 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
         }
         stripped.extend_from_slice(&data[wit_cursor..wit_cursor + 4]);
 
-        sha256d_hex(&stripped)
+        let base_size = stripped.len();
+        let weight = base_size * 3 + data.len();
+        let vsize = weight.div_ceil(4) as u32;
+        (sha256d_hex(&stripped), vsize)
     } else {
-        // Legacy tx: entire data is the serialization
-        sha256d_hex(data)
+        // Legacy tx: entire data is the serialization; vsize == byte length.
+        (sha256d_hex(data), data.len() as u32)
     };
 
     if has_inscription {
@@ -867,11 +1065,18 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
         value: total_value,
         input_count,
         output_count,
+        value_output_count,
+        non_dust_output_count,
         witness_bytes: total_witness_bytes,
         has_inscription,
+        max_inscription_bytes,
+        inscription_mime,
         max_output_value,
         op_return_text,
         protocol_flags,
+        computed_vsize,
+        inputs,
+        outputs,
     })
 }
 
@@ -1143,6 +1348,7 @@ pub async fn prune_old_txs(state: &Arc<StatsState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stats::notable::classify_notable;
 
     /// Decode hex string to bytes (test helper).
     fn hex_decode(hex: &str) -> Vec<u8> {
@@ -1176,17 +1382,25 @@ mod tests {
         tx.extend_from_slice(&50000u64.to_le_bytes()); // value
         tx.push(0x01);
         tx.push(0x51); // scriptPubKey: OP_TRUE
-                       // Witness: 1 item containing inscription envelope
-        tx.push(0x01); // 1 witness item
-                       // Build a witness item with the envelope marker
-        let mut witness_item = vec![0x00, 0x63, 0x03, 0x6f, 0x72, 0x64]; // OP_FALSE OP_IF OP_PUSH3 "ord"
-        witness_item.extend_from_slice(&[0xAA; 200]); // fake inscription payload
-        tx.push(witness_item.len() as u8); // item length
-        tx.extend_from_slice(&witness_item);
+                       // Witness: BIP-341 Taproot script-path spend (tapscript + 33-byte control block)
+        tx.push(0x02); // 2 witness items: [tapscript, control_block]
+        let mut tapscript = vec![0x00, 0x63, 0x03, 0x6f, 0x72, 0x64]; // OP_FALSE OP_IF OP_PUSH3 "ord"
+        tapscript.push(0x00); // OP_0 body separator
+        tapscript.push(0x4c); // OP_PUSHDATA1
+        tapscript.push(200u8); // 200-byte payload
+        tapscript.extend_from_slice(&[0xAA; 200]);
+        tapscript.push(0x68); // OP_ENDIF
+        tx.push(tapscript.len() as u8);
+        tx.extend_from_slice(&tapscript);
+        let mut control_block = vec![0xc0]; // BIP-341 tapscript leaf version
+        control_block.extend_from_slice(&[0xbb; 32]); // internal key
+        tx.push(control_block.len() as u8);
+        tx.extend_from_slice(&control_block);
         tx.extend_from_slice(&0u32.to_le_bytes()); // locktime
 
         let parsed = parse_raw_tx(&tx).expect("should parse");
         assert!(parsed.has_inscription);
+        assert_eq!(parsed.max_inscription_bytes, 200);
         assert!(parsed.witness_bytes >= 200);
     }
 
@@ -1303,14 +1517,14 @@ mod tests {
         // 51.15543905 BTC = 5_115_543_905 sats
         assert_eq!(parsed.value, 5_115_543_905);
 
-        // Classify: at $100k, 51.15 BTC = $5.1M -> whale
+        // Classify: at $200k, 51.15 BTC = $10.23M >= $10M v2 whale threshold
         assert_eq!(
-            classify_notable(&parsed, 5000, 5.0, 100_000.0).primary_type(),
+            classify_notable(&parsed, 5000, 5.0, 200_000.0).primary_type(),
             Some("whale")
         );
-        // At $10k, 51.15 BTC = $511k -> not whale
+        // At $100k, 51.15 BTC = $5.1M < $10M -> not whale under v2
         assert_eq!(
-            classify_notable(&parsed, 5000, 5.0, 10_000.0).primary_type(),
+            classify_notable(&parsed, 5000, 5.0, 100_000.0).primary_type(),
             None
         );
     }
@@ -1558,11 +1772,8 @@ mod tests {
             value: 100_000, // 0.001 BTC
             input_count: 1,
             output_count: 2,
-            witness_bytes: 0,
-            has_inscription: false,
             max_output_value: 90_000,
-            op_return_text: None,
-            protocol_flags: 0,
+            ..Default::default()
         }
     }
 
