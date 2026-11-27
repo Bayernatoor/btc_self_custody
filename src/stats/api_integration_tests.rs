@@ -155,6 +155,12 @@ impl TestApp {
             heartbeat_tx,
             heartbeat_store,
             heartbeat_blocks: Default::default(),
+            peel_tracker: Arc::new(std::sync::Mutex::new(
+                super::notable::PeelTracker::with_default_capacity(),
+            )),
+            fee_outlier_rbf_guard: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             sse_connections: AtomicUsize::new(0),
         });
 

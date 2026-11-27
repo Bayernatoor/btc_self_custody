@@ -49,6 +49,13 @@ path = "src/bin/harvest_stale_blocks.rs"
 name = "harvest_stale_blocks"
 required-features = ["ssr"]
 
+# Lookout v2 maintenance CLI: daily_prices seeding, read-only calibration,
+# and Stage 5 descending-chunk historical backfill.
+[[bin]]
+path = "src/bin/backfill_notable.rs"
+name = "backfill_notable"
+required-features = ["ssr"]
+
 [dependencies]
 axum = { version = "0.8", optional = true }
 console_error_panic_hook = "0.1"

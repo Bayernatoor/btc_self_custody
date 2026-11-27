@@ -94,13 +94,13 @@ impl TypeFilter {
     fn description(self) -> &'static str {
         match self {
             Self::All => "All notable transactions",
-            Self::Whale => "Total output value over $1,000,000 USD; may include exchange self-sends",
-            Self::RoundNumber => "Exact round BTC amounts (1, 10, 100, 1000). Often human-initiated",
-            Self::LargeInscription => "Witness data over 100KB (Ordinals, BRC-20, images)",
-            Self::Consolidation => "50+ inputs merged into 3 or fewer outputs (UTXO cleanup)",
-            Self::FanOut => "3 or fewer inputs sprayed to 100+ outputs (batch payouts)",
-            Self::FeeOutlier => "Fee rate over 2000 sat/vB or absolute fee over 0.1 BTC",
-            Self::OpReturnMsg => "Transactions embedding readable ASCII text on-chain",
+            Self::Whale => "Effective transfer >= $10M USD or >= 1,000 BTC (self-change & peel-chain adjusted)",
+            Self::RoundNumber => "Exact round BTC outputs (1–10,000 BTC, >= $100K; CoinJoins excluded)",
+            Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
+            Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, non-dust)",
+            Self::FanOut => "<= 15 inputs sprayed to 150+ value outputs (>= 20x ratio, non-dust)",
+            Self::FeeOutlier => "Regime-aware extreme fee rate, >= 25% fat-finger fee, or >= 1 BTC blunder (>= $500)",
+            Self::OpReturnMsg => "Human-readable UTF-8 text embedded via OP_RETURN (protocols filtered)",
         }
     }
 
@@ -202,14 +202,16 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     let (active_filter, set_active_filter) = signal(initial_filter);
     let (window, set_window) = signal(TimeWindow::Day);
+    let (confirmed_only, set_confirmed_only) = signal(false);
     let (page, set_page) = signal(0u64);
 
     const PAGE_SIZE: u64 = 50;
 
-    // Reset page to 0 when filter or window changes
+    // Reset page to 0 when filter, window, or confirmed toggle changes
     Effect::new(move || {
         let _ = active_filter.get();
         let _ = window.get();
+        let _ = confirmed_only.get();
         set_page.set(0);
     });
 
@@ -217,11 +219,13 @@ pub fn WhaleWatchPage() -> impl IntoView {
     let tx_list = LocalResource::new(move || {
         let filter = active_filter.get();
         let w = window.get();
+        let conf_only = confirmed_only.get();
         let p = page.get();
         async move {
             let f = NotableTxFilter {
                 notable_type: filter.to_filter(),
                 since: Some(w.since()),
+                confirmed_only: conf_only,
                 ..Default::default()
             };
             fetch_notable_txs(f, PAGE_SIZE, p * PAGE_SIZE).await
@@ -309,7 +313,20 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     "Live on the Heartbeat \u{2192}"
                 </a>
             </div>
-            <div class="flex items-center gap-2 sm:ml-auto">
+            <div class="flex items-center gap-2 sm:ml-auto flex-wrap">
+                <button
+                    on:click=move |_| set_confirmed_only.update(|v| *v = !*v)
+                    title="Hide unconfirmed mempool entries"
+                    class=move || {
+                        if confirmed_only.get() {
+                            "px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40 whitespace-nowrap transition-all active:scale-95"
+                        } else {
+                            "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/40 border border-white/10 hover:bg-white/10 hover:text-white/60 whitespace-nowrap transition-all active:scale-95"
+                        }
+                    }
+                >
+                    {move || if confirmed_only.get() { "\u{2713} Confirmed only" } else { "Confirmed only" }}
+                </button>
                 {WINDOWS.iter().map(|&w| {
                     view! {
                         <button
@@ -332,16 +349,12 @@ pub fn WhaleWatchPage() -> impl IntoView {
         // Info panel (toggleable)
         <Show when=move || info_open.get()>
             <div class="mb-5 p-3 sm:p-4 bg-white/[0.03] border border-white/5 rounded-xl text-xs sm:text-sm text-white/60 leading-relaxed space-y-2 opacity-0 animate-fadeinone">
-                <p>"Every transaction entering my node's mempool is analyzed in real-time for notable characteristics. Spotted transactions are highlighted on the Heartbeat EKG and stored permanently for historical browsing from The Lookout."</p>
+                <p>"Transactions are flagged tentatively as they enter my node's mempool and reconciled canonically upon block confirmation via Bitcoin Core (getblock v3). Transactions matching multiple categories carry all tags simultaneously."</p>
                 <p>
-                    <span class="text-[#f7931a]/80 font-semibold">"Work in progress."</span>
-                    " Detection rules are still being tuned. Some transactions may be misclassified, some notable patterns may be missed, and thresholds will shift as the feature evolves. Feedback welcome."
+                    <span class="text-[#f7931a]/80 font-semibold">"Change & peel-chain adjustment."</span>
+                    " Whale classification subtracts exact same-address self-change (from spent prevout scripts) and multi-hop rotating-address peel-chain change so exchange hot-wallet churn does not inflate volume or hijack the leaderboard."
                 </p>
-                <p>
-                    <span class="text-white/70 font-semibold">"Historical data is limited to what has been detected since the feature launched."</span>
-                    " Older notable transactions are not yet surfaced here. A full backfill from the genesis block is on the roadmap but requires stable detection logic first (no point reprocessing a billion transactions while thresholds are still changing) and historical daily price data for accurate whale classification across Bitcoin's full history."
-                </p>
-                <p class="text-white/40 text-[11px] sm:text-xs">"Detection uses total output value for whale classification. Exchange self-sends (hot/cold wallet reshuffles) may appear as whales since change output detection requires UTXO data not available from raw transaction parsing."</p>
+                <p class="text-white/40 text-[11px] sm:text-xs">"Fee outliers adapt to the rolling 144-block fee regime; OP_RETURN messages are extracted with full Bitcoin Script pushdata decoding and protocol filtering; large inscriptions measure the largest single Taproot envelope payload."</p>
             </div>
         </Show>
 
@@ -493,7 +506,7 @@ fn StatsCards(
                     view! {
                         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
                             <StatCard label="Detected".to_string() value={total_count.to_string()} sub="notable transactions".to_string()/>
-                            <StatCard label="Combined Value".to_string() value={format!("${}", fmt_usd_short(total_usd))} sub="total output volume".to_string()/>
+                            <StatCard label="Combined Value".to_string() value={format!("${}", fmt_usd_short(total_usd))} sub="effective transfer volume".to_string()/>
                             <StatCard label="Largest".to_string() value={format!("${}", fmt_usd_short(top_usd))} sub={
                                 if top_txid.is_empty() { "in this window".to_string() } else { format!("{}...", &top_txid[..12.min(top_txid.len())]) }
                             }/>
@@ -559,15 +572,23 @@ fn LeaderRow(rank: usize, tx: NotableTxInfo) -> impl IntoView {
     let txid_short = shorten_txid(&tx.txid);
     let type_color = notable_color(&tx.notable_type);
     let type_label = pretty_type(&tx.notable_type);
-    let usd_str = fmt_usd_short(tx.value_usd);
-    // For round_number, show the round output value (the part that triggered
-    // the detection), not the total tx value which may include change.
-    let btc_str =
-        if tx.notable_type == "round_number" && tx.max_output_value > 0 {
-            format!("{} out", fmt_btc(tx.max_output_value))
+    let disp_usd = effective_display_usd(&tx);
+    let usd_str = fmt_usd_short(disp_usd);
+    let disp_sats = effective_display_sats(&tx);
+    let btc_str = if tx.notable_type == "round_number" {
+        let m = if tx.matched_output_value > 0 {
+            tx.matched_output_value
         } else {
-            fmt_btc(tx.value)
+            tx.max_output_value
         };
+        if m > 0 {
+            format!("{} out", fmt_btc(m))
+        } else {
+            fmt_btc(disp_sats)
+        }
+    } else {
+        fmt_btc(disp_sats)
+    };
     let time_str = fmt_time_ago(tx.first_seen);
 
     view! {
@@ -596,18 +617,50 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
     let txid_short = shorten_txid(&tx.txid);
     let type_color = notable_color(&tx.notable_type);
     let type_label = pretty_type(&tx.notable_type);
-    let usd_str = fmt_usd_short(tx.value_usd);
-    // For round_number, show the round output value (the part that triggered
-    // the detection), not the total tx value which may include change.
-    let btc_str =
-        if tx.notable_type == "round_number" && tx.max_output_value > 0 {
-            format!("{} out", fmt_btc(tx.max_output_value))
+    let secondary = secondary_tags(tx.flags, &tx.notable_type);
+    let disp_usd = effective_display_usd(&tx);
+    let disp_sats = effective_display_sats(&tx);
+    let usd_str = fmt_usd_short(disp_usd);
+    let has_change_adj =
+        tx.effective_value > 0 && tx.effective_value < tx.value;
+    let raw_hint = if has_change_adj {
+        Some(format!("(raw {})", fmt_btc(tx.value)))
+    } else {
+        None
+    };
+
+    let btc_str = if tx.notable_type == "round_number" {
+        let m = if tx.matched_output_value > 0 {
+            tx.matched_output_value
         } else {
-            fmt_btc(tx.value)
+            tx.max_output_value
         };
+        if m > 0 {
+            format!("{} out", fmt_btc(m))
+        } else {
+            fmt_btc(disp_sats)
+        }
+    } else if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0
+    {
+        format!("{:.1} KB", tx.inscription_bytes as f64 / 1024.0)
+    } else {
+        fmt_btc(disp_sats)
+    };
+    let mime_badge = tx.inscription_mime.clone();
     let time_str = fmt_time_ago(tx.first_seen);
     let fee_str = if tx.vsize > 0 {
-        format!("{:.1} sat/vB", tx.fee as f64 / tx.vsize as f64)
+        let rate = tx.fee as f64 / tx.vsize as f64;
+        if tx.notable_type == "fee_outlier" {
+            let total_in = tx.value.saturating_add(tx.fee);
+            let pct = if total_in > 0 {
+                (tx.fee as f64 / total_in as f64) * 100.0
+            } else {
+                0.0
+            };
+            format!("{} ({:.0}% · {:.0} sat/vB)", fmt_btc(tx.fee), pct, rate)
+        } else {
+            format!("{:.1} sat/vB", rate)
+        }
     } else {
         "—".to_string()
     };
@@ -625,16 +678,38 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
 
     view! {
         <div
-            class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
+            class=if confirmed {
+                "px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
+            } else {
+                "px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all opacity-75"
+            }
             on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
         >
-            // Row 1: type + value + BTC (always visible)
+            // Row 1: primary badge + secondary tags + value + BTC
             <div class="flex items-baseline gap-x-2 sm:gap-x-3 flex-wrap gap-y-0.5">
                 <span class="font-bold shrink-0" style=format!("color: {}", type_color)>
                     {type_label}
                 </span>
+                {secondary.into_iter().map(|slug| {
+                    let c = notable_color(slug);
+                    let lbl = pretty_type(slug);
+                    view! {
+                        <span
+                            class="px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0"
+                            style=format!("background-color: {c}18; color: {c}cc; border: 1px solid {c}33;")
+                        >
+                            {lbl}
+                        </span>
+                    }
+                }).collect::<Vec<_>>()}
                 <span class="text-[#f7931a] shrink-0">{format!("${}", usd_str)}</span>
                 <span class="text-white/50 shrink-0">{btc_str}</span>
+                {raw_hint.map(|rh| view! {
+                    <span class="text-white/25 text-[10px] shrink-0 hidden md:inline">{rh}</span>
+                })}
+                {mime_badge.map(|m| view! {
+                    <span class="px-1.5 py-0.5 rounded text-[9px] bg-white/5 text-white/50 border border-white/10 shrink-0">{m}</span>
+                })}
                 <span class="text-white/40 shrink-0 hidden sm:inline">{io_str}</span>
                 <span class="text-white/40 shrink-0 hidden sm:inline">{fee_str}</span>
                 <span class="text-white/30 text-[10px] shrink-0">
@@ -662,6 +737,40 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
             }}
         </div>
     }
+}
+
+fn effective_display_usd(tx: &NotableTxInfo) -> f64 {
+    if tx.effective_value_usd > 0.0 {
+        tx.effective_value_usd
+    } else {
+        tx.value_usd
+    }
+}
+
+fn effective_display_sats(tx: &NotableTxInfo) -> u64 {
+    if tx.effective_value > 0 {
+        tx.effective_value
+    } else {
+        tx.value
+    }
+}
+
+/// Return secondary notable category slugs from the `flags` bitmask, excluding
+/// the primary badge already shown.
+fn secondary_tags(flags: u32, primary: &str) -> Vec<&'static str> {
+    const ALL: &[(u32, &str)] = &[
+        (1 << 1, "fee_outlier"),
+        (1 << 4, "large_inscription"),
+        (1 << 5, "round_number"),
+        (1 << 6, "op_return_msg"),
+        (1 << 3, "fan_out"),
+        (1 << 2, "consolidation"),
+        (1 << 0, "whale"),
+    ];
+    ALL.iter()
+        .filter(|&&(bit, slug)| (flags & bit) != 0 && slug != primary)
+        .map(|&(_, slug)| slug)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

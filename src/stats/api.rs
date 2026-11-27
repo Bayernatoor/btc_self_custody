@@ -145,6 +145,16 @@ pub struct StatsState {
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.
     pub heartbeat_store: Arc<super::heartbeat_state::HeartbeatStore>,
     pub(crate) heartbeat_blocks: super::zmq_subscriber::BlockJobs,
+    /// Shared peel-chain tracker updated on confirmed blocks (Lookout v2).
+    pub peel_tracker: Arc<std::sync::Mutex<super::notable::PeelTracker>>,
+    /// In-memory map of spent outpoints -> unconfirmed `fee_outlier` txid so
+    /// RBF replacement wars supersede the prior unconfirmed row instead of
+    /// piling up hundreds of dead ghosts.
+    pub fee_outlier_rbf_guard: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<super::notable::Outpoint, String>,
+        >,
+    >,
     /// Active SSE connection count (guard against connection exhaustion).
     pub sse_connections: AtomicUsize,
 }

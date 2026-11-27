@@ -2614,6 +2614,48 @@ impl BitcoinRpc {
         Ok(out)
     }
 
+    /// Fetch full block JSON at verbosity 3 (includes `vin[].prevout` and
+    /// per-tx `fee`, available on Bitcoin Core >= 24.0). Kept separate from
+    /// `get_block_fresh` (verbosity 2) so Lookout v2 does not conflict with
+    /// Observatory `parse_block_value` changes.
+    pub async fn get_block_v3(
+        &self,
+        hash: &str,
+    ) -> Result<serde_json::Value, StatsError> {
+        self.call("getblock", &[json!(hash), json!(3)]).await
+    }
+
+    /// Fetch raw serialized block hex (`getblock(hash, 0)`). Used by node-backed
+    /// raw-vs-v3 parity tests.
+    pub async fn get_block_raw_hex(
+        &self,
+        hash: &str,
+    ) -> Result<String, StatsError> {
+        let v = self.call("getblock", &[json!(hash), json!(0)]).await?;
+        v.as_str().map(str::to_string).ok_or_else(|| {
+            StatsError::Rpc(
+                "getblock verbosity 0 did not return a string".into(),
+            )
+        })
+    }
+
+    /// Look up a single UTXO's `scriptPubKey.hex` via `gettxout` (used in the
+    /// live ZMQ path exclusively for candidate whales to detect exact
+    /// same-address self-change). Returns `Ok(None)` if already spent.
+    pub async fn get_txout_spk_hex(
+        &self,
+        txid: &str,
+        vout: u32,
+    ) -> Result<Option<String>, StatsError> {
+        let res = self
+            .call("gettxout", &[json!(txid), json!(vout), json!(true)])
+            .await?;
+        if res.is_null() {
+            return Ok(None);
+        }
+        Ok(res["scriptPubKey"]["hex"].as_str().map(str::to_string))
+    }
+
     /// Fetch BTC/USD price from mempool.space API.
     pub async fn fetch_price(&self) -> Result<PriceInfo, StatsError> {
         let resp = self

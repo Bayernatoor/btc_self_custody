@@ -271,6 +271,25 @@ pub(crate) async fn poll_new_blocks(
     }
     publish_polled(state, chain, &announce).await;
 
+    // Lookout v2 canonical reconciliation for newly confirmed tip blocks via
+    // `getblock(..., 3)`. Bounded to live batches (<= 16 blocks) so large
+    // post-outage catch-ups don't stall the 15s poll loop.
+    if blocks.len() <= 16 {
+        let live_price =
+            state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
+        for b in &blocks {
+            super::notable_ingest::reconcile_live_block(
+                &state.rpc,
+                &state.db,
+                b.height,
+                &b.hash,
+                live_price,
+                &state.peel_tracker,
+            )
+            .await;
+        }
+    }
+
     tracing::info!("Poll: ingested {} blocks up to {tip}", blocks.len());
 
     if !live_batch {
@@ -313,25 +332,26 @@ async fn publish_polled(
 }
 
 /// Verify the last `depth` blocks in the DB match the canonical chain.
-/// If a mismatch is found (stale block from a reorg), delete and re-fetch it.
-/// Returns the number of blocks corrected.
+/// If a mismatch is found (stale block from a reorg), delete and re-fetch it,
+/// revoking orphaned `notable_txs` confirmation claims and returning replaced
+/// `(height, canonical_hash)` pairs so the caller can reconcile Lookout v2.
 pub async fn verify_recent_blocks(
     rpc: &BitcoinRpc,
     pool: &DbPool,
     depth: u64,
-) -> u64 {
-    let conn = match pool.get() {
+) -> Vec<(u64, String)> {
+    let mut conn = match pool.get() {
         Ok(c) => c,
-        Err(_) => return 0,
+        Err(_) => return Vec::new(),
     };
 
     let db_max = db::max_height(&conn).unwrap_or(None).unwrap_or(0);
     if db_max == 0 {
-        return 0;
+        return Vec::new();
     }
 
     let check_from = db_max.saturating_sub(depth);
-    let mut corrected = 0u64;
+    let mut replaced: Vec<(u64, String)> = Vec::new();
 
     for height in check_from..=db_max {
         let stored_hash = match db::query_block_hash(&conn, height) {
@@ -351,9 +371,11 @@ pub async fn verify_recent_blocks(
                 &canonical_hash[..16]
             );
 
-            // Log the reorg
+            // Log the reorg and revoke orphaned block confirmation claims on
+            // mempool_txs + notable_txs.
             let _ =
                 db::insert_reorg(&conn, height, &stored_hash, &canonical_hash);
+            let _ = db::revoke_heartbeat_claims(&mut conn, &stored_hash);
 
             // Capture the stale block's day before deleting it. `insert_blocks`
             // re-aggregates the day it writes, which covers the replacement, but
@@ -374,13 +396,14 @@ pub async fn verify_recent_blocks(
             // Re-fetch the canonical block
             match rpc.fetch_block_by_height(height).await {
                 Ok(block) => {
+                    let canon_hash = block.hash.clone();
                     if let Err(e) = db::insert_blocks(&conn, &[block]) {
                         tracing::error!(
                             "Failed to insert canonical block at {height}: {e}"
                         );
                     } else {
                         tracing::info!("Replaced stale block at height {height} with canonical version");
-                        corrected += 1;
+                        replaced.push((height, canon_hash));
                     }
                 }
                 Err(e) => {
@@ -403,10 +426,13 @@ pub async fn verify_recent_blocks(
         }
     }
 
-    if corrected > 0 {
-        tracing::info!("Reorg correction: replaced {corrected} stale blocks");
+    if !replaced.is_empty() {
+        tracing::info!(
+            "Reorg correction: replaced {} stale blocks",
+            replaced.len()
+        );
     }
-    corrected
+    replaced
 }
 
 /// Background: backfill blocks with backfill_version < BACKFILL_VERSION.
