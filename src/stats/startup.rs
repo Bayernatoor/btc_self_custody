@@ -181,8 +181,26 @@ pub async fn init() -> Option<(
     );
     let notable_stats_cache = cb.cache::<u64, types::NotableStatsInfo>(
         "notable_stats",
-        Duration::from_secs(60),
+        Duration::from_secs(3600),
         &[CacheTag::OnNewBlock],
+    );
+    let mining_price_cache = cb.cache::<(u64, u64), types::MiningPriceSummary>(
+        "mining_price",
+        Duration::from_secs(600),
+        &[CacheTag::OnNewBlock],
+    );
+    let daily_price_table_cache = cb
+        .cache_with_capacity::<(), super::daily_prices::PriceTable>(
+            "daily_price_table",
+            Duration::from_secs(3600),
+            &[CacheTag::OnPriceRefresh],
+            Some(2),
+        );
+    let tx_detail_cache = cb.cache_with_capacity::<String, serde_json::Value>(
+        "tx_detail",
+        Duration::from_secs(300),
+        &[CacheTag::OnNewBlock],
+        Some(64),
     );
 
     let state = Arc::new(StatsState {
@@ -200,6 +218,9 @@ pub async fn init() -> Option<(
         range_summary_cache,
         extremes_cache,
         notable_stats_cache,
+        mining_price_cache,
+        daily_price_table_cache,
+        tx_detail_cache,
         time_histogram_cache,
         fullness_histogram_cache,
         heartbeat_tx,
@@ -261,38 +282,42 @@ pub fn spawn_background_tasks(
     zmq_block_url: Option<String>,
     zmq_sequence_url: Option<String>,
 ) {
-    // Pre-warm caches for ALL range (the slowest queries).
-    // Runs in background so it doesn't block server startup.
+    // Pre-warm caches for ALL range (the slowest queries) on a blocking thread
+    // so the 2-vCPU Tokio async runtime stays responsive to HTTP / SSE traffic.
     {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            let (from_ts, to_ts) = match state.db.get() {
-                Ok(conn) => {
-                    let max_ts = db::query_stats(&conn)
-                        .ok()
-                        .flatten()
-                        .map(|s| s.latest_timestamp)
-                        .unwrap_or(0);
-                    (0u64, max_ts)
+            let db = state.db.clone();
+            let prewarm = tokio::task::spawn_blocking(move || {
+                let conn = db.get().ok()?;
+                let to_ts = db::query_stats(&conn)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.latest_timestamp)
+                    .unwrap_or(0);
+                if to_ts == 0 {
+                    return None;
                 }
-                Err(_) => return,
-            };
-            if to_ts == 0 {
-                return;
-            }
-            tracing::info!("Pre-warming caches for ALL range...");
-            if let Ok(conn) = state.db.get() {
-                if let Ok(extremes) =
-                    db::query_extremes_with_heights(&conn, from_ts, to_ts)
-                {
-                    state.extremes_cache.insert((from_ts, to_ts), extremes);
+                tracing::info!("Pre-warming caches for ALL range...");
+                let extremes =
+                    db::query_extremes_with_heights(&conn, 0, to_ts).ok();
+                let summary = db::query_range_summary(&conn, 0, to_ts).ok();
+                let notable = db::query_notable_stats(&conn, 0).ok();
+                let prices = super::daily_prices::PriceTable::load(&conn).ok();
+                Some((to_ts, extremes, summary, notable, prices))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some((to_ts, extremes, summary, notable, prices)) = prewarm {
+                if let Some(ext) = extremes {
+                    state.extremes_cache.insert((0, to_ts), ext);
                 }
-                if let Ok(summary) =
-                    db::query_range_summary(&conn, from_ts, to_ts)
-                {
-                    state.range_summary_cache.insert((from_ts, to_ts), summary);
+                if let Some(sum) = summary {
+                    state.range_summary_cache.insert((0, to_ts), sum);
                 }
-                if let Ok(nstats) = db::query_notable_stats(&conn, 0) {
+                if let Some(nstats) = notable {
                     state.notable_stats_cache.insert(
                         0,
                         super::types::NotableStatsInfo {
@@ -303,6 +328,9 @@ pub fn spawn_background_tasks(
                             top_txid: nstats.top_txid,
                         },
                     );
+                }
+                if let Some(pt) = prices {
+                    state.daily_price_table_cache.insert((), pt);
                 }
                 tracing::info!("Cache pre-warm complete");
             }
@@ -342,8 +370,14 @@ pub fn spawn_background_tasks(
     {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            // Initial fetch immediately so whale detection works from startup
-            let mut last_price_day: Option<String> = None;
+            // Initial fetch immediately so whale detection works from startup.
+            // Track `(utc_day, last_upsert_instant)` so today's `daily_prices`
+            // row refreshes hourly toward the UTC close rather than freezing at
+            // 00:00 UTC open, and only advance after a confirmed SQLite write.
+            const DAILY_PRICE_UPSERT_INTERVAL: std::time::Duration =
+                std::time::Duration::from_secs(3600);
+            let mut last_price_upsert: Option<(String, std::time::Instant)> =
+                None;
             match state.rpc.fetch_price().await {
                 Ok(price) => {
                     tracing::info!(
@@ -360,18 +394,27 @@ pub fn spawn_background_tasks(
                     );
                     let db = state.db.clone();
                     let today_c = today.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(conn) = db.get() {
-                            let _ = super::daily_prices::upsert_daily_price(
-                                &conn,
-                                &today_c,
-                                usd,
-                                "mempool.space",
-                            );
-                        }
+                    let ok = tokio::task::spawn_blocking(move || {
+                        db.get()
+                            .ok()
+                            .and_then(|conn| {
+                                super::daily_prices::upsert_daily_price(
+                                    &conn,
+                                    &today_c,
+                                    usd,
+                                    "mempool.space",
+                                )
+                                .ok()
+                            })
+                            .is_some()
                     })
-                    .await;
-                    last_price_day = Some(today);
+                    .await
+                    .unwrap_or(false);
+                    if ok {
+                        last_price_upsert =
+                            Some((today, std::time::Instant::now()));
+                        state.daily_price_table_cache.invalidate_key(&());
+                    }
                 }
                 Err(e) => tracing::warn!("Initial price fetch failed: {e}"),
             }
@@ -387,21 +430,40 @@ pub fn spawn_background_tasks(
                                 .unwrap_or_default()
                                 .as_secs(),
                         );
-                        if last_price_day.as_deref() != Some(today.as_str()) {
+                        let needs_upsert = match &last_price_upsert {
+                            None => true,
+                            Some((d, at)) => {
+                                d != &today
+                                    || at.elapsed()
+                                        >= DAILY_PRICE_UPSERT_INTERVAL
+                            }
+                        };
+                        if needs_upsert {
                             let db = state.db.clone();
                             let today_c = today.clone();
-                            tokio::task::spawn_blocking(move || {
-                                if let Ok(conn) = db.get() {
-                                    let _ =
+                            let ok = tokio::task::spawn_blocking(move || {
+                                db.get()
+                                    .ok()
+                                    .and_then(|conn| {
                                         super::daily_prices::upsert_daily_price(
                                             &conn,
                                             &today_c,
                                             usd,
                                             "mempool.space",
-                                        );
-                                }
-                            });
-                            last_price_day = Some(today);
+                                        )
+                                        .ok()
+                                    })
+                                    .is_some()
+                            })
+                            .await
+                            .unwrap_or(false);
+                            if ok {
+                                last_price_upsert =
+                                    Some((today, std::time::Instant::now()));
+                                state
+                                    .daily_price_table_cache
+                                    .invalidate_key(&());
+                            }
                         }
                     }
                     Err(e) => tracing::debug!("Price refresh failed: {e}"),
@@ -556,8 +618,16 @@ pub fn spawn_background_tasks(
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs();
-                        if let Ok(conn) = state.db.get() {
-                            let mut inserted = 0u64;
+                        let hydration = verbose_entries_to_hydration(&entries);
+                        let db = state.db.clone();
+                        let inserted = tokio::task::spawn_blocking(move || {
+                            let Ok(mut conn) = db.get() else {
+                                return 0u64;
+                            };
+                            let Ok(tx) = conn.transaction() else {
+                                return 0u64;
+                            };
+                            let mut n = 0u64;
                             for entry in &entries {
                                 let first_seen = if entry.time > 0 {
                                     entry.time
@@ -565,7 +635,7 @@ pub fn spawn_background_tasks(
                                     now
                                 };
                                 if db::insert_mempool_tx(
-                                    &conn,
+                                    &tx,
                                     &db::MempoolTxInsert {
                                         txid: &entry.txid,
                                         fee: entry.fee,
@@ -576,14 +646,20 @@ pub fn spawn_background_tasks(
                                 )
                                 .is_ok()
                                 {
-                                    inserted += 1;
+                                    n += 1;
                                 }
                             }
-                            tracing::info!(
-                                "Mempool seed: {inserted}/{count} txs inserted from getrawmempool"
-                            );
-                        }
-                        let hydration = verbose_entries_to_hydration(&entries);
+                            if tx.commit().is_ok() {
+                                n
+                            } else {
+                                0
+                            }
+                        })
+                        .await
+                        .unwrap_or(0);
+                        tracing::info!(
+                            "Mempool seed: {inserted}/{count} txs inserted from getrawmempool"
+                        );
                         let store = Arc::clone(&state.heartbeat_store);
                         let hydrated = tokio::task::spawn_blocking(move || {
                             store.hydrate_details(&hydration)

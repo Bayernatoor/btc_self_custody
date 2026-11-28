@@ -574,7 +574,7 @@ pub async fn warmup_live_peel_tracker(
             };
             (h, rpc.get_block_v3(&hash).await)
         })
-        .buffered(3);
+        .buffered(1);
 
     let mut warmed = 0u64;
     let mut healed = 0u64;

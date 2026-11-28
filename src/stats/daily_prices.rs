@@ -103,6 +103,30 @@ impl PriceTable {
             .unwrap_or(0.0)
     }
 
+    /// Look up the starting BTC/USD price for a `[from_ts, to_ts]` range.
+    ///
+    /// If `from_ts` already falls in the market era (`>= FIRST_MARKET_PRICE_DATE`),
+    /// returns `price_at(from_ts)`. Otherwise, if `to_ts` reaches into the market
+    /// era, returns the earliest recorded daily price inside `[from_ts, to_ts]`
+    /// (e.g. `$0.07` on `2010-08-18` for the `ALL` range), while a purely
+    /// pre-market range (such as 2009) returns `0.0`.
+    pub fn start_price_for_range(&self, from_ts: u64, to_ts: u64) -> f64 {
+        let p = self.price_at(from_ts);
+        if p > 0.0 {
+            return p;
+        }
+        let from_day = (from_ts / 86_400) as i64;
+        let to_day = (to_ts / 86_400) as i64;
+        if from_day > to_day {
+            return 0.0;
+        }
+        self.by_day
+            .range(from_day..=to_day)
+            .next()
+            .map(|(_, &p)| p)
+            .unwrap_or(0.0)
+    }
+
     pub fn len(&self) -> usize {
         self.by_day.len()
     }

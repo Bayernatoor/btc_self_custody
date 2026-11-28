@@ -138,9 +138,29 @@ impl TestApp {
         );
         let notable_stats_cache = cb.cache::<u64, types::NotableStatsInfo>(
             "notable_stats",
-            Duration::from_secs(60),
+            Duration::from_secs(3600),
             &[CacheTag::OnNewBlock],
         );
+        let mining_price_cache = cb
+            .cache::<(u64, u64), types::MiningPriceSummary>(
+                "mining_price",
+                Duration::from_secs(600),
+                &[CacheTag::OnNewBlock],
+            );
+        let daily_price_table_cache = cb
+            .cache_with_capacity::<(), super::daily_prices::PriceTable>(
+                "daily_price_table",
+                Duration::from_secs(3600),
+                &[CacheTag::OnPriceRefresh],
+                Some(2),
+            );
+        let tx_detail_cache = cb
+            .cache_with_capacity::<String, serde_json::Value>(
+                "tx_detail",
+                Duration::from_secs(300),
+                &[CacheTag::OnNewBlock],
+                Some(64),
+            );
         let state = Arc::new(StatsState {
             db: pool,
             rpc,
@@ -158,6 +178,9 @@ impl TestApp {
             range_summary_cache,
             extremes_cache,
             notable_stats_cache,
+            mining_price_cache,
+            daily_price_table_cache,
+            tx_detail_cache,
             heartbeat_tx,
             heartbeat_store,
             heartbeat_blocks: Default::default(),

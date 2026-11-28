@@ -153,20 +153,22 @@ pub fn HallOfFamePage() -> impl IntoView {
 
     let total = HALL_OF_FAME.len();
 
-    // URL sync: update ?category= on filter change (client only)
+    // URL sync: update ?category= on filter change (client only), preserving
+    // any `#slug` hash fragment so deep links from Block/TX modals can scroll.
     #[cfg(feature = "hydrate")]
     {
         Effect::new(move || {
             let f = active_filter.get();
             let slug = f.slug();
             if let Some(window) = web_sys::window() {
+                let hash = window.location().hash().unwrap_or_default();
                 if let Ok(history) = window.history() {
                     let search = if slug == "highlights" {
                         String::new()
                     } else {
                         format!("?category={slug}")
                     };
-                    let path = format!("/observatory/archives{search}");
+                    let path = format!("/observatory/archives{search}{hash}");
                     let _ = history.replace_state_with_url(
                         &web_sys::wasm_bindgen::JsValue::NULL,
                         "",
@@ -177,29 +179,44 @@ pub fn HallOfFamePage() -> impl IntoView {
         });
     }
 
-    // Scroll to hash fragment on initial mount only
+    // Scroll to hash fragment on initial mount (switching to All if the target
+    // slug isn't in the initial Highlights subset).
     #[cfg(feature = "hydrate")]
-    leptos::prelude::set_timeout(
-        move || {
-            if let Some(window) = web_sys::window() {
-                if let Ok(hash) = window.location().hash() {
-                    let id = hash.trim_start_matches('#');
-                    if !id.is_empty() {
-                        if let Some(doc) = window.document() {
-                            if let Some(el) = doc.get_element_by_id(id) {
-                                el.scroll_into_view();
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(hash) = window.location().hash() {
+                let id = hash.trim_start_matches('#');
+                if !id.is_empty()
+                    && !HALL_OF_FAME.iter().any(|e| {
+                        e.slug == id && active_filter.get_untracked().matches(e)
+                    })
+                {
+                    set_active_filter.set(Filter::All);
+                }
+            }
+        }
+        leptos::prelude::set_timeout(
+            move || {
+                if let Some(window) = web_sys::window() {
+                    if let Ok(hash) = window.location().hash() {
+                        let id = hash.trim_start_matches('#');
+                        if !id.is_empty() {
+                            if let Some(doc) = window.document() {
+                                if let Some(el) = doc.get_element_by_id(id) {
+                                    el.scroll_into_view();
+                                }
                             }
                         }
                     }
                 }
-            }
-        },
-        std::time::Duration::from_millis(300),
-    );
+            },
+            std::time::Duration::from_millis(300),
+        );
+    }
 
     view! {
         <Title text="The Archives: Remarkable Blocks & Transactions | We Hodl BTC"/>
-        <Meta name="description" content="The Archives: a curated collection of Bitcoin's most remarkable blocks and transactions. Genesis block, Pizza Day, SegWit, Taproot, the 184 billion BTC bug, record-breaking blocks, and more."/>
+        <Meta name="description" content="The Archives: 64 searchable landmark Bitcoin blocks and transactions from 2009 to present, with in-app block and transaction inspectors. Genesis block, Pizza Day, SegWit, Taproot, the 184 billion BTC bug, record blocks, and more."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/archives"/>
 
         // Hero

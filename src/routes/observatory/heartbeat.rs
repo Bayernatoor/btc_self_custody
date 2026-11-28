@@ -780,8 +780,8 @@ pub fn HeartbeatPage() -> impl IntoView {
     });
 
     view! {
-        <Title text="Block Heartbeat | We Hodl BTC"/>
-        <Meta name="description" content="Watch Bitcoin breathe. A live EKG visualization of block arrivals, where every spike tells a story of transactions, fees, and network activity."/>
+        <Title text="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"/>
+        <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks colored by fee band, cardiac block spikes, 11-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
 
         // On large screens (>1800px viewport) the whole heartbeat page breaks out
@@ -1575,6 +1575,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                         {format!("Inputs ({})", super::helpers::format_number(total_in))}
                                                                                     </div>
                                                                                     {in_items.iter().enumerate().map(|(idx, entry)| {
+                                                                                        let st_badge = entry.script_type.clone();
+                                                                                        let show_label = st_badge.as_deref() != Some(entry.label.as_str());
                                                                                         let short_lbl = short_io_label(&entry.label);
                                                                                         let amt = entry
                                                                                             .value
@@ -1585,62 +1587,69 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                         let full_lbl = copy_val.clone().unwrap_or_else(|| entry.label.clone());
                                                                                         view! {
                                                                                             <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0">
-                                                                                                {if let Some(copy_str) = copy_val {
-                                                                                                    let row_key_click = row_key.clone();
-                                                                                                    let row_key_view = row_key.clone();
-                                                                                                    let tip = format!("Click to copy: {full_lbl}");
-                                                                                                    view! {
-                                                                                                        <button
-                                                                                                            type="button"
-                                                                                                            data-tip=tip
-                                                                                                            class="group inline-flex items-center gap-1.5 text-left text-white/80 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
-                                                                                                            on:click=move |_| {
-                                                                                                                #[cfg(feature = "hydrate")]
-                                                                                                                {
-                                                                                                                    if let Some(win) = leptos::web_sys::window() {
-                                                                                                                        let _ = win.navigator().clipboard().write_text(&copy_str);
-                                                                                                                        let k = row_key_click.clone();
-                                                                                                                        set_copied_io.set(Some(k.clone()));
-                                                                                                                        set_timeout(
-                                                                                                                            move || {
-                                                                                                                                let _ = set_copied_io.try_update(|cur| {
-                                                                                                                                    if cur.as_deref() == Some(k.as_str()) {
-                                                                                                                                        *cur = None;
-                                                                                                                                    }
-                                                                                                                                });
-                                                                                                                            },
-                                                                                                                            std::time::Duration::from_millis(1500),
-                                                                                                                        );
+                                                                                                <div class="flex items-center gap-1.5 min-w-0">
+                                                                                                    {st_badge.map(|st| view! {
+                                                                                                        <span class="px-1.5 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] font-semibold text-white/80 tracking-tight shrink-0">{st}</span>
+                                                                                                    })}
+                                                                                                    {if let Some(copy_str) = copy_val {
+                                                                                                        let row_key_click = row_key.clone();
+                                                                                                        let row_key_view = row_key.clone();
+                                                                                                        let tip = format!("Click to copy: {full_lbl}");
+                                                                                                        view! {
+                                                                                                            <button
+                                                                                                                type="button"
+                                                                                                                data-tip=tip
+                                                                                                                class="group inline-flex items-center gap-1.5 text-left text-white/85 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
+                                                                                                                on:click=move |_| {
+                                                                                                                    #[cfg(feature = "hydrate")]
+                                                                                                                    {
+                                                                                                                        if let Some(win) = leptos::web_sys::window() {
+                                                                                                                            let _ = win.navigator().clipboard().write_text(&copy_str);
+                                                                                                                            let k = row_key_click.clone();
+                                                                                                                            set_copied_io.set(Some(k.clone()));
+                                                                                                                            set_timeout(
+                                                                                                                                move || {
+                                                                                                                                    let _ = set_copied_io.try_update(|cur| {
+                                                                                                                                        if cur.as_deref() == Some(k.as_str()) {
+                                                                                                                                            *cur = None;
+                                                                                                                                        }
+                                                                                                                                    });
+                                                                                                                                },
+                                                                                                                                std::time::Duration::from_millis(1500),
+                                                                                                                            );
+                                                                                                                        }
+                                                                                                                    }
+                                                                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                                                                    {
+                                                                                                                        let _ = (&copy_str, &row_key_click);
                                                                                                                     }
                                                                                                                 }
-                                                                                                                #[cfg(not(feature = "hydrate"))]
-                                                                                                                {
-                                                                                                                    let _ = (&copy_str, &row_key_click);
-                                                                                                                }
-                                                                                                            }
-                                                                                                        >
-                                                                                                            <span class="truncate">{short_lbl}</span>
-                                                                                                            {move || {
-                                                                                                                if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
-                                                                                                                    view! {
-                                                                                                                        <span class="text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
-                                                                                                                    }.into_any()
-                                                                                                                } else {
-                                                                                                                    view! {
-                                                                                                                        <svg class="w-3 h-3 shrink-0 text-white/65 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                                                                                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                                                                                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                                                                                                                        </svg>
-                                                                                                                    }.into_any()
-                                                                                                                }
-                                                                                                            }}
-                                                                                                        </button>
-                                                                                                    }.into_any()
-                                                                                                } else {
-                                                                                                    view! {
-                                                                                                        <span class="text-white/80 truncate min-w-0" title=full_lbl>{short_lbl}</span>
-                                                                                                    }.into_any()
-                                                                                                }}
+                                                                                                            >
+                                                                                                                <span class="truncate">{short_lbl}</span>
+                                                                                                                {move || {
+                                                                                                                    if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
+                                                                                                                        view! {
+                                                                                                                            <span class="text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
+                                                                                                                        }.into_any()
+                                                                                                                    } else {
+                                                                                                                        view! {
+                                                                                                                            <svg class="w-3 h-3 shrink-0 text-white/65 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                                                                                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                                                                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                                                                                            </svg>
+                                                                                                                        }.into_any()
+                                                                                                                    }
+                                                                                                                }}
+                                                                                                            </button>
+                                                                                                        }.into_any()
+                                                                                                    } else if show_label {
+                                                                                                        view! {
+                                                                                                            <span class="text-white/80 truncate min-w-0" title=full_lbl>{short_lbl}</span>
+                                                                                                        }.into_any()
+                                                                                                    } else {
+                                                                                                        view! { <span></span> }.into_any()
+                                                                                                    }}
+                                                                                                </div>
                                                                                                 <span class="text-white/95 font-medium tabular-nums shrink-0">{amt}</span>
                                                                                             </div>
                                                                                         }
@@ -1658,6 +1667,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                         {format!("Outputs ({})", super::helpers::format_number(total_out))}
                                                                                     </div>
                                                                                     {out_items.iter().enumerate().map(|(idx, entry)| {
+                                                                                        let st_badge = entry.script_type.clone();
+                                                                                        let show_label = st_badge.as_deref() != Some(entry.label.as_str());
                                                                                         let short_lbl = short_io_label(&entry.label);
                                                                                         let amt = entry
                                                                                             .value
@@ -1668,62 +1679,69 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                         let full_lbl = copy_val.clone().unwrap_or_else(|| entry.label.clone());
                                                                                         view! {
                                                                                             <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0">
-                                                                                                {if let Some(copy_str) = copy_val {
-                                                                                                    let row_key_click = row_key.clone();
-                                                                                                    let row_key_view = row_key.clone();
-                                                                                                    let tip = format!("Click to copy: {full_lbl}");
-                                                                                                    view! {
-                                                                                                        <button
-                                                                                                            type="button"
-                                                                                                            data-tip=tip
-                                                                                                            class="group inline-flex items-center gap-1.5 text-left text-white/80 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
-                                                                                                            on:click=move |_| {
-                                                                                                                #[cfg(feature = "hydrate")]
-                                                                                                                {
-                                                                                                                    if let Some(win) = leptos::web_sys::window() {
-                                                                                                                        let _ = win.navigator().clipboard().write_text(&copy_str);
-                                                                                                                        let k = row_key_click.clone();
-                                                                                                                        set_copied_io.set(Some(k.clone()));
-                                                                                                                        set_timeout(
-                                                                                                                            move || {
-                                                                                                                                let _ = set_copied_io.try_update(|cur| {
-                                                                                                                                    if cur.as_deref() == Some(k.as_str()) {
-                                                                                                                                        *cur = None;
-                                                                                                                                    }
-                                                                                                                                });
-                                                                                                                            },
-                                                                                                                            std::time::Duration::from_millis(1500),
-                                                                                                                        );
+                                                                                                <div class="flex items-center gap-1.5 min-w-0">
+                                                                                                    {st_badge.map(|st| view! {
+                                                                                                        <span class="px-1.5 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] font-semibold text-white/80 tracking-tight shrink-0">{st}</span>
+                                                                                                    })}
+                                                                                                    {if let Some(copy_str) = copy_val {
+                                                                                                        let row_key_click = row_key.clone();
+                                                                                                        let row_key_view = row_key.clone();
+                                                                                                        let tip = format!("Click to copy: {full_lbl}");
+                                                                                                        view! {
+                                                                                                            <button
+                                                                                                                type="button"
+                                                                                                                data-tip=tip
+                                                                                                                class="group inline-flex items-center gap-1.5 text-left text-white/85 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
+                                                                                                                on:click=move |_| {
+                                                                                                                    #[cfg(feature = "hydrate")]
+                                                                                                                    {
+                                                                                                                        if let Some(win) = leptos::web_sys::window() {
+                                                                                                                            let _ = win.navigator().clipboard().write_text(&copy_str);
+                                                                                                                            let k = row_key_click.clone();
+                                                                                                                            set_copied_io.set(Some(k.clone()));
+                                                                                                                            set_timeout(
+                                                                                                                                move || {
+                                                                                                                                    let _ = set_copied_io.try_update(|cur| {
+                                                                                                                                        if cur.as_deref() == Some(k.as_str()) {
+                                                                                                                                            *cur = None;
+                                                                                                                                        }
+                                                                                                                                    });
+                                                                                                                                },
+                                                                                                                                std::time::Duration::from_millis(1500),
+                                                                                                                            );
+                                                                                                                        }
+                                                                                                                    }
+                                                                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                                                                    {
+                                                                                                                        let _ = (&copy_str, &row_key_click);
                                                                                                                     }
                                                                                                                 }
-                                                                                                                #[cfg(not(feature = "hydrate"))]
-                                                                                                                {
-                                                                                                                    let _ = (&copy_str, &row_key_click);
-                                                                                                                }
-                                                                                                            }
-                                                                                                        >
-                                                                                                            <span class="truncate">{short_lbl}</span>
-                                                                                                            {move || {
-                                                                                                                if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
-                                                                                                                    view! {
-                                                                                                                        <span class="text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
-                                                                                                                    }.into_any()
-                                                                                                                } else {
-                                                                                                                    view! {
-                                                                                                                        <svg class="w-3 h-3 shrink-0 text-white/65 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                                                                                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                                                                                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                                                                                                                        </svg>
-                                                                                                                    }.into_any()
-                                                                                                                }
-                                                                                                            }}
-                                                                                                        </button>
-                                                                                                    }.into_any()
-                                                                                                } else {
-                                                                                                    view! {
-                                                                                                        <span class="text-white/80 truncate min-w-0" title=full_lbl>{short_lbl}</span>
-                                                                                                    }.into_any()
-                                                                                                }}
+                                                                                                            >
+                                                                                                                <span class="truncate">{short_lbl}</span>
+                                                                                                                {move || {
+                                                                                                                    if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
+                                                                                                                        view! {
+                                                                                                                            <span class="text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
+                                                                                                                        }.into_any()
+                                                                                                                    } else {
+                                                                                                                        view! {
+                                                                                                                            <svg class="w-3 h-3 shrink-0 text-white/65 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                                                                                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                                                                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                                                                                            </svg>
+                                                                                                                        }.into_any()
+                                                                                                                    }
+                                                                                                                }}
+                                                                                                            </button>
+                                                                                                        }.into_any()
+                                                                                                    } else if show_label {
+                                                                                                        view! {
+                                                                                                            <span class="text-white/80 truncate min-w-0" title=full_lbl>{short_lbl}</span>
+                                                                                                        }.into_any()
+                                                                                                    } else {
+                                                                                                        view! { <span></span> }.into_any()
+                                                                                                    }}
+                                                                                                </div>
                                                                                                 <span class="text-white/95 font-medium tabular-nums shrink-0">{amt}</span>
                                                                                             </div>
                                                                                         }

@@ -31,10 +31,13 @@ pub enum PinnedTxStatus {
 /// (capped server-side to 25 entries each).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TxIoEntry {
+    /// Short canonical script type badge (e.g. `P2PK`, `P2WPKH`, `P2TR`, `OP_RETURN`).
+    #[serde(default)]
+    pub script_type: Option<String>,
     pub label: String,
     #[serde(default)]
     pub value: Option<u64>,
-    /// Full copyable address or parent `txid` when applicable.
+    /// Full copyable address, P2PK public key hex, or parent `txid` when applicable.
     #[serde(default)]
     pub copy: Option<String>,
 }
@@ -3825,11 +3828,13 @@ mod tests {
             block_hash: None,
             block_height: None,
             input_items: vec![TxIoEntry {
+                script_type: Some("P2WPKH".to_string()),
                 label: "bc1qtestin".to_string(),
                 value: Some(1_000),
                 copy: Some("bc1qtestin".to_string()),
             }],
             output_items: vec![TxIoEntry {
+                script_type: Some("P2A".to_string()),
                 label: "Anchor".to_string(),
                 value: Some(0),
                 copy: None,

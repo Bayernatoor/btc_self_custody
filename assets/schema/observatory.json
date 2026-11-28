@@ -7,21 +7,21 @@
    "url": "https://www.wehodlbtc.com/observatory",
    "applicationCategory": "FinanceApplication",
    "operatingSystem": "Web",
-   "description": "Live Bitcoin blockchain analytics dashboard with 50+ charts covering real-time network stats, fee analysis, mining pool distribution, embedded data tracking (OP_RETURN, Ordinals, Runes), and BIP signaling. Data sourced directly from a full Bitcoin Core node.",
+   "description": "Live Bitcoin blockchain analytics dashboard with 69 charts covering real-time network readings, mempool heartbeat, notable transaction tracking, fee analysis, mining pool distribution, embedded data (OP_RETURN, Ordinals, Runes, Counterparty, Stamps), post-quantum public-key exposure, and BIP signaling. Data sourced directly from an archival Bitcoin Core node.",
    "featureList": [
-    "Live blockchain dashboard with block height, difficulty, hashrate, mempool, and price",
-    "Network charts: block size, weight utilization, transaction count, TPS, block intervals, chain size, block fullness distribution, block time distribution, rapid consecutive blocks, weekday activity",
-    "Adoption metrics: SegWit percentage, Taproot outputs, witness versions, address type evolution, P2PKH sunset tracker, adoption velocity for all types, cumulative adoption milestones",
-    "Transaction metrics: RBF adoption, UTXO flow, UTXO growth rate, transaction density, batching trends, transaction type evolution",
-    "Fee analysis: total fees, avg fee per tx, median fee rate, fee rate bands (p10-p90), subsidy vs fees, fee revenue share, BTC volume, value flow, fee pressure scatter, fee spike detector, halving era comparison, protocol fee breakdown",
-    "Mining analytics: difficulty history, difficulty ribbon (miner capitulation), mining pool dominance with OCEAN template miners, mining diversity index (HHI), empty blocks by pool",
-    "Embedded data: OP_RETURN protocols (Runes, Omni Layer, Counterparty), Ordinals inscriptions, BRC-20 tokens",
-    "BIP signaling tracker: BIP-54 coinbase locktime compliance per 2,016-block period",
-    "Block Heartbeat: real-time EKG visualization of mempool and block activity",
-    "Stats Overview: record-breaking blocks with 15 extreme categories",
-    "Hall of Fame: 57+ curated notable Bitcoin blocks and transactions",
-    "Chart overlays: halvings, BIP activations, Bitcoin Core releases, historical events, USD price",
-    "Time ranges from 1 day to full chain history with per-block and daily aggregation"
+    "Readings: live block height, difficulty, hashrate, mempool load, mempool fees, live ZMQ arrival rate (tx/s), price, supply, UTXO count, halving countdown, and difficulty adjustment predictor",
+    "Heartbeat: real-time EKG and falling-brick mempool visualization with 11-filter Mempool X-Ray spotlight, fee-band spotlight, pinned transaction queue position, and historical block spikes",
+    "The Lookout: full-history and live archive of ~5 million notable Bitcoin transactions (whales with self-change and peel-chain filtering, fee outliers, large inscriptions, consolidations, fan-outs, round numbers, and readable OP_RETURN messages)",
+    "Network charts: block size, weight utilization, transaction count, TPS, block intervals, chain size, block fullness and time distributions, SegWit and Taproot adoption, address type evolution, UTXO flow, RBF, and batching",
+    "Fee analysis: total fees, avg fee per tx, Bitcoin Core vbyte-weighted and equal-weight fee rate percentiles (p10-p90), subsidy vs fees, fee revenue share, BTC volume, value flow, halving era comparison, and protocol fee breakdown",
+    "Mining analytics: difficulty history, difficulty ribbon, pool dominance across 160+ pools with OCEAN sub-miner attribution, mining diversity index (HHI), and empty blocks by pool",
+    "Embedded data: OP_RETURN protocols (Runes, Omni Layer, cleartext and ARC4 Counterparty), multi-envelope Ordinals inscriptions, BRC-20 tokens, and classic plus SRC-20 Bitcoin Stamps",
+    "Post-quantum exposure: per-output and BTC-weighted public-key exposure plus full UTXO set snapshot verified against Bitcoin Core",
+    "The Logbook: range-filtered network summary statistics and clickable record-breaking block extremes",
+    "Almanac: year-by-year comparison of any calendar date across Bitcoin history from 2009 to present",
+    "The Archives: 64 searchable curated notable Bitcoin blocks and transactions with in-app block and transaction inspectors",
+    "BIP signaling tracker: BIP-54 coinbase locktime compliance per 2,016-block retarget period",
+    "Chart overlays: halvings, BIP activations, Bitcoin Core releases, historical events, and USD price"
    ],
    "offers": {
     "@type": "Offer",
@@ -37,7 +37,7 @@
   {
    "@type": "Dataset",
    "name": "Bitcoin Blockchain Statistics",
-   "description": "Real-time and historical Bitcoin blockchain data including block height, mining difficulty, network hashrate, mempool size, transaction counts, SegWit/Taproot adoption rates, fee levels, and supply metrics. Covers the full chain from genesis block (2009) to present. Updated every 60 seconds from a full Bitcoin Core node with txindex.",
+   "description": "Real-time and historical Bitcoin blockchain data including block height, mining difficulty, network hashrate, mempool size, live tx arrival rate, transaction counts, SegWit and Taproot adoption, Bitcoin Core vbyte-weighted fee levels, embedded data protocols, and supply metrics. Covers the full chain from genesis block (2009) to present via ZMQ and 15-second polling on an archival Bitcoin Core node.",
    "url": "https://www.wehodlbtc.com/observatory",
    "license": "https://creativecommons.org/licenses/by/4.0/",
    "creator": {
@@ -65,7 +65,7 @@
     {
      "@type": "PropertyValue",
      "name": "SegWit Adoption",
-     "description": "Percentage of transactions using Segregated Witness"
+     "description": "Percentage of non-coinbase transactions spending Segregated Witness inputs"
     },
     {
      "@type": "PropertyValue",
@@ -75,12 +75,12 @@
     {
      "@type": "PropertyValue",
      "name": "Transaction Fees",
-     "description": "Total miner fee revenue per block in BTC and satoshis"
+     "description": "Total miner fee revenue per block in BTC and satoshis, plus vbyte-weighted and equal-weight fee rate percentiles"
     },
     {
      "@type": "PropertyValue",
-     "name": "Mempool Size",
-     "description": "Number of unconfirmed transactions and total size in bytes"
+     "name": "Mempool State",
+     "description": "Unconfirmed transaction count, virtual size, memory load, total fees, minimum relay fee, and live 60-second arrival rate (tx/s)"
     },
     {
      "@type": "PropertyValue",

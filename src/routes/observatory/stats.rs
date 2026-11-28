@@ -669,7 +669,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
 
     view! {
         <Title text="The Logbook: Bitcoin Network Statistics by Range | We Hodl BTC"/>
-        <Meta name="description" content="Systematic record of Bitcoin network observations across any time range. Total transactions, fees, inscriptions, Runes, SegWit adoption, Taproot usage, and embedded data counters."/>
+        <Meta name="description" content="Range-filtered Bitcoin network observations and clickable block records from 2009 to present: transactions, Core vbyte-weighted fees, SegWit and Taproot adoption, inscriptions, Runes, Counterparty, Bitcoin Stamps, mining pools, and price boundaries."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/logbook"/>
 
         // Page header with range selector

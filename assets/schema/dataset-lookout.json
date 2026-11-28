@@ -1,0 +1,14 @@
+{
+ "@context": "https://schema.org",
+ "@type": "Dataset",
+ "name": "The Lookout: Notable Bitcoin Transactions",
+ "description": "Full-chain and real-time archive of notable Bitcoin transactions from 2009 to present, sourced directly from an archival Bitcoin Core node. Classifies whale transfers (with exact self-change and peel-chain suppression), extreme fee outliers, large Ordinals inscriptions, UTXO consolidations, batch fan-outs, round-number transfers, and readable OP_RETURN messages with deterministic daily BTC/USD valuation.",
+ "url": "https://www.wehodlbtc.com/observatory/lookout",
+ "license": "https://creativecommons.org/licenses/by/4.0/",
+ "temporalCoverage": "2009/..",
+ "creator": {
+  "@type": "Organization",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
+ }
+}

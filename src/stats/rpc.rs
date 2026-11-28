@@ -2880,7 +2880,8 @@ impl BitcoinRpc {
 
     /// Fetch a transaction by txid using `getrawtransaction` at verbosity 2
     /// (which includes `fee` and `vin[].prevout` for both mempool and confirmed
-    /// blocks on archival nodes), falling back to verbosity 1 if needed.
+    /// blocks on archival nodes), falling back to verbosity 1 only for
+    /// compatibility errors (never retrying RPC `-5` not-found / genesis coinbase).
     /// Requires `txindex=1` for historical confirmed transactions.
     pub async fn get_raw_transaction(
         &self,
@@ -2891,7 +2892,14 @@ impl BitcoinRpc {
             .await
         {
             Ok(v) => Ok(v),
-            Err(_) => {
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("No such mempool or blockchain transaction")
+                    || msg.contains("genesis block coinbase")
+                    || msg.contains("-5")
+                {
+                    return Err(e);
+                }
                 self.call("getrawtransaction", &[json!(txid), json!(true)])
                     .await
             }

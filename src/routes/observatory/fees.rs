@@ -147,8 +147,8 @@ pub fn FeeChartsPage() -> impl IntoView {
     );
 
     view! {
-        <Title text="Bitcoin Fee Charts: Miner Revenue & Subsidy Breakdown | We Hodl BTC"/>
-        <Meta name="description" content="Bitcoin transaction fee analytics showing total fees per block in BTC and sats, daily averages, and the block reward breakdown of subsidy versus fee revenue across all halving eras."/>
+        <Title text="Bitcoin Fee Charts: Fee Rates, Miner Revenue & Subsidy | We Hodl BTC"/>
+        <Meta name="description" content="Bitcoin transaction fee analytics from genesis to present: Bitcoin Core vbyte-weighted and equal-weight fee rate percentiles, total fees per block, subsidy versus fee revenue, BTC volume, and protocol fee breakdowns."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/fees"/>
         <ChartPageLayout
             title="Fees"

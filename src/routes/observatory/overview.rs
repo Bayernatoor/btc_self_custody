@@ -396,7 +396,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
 
     view! {
         <Title text="The Bitcoin Observatory: Live Network Readings | We Hodl BTC"/>
-        <Meta name="description" content="Current readings from the Bitcoin network: real-time block height, difficulty, hashrate, mempool stats, price, supply, UTXO count, halving countdown, and difficulty adjustment predictions."/>
+        <Meta name="description" content="Live readings from an archival Bitcoin Core node: block height, difficulty, hashrate, mempool load, mempool fees, real-time tx/s arrival rate, BTC price, supply, UTXO count, halving countdown, and difficulty adjustment ETA."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory"/>
         <StaticJsonLd doc=static_docs::OBSERVATORY/>
 

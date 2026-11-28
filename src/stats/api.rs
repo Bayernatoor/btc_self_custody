@@ -141,9 +141,22 @@ pub struct StatsState {
     /// Invalidated on new block.
     pub extremes_cache: Arc<Cache<(u64, u64), super::types::ExtremesData>>,
     /// Lookout aggregate stats cache, keyed by bucketed `since` (0 for ALL).
-    /// 60s TTL + invalidated on new block, pre-warmed for ALL at startup so
+    /// 1h TTL + invalidated on new block, pre-warmed for ALL at startup so
     /// clicking ALL never triggers repeated multi-million-row scans.
     pub notable_stats_cache: Arc<Cache<u64, super::types::NotableStatsInfo>>,
+    /// Logbook mining + price summary cache, keyed by `(from_ts, to_ts)`.
+    /// 10m TTL + invalidated on new block so the 620ms ALL miner scan isn't
+    /// recomputed per request.
+    pub mining_price_cache:
+        Arc<Cache<(u64, u64), super::types::MiningPriceSummary>>,
+    /// In-memory `daily_prices` lookup table (singleton). 1h TTL + invalidated
+    /// when a new daily close is upserted, avoiding 5,947-row SQLite loads per request.
+    pub daily_price_table_cache:
+        Arc<Cache<(), super::daily_prices::PriceTable>>,
+    /// Bounded cache for `/api/stats/tx/{txid}` verbosity-2 responses (64 entries,
+    /// 5m TTL, invalidated on new block so unconfirmed -> confirmed transitions
+    /// refresh promptly). Singleflight coalesces concurrent clicks on huge txs.
+    pub tx_detail_cache: Arc<Cache<String, serde_json::Value>>,
     /// Broadcast channel for real-time heartbeat events (ZMQ → SSE).
     pub heartbeat_tx: broadcast::Sender<super::zmq_subscriber::HeartbeatEvent>,
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.
@@ -865,10 +878,23 @@ pub async fn get_tx_detail(
         return Err((axum::http::StatusCode::BAD_REQUEST, "Invalid txid"));
     }
 
-    match state.rpc.get_raw_transaction(&txid).await {
-        Ok(tx) => {
+    let cache_key = txid.to_ascii_lowercase();
+    let state_for_fetch = Arc::clone(&state);
+    let txid_for_fetch = cache_key.clone();
+    let payload = state
+        .tx_detail_cache
+        .clone()
+        .get_or_compute(cache_key, || async move {
+            let tx = state_for_fetch
+                .rpc
+                .get_raw_transaction(&txid_for_fetch)
+                .await
+                .map_err(|_| {
+                    (axum::http::StatusCode::NOT_FOUND, "Transaction not found")
+                })?;
+
             // Transform the Bitcoin Core JSON into a format the frontend expects.
-            // Bitcoin Core returns vin[].prevout for spent outputs (if utxo index),
+            // Bitcoin Core returns vin[].prevout for spent outputs (verbosity 2),
             // vout[].value in BTC (float), etc.
             let vin = tx["vin"].as_array();
             let vout = tx["vout"].as_array();
@@ -885,7 +911,7 @@ pub async fn get_tx_detail(
                     outputs
                         .iter()
                         .filter_map(|o| o["value"].as_f64())
-                        .map(|v| (v * 100_000_000.0).round() as u64)
+                        .map(|v| (v.max(0.0) * 100_000_000.0).round() as u64)
                         .sum()
                 })
                 .unwrap_or(0);
@@ -896,16 +922,29 @@ pub async fn get_tx_detail(
                 .unwrap_or(false);
 
             // Fee: Core verbosity 2 returns exact `fee` (BTC) directly even
-            // when zero. Fall back to `sum(prevout) - sum(vout)` if absent.
-            let input_total_sats: u64 = vin
+            // when zero. Only fall back to `sum(prevout) - sum(vout)` when
+            // EVERY non-coinbase input carries a prevout value (prevents a
+            // partial-prevout subset from fabricating an understated total_input
+            // or bogus fee).
+            let (prevouts_present, input_total_sats) = vin
                 .map(|inputs| {
-                    inputs
-                        .iter()
-                        .filter_map(|i| i["prevout"]["value"].as_f64())
-                        .map(|v| (v * 100_000_000.0).round() as u64)
-                        .sum()
+                    let mut present = 0usize;
+                    let mut sum = 0u64;
+                    for i in inputs {
+                        if let Some(v) = i["prevout"]["value"].as_f64() {
+                            if v.is_finite() && v >= 0.0 {
+                                present += 1;
+                                sum = sum.saturating_add(
+                                    (v * 100_000_000.0).round() as u64,
+                                );
+                            }
+                        }
+                    }
+                    (present, sum)
                 })
-                .unwrap_or(0);
+                .unwrap_or((0, 0));
+            let all_prevouts_present =
+                !is_coinbase && input_count > 0 && prevouts_present == input_count;
             let fee_opt: Option<u64> = if is_coinbase {
                 None
             } else if let Some(fee_btc) = tx["fee"].as_f64() {
@@ -914,8 +953,7 @@ pub async fn get_tx_detail(
                 } else {
                     None
                 }
-            } else if input_total_sats >= total_output_sats
-                && input_total_sats > 0
+            } else if all_prevouts_present && input_total_sats >= total_output_sats
             {
                 Some(input_total_sats.saturating_sub(total_output_sats))
             } else {
@@ -932,18 +970,25 @@ pub async fn get_tx_detail(
             // `blockhash` rather than `blockheight`, so resolve from our
             // indexed `blocks.hash` table when absent).
             let confirmations = tx["confirmations"].as_u64().unwrap_or(0);
-            let block_hash = tx["blockhash"].as_str().unwrap_or("");
-            let block_height = tx["blockheight"].as_u64().or_else(|| {
-                if block_hash.is_empty() {
-                    None
-                } else {
-                    state.db.get().ok().and_then(|conn| {
-                        db::query_block_height_by_hash(&conn, block_hash)
-                            .ok()
-                            .flatten()
+            let block_hash = tx["blockhash"].as_str().unwrap_or("").to_string();
+            let block_height = match tx["blockheight"].as_u64() {
+                Some(h) => Some(h),
+                None if !block_hash.is_empty() => {
+                    let db = state_for_fetch.db.clone();
+                    let bh = block_hash.clone();
+                    tokio::task::spawn_blocking(move || {
+                        db.get().ok().and_then(|conn| {
+                            db::query_block_height_by_hash(&conn, &bh)
+                                .ok()
+                                .flatten()
+                        })
                     })
+                    .await
+                    .ok()
+                    .flatten()
                 }
-            });
+                None => None,
+            };
             let block_time =
                 tx["blocktime"].as_u64().or_else(|| tx["time"].as_u64());
             let version = tx["version"].as_i64();
@@ -951,14 +996,15 @@ pub async fn get_tx_detail(
 
             // Authoritative first-seen observation timestamp from our live mirror
             // (zero-cost O(log n) in-memory lookup when unconfirmed).
-            let first_seen = match state.heartbeat_store.lookup_tx(&txid) {
-                super::heartbeat_sync::TxLookupStatus::Unconfirmed(m)
-                    if m.first_seen > 0 =>
-                {
-                    Some(m.first_seen)
-                }
-                _ => None,
-            };
+            let first_seen =
+                match state_for_fetch.heartbeat_store.lookup_tx(&txid_for_fetch) {
+                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(m)
+                        if m.first_seen > 0 =>
+                    {
+                        Some(m.first_seen)
+                    }
+                    _ => None,
+                };
 
             // Detect features from vin / vout
             let has_witness = vin
@@ -1022,7 +1068,8 @@ pub async fn get_tx_detail(
                 super::hall_of_fame_data::HALL_OF_FAME
                     .iter()
                     .filter(|e| {
-                        e.txid.is_some_and(|t| t.eq_ignore_ascii_case(&txid))
+                        e.txid
+                            .is_some_and(|t| t.eq_ignore_ascii_case(&txid_for_fetch))
                     })
                     .map(|e| {
                         serde_json::json!({
@@ -1040,31 +1087,56 @@ pub async fn get_tx_detail(
             // Cap preview lists to 25 entries each so 500-input consolidations or
             // 200-output fan-outs stay fast and lightweight on the droplet and UI.
             const MAX_IO_PREVIEW: usize = 25;
-            // Returns `(display_label, copy_value)` where `copy_value` is `Some`
-            // only for concrete addresses (never generic script types).
-            let script_label =
-                |spk: &serde_json::Value| -> Option<(String, Option<String>)> {
-                    if let Some(addr) = spk["address"].as_str() {
-                        if !addr.is_empty() {
+            // Returns `(script_type, display_label, copy_value)`.
+            // For P2PK outputs Core returns no `address`, so we surface the raw
+            // public key hex from `scriptPubKey.asm` alongside `P2PK` rather
+            // than inventing a P2PKH address. When there is no address/pubkey
+            // (e.g. OP_RETURN, P2A), `display_label` mirrors `script_type` for
+            // backwards compatibility and UIs suppress the duplicate text.
+            let script_info = |spk: &serde_json::Value| -> Option<(
+                String,
+                String,
+                Option<String>,
+            )> {
+                let st = match spk["type"].as_str()? {
+                    "nulldata" => "OP_RETURN",
+                    "witness_v1_taproot" => "P2TR",
+                    "witness_v0_keyhash" => "P2WPKH",
+                    "witness_v0_scripthash" => "P2WSH",
+                    "scripthash" => "P2SH",
+                    "pubkeyhash" => "P2PKH",
+                    "pubkey" => "P2PK",
+                    "anchor" => "P2A",
+                    "multisig" => "Multisig",
+                    "nonstandard" => "Nonstandard",
+                    other => other,
+                };
+                if let Some(addr) = spk["address"].as_str() {
+                    if !addr.is_empty() {
+                        return Some((
+                            st.to_string(),
+                            addr.to_string(),
+                            Some(addr.to_string()),
+                        ));
+                    }
+                }
+                if st == "P2PK" {
+                    if let Some(pk) =
+                        spk["asm"].as_str().and_then(|a| a.split_whitespace().next())
+                    {
+                        if (pk.len() == 66 || pk.len() == 130)
+                            && pk.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
                             return Some((
-                                addr.to_string(),
-                                Some(addr.to_string()),
+                                st.to_string(),
+                                pk.to_string(),
+                                Some(pk.to_string()),
                             ));
                         }
                     }
-                    let kind = match spk["type"].as_str()? {
-                        "nulldata" => "OP_RETURN",
-                        "witness_v1_taproot" => "Taproot",
-                        "witness_v0_keyhash" => "SegWit",
-                        "witness_v0_scripthash" => "SegWit script",
-                        "scripthash" => "P2SH",
-                        "pubkeyhash" => "P2PKH",
-                        "pubkey" => "P2PK",
-                        "anchor" => "Anchor",
-                        other => other,
-                    };
-                    Some((kind.to_string(), None))
-                };
+                }
+                Some((st.to_string(), st.to_string(), None))
+            };
             let input_items: Vec<serde_json::Value> = vin
                 .map(|inputs| {
                     inputs
@@ -1073,19 +1145,22 @@ pub async fn get_tx_detail(
                         .map(|i| {
                             if !i["coinbase"].is_null() {
                                 return serde_json::json!({
+                                    "script_type": "Coinbase",
                                     "label": "Coinbase",
                                     "value": serde_json::Value::Null,
                                     "copy": serde_json::Value::Null,
                                 });
                             }
-                            let (label, copy) =
-                                script_label(&i["prevout"]["scriptPubKey"])
+                            let (script_type, label, copy) =
+                                script_info(&i["prevout"]["scriptPubKey"])
+                                    .map(|(st, l, c)| (Some(st), l, c))
                                     .or_else(|| {
                                         let prev_tx = i["txid"].as_str()?;
                                         let prev_vout = i["vout"].as_u64()?;
                                         let prefix =
                                             prev_tx.get(..8).unwrap_or(prev_tx);
                                         Some((
+                                            None,
                                             format!(
                                                 "{prefix}\u{2026}:{prev_vout}"
                                             ),
@@ -1093,12 +1168,13 @@ pub async fn get_tx_detail(
                                         ))
                                     })
                                     .unwrap_or_else(|| {
-                                        ("Input".to_string(), None)
+                                        (None, "Input".to_string(), None)
                                     });
                             let val_sats = i["prevout"]["value"]
                                 .as_f64()
                                 .map(|v| (v * 100_000_000.0).round() as u64);
                             serde_json::json!({
+                                "script_type": script_type,
                                 "label": label,
                                 "value": val_sats,
                                 "copy": copy,
@@ -1113,15 +1189,17 @@ pub async fn get_tx_detail(
                         .iter()
                         .take(MAX_IO_PREVIEW)
                         .map(|o| {
-                            let (label, copy) =
-                                script_label(&o["scriptPubKey"])
+                            let (script_type, label, copy) =
+                                script_info(&o["scriptPubKey"])
+                                    .map(|(st, l, c)| (Some(st), l, c))
                                     .unwrap_or_else(|| {
-                                        ("Output".to_string(), None)
+                                        (None, "Output".to_string(), None)
                                     });
                             let val_sats = o["value"]
                                 .as_f64()
                                 .map(|v| (v * 100_000_000.0).round() as u64);
                             serde_json::json!({
+                                "script_type": script_type,
                                 "label": label,
                                 "value": val_sats,
                                 "copy": copy,
@@ -1131,8 +1209,8 @@ pub async fn get_tx_detail(
                 })
                 .unwrap_or_default();
 
-            Ok(Json(serde_json::json!({
-                "txid": txid,
+            Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
+                "txid": txid_for_fetch,
                 "version": version,
                 "locktime": locktime,
                 "is_coinbase": is_coinbase,
@@ -1146,7 +1224,7 @@ pub async fn get_tx_detail(
                 "fee": fee_sats,
                 "fee_known": fee_opt.is_some(),
                 "fee_rate": (fee_rate * 10.0).round() / 10.0,
-                "total_input": if input_total_sats > 0 { Some(input_total_sats) } else { None },
+                "total_input": if all_prevouts_present { Some(input_total_sats) } else { None },
                 "total_output": total_output_sats,
                 "confirmed": confirmations > 0,
                 "confirmations": confirmations,
@@ -1156,12 +1234,11 @@ pub async fn get_tx_detail(
                 "first_seen": first_seen,
                 "features": features,
                 "landmarks": landmarks,
-            })))
-        }
-        Err(_) => {
-            Err((axum::http::StatusCode::NOT_FOUND, "Transaction not found"))
-        }
-    }
+            }))
+        })
+        .await?;
+
+    Ok(Json(payload))
 }
 
 /// Query parameters for `GET /api/stats/heartbeat/v2`.

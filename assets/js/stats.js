@@ -951,10 +951,21 @@
         return d;
     }
 
+    var _blockDetailReqId = 0;
+    var _txDetailReqId = 0;
+
+    function copyToClipboard(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(String(text)).catch(function() {});
+        }
+    }
+
     window.showBlockDetail = function(height) {
+        var reqId = ++_blockDetailReqId;
         fetch('/api/stats/blocks/' + height)
             .then(function(r) { return r.json(); })
             .then(function(b) {
+                if (reqId !== _blockDetailReqId) return;
                 if (!b || b.error) return;
                 var modal = document.getElementById('block-detail-modal');
                 if (!modal) return;
@@ -1027,7 +1038,7 @@
                             lmActions.appendChild(txBtn);
                         }
                         var archLink = document.createElement('a');
-                        archLink.href = lm.slug ? '/observatory/archives#' + lm.slug : '/observatory/archives';
+                        archLink.href = lm.slug ? '/observatory/archives?category=all#' + lm.slug : '/observatory/archives';
                         archLink.style.cssText = 'color:rgba(247,147,26,0.9);text-decoration:none;';
                         archLink.textContent = 'Read in The Archives \u2192';
                         lmActions.appendChild(archLink);
@@ -1077,11 +1088,11 @@
                 body.appendChild(bdRow('Block Reward', rewardBtc));
                 body.appendChild(bdRow('  Subsidy (Era ' + (halvings + 1) + ')', subsidyBtc));
                 body.appendChild(bdRow('  Fees', feesBtc));
-                body.appendChild(bdRow('Median Fee', b.median_fee ? b.median_fee.toLocaleString() + ' sats' : '\u2014'));
-                var feeRate = (b.weighted_median_fee_rate && b.weighted_median_fee_rate > 0)
+                body.appendChild(bdRow('Median Fee', b.median_fee != null ? b.median_fee.toLocaleString() + ' sats' : '\u2014'));
+                var feeRate = (b.weighted_median_fee_rate != null && b.weighted_median_fee_rate > 0)
                     ? b.weighted_median_fee_rate
                     : b.median_fee_rate;
-                body.appendChild(bdRow('Median fee rate', feeRate ? feeRate.toFixed(1) + ' sat/vB' : '\u2014'));
+                body.appendChild(bdRow('Median fee rate', feeRate != null ? feeRate.toFixed(1) + ' sat/vB' : '\u2014'));
                 body.appendChild(bdRow('Difficulty', b.difficulty != null ? (b.difficulty / 1e12).toFixed(2) + ' T' : '\u2014'));
 
                 // -- Adoption --
@@ -1198,7 +1209,7 @@
                 titleEl.className = 'text-white font-medium cursor-pointer hover:text-[#f7931a] transition-colors';
                 titleEl.title = 'Click to copy height';
                 titleEl.onclick = function() {
-                    navigator.clipboard.writeText(String(b.height));
+                    copyToClipboard(String(b.height));
                     var orig = titleEl.textContent;
                     titleEl.textContent = 'Copied!';
                     titleEl.style.color = '#22c55e';
@@ -1213,6 +1224,7 @@
     };
 
     window.closeBlockDetail = function() {
+        _blockDetailReqId++;
         var modal = document.getElementById('block-detail-modal');
         if (modal) modal.classList.add('hidden');
     };
@@ -1221,6 +1233,7 @@
     window.showTxDetail = function(txid, localData) {
         var modal = document.getElementById('tx-detail-modal');
         if (!modal) return;
+        var reqId = ++_txDetailReqId;
 
         var body = document.getElementById('tx-detail-body');
         body.textContent = '';
@@ -1230,13 +1243,6 @@
             if (bytes >= 1000000) return (bytes / 1e6).toFixed(2) + ' MB';
             if (bytes >= 1000) return (bytes / 1e3).toFixed(1) + ' kB';
             return bytes + ' B';
-        };
-
-        var fmtSats = function(sats) {
-            if (sats == null) return '\u2014';
-            if (sats === 0) return '0 BTC';
-            if (sats >= 100000) return (sats / 1e8).toFixed(8) + ' BTC';
-            return sats.toLocaleString() + ' sats';
         };
 
         var fmtFee = function(sats) {
@@ -1343,7 +1349,7 @@
                         var lmActions = document.createElement('div');
                         lmActions.style.cssText = 'margin-top:8px;font-size:11px;font-family:monospace;';
                         var archLink = document.createElement('a');
-                        archLink.href = lm.slug ? '/observatory/archives#' + lm.slug : '/observatory/archives';
+                        archLink.href = lm.slug ? '/observatory/archives?category=all#' + lm.slug : '/observatory/archives';
                         archLink.style.cssText = 'color:rgba(247,147,26,0.9);text-decoration:none;';
                         archLink.textContent = 'Read in The Archives \u2192';
                         lmActions.appendChild(archLink);
@@ -1383,7 +1389,7 @@
                 copyMsgBtn.textContent = 'Copy';
                 (function(rawMsg, btn) {
                     btn.addEventListener('click', function() {
-                        navigator.clipboard.writeText(rawMsg);
+                        copyToClipboard(rawMsg);
                         btn.textContent = 'Copied!';
                         setTimeout(function() { btn.textContent = 'Copy'; }, 1400);
                     });
@@ -1400,86 +1406,164 @@
             }
         };
 
-        var buildIoSection = function(title, items, totalCount) {
-            var frag = document.createDocumentFragment();
-            if (!Array.isArray(items) || items.length === 0) return frag;
+        var makeCopyIcon = function() {
+            var ns = 'http://www.w3.org/2000/svg';
+            var svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('width', '12');
+            svg.setAttribute('height', '12');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('fill', 'none');
+            svg.setAttribute('stroke', 'currentColor');
+            svg.setAttribute('stroke-width', '2');
+            svg.style.cssText = 'flex-shrink:0;opacity:0.65;transition:opacity 0.15s';
+            var rect = document.createElementNS(ns, 'rect');
+            rect.setAttribute('x', '9');
+            rect.setAttribute('y', '9');
+            rect.setAttribute('width', '13');
+            rect.setAttribute('height', '13');
+            rect.setAttribute('rx', '2');
+            rect.setAttribute('ry', '2');
+            var path = document.createElementNS(ns, 'path');
+            path.setAttribute('d', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1');
+            svg.appendChild(rect);
+            svg.appendChild(path);
+            return svg;
+        };
 
-            var startOpen = items.length <= 4;
-            var toggle = document.createElement('div');
-            toggle.className = 'bd-section';
-            toggle.style.cssText = 'cursor:pointer;user-select:none;display:flex;align-items:center;justify-content:space-between';
+        var buildIoCard = function(inItems, totalIn, outItems, totalOut) {
+            var hasIn = Array.isArray(inItems) && inItems.length > 0;
+            var hasOut = Array.isArray(outItems) && outItems.length > 0;
+            if (!hasIn && !hasOut) return null;
+
+            var tIn = totalIn || (hasIn ? inItems.length : 0);
+            var tOut = totalOut || (hasOut ? outItems.length : 0);
+            var startOpen = (hasIn ? inItems.length : 0) + (hasOut ? outItems.length : 0) <= 8;
+
+            var card = document.createElement('div');
+            card.style.cssText = 'border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.14);overflow:hidden;margin-top:4px;';
+
+            var toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.style.cssText = 'width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:none;border:none;color:rgba(255,255,255,0.92);font-family:monospace;font-size:11px;cursor:pointer;text-align:left;';
             var lbl = document.createElement('span');
-            lbl.textContent = title + ' (' + (totalCount || items.length).toLocaleString() + ')';
+            lbl.textContent = 'Inputs & Outputs (' + tIn.toLocaleString() + ' \u2192 ' + tOut.toLocaleString() + ')';
             var arrow = document.createElement('span');
-            arrow.textContent = '\u25B6';
-            arrow.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.5);transition:transform 0.2s;' + (startOpen ? 'transform:rotate(90deg)' : '');
+            arrow.textContent = startOpen ? '\u25BE' : '\u25B8';
+            arrow.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.75);';
             toggle.appendChild(lbl);
             toggle.appendChild(arrow);
-            frag.appendChild(toggle);
+            card.appendChild(toggle);
 
-            var list = document.createElement('div');
-            list.style.cssText = startOpen ? 'display:block' : 'display:none';
+            var panel = document.createElement('div');
+            panel.style.cssText = (startOpen ? 'display:block;' : 'display:none;')
+                + 'padding:6px 10px 10px;border-top:1px solid rgba(255,255,255,0.10);max-height:240px;overflow-y:auto;';
 
-            for (var i = 0; i < items.length; i++) {
-                var it = items[i];
-                var rawLabel = (it && it.label) ? String(it.label) : '\u2014';
-                var displayLabel = rawLabel.length > 26
-                    ? (rawLabel.substring(0, 12) + '\u2026' + rawLabel.slice(-10))
-                    : rawLabel;
-                var valStr = (it && it.value != null) ? fmtSats(it.value) : '\u2014';
+            var appendGroup = function(groupTitle, items, totalCount, addTopGap) {
+                if (!Array.isArray(items) || items.length === 0) return;
+                var wrap = document.createElement('div');
+                if (addTopGap) wrap.style.marginTop = '10px';
 
-                var row = document.createElement('div');
-                row.className = 'bd-row';
-                row.style.cssText = 'gap:8px;align-items:center';
+                var hdr = document.createElement('div');
+                hdr.style.cssText = 'font-family:monospace;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:rgba(255,255,255,0.82);margin-bottom:4px;';
+                hdr.textContent = groupTitle + ' (' + (totalCount || items.length).toLocaleString() + ')';
+                wrap.appendChild(hdr);
 
-                var left = document.createElement('span');
-                left.className = 'bd-label';
-                left.style.cssText = 'font-family:monospace;font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                if (it && it.copy) {
-                    left.style.cursor = 'pointer';
-                    left.style.color = 'rgba(255,255,255,0.82)';
-                    left.title = 'Click to copy: ' + it.copy;
-                    left.textContent = displayLabel;
-                    (function(el, fullCopy, origDisp) {
-                        el.addEventListener('click', function() {
-                            navigator.clipboard.writeText(String(fullCopy));
-                            el.textContent = 'Copied!';
-                            el.style.color = '#22c55e';
-                            setTimeout(function() {
-                                el.textContent = origDisp;
-                                el.style.color = 'rgba(255,255,255,0.82)';
-                            }, 1300);
-                        });
-                    })(left, it.copy, displayLabel);
-                } else {
-                    left.textContent = displayLabel;
+                for (var i = 0; i < items.length; i++) {
+                    var it = items[i];
+                    var st = (it && it.script_type) ? String(it.script_type) : null;
+                    var rawLabel = (it && it.label) ? String(it.label) : '';
+                    var showLabel = rawLabel.length > 0 && rawLabel !== st;
+                    var displayLabel = rawLabel.length > 20
+                        ? (rawLabel.substring(0, 8) + '\u2026' + rawLabel.slice(-6))
+                        : rawLabel;
+                    var valStr = (it && it.value != null)
+                        ? (it.value / 1e8).toFixed(8) + ' BTC'
+                        : '--';
+
+                    var row = document.createElement('div');
+                    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;'
+                        + (i < items.length - 1 ? 'border-bottom:1px solid rgba(255,255,255,0.06);' : '');
+
+                    var left = document.createElement('div');
+                    left.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;';
+
+                    if (st) {
+                        var badge = document.createElement('span');
+                        badge.style.cssText = 'padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);font-family:monospace;font-size:9px;font-weight:600;color:rgba(255,255,255,0.82);white-space:nowrap;flex-shrink:0;';
+                        badge.textContent = st;
+                        left.appendChild(badge);
+                    }
+
+                    if (it && it.copy && showLabel) {
+                        var copyBtn = document.createElement('button');
+                        copyBtn.type = 'button';
+                        copyBtn.title = 'Click to copy: ' + it.copy;
+                        copyBtn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;background:none;border:none;padding:0;color:rgba(255,255,255,0.85);font-family:monospace;font-size:11px;cursor:pointer;text-align:left;';
+                        var txtSpan = document.createElement('span');
+                        txtSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                        txtSpan.textContent = displayLabel;
+                        var iconSlot = document.createElement('span');
+                        iconSlot.style.cssText = 'display:inline-flex;align-items:center;flex-shrink:0;';
+                        iconSlot.appendChild(makeCopyIcon());
+                        copyBtn.appendChild(txtSpan);
+                        copyBtn.appendChild(iconSlot);
+                        (function(btn, slot, fullCopy) {
+                            btn.addEventListener('mouseenter', function() { btn.style.color = '#ffffff'; });
+                            btn.addEventListener('mouseleave', function() { btn.style.color = 'rgba(255,255,255,0.85)'; });
+                            btn.addEventListener('click', function() {
+                                copyToClipboard(fullCopy);
+                                slot.textContent = 'Copied';
+                                slot.style.color = '#22c55e';
+                                slot.style.fontSize = '9px';
+                                slot.style.fontWeight = '600';
+                                setTimeout(function() {
+                                    slot.textContent = '';
+                                    slot.style.color = '';
+                                    slot.style.fontSize = '';
+                                    slot.style.fontWeight = '';
+                                    slot.appendChild(makeCopyIcon());
+                                }, 1400);
+                            });
+                        })(copyBtn, iconSlot, it.copy);
+                        left.appendChild(copyBtn);
+                    } else if (showLabel) {
+                        var plain = document.createElement('span');
+                        plain.style.cssText = 'font-family:monospace;font-size:11px;color:rgba(255,255,255,0.8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                        plain.title = rawLabel;
+                        plain.textContent = displayLabel;
+                        left.appendChild(plain);
+                    }
+
+                    var right = document.createElement('span');
+                    right.style.cssText = 'font-family:monospace;font-size:11px;color:rgba(255,255,255,0.94);font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0;';
+                    right.textContent = valStr;
+
+                    row.appendChild(left);
+                    row.appendChild(right);
+                    wrap.appendChild(row);
                 }
 
-                var right = document.createElement('span');
-                right.className = 'bd-val';
-                right.style.cssText = 'font-size:11px;white-space:nowrap;flex-shrink:0';
-                right.textContent = valStr;
+                if (totalCount && totalCount > items.length) {
+                    var more = document.createElement('div');
+                    more.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.55);padding-top:4px;font-family:monospace;';
+                    more.textContent = '+ ' + (totalCount - items.length).toLocaleString() + ' more (see mempool.space)';
+                    wrap.appendChild(more);
+                }
 
-                row.appendChild(left);
-                row.appendChild(right);
-                list.appendChild(row);
-            }
+                panel.appendChild(wrap);
+            };
 
-            if (totalCount && totalCount > items.length) {
-                var more = document.createElement('div');
-                more.style.cssText = 'font-size:11px;color:rgba(255,255,255,0.55);text-align:right;padding-top:4px;font-style:italic';
-                more.textContent = 'Showing first ' + items.length + ' of ' + totalCount.toLocaleString();
-                list.appendChild(more);
-            }
+            appendGroup('Inputs', inItems, tIn, false);
+            appendGroup('Outputs', outItems, tOut, hasIn);
 
             toggle.addEventListener('click', function() {
-                var open = list.style.display !== 'none';
-                list.style.display = open ? 'none' : 'block';
-                arrow.style.transform = open ? '' : 'rotate(90deg)';
+                var open = panel.style.display !== 'none';
+                panel.style.display = open ? 'none' : 'block';
+                arrow.textContent = open ? '\u25B8' : '\u25BE';
             });
 
-            frag.appendChild(list);
-            return frag;
+            card.appendChild(panel);
+            return card;
         };
 
         // Immediate preview while /api/stats/tx/{txid} loads
@@ -1515,6 +1599,7 @@
         fetch('/api/stats/tx/' + txid)
             .then(function(r) { return r.ok ? r.json() : null; })
             .then(function(tx) {
+                if (reqId !== _txDetailReqId) return;
                 if (!tx) {
                     if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
                     return;
@@ -1594,7 +1679,7 @@
                     var uSuf = fmtUsd(effUsd);
                     body.appendChild(bdRow('Effective Value', (effSats / 1e8).toFixed(8) + ' BTC' + (uSuf ? ' (' + uSuf + ')' : '')));
                     body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC'));
-                } else if (rawSats != null && rawSats > 0) {
+                } else if (rawSats != null) {
                     var uSuf2 = fmtUsd(effUsd);
                     body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC' + (uSuf2 ? ' (' + uSuf2 + ')' : '')));
                 }
@@ -1646,14 +1731,11 @@
                     body.appendChild(bdRow('Witness Data', fmtSize(localData.witnessBytes)));
                 }
 
-                // -- Inputs & Outputs (collapsible, auto-open when <= 4) --
-                if (Array.isArray(tx.input_items) && tx.input_items.length > 0) {
+                // -- Inputs & Outputs (unified bordered disclosure card) --
+                var ioCard = buildIoCard(tx.input_items, tx.inputs, tx.output_items, tx.outputs);
+                if (ioCard) {
                     body.appendChild(bdDivider());
-                    body.appendChild(buildIoSection('Inputs', tx.input_items, tx.inputs));
-                }
-                if (Array.isArray(tx.output_items) && tx.output_items.length > 0) {
-                    body.appendChild(bdDivider());
-                    body.appendChild(buildIoSection('Outputs', tx.output_items, tx.outputs));
+                    body.appendChild(ioCard);
                 }
 
                 // -- Footer --
@@ -1661,11 +1743,13 @@
                 body.appendChild(buildFooterLink());
             })
             .catch(function() {
+                if (reqId !== _txDetailReqId) return;
                 if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
             });
     };
 
     window.closeTxDetail = function() {
+        _txDetailReqId++;
         var modal = document.getElementById('tx-detail-modal');
         if (modal) modal.classList.add('hidden');
     };
@@ -1676,12 +1760,12 @@
             // Close block detail modal if open
             var modal = document.getElementById('block-detail-modal');
             if (modal && !modal.classList.contains('hidden')) {
-                modal.classList.add('hidden');
+                window.closeBlockDetail();
             }
             // Close tx detail modal if open
             var txModal = document.getElementById('tx-detail-modal');
             if (txModal && !txModal.classList.contains('hidden')) {
-                txModal.classList.add('hidden');
+                window.closeTxDetail();
             }
         }
     });

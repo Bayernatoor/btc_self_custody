@@ -95,6 +95,9 @@ pub mod static_docs {
     /// Public-key-exposure `Dataset`, on the post-quantum chart page.
     pub const DATASET_POST_QUANTUM: &str =
         include_str!("../../assets/schema/dataset-post-quantum.json");
+    /// Notable-transaction `Dataset`, on The Lookout page.
+    pub const DATASET_LOOKOUT: &str =
+        include_str!("../../assets/schema/dataset-lookout.json");
     /// `Article` for the embedding-protocols guide.
     pub const ARTICLE_PROTOCOLS: &str =
         include_str!("../../assets/schema/article-protocols.json");
@@ -111,6 +114,7 @@ pub mod static_docs {
         ("dataset-embedded", DATASET_EMBEDDED),
         ("dataset-signaling", DATASET_SIGNALING),
         ("dataset-post-quantum", DATASET_POST_QUANTUM),
+        ("dataset-lookout", DATASET_LOOKOUT),
         ("article-protocols", ARTICLE_PROTOCOLS),
         ("article-methodology", ARTICLE_METHODOLOGY),
         ("faq", FAQ),
@@ -344,6 +348,7 @@ mod tests {
             ("dataset-embedded", "/observatory/charts/embedded"),
             ("dataset-signaling", "/observatory/signaling"),
             ("dataset-post-quantum", "/observatory/charts/post-quantum"),
+            ("dataset-lookout", "/observatory/lookout"),
         ];
         for (name, path) in expected {
             let doc =

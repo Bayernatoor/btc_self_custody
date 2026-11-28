@@ -2,10 +2,13 @@
  "@context": "https://schema.org",
  "@type": "Dataset",
  "name": "Bitcoin Embedded Data Analytics",
- "description": "Tracking non-financial data embedded in Bitcoin transactions: OP_RETURN protocol usage (Runes, Omni Layer, Counterparty), Ordinals inscriptions, BRC-20 tokens, and Stamps. Includes per-block counts, byte volumes, block share percentages, and protocol dominance over time.",
+ "description": "Tracking non-financial data embedded in Bitcoin transactions from genesis to present: OP_RETURN protocols (Runes OP_13 runestones, Omni Layer, cleartext and ARC4-obfuscated Counterparty), multi-envelope Taproot Ordinals inscriptions, BRC-20 tokens, and classic bare-multisig plus SRC-20 Bitcoin Stamps. Includes per-block counts, byte volumes, block share percentages, and protocol dominance over time.",
  "url": "https://www.wehodlbtc.com/observatory/charts/embedded",
+ "license": "https://creativecommons.org/licenses/by/4.0/",
+ "temporalCoverage": "2009/..",
  "creator": {
   "@type": "Organization",
-  "name": "We Hodl BTC"
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
  }
 }

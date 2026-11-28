@@ -4160,7 +4160,8 @@ pub fn query_notable_txs(
             bind_unknown_type = true;
         }
     }
-    if filter.since.is_some() {
+    let effective_since = filter.since.filter(|&s| s > 0);
+    if effective_since.is_some() {
         conditions.push(format!("first_seen >= ?{idx}"));
         idx += 1;
     }
@@ -4202,7 +4203,7 @@ pub fn query_notable_txs(
             param_idx += 1;
         }
     }
-    if let Some(s) = filter.since {
+    if let Some(s) = effective_since {
         stmt.raw_bind_parameter(param_idx, s as i64)?;
         param_idx += 1;
     }
@@ -4243,7 +4244,8 @@ pub fn count_notable_txs(
             bind_unknown_type = true;
         }
     }
-    if filter.since.is_some() {
+    let effective_since = filter.since.filter(|&s| s > 0);
+    if effective_since.is_some() {
         conditions.push(format!("first_seen >= ?{idx}"));
         idx += 1;
     }
@@ -4280,7 +4282,7 @@ pub fn count_notable_txs(
             param_idx += 1;
         }
     }
-    if let Some(s) = filter.since {
+    if let Some(s) = effective_since {
         stmt.raw_bind_parameter(param_idx, s as i64)?;
         param_idx += 1;
     }

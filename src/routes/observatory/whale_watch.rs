@@ -157,19 +157,19 @@ impl TimeWindow {
         }
     }
 
-    fn seconds_ago(self) -> u64 {
+    fn since(self) -> u64 {
         match self {
-            Self::Hour => 3600,
-            Self::Day => 86400,
-            Self::Week => 604800,
-            Self::Month => 2_592_000,
-            Self::AllTime => 1_900_000_000, // far in the past
+            Self::AllTime => 0,
+            Self::Hour => now_secs().saturating_sub(3600),
+            Self::Day => now_secs().saturating_sub(86400),
+            Self::Week => now_secs().saturating_sub(604800),
+            Self::Month => now_secs().saturating_sub(2_592_000),
         }
     }
 
-    fn since(self) -> u64 {
-        let now = now_secs();
-        now.saturating_sub(self.seconds_ago())
+    fn since_opt(self) -> Option<u64> {
+        let s = self.since();
+        (s > 0).then_some(s)
     }
 }
 
@@ -224,7 +224,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
         async move {
             let f = NotableTxFilter {
                 notable_type: filter.to_filter(),
-                since: Some(w.since()),
+                since: w.since_opt(),
                 confirmed_only: conf_only,
                 ..Default::default()
             };
@@ -272,8 +272,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     view! {
         <Title text="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"/>
-        <Meta name="description" content="The Lookout: real-time and historical browser for notable Bitcoin transactions. Spots whales, round-number transfers, large inscriptions, consolidations, fan-outs, fee outliers, and on-chain messages as they enter the mempool."/>
+        <Meta name="description" content="The Lookout: full-history and live archive of notable Bitcoin transactions from 2009 to present. Tracks whale transfers with self-change and peel-chain filtering, fee outliers, large inscriptions, consolidations, fan-outs, round numbers, and readable OP_RETURN messages."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/lookout"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_LOOKOUT/>
 
         // SEO text (hidden, crawlable)
         <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time. It detects million-dollar transfers, round-number amounts, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages as they enter the mempool. Browse historical data with filters, leaderboards, and aggregated statistics."</p>
