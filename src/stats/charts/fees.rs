@@ -280,28 +280,38 @@ pub fn avg_fee_per_tx_chart_daily(
     }))
 }
 
-/// Median fee rate over time (per-block).
+/// Median fee rate over time (per-block), defaulting to weight-weighted (Core).
 pub fn median_fee_rate_chart(blocks: &[BlockSummary]) -> serde_json::Value {
+    median_fee_rate_chart_mode(blocks, true)
+}
+
+/// Median fee rate over time (per-block), selectable between weight-weighted
+/// (Core/mempool.space vbyte weighting) and unweighted per-transaction median.
+pub fn median_fee_rate_chart_mode(
+    blocks: &[BlockSummary],
+    weighted: bool,
+) -> serde_json::Value {
     if blocks.is_empty() {
         return no_data_chart("Median Fee Rate");
     }
 
-    // A block with no transactions has no median to take.
-    //
-    // 89,930 blocks carry only the coinbase, and ingestion stores 0.0 for
-    // their median fee rate because there is nothing to rank. Plotted, that
-    // reads as "the middle transaction paid nothing", which is a measurement
-    // the block cannot support, and it drags the 144-block moving average
-    // toward zero across the early chain. Same class as the percentile
-    // sentinel on the fee-rate bands: absent is not zero.
+    // Fall back gracefully when viewing a pre-Sweep-16 database where weighted
+    // columns are still at their DEFAULT 0.0.
+    let use_weighted =
+        weighted && blocks.iter().any(|b| b.weighted_median_fee_rate > 0.0);
+
+    // A block with no user transactions has no median to take.
     let rate_fn = |b: &BlockSummary| -> Option<f64> {
-        (b.tx_count > 1).then(|| (b.median_fee_rate * 100.0).round() / 100.0)
+        let v = if use_weighted {
+            b.weighted_median_fee_rate
+        } else {
+            b.median_fee_rate
+        };
+        (b.tx_count > 1).then(|| (v * 100.0).round() / 100.0)
     };
     let raw_str = build_data_array_opt_f64(blocks, rate_fn);
     let raw = data_array_value(&raw_str);
 
-    // The moving average skips the gaps rather than averaging zeros into
-    // them, which is what `moving_average_over_gaps` exists for.
     let vals: Vec<Option<f64>> = blocks.iter().map(rate_fn).collect();
     let ma = moving_average_over_gaps(&vals, 144);
     let ma_str = build_ma_array(blocks, &ma);
@@ -333,25 +343,37 @@ pub fn median_fee_rate_chart(blocks: &[BlockSummary]) -> serde_json::Value {
     }))
 }
 
-/// Median fee rate over time (daily).
-///
-/// Reads `avg_median_fee_rate`, the mean of each block's own median, which the
-/// ingest computes and stores.
-///
-/// Not derived from daily fee totals and a guessed vsize. That proxy gave
-/// 0.183 sat/vB for 2024-04-20 against a stored median of 880.163, so it is
-/// not an approximation in any useful sense.
+/// Median fee rate over time (daily), defaulting to weight-weighted (Core).
 pub fn median_fee_rate_chart_daily(
     days: &[DailyAggregate],
+) -> serde_json::Value {
+    median_fee_rate_chart_daily_mode(days, true)
+}
+
+/// Median fee rate over time (daily), selectable between weight-weighted
+/// (Core/mempool.space vbyte weighting) and unweighted per-transaction median.
+pub fn median_fee_rate_chart_daily_mode(
+    days: &[DailyAggregate],
+    weighted: bool,
 ) -> serde_json::Value {
     if days.is_empty() {
         return no_data_chart("Avg Fee Rate");
     }
 
+    let use_weighted =
+        weighted && days.iter().any(|d| d.avg_weighted_median_fee_rate > 0.0);
+
     let cats: Vec<String> = days.iter().map(|d| d.date.clone()).collect();
     let vals: Vec<f64> = days
         .iter()
-        .map(|d| round(d.avg_median_fee_rate, 2))
+        .map(|d| {
+            let v = if use_weighted {
+                d.avg_weighted_median_fee_rate
+            } else {
+                d.avg_median_fee_rate
+            };
+            round(v, 2)
+        })
         .collect();
 
     let ma = moving_average(&vals, 7);
@@ -1111,67 +1133,82 @@ pub fn halving_era_chart_daily(days: &[DailyAggregate]) -> serde_json::Value {
 // Tier 2: Backfill v10 charts
 // ---------------------------------------------------------------------------
 
-/// Fee rate heatmap with 5 percentile bands (p10, p25, median, p75, p90).
-/// Stacked area showing the distribution of fee rates across each block.
-/// Requires backfill v10 for p25/p75 data.
+/// Fee rate bands with 5 percentile lines (p10, p25, median, p75, p90),
+/// defaulting to weight-weighted (Core/mempool.space).
 pub fn fee_rate_heatmap_chart(blocks: &[BlockSummary]) -> serde_json::Value {
+    fee_rate_heatmap_chart_mode(blocks, true)
+}
+
+/// Fee rate bands with 5 percentile lines (p10, p25, median, p75, p90),
+/// selectable between weight-weighted (Core/mempool.space) and per-tx.
+pub fn fee_rate_heatmap_chart_mode(
+    blocks: &[BlockSummary],
+    weighted: bool,
+) -> serde_json::Value {
     if blocks.is_empty() {
         return no_data_chart("Fee Rate Heatmap");
     }
 
-    // Check that v10 percentile data is available
-    let has_v10 = blocks
-        .iter()
-        .any(|b| b.fee_rate_p25 > 0.0 || b.fee_rate_p75 > 0.0);
-    if !has_v10 {
+    let use_weighted = weighted
+        && blocks.iter().any(|b| {
+            b.weighted_fee_rate_p25 > 0.0 || b.weighted_fee_rate_p75 > 0.0
+        });
+
+    let has_data = if use_weighted {
+        true
+    } else {
+        blocks
+            .iter()
+            .any(|b| b.fee_rate_p25 > 0.0 || b.fee_rate_p75 > 0.0)
+    };
+    if !has_data {
         return no_data_chart("Fee Rate Heatmap");
     }
 
-    // **A percentile with too small a population is absent, not zero.**
-    //
-    // Ingestion stores 0.0 when the rank is undefined: p10 and p90 need at
-    // least 10 fee-rate observations, p25 and p75 at least 4
-    // (`rpc.rs:1072-1090`, and `docs/DATA_DICTIONARY.md` note 5). Plotted
-    // literally, that sentinel is not merely a low reading, it is an
-    // impossible one: block 963,786 has 9 transactions and stores
-    // p10 = 0, p25 = 1.21, median = 2.00, p75 = 3.08, p90 = 0, so the 90th
-    // percentile draws *below* the 75th. Chain-wide 5,740 blocks put p90
-    // under a positive median.
-    //
-    // The sentinel cannot be told from a genuine zero by value, because a
-    // genuine zero is common: 56,562 pre-2016 blocks have a real p10 of 0
-    // with a positive median, from the free-transaction era. The population
-    // size is what disambiguates, and `tx_count - 1` is the count of
-    // non-coinbase transactions. It is an upper bound on the fee-rate
-    // observations rather than exactly equal, which is the right way round:
-    // below the threshold the sentinel is certain, so nothing genuine is
-    // suppressed. Verified against the database: gating on it nulls all
-    // 5,740 impossible p90 readings and leaves every genuine zero standing.
     let user_txs = |b: &BlockSummary| b.tx_count.saturating_sub(1);
     let p10_str = build_data_array_opt_f64(blocks, |b| {
-        (user_txs(b) >= 10).then(|| round(b.fee_rate_p10, 2))
+        if use_weighted {
+            (user_txs(b) >= 1).then(|| round(b.weighted_fee_rate_p10, 2))
+        } else {
+            (user_txs(b) >= 10).then(|| round(b.fee_rate_p10, 2))
+        }
     });
     let p10_data = data_array_value(&p10_str);
 
     let p25_str = build_data_array_opt_f64(blocks, |b| {
-        (user_txs(b) >= 4).then(|| round(b.fee_rate_p25, 2))
+        if use_weighted {
+            (user_txs(b) >= 1).then(|| round(b.weighted_fee_rate_p25, 2))
+        } else {
+            (user_txs(b) >= 4).then(|| round(b.fee_rate_p25, 2))
+        }
     });
     let p25_data = data_array_value(&p25_str);
 
-    // The median needs only one observation, and ingestion stores 0.0 for it
-    // only when there are none at all, which is a coinbase-only block.
     let median_str = build_data_array_opt_f64(blocks, |b| {
-        (user_txs(b) >= 1).then(|| round(b.median_fee_rate, 2))
+        let v = if use_weighted {
+            b.weighted_median_fee_rate
+        } else {
+            b.median_fee_rate
+        };
+        (user_txs(b) >= 1).then(|| round(v, 2))
     });
     let median_data = data_array_value(&median_str);
 
     let p75_str = build_data_array_opt_f64(blocks, |b| {
-        (user_txs(b) >= 4).then(|| round(b.fee_rate_p75, 2))
+        if use_weighted {
+            (user_txs(b) >= 1).then(|| round(b.weighted_fee_rate_p75, 2))
+        } else {
+            (user_txs(b) >= 4).then(|| round(b.fee_rate_p75, 2))
+        }
     });
     let p75_data = data_array_value(&p75_str);
 
     let p90_str = build_data_array_opt_f64(blocks, |b| {
-        (user_txs(b) >= 10).then(|| round(b.fee_rate_p90, 2))
+        if use_weighted {
+            (user_txs(b) >= 1).then(|| round(b.weighted_fee_rate_p90, 2))
+        } else {
+            (user_txs(b) >= 10).then(|| round(b.fee_rate_p90, 2))
+        }
     });
     let p90_data = data_array_value(&p90_str);
 

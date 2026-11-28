@@ -124,13 +124,8 @@ pub struct BlockSummary {
     pub fee_rate_p10: f64,
     /// 90th percentile fee rate in sat/vB.
     pub fee_rate_p90: f64,
-    /// Intended as the count of Stamps protocol outputs (bare multisig with
-    /// fake pubkeys). ALWAYS 0: the detector tests whether a 33-byte key fails
-    /// to start with 0x02/0x03, but Stamps prefix their data keys with exactly
-    /// those bytes to look like valid pubkeys, so it can never fire. Measured
-    /// 2026-09: zero detections chain-wide against 2.78M bare multisig outputs.
-    /// Re-check with `SELECT SUM(stamps_count), SUM(multisig_count) FROM blocks`.
-    /// Do not build on this field until the detector is replaced.
+    /// Count of Bitcoin Stamps / SRC-20 transactions detected via RC4-decrypted
+    /// bare-multisig outputs (`"stamp:"` prefix after 2-byte length header).
     pub stamps_count: u64,
     /// Size of the largest transaction in bytes.
     pub largest_tx_size: u64,
@@ -186,6 +181,25 @@ pub struct BlockSummary {
     /// Identified mining pool or solo miner name (empty when unknown/unpopulated).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub miner: String,
+    // --- Sweep 16 fields ---
+    /// Exact byte span of BRC-20 inscription envelopes (`OP_FALSE .. OP_ENDIF`).
+    #[serde(default)]
+    pub brc20_envelope_bytes: u64,
+    /// Total fees (sats) from transactions containing BOTH inscriptions and Runes.
+    #[serde(default)]
+    pub protocol_overlap_fees: u64,
+    /// Weight-weighted fee rate percentiles (sat/vB), matching Core `getblockstats`
+    /// weighting with full floating-point precision.
+    #[serde(default)]
+    pub weighted_fee_rate_p10: f64,
+    #[serde(default)]
+    pub weighted_fee_rate_p25: f64,
+    #[serde(default)]
+    pub weighted_median_fee_rate: f64,
+    #[serde(default)]
+    pub weighted_fee_rate_p75: f64,
+    #[serde(default)]
+    pub weighted_fee_rate_p90: f64,
 }
 
 /// Full block detail for the single-block detail page. Includes coinbase
@@ -347,6 +361,25 @@ pub struct DailyAggregate {
     pub avg_fee_rate_p25: f64,
     /// Average 75th percentile fee rate in sat/vB per block.
     pub avg_fee_rate_p75: f64,
+    // --- Sweep 16 fields ---
+    /// Mean exact BRC-20 envelope bytes per block.
+    #[serde(default)]
+    pub avg_brc20_envelope_bytes: f64,
+    /// Total fees (sats) from transactions carrying both inscriptions and Runes.
+    #[serde(default)]
+    pub total_protocol_overlap_fees: u64,
+    /// Daily mean of weight-weighted fee rate percentiles (sat/vB), excluding
+    /// coinbase-only blocks.
+    #[serde(default)]
+    pub avg_weighted_fee_rate_p10: f64,
+    #[serde(default)]
+    pub avg_weighted_fee_rate_p25: f64,
+    #[serde(default)]
+    pub avg_weighted_median_fee_rate: f64,
+    #[serde(default)]
+    pub avg_weighted_fee_rate_p75: f64,
+    #[serde(default)]
+    pub avg_weighted_fee_rate_p90: f64,
 }
 
 /// Single-row aggregate summary for an arbitrary timestamp range, used by the

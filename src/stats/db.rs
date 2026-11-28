@@ -524,6 +524,12 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     // Reorgs log table
     init_reorgs_table(conn)?;
     init_stale_blocks_table(conn)?;
+    init_block_extended_stats_table(conn)?;
+
+    // Track whether the total_subsidy migration triggered a daily rebuild;
+    // execute the rebuild ONLY after all `blocks` and `daily_blocks` ALTERs
+    // finish so REBUILD_DAILY_SQL never hits a missing column on old DBs.
+    let mut needs_daily_rebuild = false;
 
     // Migration: add value columns to daily_blocks if missing
     {
@@ -599,23 +605,51 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
                  ALTER TABLE daily_blocks ADD COLUMN total_multisig_value INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE daily_blocks ADD COLUMN total_subsidy INTEGER NOT NULL DEFAULT 0;",
             )?;
-            // Self-contained, for the reason the input-value migration below
-            // records: a column added at `DEFAULT 0` leaves every historical
-            // day reading zero, and the only thing that would have fixed it
-            // was a human remembering to run the repair bin. Value Exposed by
-            // Construction defaults to ALL, which is the daily arm, so the
-            // chart would have shipped reading 0% exposed for all of history.
-            // A full rebuild is under a second per thousand days here.
-            let days = rebuild_daily_blocks_force(conn)?;
-            tracing::info!(
-                "Rebuilt all {days} daily_blocks rows so the script-type value columns are populated"
-            );
+            needs_daily_rebuild = true;
         }
         if !daily_cols.contains("avg_brc20_bytes") {
             tracing::info!("Migrating daily_blocks: adding avg_brc20_bytes");
             conn.execute_batch(
                 "ALTER TABLE daily_blocks ADD COLUMN avg_brc20_bytes REAL NOT NULL DEFAULT 0;",
             )?;
+        }
+        // Sweep 16 daily_blocks columns: BRC-20 envelope bytes, protocol fee
+        // overlap, and weight-weighted fee rate percentiles. Checked per-column
+        // so partial migrations self-heal.
+        for (col, ddl) in [
+            (
+                "avg_brc20_envelope_bytes",
+                "ALTER TABLE daily_blocks ADD COLUMN avg_brc20_envelope_bytes REAL NOT NULL DEFAULT 0;",
+            ),
+            (
+                "total_protocol_overlap_fees",
+                "ALTER TABLE daily_blocks ADD COLUMN total_protocol_overlap_fees INTEGER NOT NULL DEFAULT 0;",
+            ),
+            (
+                "avg_weighted_fee_rate_p10",
+                "ALTER TABLE daily_blocks ADD COLUMN avg_weighted_fee_rate_p10 REAL NOT NULL DEFAULT 0;",
+            ),
+            (
+                "avg_weighted_fee_rate_p25",
+                "ALTER TABLE daily_blocks ADD COLUMN avg_weighted_fee_rate_p25 REAL NOT NULL DEFAULT 0;",
+            ),
+            (
+                "avg_weighted_median_fee_rate",
+                "ALTER TABLE daily_blocks ADD COLUMN avg_weighted_median_fee_rate REAL NOT NULL DEFAULT 0;",
+            ),
+            (
+                "avg_weighted_fee_rate_p75",
+                "ALTER TABLE daily_blocks ADD COLUMN avg_weighted_fee_rate_p75 REAL NOT NULL DEFAULT 0;",
+            ),
+            (
+                "avg_weighted_fee_rate_p90",
+                "ALTER TABLE daily_blocks ADD COLUMN avg_weighted_fee_rate_p90 REAL NOT NULL DEFAULT 0;",
+            ),
+        ] {
+            if !daily_cols.contains(col) {
+                tracing::info!("Migrating daily_blocks: adding {col}");
+                conn.execute_batch(ddl)?;
+            }
         }
     }
 
@@ -690,11 +724,73 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
 
-    // Last, after every ALTER above. This reads and rewrites data rather than
-    // shaping the schema, and its rollup rebuild SELECTs the v10 and v11
-    // columns added just above, so running it earlier fails with "no such
-    // column" on any database that predates them and takes the whole app down
-    // at startup. Schema first, then data.
+    // v16. Eleven columns on `blocks` for Sweep 16: exact BRC-20 envelope bytes,
+    // inscription+Runes fee overlap, four coinbase OP_RETURN columns (merge-mining
+    // & witness commitment visibility), and five weight-weighted fee rate percentiles
+    // matching Bitcoin Core `getblockstats` weighting with decimal precision.
+    // Checked individually so an interrupted migration self-heals cleanly.
+    for (col, ddl) in [
+        (
+            "brc20_envelope_bytes",
+            "ALTER TABLE blocks ADD COLUMN brc20_envelope_bytes INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "protocol_overlap_fees",
+            "ALTER TABLE blocks ADD COLUMN protocol_overlap_fees INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "coinbase_op_return_count",
+            "ALTER TABLE blocks ADD COLUMN coinbase_op_return_count INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "coinbase_op_return_bytes",
+            "ALTER TABLE blocks ADD COLUMN coinbase_op_return_bytes INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "coinbase_has_witness_commitment",
+            "ALTER TABLE blocks ADD COLUMN coinbase_has_witness_commitment INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "coinbase_op_return_tags",
+            "ALTER TABLE blocks ADD COLUMN coinbase_op_return_tags TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "weighted_fee_rate_p10",
+            "ALTER TABLE blocks ADD COLUMN weighted_fee_rate_p10 REAL NOT NULL DEFAULT 0.0;",
+        ),
+        (
+            "weighted_fee_rate_p25",
+            "ALTER TABLE blocks ADD COLUMN weighted_fee_rate_p25 REAL NOT NULL DEFAULT 0.0;",
+        ),
+        (
+            "weighted_median_fee_rate",
+            "ALTER TABLE blocks ADD COLUMN weighted_median_fee_rate REAL NOT NULL DEFAULT 0.0;",
+        ),
+        (
+            "weighted_fee_rate_p75",
+            "ALTER TABLE blocks ADD COLUMN weighted_fee_rate_p75 REAL NOT NULL DEFAULT 0.0;",
+        ),
+        (
+            "weighted_fee_rate_p90",
+            "ALTER TABLE blocks ADD COLUMN weighted_fee_rate_p90 REAL NOT NULL DEFAULT 0.0;",
+        ),
+    ] {
+        if !has(col) {
+            tracing::info!("Migrating: adding v16 column {col}");
+            conn.execute_batch(ddl)?;
+        }
+    }
+
+    // Last, after every ALTER above. These read and rewrite data rather than
+    // shaping the schema, and their rollup rebuild SELECTs all columns added
+    // above, so running them earlier fails with "no such column" on any
+    // database that predates them. Schema first, then data.
+    if needs_daily_rebuild {
+        let days = rebuild_daily_blocks_force(conn)?;
+        tracing::info!(
+            "Rebuilt all {days} daily_blocks rows after daily_blocks migration"
+        );
+    }
     derive_missing_input_values(conn)?;
 
     Ok(())
@@ -867,8 +963,14 @@ pub fn insert_blocks(
               p2pk_value, p2tr_value, multisig_value, brc20_bytes,
               coinbase_output_count, unspendable_output_count,
               coinbase_payout_address,
+              brc20_envelope_bytes, protocol_overlap_fees,
+              coinbase_op_return_count, coinbase_op_return_bytes,
+              coinbase_has_witness_commitment, coinbase_op_return_tags,
+              weighted_fee_rate_p10, weighted_fee_rate_p25,
+              weighted_median_fee_rate, weighted_fee_rate_p75,
+              weighted_fee_rate_p90,
               backfill_version)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45,?46,?47,?48,?49,?50,?51,?52,?53,?54,?55,?56,?57,?58,?59,?60,?61,?62,?63,?64,?65,?66,?67,?68,?69,?70,?71,?72,?73)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45,?46,?47,?48,?49,?50,?51,?52,?53,?54,?55,?56,?57,?58,?59,?60,?61,?62,?63,?64,?65,?66,?67,?68,?69,?70,?71,?72,?73,?74,?75,?76,?77,?78,?79,?80,?81,?82,?83,?84)",
         )?;
         for block in blocks {
             stmt.execute(params![
@@ -944,6 +1046,17 @@ pub fn insert_blocks(
                 block.coinbase_output_count,
                 block.unspendable_output_count,
                 block.coinbase_payout_address,
+                block.brc20_envelope_bytes,
+                block.protocol_overlap_fees,
+                block.coinbase_op_return_count,
+                block.coinbase_op_return_bytes,
+                block.coinbase_has_witness_commitment,
+                block.coinbase_op_return_tags,
+                block.weighted_fee_rate_p10,
+                block.weighted_fee_rate_p25,
+                block.weighted_median_fee_rate,
+                block.weighted_fee_rate_p75,
+                block.weighted_fee_rate_p90,
                 BACKFILL_VERSION,
             ])?;
         }
@@ -1058,7 +1171,7 @@ pub fn update_block_extras_raw(
     let mut updated = 0usize;
     {
         let mut stmt = tx.prepare_cached(
-            "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, coinbase_locktime = ?4, coinbase_sequence = ?5, segwit_spend_count = ?6, taproot_spend_count = ?7, omni_count = ?8, omni_bytes = ?9, counterparty_count = ?10, counterparty_bytes = ?11, runes_count = ?12, runes_bytes = ?13, data_carrier_count = ?14, data_carrier_bytes = ?15, p2pk_count = ?16, p2pkh_count = ?17, p2sh_count = ?18, p2wpkh_count = ?19, p2wsh_count = ?20, p2tr_count = ?21, multisig_count = ?22, unknown_script_count = ?23, input_count = ?24, output_count = ?25, rbf_count = ?26, witness_bytes = ?27, inscription_count = ?28, inscription_bytes = ?29, inscription_envelope_bytes = ?30, brc20_count = ?31, taproot_keypath_count = ?32, taproot_scriptpath_count = ?33, total_output_value = ?34, total_input_value = ?35, stamps_count = ?36, largest_tx_size = ?37, legacy_tx_count = ?38, segwit_tx_count = ?39, taproot_tx_count = ?40, coinbase_text = ?41, op_return_count = ?42, op_return_bytes = ?43, p2a_count = ?44, op_return_max_bytes = ?45, op_return_over_80_count = ?46, tx_v1_count = ?47, tx_v2_count = ?48, tx_v3_count = ?49, p2pk_value = ?50, p2tr_value = ?51, multisig_value = ?52, brc20_bytes = ?53, coinbase_output_count = ?54, unspendable_output_count = ?55, coinbase_payout_address = ?56, backfill_version = ?57 WHERE height = ?58 AND hash = ?59",
+            "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, coinbase_locktime = ?4, coinbase_sequence = ?5, segwit_spend_count = ?6, taproot_spend_count = ?7, omni_count = ?8, omni_bytes = ?9, counterparty_count = ?10, counterparty_bytes = ?11, runes_count = ?12, runes_bytes = ?13, data_carrier_count = ?14, data_carrier_bytes = ?15, p2pk_count = ?16, p2pkh_count = ?17, p2sh_count = ?18, p2wpkh_count = ?19, p2wsh_count = ?20, p2tr_count = ?21, multisig_count = ?22, unknown_script_count = ?23, input_count = ?24, output_count = ?25, rbf_count = ?26, witness_bytes = ?27, inscription_count = ?28, inscription_bytes = ?29, inscription_envelope_bytes = ?30, brc20_count = ?31, taproot_keypath_count = ?32, taproot_scriptpath_count = ?33, total_output_value = ?34, total_input_value = ?35, stamps_count = ?36, largest_tx_size = ?37, legacy_tx_count = ?38, segwit_tx_count = ?39, taproot_tx_count = ?40, coinbase_text = ?41, op_return_count = ?42, op_return_bytes = ?43, p2a_count = ?44, op_return_max_bytes = ?45, op_return_over_80_count = ?46, tx_v1_count = ?47, tx_v2_count = ?48, tx_v3_count = ?49, p2pk_value = ?50, p2tr_value = ?51, multisig_value = ?52, brc20_bytes = ?53, coinbase_output_count = ?54, unspendable_output_count = ?55, coinbase_payout_address = ?56, brc20_envelope_bytes = ?57, coinbase_op_return_count = ?58, coinbase_op_return_bytes = ?59, coinbase_has_witness_commitment = ?60, coinbase_op_return_tags = ?61, backfill_version = ?62 WHERE height = ?63 AND hash = ?64",
         )?;
         for block in blocks {
             updated += stmt.execute(params![
@@ -1118,6 +1231,11 @@ pub fn update_block_extras_raw(
                 block.coinbase_output_count,
                 block.unspendable_output_count,
                 block.coinbase_payout_address,
+                block.brc20_envelope_bytes,
+                block.coinbase_op_return_count,
+                block.coinbase_op_return_bytes,
+                block.coinbase_has_witness_commitment,
+                block.coinbase_op_return_tags,
                 BACKFILL_VERSION,
                 block.height,
                 block.hash
@@ -1138,7 +1256,7 @@ pub fn update_block_extras(
     let tx = conn.unchecked_transaction()?;
     {
         let mut stmt = tx.prepare_cached(
-            "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, median_fee = ?4, median_fee_rate = ?5, coinbase_locktime = ?6, coinbase_sequence = ?7, segwit_spend_count = ?8, taproot_spend_count = ?9, omni_count = ?10, omni_bytes = ?11, counterparty_count = ?12, counterparty_bytes = ?13, runes_count = ?14, runes_bytes = ?15, data_carrier_count = ?16, data_carrier_bytes = ?17, p2pk_count = ?18, p2pkh_count = ?19, p2sh_count = ?20, p2wpkh_count = ?21, p2wsh_count = ?22, p2tr_count = ?23, multisig_count = ?24, unknown_script_count = ?25, input_count = ?26, output_count = ?27, rbf_count = ?28, witness_bytes = ?29, inscription_count = ?30, inscription_bytes = ?31, inscription_envelope_bytes = ?32, brc20_count = ?33, taproot_keypath_count = ?34, taproot_scriptpath_count = ?35, total_output_value = ?36, total_input_value = ?37, fee_rate_p10 = ?38, fee_rate_p90 = ?39, stamps_count = ?40, largest_tx_size = ?41, max_tx_fee = ?42, inscription_fees = ?43, runes_fees = ?44, legacy_tx_count = ?45, segwit_tx_count = ?46, taproot_tx_count = ?47, coinbase_text = ?48, fee_rate_p25 = ?49, fee_rate_p75 = ?50, op_return_count = ?51, op_return_bytes = ?52, p2a_count = ?53, op_return_max_bytes = ?54, op_return_over_80_count = ?55, tx_v1_count = ?56, tx_v2_count = ?57, tx_v3_count = ?58, p2pk_value = ?59, p2tr_value = ?60, multisig_value = ?61, brc20_bytes = ?62, coinbase_output_count = ?63, unspendable_output_count = ?64, coinbase_payout_address = ?65, backfill_version = ?66 WHERE height = ?67 AND hash = ?68",
+            "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, median_fee = ?4, median_fee_rate = ?5, coinbase_locktime = ?6, coinbase_sequence = ?7, segwit_spend_count = ?8, taproot_spend_count = ?9, omni_count = ?10, omni_bytes = ?11, counterparty_count = ?12, counterparty_bytes = ?13, runes_count = ?14, runes_bytes = ?15, data_carrier_count = ?16, data_carrier_bytes = ?17, p2pk_count = ?18, p2pkh_count = ?19, p2sh_count = ?20, p2wpkh_count = ?21, p2wsh_count = ?22, p2tr_count = ?23, multisig_count = ?24, unknown_script_count = ?25, input_count = ?26, output_count = ?27, rbf_count = ?28, witness_bytes = ?29, inscription_count = ?30, inscription_bytes = ?31, inscription_envelope_bytes = ?32, brc20_count = ?33, taproot_keypath_count = ?34, taproot_scriptpath_count = ?35, total_output_value = ?36, total_input_value = ?37, fee_rate_p10 = ?38, fee_rate_p90 = ?39, stamps_count = ?40, largest_tx_size = ?41, max_tx_fee = ?42, inscription_fees = ?43, runes_fees = ?44, legacy_tx_count = ?45, segwit_tx_count = ?46, taproot_tx_count = ?47, coinbase_text = ?48, fee_rate_p25 = ?49, fee_rate_p75 = ?50, op_return_count = ?51, op_return_bytes = ?52, p2a_count = ?53, op_return_max_bytes = ?54, op_return_over_80_count = ?55, tx_v1_count = ?56, tx_v2_count = ?57, tx_v3_count = ?58, p2pk_value = ?59, p2tr_value = ?60, multisig_value = ?61, brc20_bytes = ?62, coinbase_output_count = ?63, unspendable_output_count = ?64, coinbase_payout_address = ?65, brc20_envelope_bytes = ?66, protocol_overlap_fees = ?67, coinbase_op_return_count = ?68, coinbase_op_return_bytes = ?69, coinbase_has_witness_commitment = ?70, coinbase_op_return_tags = ?71, weighted_fee_rate_p10 = ?72, weighted_fee_rate_p25 = ?73, weighted_median_fee_rate = ?74, weighted_fee_rate_p75 = ?75, weighted_fee_rate_p90 = ?76, backfill_version = ?77 WHERE height = ?78 AND hash = ?79",
         )?;
         for block in blocks {
             stmt.execute(params![
@@ -1207,6 +1325,17 @@ pub fn update_block_extras(
                 block.coinbase_output_count,
                 block.unspendable_output_count,
                 block.coinbase_payout_address,
+                block.brc20_envelope_bytes,
+                block.protocol_overlap_fees,
+                block.coinbase_op_return_count,
+                block.coinbase_op_return_bytes,
+                block.coinbase_has_witness_commitment,
+                block.coinbase_op_return_tags,
+                block.weighted_fee_rate_p10,
+                block.weighted_fee_rate_p25,
+                block.weighted_median_fee_rate,
+                block.weighted_fee_rate_p75,
+                block.weighted_fee_rate_p90,
                 BACKFILL_VERSION,
                 block.height,
                 block.hash
@@ -1219,6 +1348,115 @@ pub fn update_block_extras(
     refresh_daily_blocks_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
     tx.commit()?;
     Ok(())
+}
+
+/// Same as [`update_block_extras`], but stamps an explicit `target_version` and
+/// optionally skips per-batch `daily_blocks` refresh (for bulk offline sweeps
+/// that run `rebuild_daily_blocks_force` once at the end).
+pub fn update_block_extras_bulk(
+    conn: &Connection,
+    blocks: &[Block],
+    target_version: u64,
+    refresh_daily: bool,
+) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = 0usize;
+    {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, median_fee = ?4, median_fee_rate = ?5, coinbase_locktime = ?6, coinbase_sequence = ?7, segwit_spend_count = ?8, taproot_spend_count = ?9, omni_count = ?10, omni_bytes = ?11, counterparty_count = ?12, counterparty_bytes = ?13, runes_count = ?14, runes_bytes = ?15, data_carrier_count = ?16, data_carrier_bytes = ?17, p2pk_count = ?18, p2pkh_count = ?19, p2sh_count = ?20, p2wpkh_count = ?21, p2wsh_count = ?22, p2tr_count = ?23, multisig_count = ?24, unknown_script_count = ?25, input_count = ?26, output_count = ?27, rbf_count = ?28, witness_bytes = ?29, inscription_count = ?30, inscription_bytes = ?31, inscription_envelope_bytes = ?32, brc20_count = ?33, taproot_keypath_count = ?34, taproot_scriptpath_count = ?35, total_output_value = ?36, total_input_value = ?37, fee_rate_p10 = ?38, fee_rate_p90 = ?39, stamps_count = ?40, largest_tx_size = ?41, max_tx_fee = ?42, inscription_fees = ?43, runes_fees = ?44, legacy_tx_count = ?45, segwit_tx_count = ?46, taproot_tx_count = ?47, coinbase_text = ?48, fee_rate_p25 = ?49, fee_rate_p75 = ?50, op_return_count = ?51, op_return_bytes = ?52, p2a_count = ?53, op_return_max_bytes = ?54, op_return_over_80_count = ?55, tx_v1_count = ?56, tx_v2_count = ?57, tx_v3_count = ?58, p2pk_value = ?59, p2tr_value = ?60, multisig_value = ?61, brc20_bytes = ?62, coinbase_output_count = ?63, unspendable_output_count = ?64, coinbase_payout_address = ?65, brc20_envelope_bytes = ?66, protocol_overlap_fees = ?67, coinbase_op_return_count = ?68, coinbase_op_return_bytes = ?69, coinbase_has_witness_commitment = ?70, coinbase_op_return_tags = ?71, weighted_fee_rate_p10 = ?72, weighted_fee_rate_p25 = ?73, weighted_median_fee_rate = ?74, weighted_fee_rate_p75 = ?75, weighted_fee_rate_p90 = ?76, backfill_version = ?77 WHERE height = ?78 AND hash = ?79",
+        )?;
+        for block in blocks {
+            updated += stmt.execute(params![
+                block.version,
+                block.total_fees,
+                block.miner,
+                block.median_fee,
+                block.median_fee_rate,
+                block.coinbase_locktime,
+                block.coinbase_sequence,
+                block.segwit_spend_count,
+                block.taproot_spend_count,
+                block.omni_count,
+                block.omni_bytes,
+                block.counterparty_count,
+                block.counterparty_bytes,
+                block.runes_count,
+                block.runes_bytes,
+                block.data_carrier_count,
+                block.data_carrier_bytes,
+                block.p2pk_count,
+                block.p2pkh_count,
+                block.p2sh_count,
+                block.p2wpkh_count,
+                block.p2wsh_count,
+                block.p2tr_count,
+                block.multisig_count,
+                block.unknown_script_count,
+                block.input_count,
+                block.output_count,
+                block.rbf_count,
+                block.witness_bytes,
+                block.inscription_count,
+                block.inscription_bytes,
+                block.inscription_envelope_bytes,
+                block.brc20_count,
+                block.taproot_keypath_count,
+                block.taproot_scriptpath_count,
+                block.total_output_value,
+                block.total_input_value,
+                block.fee_rate_p10,
+                block.fee_rate_p90,
+                block.stamps_count,
+                block.largest_tx_size,
+                block.max_tx_fee,
+                block.inscription_fees,
+                block.runes_fees,
+                block.legacy_tx_count,
+                block.segwit_tx_count,
+                block.taproot_tx_count,
+                block.coinbase_text,
+                block.fee_rate_p25,
+                block.fee_rate_p75,
+                block.op_return_count,
+                block.op_return_bytes,
+                block.p2a_count,
+                block.op_return_max_bytes,
+                block.op_return_over_80_count,
+                block.tx_v1_count,
+                block.tx_v2_count,
+                block.tx_v3_count,
+                block.p2pk_value,
+                block.p2tr_value,
+                block.multisig_value,
+                block.brc20_bytes,
+                block.coinbase_output_count,
+                block.unspendable_output_count,
+                block.coinbase_payout_address,
+                block.brc20_envelope_bytes,
+                block.protocol_overlap_fees,
+                block.coinbase_op_return_count,
+                block.coinbase_op_return_bytes,
+                block.coinbase_has_witness_commitment,
+                block.coinbase_op_return_tags,
+                block.weighted_fee_rate_p10,
+                block.weighted_fee_rate_p25,
+                block.weighted_median_fee_rate,
+                block.weighted_fee_rate_p75,
+                block.weighted_fee_rate_p90,
+                target_version,
+                block.height,
+                block.hash
+            ])?;
+        }
+    }
+    if refresh_daily {
+        refresh_daily_blocks_for_timestamps(
+            &tx,
+            blocks.iter().map(|b| b.time),
+        )?;
+    }
+    tx.commit()?;
+    Ok(updated)
 }
 
 // === Query types ===
@@ -1291,6 +1529,13 @@ pub struct BlockRow {
     pub p2tr_value: u64,
     pub multisig_value: u64,
     pub miner: String,
+    pub brc20_envelope_bytes: u64,
+    pub protocol_overlap_fees: u64,
+    pub weighted_fee_rate_p10: f64,
+    pub weighted_fee_rate_p25: f64,
+    pub weighted_median_fee_rate: f64,
+    pub weighted_fee_rate_p75: f64,
+    pub weighted_fee_rate_p90: f64,
 }
 
 impl From<DailyRow> for super::types::DailyAggregate {
@@ -1354,6 +1599,13 @@ impl From<DailyRow> for super::types::DailyAggregate {
             total_subsidy: r.total_subsidy,
             avg_fee_rate_p25: r.avg_fee_rate_p25,
             avg_fee_rate_p75: r.avg_fee_rate_p75,
+            avg_brc20_envelope_bytes: r.avg_brc20_envelope_bytes,
+            total_protocol_overlap_fees: r.total_protocol_overlap_fees,
+            avg_weighted_fee_rate_p10: r.avg_weighted_fee_rate_p10,
+            avg_weighted_fee_rate_p25: r.avg_weighted_fee_rate_p25,
+            avg_weighted_median_fee_rate: r.avg_weighted_median_fee_rate,
+            avg_weighted_fee_rate_p75: r.avg_weighted_fee_rate_p75,
+            avg_weighted_fee_rate_p90: r.avg_weighted_fee_rate_p90,
         }
     }
 }
@@ -1424,6 +1676,13 @@ impl From<BlockRow> for super::types::BlockSummary {
             p2tr_value: r.p2tr_value,
             multisig_value: r.multisig_value,
             miner: r.miner,
+            brc20_envelope_bytes: r.brc20_envelope_bytes,
+            protocol_overlap_fees: r.protocol_overlap_fees,
+            weighted_fee_rate_p10: r.weighted_fee_rate_p10,
+            weighted_fee_rate_p25: r.weighted_fee_rate_p25,
+            weighted_median_fee_rate: r.weighted_median_fee_rate,
+            weighted_fee_rate_p75: r.weighted_fee_rate_p75,
+            weighted_fee_rate_p90: r.weighted_fee_rate_p90,
         }
     }
 }
@@ -1453,7 +1712,11 @@ pub fn query_blocks(
                 legacy_tx_count, segwit_tx_count, taproot_tx_count,
                 coinbase_text, fee_rate_p25, fee_rate_p75,
                 coinbase_output_count, unspendable_output_count, p2a_count,
-                brc20_bytes, p2pk_value, p2tr_value, multisig_value, miner
+                brc20_bytes, p2pk_value, p2tr_value, multisig_value, miner,
+                brc20_envelope_bytes, protocol_overlap_fees,
+                weighted_fee_rate_p10, weighted_fee_rate_p25,
+                weighted_median_fee_rate, weighted_fee_rate_p75,
+                weighted_fee_rate_p90
          FROM blocks WHERE height >= ?1 AND height <= ?2 ORDER BY height ASC",
     )?;
     let rows = stmt.query_map(params![from, to], |row| {
@@ -1521,6 +1784,23 @@ pub fn query_blocks(
             multisig_value: row.get(61)?,
             p2a_count: row.get(57)?,
             miner: row.get::<_, Option<String>>(62)?.unwrap_or_default(),
+            brc20_envelope_bytes: row.get::<_, Option<u64>>(63)?.unwrap_or(0),
+            protocol_overlap_fees: row.get::<_, Option<u64>>(64)?.unwrap_or(0),
+            weighted_fee_rate_p10: row
+                .get::<_, Option<f64>>(65)?
+                .unwrap_or(0.0),
+            weighted_fee_rate_p25: row
+                .get::<_, Option<f64>>(66)?
+                .unwrap_or(0.0),
+            weighted_median_fee_rate: row
+                .get::<_, Option<f64>>(67)?
+                .unwrap_or(0.0),
+            weighted_fee_rate_p75: row
+                .get::<_, Option<f64>>(68)?
+                .unwrap_or(0.0),
+            weighted_fee_rate_p90: row
+                .get::<_, Option<f64>>(69)?
+                .unwrap_or(0.0),
         })
     })?;
     rows.collect()
@@ -1558,7 +1838,11 @@ pub fn query_blocks_by_ts(
                 legacy_tx_count, segwit_tx_count, taproot_tx_count,
                 coinbase_text, fee_rate_p25, fee_rate_p75,
                 coinbase_output_count, unspendable_output_count, p2a_count,
-                brc20_bytes, p2pk_value, p2tr_value, multisig_value, miner
+                brc20_bytes, p2pk_value, p2tr_value, multisig_value, miner,
+                brc20_envelope_bytes, protocol_overlap_fees,
+                weighted_fee_rate_p10, weighted_fee_rate_p25,
+                weighted_median_fee_rate, weighted_fee_rate_p75,
+                weighted_fee_rate_p90
          FROM blocks WHERE timestamp >= ?1 AND timestamp <= ?2 ORDER BY height ASC LIMIT ?3",
     )?;
     let rows = stmt.query_map(params![from_ts, to_ts, limit], |row| {
@@ -1626,6 +1910,23 @@ pub fn query_blocks_by_ts(
             multisig_value: row.get(61)?,
             p2a_count: row.get(57)?,
             miner: row.get::<_, Option<String>>(62)?.unwrap_or_default(),
+            brc20_envelope_bytes: row.get::<_, Option<u64>>(63)?.unwrap_or(0),
+            protocol_overlap_fees: row.get::<_, Option<u64>>(64)?.unwrap_or(0),
+            weighted_fee_rate_p10: row
+                .get::<_, Option<f64>>(65)?
+                .unwrap_or(0.0),
+            weighted_fee_rate_p25: row
+                .get::<_, Option<f64>>(66)?
+                .unwrap_or(0.0),
+            weighted_median_fee_rate: row
+                .get::<_, Option<f64>>(67)?
+                .unwrap_or(0.0),
+            weighted_fee_rate_p75: row
+                .get::<_, Option<f64>>(68)?
+                .unwrap_or(0.0),
+            weighted_fee_rate_p90: row
+                .get::<_, Option<f64>>(69)?
+                .unwrap_or(0.0),
         })
     })?;
     rows.collect()
@@ -1912,6 +2213,13 @@ pub struct DailyRow {
     pub total_subsidy: u64,
     pub avg_fee_rate_p25: f64,
     pub avg_fee_rate_p75: f64,
+    pub avg_brc20_envelope_bytes: f64,
+    pub total_protocol_overlap_fees: u64,
+    pub avg_weighted_fee_rate_p10: f64,
+    pub avg_weighted_fee_rate_p25: f64,
+    pub avg_weighted_median_fee_rate: f64,
+    pub avg_weighted_fee_rate_p75: f64,
+    pub avg_weighted_fee_rate_p90: f64,
 }
 
 /// Rebuild a single day's row in the daily_blocks table by re-aggregating
@@ -1966,7 +2274,11 @@ pub fn refresh_daily_day(
              avg_legacy_tx_count, avg_segwit_tx_count, avg_taproot_tx_count,
              avg_fee_rate_p25, avg_fee_rate_p75,
              avg_brc20_bytes, total_p2pk_value, total_p2tr_value,
-             total_multisig_value, total_subsidy)
+             total_multisig_value, total_subsidy,
+             avg_brc20_envelope_bytes, total_protocol_overlap_fees,
+             avg_weighted_fee_rate_p10, avg_weighted_fee_rate_p25,
+             avg_weighted_median_fee_rate, avg_weighted_fee_rate_p75,
+             avg_weighted_fee_rate_p90)
          SELECT ?1,
                 COUNT(*), AVG(size), AVG(weight), AVG(tx_count), AVG(difficulty),
                 SUM(op_return_count), SUM(runes_count), SUM(omni_count),
@@ -1982,18 +2294,29 @@ pub fn refresh_daily_day(
                 AVG(input_count), AVG(output_count), AVG(rbf_count), AVG(witness_bytes),
                 AVG(inscription_count), AVG(inscription_bytes), AVG(brc20_count),
                 AVG(taproot_keypath_count), AVG(taproot_scriptpath_count),
-                AVG(fee_rate_p10), AVG(fee_rate_p90), AVG(stamps_count), AVG(median_fee_rate),
+                COALESCE(AVG(fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(fee_rate_p90) FILTER (WHERE tx_count > 1), 0.0),
+                AVG(stamps_count),
+                COALESCE(AVG(median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
                 SUM(total_output_value), SUM(total_input_value),
                 AVG(inscription_envelope_bytes), SUM(inscription_fees), SUM(runes_fees),
                 AVG(legacy_tx_count), AVG(segwit_tx_count), AVG(taproot_tx_count),
-                AVG(fee_rate_p25), AVG(fee_rate_p75),
+                COALESCE(AVG(fee_rate_p25) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
                 AVG(brc20_bytes),
                 SUM(p2pk_value), SUM(p2tr_value), SUM(multisig_value),
                 SUM(CASE WHEN height < 210000 THEN 5000000000
                          WHEN height < 420000 THEN 2500000000
                          WHEN height < 630000 THEN 1250000000
                          WHEN height < 840000 THEN 625000000
-                         ELSE 312500000 END)
+                         ELSE 312500000 END),
+                AVG(brc20_envelope_bytes),
+                SUM(protocol_overlap_fees),
+                COALESCE(AVG(weighted_fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p25) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p90) FILTER (WHERE tx_count > 1), 0.0)
          FROM blocks
          WHERE timestamp >= ?2 AND timestamp < ?3
          HAVING COUNT(*) > 0",
@@ -2045,7 +2368,11 @@ const REBUILD_DAILY_SQL: &str = "INSERT OR REPLACE INTO daily_blocks
              avg_legacy_tx_count, avg_segwit_tx_count, avg_taproot_tx_count,
              avg_fee_rate_p25, avg_fee_rate_p75,
              avg_brc20_bytes, total_p2pk_value, total_p2tr_value,
-             total_multisig_value, total_subsidy)
+             total_multisig_value, total_subsidy,
+             avg_brc20_envelope_bytes, total_protocol_overlap_fees,
+             avg_weighted_fee_rate_p10, avg_weighted_fee_rate_p25,
+             avg_weighted_median_fee_rate, avg_weighted_fee_rate_p75,
+             avg_weighted_fee_rate_p90)
          SELECT date(datetime(timestamp, 'unixepoch')),
                 COUNT(*), AVG(size), AVG(weight), AVG(tx_count), AVG(difficulty),
                 SUM(op_return_count), SUM(runes_count), SUM(omni_count),
@@ -2061,18 +2388,29 @@ const REBUILD_DAILY_SQL: &str = "INSERT OR REPLACE INTO daily_blocks
                 AVG(input_count), AVG(output_count), AVG(rbf_count), AVG(witness_bytes),
                 AVG(inscription_count), AVG(inscription_bytes), AVG(brc20_count),
                 AVG(taproot_keypath_count), AVG(taproot_scriptpath_count),
-                AVG(fee_rate_p10), AVG(fee_rate_p90), AVG(stamps_count), AVG(median_fee_rate),
+                COALESCE(AVG(fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(fee_rate_p90) FILTER (WHERE tx_count > 1), 0.0),
+                AVG(stamps_count),
+                COALESCE(AVG(median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
                 SUM(total_output_value), SUM(total_input_value),
                 AVG(inscription_envelope_bytes), SUM(inscription_fees), SUM(runes_fees),
                 AVG(legacy_tx_count), AVG(segwit_tx_count), AVG(taproot_tx_count),
-                AVG(fee_rate_p25), AVG(fee_rate_p75),
+                COALESCE(AVG(fee_rate_p25) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
                 AVG(brc20_bytes),
                 SUM(p2pk_value), SUM(p2tr_value), SUM(multisig_value),
                 SUM(CASE WHEN height < 210000 THEN 5000000000
                          WHEN height < 420000 THEN 2500000000
                          WHEN height < 630000 THEN 1250000000
                          WHEN height < 840000 THEN 625000000
-                         ELSE 312500000 END)
+                         ELSE 312500000 END),
+                AVG(brc20_envelope_bytes),
+                SUM(protocol_overlap_fees),
+                COALESCE(AVG(weighted_fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p25) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p90) FILTER (WHERE tx_count > 1), 0.0)
          FROM blocks
          GROUP BY date(datetime(timestamp, 'unixepoch'))";
 
@@ -2167,7 +2505,11 @@ pub fn query_daily_aggregates_fast(
                 avg_p2a_count, avg_coinbase_output_count,
                 avg_unspendable_output_count, avg_brc20_bytes,
                 total_p2pk_value, total_p2tr_value, total_multisig_value,
-                total_subsidy
+                total_subsidy,
+                avg_brc20_envelope_bytes, total_protocol_overlap_fees,
+                avg_weighted_fee_rate_p10, avg_weighted_fee_rate_p25,
+                avg_weighted_median_fee_rate, avg_weighted_fee_rate_p75,
+                avg_weighted_fee_rate_p90
          FROM daily_blocks
          WHERE day >= ?1 AND day <= ?2
          ORDER BY day ASC",
@@ -2241,6 +2583,27 @@ pub fn query_daily_aggregates_fast(
             total_multisig_value: row.get::<_, Option<i64>>(56)?.unwrap_or(0)
                 as u64,
             total_subsidy: row.get::<_, Option<i64>>(57)?.unwrap_or(0) as u64,
+            avg_brc20_envelope_bytes: row
+                .get::<_, Option<f64>>(58)?
+                .unwrap_or(0.0),
+            total_protocol_overlap_fees: row
+                .get::<_, Option<i64>>(59)?
+                .unwrap_or(0) as u64,
+            avg_weighted_fee_rate_p10: row
+                .get::<_, Option<f64>>(60)?
+                .unwrap_or(0.0),
+            avg_weighted_fee_rate_p25: row
+                .get::<_, Option<f64>>(61)?
+                .unwrap_or(0.0),
+            avg_weighted_median_fee_rate: row
+                .get::<_, Option<f64>>(62)?
+                .unwrap_or(0.0),
+            avg_weighted_fee_rate_p75: row
+                .get::<_, Option<f64>>(63)?
+                .unwrap_or(0.0),
+            avg_weighted_fee_rate_p90: row
+                .get::<_, Option<f64>>(64)?
+                .unwrap_or(0.0),
         })
     })?;
 
@@ -2311,12 +2674,15 @@ pub fn query_daily_aggregates(
                 AVG(inscription_count), AVG(inscription_bytes),
                 AVG(brc20_count),
                 AVG(taproot_keypath_count), AVG(taproot_scriptpath_count),
-                AVG(fee_rate_p10), AVG(fee_rate_p90), AVG(stamps_count),
-                AVG(median_fee_rate),
+                COALESCE(AVG(fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(fee_rate_p90) FILTER (WHERE tx_count > 1), 0.0),
+                AVG(stamps_count),
+                COALESCE(AVG(median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
                 SUM(total_output_value), SUM(total_input_value),
                 AVG(inscription_envelope_bytes), SUM(inscription_fees), SUM(runes_fees),
                 AVG(legacy_tx_count), AVG(segwit_tx_count), AVG(taproot_tx_count),
-                AVG(fee_rate_p25), AVG(fee_rate_p75),
+                COALESCE(AVG(fee_rate_p25) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
                 -- Appended, not placed with the other script types: this row
                 -- is read positionally, so a mid-list insertion would shift
                 -- every index after it.
@@ -2327,7 +2693,14 @@ pub fn query_daily_aggregates(
                          WHEN height < 420000 THEN 2500000000
                          WHEN height < 630000 THEN 1250000000
                          WHEN height < 840000 THEN 625000000
-                         ELSE 312500000 END)
+                         ELSE 312500000 END),
+                AVG(brc20_envelope_bytes),
+                SUM(protocol_overlap_fees),
+                COALESCE(AVG(weighted_fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p25) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(AVG(weighted_fee_rate_p90) FILTER (WHERE tx_count > 1), 0.0)
          FROM blocks
          WHERE timestamp >= ?1 AND timestamp <= ?2
          GROUP BY day
@@ -2402,6 +2775,27 @@ pub fn query_daily_aggregates(
             total_multisig_value: row.get::<_, Option<i64>>(56)?.unwrap_or(0)
                 as u64,
             total_subsidy: row.get::<_, Option<i64>>(57)?.unwrap_or(0) as u64,
+            avg_brc20_envelope_bytes: row
+                .get::<_, Option<f64>>(58)?
+                .unwrap_or(0.0),
+            total_protocol_overlap_fees: row
+                .get::<_, Option<i64>>(59)?
+                .unwrap_or(0) as u64,
+            avg_weighted_fee_rate_p10: row
+                .get::<_, Option<f64>>(60)?
+                .unwrap_or(0.0),
+            avg_weighted_fee_rate_p25: row
+                .get::<_, Option<f64>>(61)?
+                .unwrap_or(0.0),
+            avg_weighted_median_fee_rate: row
+                .get::<_, Option<f64>>(62)?
+                .unwrap_or(0.0),
+            avg_weighted_fee_rate_p75: row
+                .get::<_, Option<f64>>(63)?
+                .unwrap_or(0.0),
+            avg_weighted_fee_rate_p90: row
+                .get::<_, Option<f64>>(64)?
+                .unwrap_or(0.0),
         })
     })?;
     rows.collect()
@@ -4371,7 +4765,294 @@ pub fn query_heartbeat_block_window(
 
 /// Delete a block at a specific height (for reorg correction).
 pub fn delete_block(conn: &Connection, height: u64) -> rusqlite::Result<usize> {
+    let _ = conn.execute(
+        "DELETE FROM block_extended_stats WHERE height = ?1",
+        params![height],
+    );
     conn.execute("DELETE FROM blocks WHERE height = ?1", params![height])
+}
+
+// ---------------------------------------------------------------------------
+// Satellite table: block_extended_stats (1:1 per-block PQ & protocol quirks)
+// ---------------------------------------------------------------------------
+
+/// Per-block extended post-quantum, UTXO-stock delta, and protocol-quirk stats
+/// stored in the 1:1 `block_extended_stats` satellite table so `blocks` and
+/// `BlockSummary` stay lean.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct BlockExtendedStats {
+    pub height: u64,
+    // PQ & address output value (sats, coinbase included for script-type value)
+    pub same_tx_reuse_tx_count: u64,
+    pub same_tx_reuse_value: u64,
+    pub p2pkh_value: u64,
+    pub p2sh_value: u64,
+    pub p2wpkh_value: u64,
+    pub p2wsh_value: u64,
+    pub uncompressed_pubkey_count: u64,
+    // Real-time UTXO stock deltas (created spendable minus spent prevout;
+    // Genesis and BIP-30 duplicate coinbases excluded so SUM(0..=H) matches
+    // `dumptxoutset` to the exact UTXO and satoshi).
+    pub net_p2pk_count: i64,
+    pub net_p2pk_value: i64,
+    pub net_p2tr_count: i64,
+    pub net_p2tr_value: i64,
+    pub net_multisig_count: i64,
+    pub net_multisig_value: i64,
+    pub net_p2pkh_count: i64,
+    pub net_p2pkh_value: i64,
+    pub net_p2sh_count: i64,
+    pub net_p2sh_value: i64,
+    pub net_p2wpkh_count: i64,
+    pub net_p2wpkh_value: i64,
+    pub net_p2wsh_count: i64,
+    pub net_p2wsh_value: i64,
+    pub net_p2a_count: i64,
+    pub net_p2a_value: i64,
+    pub net_other_count: i64,
+    pub net_other_value: i64,
+    // Protocol, script & privacy quirks
+    pub timelock_height_count: u64,
+    pub timelock_time_count: u64,
+    pub csv_input_count: u64,
+    pub sighash_non_all_count: u64,
+    pub taproot_annex_count: u64,
+    pub p2a_spend_count: u64,
+    pub coinjoin_tx_count: u64,
+    pub coinjoin_value: u64,
+    pub dust_output_count: u64,
+    pub sub1_satvb_tx_count: u64,
+    pub zero_fee_tx_count: u64,
+    pub unclaimed_reward_sats: u64,
+    pub taproot_witness_bytes: u64,
+    pub segwit_v0_witness_bytes: u64,
+}
+
+/// Real-time unspent UTXO count and satoshi balance by script type, computed
+/// by summing `block_extended_stats.net_*` over `0..=max_height`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PqLiveStock {
+    pub max_height: u64,
+    pub row_count: u64,
+    pub p2pk_count: i64,
+    pub p2pk_value: i64,
+    pub p2tr_count: i64,
+    pub p2tr_value: i64,
+    pub multisig_count: i64,
+    pub multisig_value: i64,
+    pub p2pkh_count: i64,
+    pub p2pkh_value: i64,
+    pub p2sh_count: i64,
+    pub p2sh_value: i64,
+    pub p2wpkh_count: i64,
+    pub p2wpkh_value: i64,
+    pub p2wsh_count: i64,
+    pub p2wsh_value: i64,
+    pub p2a_count: i64,
+    pub p2a_value: i64,
+    pub other_count: i64,
+    pub other_value: i64,
+}
+
+pub fn init_block_extended_stats_table(
+    conn: &Connection,
+) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS block_extended_stats (
+            height                    INTEGER PRIMARY KEY,
+            same_tx_reuse_tx_count    INTEGER NOT NULL DEFAULT 0,
+            same_tx_reuse_value       INTEGER NOT NULL DEFAULT 0,
+            p2pkh_value               INTEGER NOT NULL DEFAULT 0,
+            p2sh_value                INTEGER NOT NULL DEFAULT 0,
+            p2wpkh_value              INTEGER NOT NULL DEFAULT 0,
+            p2wsh_value               INTEGER NOT NULL DEFAULT 0,
+            uncompressed_pubkey_count INTEGER NOT NULL DEFAULT 0,
+            net_p2pk_count            INTEGER NOT NULL DEFAULT 0,
+            net_p2pk_value            INTEGER NOT NULL DEFAULT 0,
+            net_p2tr_count            INTEGER NOT NULL DEFAULT 0,
+            net_p2tr_value            INTEGER NOT NULL DEFAULT 0,
+            net_multisig_count        INTEGER NOT NULL DEFAULT 0,
+            net_multisig_value        INTEGER NOT NULL DEFAULT 0,
+            net_p2pkh_count           INTEGER NOT NULL DEFAULT 0,
+            net_p2pkh_value           INTEGER NOT NULL DEFAULT 0,
+            net_p2sh_count            INTEGER NOT NULL DEFAULT 0,
+            net_p2sh_value            INTEGER NOT NULL DEFAULT 0,
+            net_p2wpkh_count          INTEGER NOT NULL DEFAULT 0,
+            net_p2wpkh_value          INTEGER NOT NULL DEFAULT 0,
+            net_p2wsh_count           INTEGER NOT NULL DEFAULT 0,
+            net_p2wsh_value           INTEGER NOT NULL DEFAULT 0,
+            net_p2a_count             INTEGER NOT NULL DEFAULT 0,
+            net_p2a_value             INTEGER NOT NULL DEFAULT 0,
+            net_other_count           INTEGER NOT NULL DEFAULT 0,
+            net_other_value           INTEGER NOT NULL DEFAULT 0,
+            timelock_height_count     INTEGER NOT NULL DEFAULT 0,
+            timelock_time_count       INTEGER NOT NULL DEFAULT 0,
+            csv_input_count           INTEGER NOT NULL DEFAULT 0,
+            sighash_non_all_count     INTEGER NOT NULL DEFAULT 0,
+            taproot_annex_count       INTEGER NOT NULL DEFAULT 0,
+            p2a_spend_count           INTEGER NOT NULL DEFAULT 0,
+            coinjoin_tx_count         INTEGER NOT NULL DEFAULT 0,
+            coinjoin_value            INTEGER NOT NULL DEFAULT 0,
+            dust_output_count         INTEGER NOT NULL DEFAULT 0,
+            sub1_satvb_tx_count       INTEGER NOT NULL DEFAULT 0,
+            zero_fee_tx_count         INTEGER NOT NULL DEFAULT 0,
+            unclaimed_reward_sats     INTEGER NOT NULL DEFAULT 0,
+            taproot_witness_bytes     INTEGER NOT NULL DEFAULT 0,
+            segwit_v0_witness_bytes   INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+}
+
+/// Insert or replace a batch of `block_extended_stats` rows in one transaction.
+pub fn upsert_block_extended_stats(
+    conn: &Connection,
+    rows: &[BlockExtendedStats],
+) -> rusqlite::Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let mut written = 0usize;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR REPLACE INTO block_extended_stats (
+                height,
+                same_tx_reuse_tx_count, same_tx_reuse_value,
+                p2pkh_value, p2sh_value, p2wpkh_value, p2wsh_value,
+                uncompressed_pubkey_count,
+                net_p2pk_count, net_p2pk_value,
+                net_p2tr_count, net_p2tr_value,
+                net_multisig_count, net_multisig_value,
+                net_p2pkh_count, net_p2pkh_value,
+                net_p2sh_count, net_p2sh_value,
+                net_p2wpkh_count, net_p2wpkh_value,
+                net_p2wsh_count, net_p2wsh_value,
+                net_p2a_count, net_p2a_value,
+                net_other_count, net_other_value,
+                timelock_height_count, timelock_time_count,
+                csv_input_count, sighash_non_all_count,
+                taproot_annex_count, p2a_spend_count,
+                coinjoin_tx_count, coinjoin_value,
+                dust_output_count, sub1_satvb_tx_count,
+                zero_fee_tx_count, unclaimed_reward_sats,
+                taproot_witness_bytes, segwit_v0_witness_bytes
+             ) VALUES (
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,
+                ?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
+                ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,
+                ?31,?32,?33,?34,?35,?36,?37,?38,?39,?40
+             )",
+        )?;
+        for r in rows {
+            written += stmt.execute(params![
+                r.height as i64,
+                r.same_tx_reuse_tx_count as i64,
+                r.same_tx_reuse_value as i64,
+                r.p2pkh_value as i64,
+                r.p2sh_value as i64,
+                r.p2wpkh_value as i64,
+                r.p2wsh_value as i64,
+                r.uncompressed_pubkey_count as i64,
+                r.net_p2pk_count,
+                r.net_p2pk_value,
+                r.net_p2tr_count,
+                r.net_p2tr_value,
+                r.net_multisig_count,
+                r.net_multisig_value,
+                r.net_p2pkh_count,
+                r.net_p2pkh_value,
+                r.net_p2sh_count,
+                r.net_p2sh_value,
+                r.net_p2wpkh_count,
+                r.net_p2wpkh_value,
+                r.net_p2wsh_count,
+                r.net_p2wsh_value,
+                r.net_p2a_count,
+                r.net_p2a_value,
+                r.net_other_count,
+                r.net_other_value,
+                r.timelock_height_count as i64,
+                r.timelock_time_count as i64,
+                r.csv_input_count as i64,
+                r.sighash_non_all_count as i64,
+                r.taproot_annex_count as i64,
+                r.p2a_spend_count as i64,
+                r.coinjoin_tx_count as i64,
+                r.coinjoin_value as i64,
+                r.dust_output_count as i64,
+                r.sub1_satvb_tx_count as i64,
+                r.zero_fee_tx_count as i64,
+                r.unclaimed_reward_sats as i64,
+                r.taproot_witness_bytes as i64,
+                r.segwit_v0_witness_bytes as i64,
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(written)
+}
+
+/// Sum real-time UTXO stock by script type up to `max_height` (inclusive).
+pub fn query_pq_live_stock(
+    conn: &Connection,
+    max_height: Option<u64>,
+) -> rusqlite::Result<PqLiveStock> {
+    let sql = match max_height {
+        Some(_) => {
+            "SELECT COALESCE(MAX(height), 0), COUNT(*),
+                    COALESCE(SUM(net_p2pk_count), 0), COALESCE(SUM(net_p2pk_value), 0),
+                    COALESCE(SUM(net_p2tr_count), 0), COALESCE(SUM(net_p2tr_value), 0),
+                    COALESCE(SUM(net_multisig_count), 0), COALESCE(SUM(net_multisig_value), 0),
+                    COALESCE(SUM(net_p2pkh_count), 0), COALESCE(SUM(net_p2pkh_value), 0),
+                    COALESCE(SUM(net_p2sh_count), 0), COALESCE(SUM(net_p2sh_value), 0),
+                    COALESCE(SUM(net_p2wpkh_count), 0), COALESCE(SUM(net_p2wpkh_value), 0),
+                    COALESCE(SUM(net_p2wsh_count), 0), COALESCE(SUM(net_p2wsh_value), 0),
+                    COALESCE(SUM(net_p2a_count), 0), COALESCE(SUM(net_p2a_value), 0),
+                    COALESCE(SUM(net_other_count), 0), COALESCE(SUM(net_other_value), 0)
+             FROM block_extended_stats WHERE height <= ?1"
+        }
+        None => {
+            "SELECT COALESCE(MAX(height), 0), COUNT(*),
+                    COALESCE(SUM(net_p2pk_count), 0), COALESCE(SUM(net_p2pk_value), 0),
+                    COALESCE(SUM(net_p2tr_count), 0), COALESCE(SUM(net_p2tr_value), 0),
+                    COALESCE(SUM(net_multisig_count), 0), COALESCE(SUM(net_multisig_value), 0),
+                    COALESCE(SUM(net_p2pkh_count), 0), COALESCE(SUM(net_p2pkh_value), 0),
+                    COALESCE(SUM(net_p2sh_count), 0), COALESCE(SUM(net_p2sh_value), 0),
+                    COALESCE(SUM(net_p2wpkh_count), 0), COALESCE(SUM(net_p2wpkh_value), 0),
+                    COALESCE(SUM(net_p2wsh_count), 0), COALESCE(SUM(net_p2wsh_value), 0),
+                    COALESCE(SUM(net_p2a_count), 0), COALESCE(SUM(net_p2a_value), 0),
+                    COALESCE(SUM(net_other_count), 0), COALESCE(SUM(net_other_value), 0)
+             FROM block_extended_stats"
+        }
+    };
+    let map_row = |row: &rusqlite::Row| -> rusqlite::Result<PqLiveStock> {
+        Ok(PqLiveStock {
+            max_height: row.get::<_, i64>(0)? as u64,
+            row_count: row.get::<_, i64>(1)? as u64,
+            p2pk_count: row.get(2)?,
+            p2pk_value: row.get(3)?,
+            p2tr_count: row.get(4)?,
+            p2tr_value: row.get(5)?,
+            multisig_count: row.get(6)?,
+            multisig_value: row.get(7)?,
+            p2pkh_count: row.get(8)?,
+            p2pkh_value: row.get(9)?,
+            p2sh_count: row.get(10)?,
+            p2sh_value: row.get(11)?,
+            p2wpkh_count: row.get(12)?,
+            p2wpkh_value: row.get(13)?,
+            p2wsh_count: row.get(14)?,
+            p2wsh_value: row.get(15)?,
+            p2a_count: row.get(16)?,
+            p2a_value: row.get(17)?,
+            other_count: row.get(18)?,
+            other_value: row.get(19)?,
+        })
+    };
+    match max_height {
+        Some(h) => conn.query_row(sql, params![h as i64], map_row),
+        None => conn.query_row(sql, [], map_row),
+    }
 }
 
 /// Blocks that were mined, propagated and then lost a race.
@@ -4924,7 +5605,17 @@ mod tests {
                  aggregation it wants cannot be read off its name"
             ));
         };
-        let inner = expr
+        // Unwrap `COALESCE(AVG(x) FILTER (WHERE tx_count > 1), 0.0)` while
+        // still asserting exact aggregation function and source column name.
+        let unwrapped = expr
+            .strip_prefix("COALESCE(")
+            .and_then(|r| r.strip_suffix(", 0.0)"))
+            .map(|r| r.trim())
+            .unwrap_or(expr);
+        let unwrapped = unwrapped
+            .strip_suffix(" FILTER (WHERE tx_count > 1)")
+            .unwrap_or(unwrapped);
+        let inner = unwrapped
             .strip_prefix(agg)
             .and_then(|r| r.strip_prefix('('))
             .and_then(|r| r.strip_suffix(')'));
@@ -4992,6 +5683,12 @@ mod tests {
             "max_tx_fee",
             "inscription_fees",
             "runes_fees",
+            "protocol_overlap_fees",
+            "weighted_fee_rate_p10",
+            "weighted_fee_rate_p25",
+            "weighted_median_fee_rate",
+            "weighted_fee_rate_p75",
+            "weighted_fee_rate_p90",
         ];
 
         let full = update_set_columns(fn_body(
@@ -5067,15 +5764,15 @@ mod tests {
 
         assert_eq!(
             cols.len(),
-            73,
-            "parsed {} columns for the block insert, expected 73. The parser \
+            84,
+            "parsed {} columns for the block insert, expected 84. The parser \
              broke, which must not read as a pass.",
             cols.len()
         );
         assert_eq!(
             fields.len(),
-            72,
-            "parsed {} block.* params, expected 72 (the 73rd column, \
+            83,
+            "parsed {} block.* params, expected 83 (the 84th column, \
              backfill_version, is bound to a constant). The parser broke.",
             fields.len()
         );
@@ -5107,17 +5804,17 @@ mod tests {
 
         assert_eq!(
             cols.len(),
-            66,
-            "parsed {} SET columns for the extras update, expected 66. The \
+            77,
+            "parsed {} SET columns for the extras update, expected 77. The \
              parser broke, which must not read as a pass.",
             cols.len()
         );
         assert_eq!(
             fields.len(),
-            67,
-            "parsed {} block.* params for the extras update, expected 67: 65 \
+            78,
+            "parsed {} block.* params for the extras update, expected 78: 76 \
              in the SET, plus `block.height` and `block.hash` for the WHERE, \
-             with BACKFILL_VERSION bound to the 66th column. The parser broke.",
+             with BACKFILL_VERSION bound to the 77th column. The parser broke.",
             fields.len()
         );
 
@@ -5169,17 +5866,17 @@ mod tests {
         let fields = params_fields(body);
         assert_eq!(
             cols.len(),
-            57,
-            "parsed {} SET columns for the raw writer, expected 57. The \
+            62,
+            "parsed {} SET columns for the raw writer, expected 62. The \
              parser broke, which must not read as a pass.",
             cols.len()
         );
         assert_eq!(
             fields.len(),
-            58,
-            "parsed {} block.* params for the raw writer, expected 58: 56 in \
+            63,
+            "parsed {} block.* params for the raw writer, expected 63: 61 in \
              the SET, plus `block.height` and `block.hash` for the WHERE, \
-             with BACKFILL_VERSION bound to the 57th column. The parser broke.",
+             with BACKFILL_VERSION bound to the 62nd column. The parser broke.",
             fields.len()
         );
         let paired = cols.len().saturating_sub(1);
@@ -6571,15 +7268,15 @@ mod tests {
         ] {
             assert_eq!(
                 cols.len(),
-                58,
-                "{label}: parsed {} target columns, expected 58. The parser \
+                65,
+                "{label}: parsed {} target columns, expected 65. The parser \
                  broke, which must not read as a pass.",
                 cols.len()
             );
             assert_eq!(
                 exprs.len(),
-                58,
-                "{label}: parsed {} select expressions, expected 58. The \
+                65,
+                "{label}: parsed {} select expressions, expected 65. The \
                  parser broke.",
                 exprs.len()
             );

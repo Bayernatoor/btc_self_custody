@@ -27,12 +27,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::classifier::{self, OpReturnType};
+use super::db::BlockExtendedStats;
 use super::error::StatsError;
 use super::rpc_cache::{CachedSlot, LruSlot, LruStats, SlotStats};
+use super::script_parse;
+use super::utxo_snapshot::{self, ScriptKind};
 
 /// Calculate the encoded size of a Bitcoin CompactSize (varint) for a given value.
 /// Used to accurately count witness byte overhead.
-fn varint_size(n: u64) -> u64 {
+pub(crate) fn varint_size(n: u64) -> u64 {
     if n < 0xFD {
         1
     } else if n <= 0xFFFF {
@@ -51,6 +54,7 @@ fn varint_size(n: u64) -> u64 {
 /// the remainder to be push-only. Block 470,000's coinbase holds an
 /// `OP_RETURN "RSKBLOCK:"` that fails that extra test and is `nonstandard`,
 /// yet is still unspendable.
+#[cfg(test)]
 fn is_unspendable(hex: &str) -> bool {
     hex.starts_with("6a") || hex.len() > 20_000
 }
@@ -238,7 +242,7 @@ fn is_p2a(s: &bitcoin::Script) -> bool {
 /// Core's `nonstandard`, `witness_unknown` and `anchor` all land there too, so
 /// returning `"other"` for them is identical in effect rather than merely
 /// close.
-fn script_type(s: &bitcoin::Script) -> &'static str {
+pub(crate) fn script_type(s: &bitcoin::Script) -> &'static str {
     if is_bare_multisig(s) {
         "multisig"
     } else if is_p2a(s) {
@@ -302,7 +306,7 @@ fn multisig_asm(s: &bitcoin::Script) -> String {
 /// tolerance would have been defensible. This is ten lines and lets the test
 /// assert exact equality on every column instead, which is worth more than
 /// the tolerance would have saved.
-fn core_difficulty(bits: u32) -> f64 {
+pub(crate) fn core_difficulty(bits: u32) -> f64 {
     let mut shift = (bits >> 24) & 0xff;
     let mut diff = f64::from(0x0000ffffu32) / f64::from(bits & 0x00ff_ffff);
     while shift < 29 {
@@ -369,6 +373,17 @@ fn synthesize_block_value(block: &bitcoin::Block, height: u64) -> Value {
                             .iter()
                             .map(|x| format!("{x:02x}"))
                             .collect::<String>());
+                    } else {
+                        v["txid"] =
+                            json!(txin.previous_output.txid.to_string());
+                        v["scriptSig"] = json!({
+                            "hex": txin
+                                .script_sig
+                                .as_bytes()
+                                .iter()
+                                .map(|x| format!("{x:02x}"))
+                                .collect::<String>()
+                        });
                     }
                     v
                 })
@@ -416,6 +431,7 @@ fn synthesize_block_value(block: &bitcoin::Block, height: u64) -> Value {
                 "version": tx.version.0,
                 "size": tx.total_size(),
                 "vsize": tx.vsize(),
+                "weight": tx.weight().to_wu(),
                 "locktime": tx.lock_time.to_consensus_u32(),
                 "vin": vin,
                 "vout": vout,
@@ -854,6 +870,27 @@ pub struct Block {
     pub fee_rate_p25: f64,
     /// 75th percentile fee rate in sat/vB.
     pub fee_rate_p75: f64,
+    // --- Sweep 16 fields ---
+    /// Exact byte span of BRC-20 inscription envelopes (`OP_FALSE..OP_ENDIF`).
+    pub brc20_envelope_bytes: u64,
+    /// Total fees (sats) from transactions carrying both inscriptions and Runes.
+    pub protocol_overlap_fees: u64,
+    /// Count of non-commitment `OP_RETURN` outputs in the coinbase tx.
+    pub coinbase_op_return_count: u64,
+    /// Total scriptPubKey bytes of non-commitment coinbase `OP_RETURN` outputs.
+    pub coinbase_op_return_bytes: u64,
+    /// 1 if the coinbase carries a BIP-141 witness commitment (`6a24aa21a9ed`), else 0.
+    pub coinbase_has_witness_commitment: u64,
+    /// Comma-separated normalized tags extracted from non-commitment coinbase
+    /// `OP_RETURN` outputs (max 8 tags, max 16 chars each).
+    pub coinbase_op_return_tags: String,
+    /// Weight-weighted fee rate percentiles (sat/vB), matching Core `getblockstats`
+    /// weight distribution with floating-point precision.
+    pub weighted_fee_rate_p10: f64,
+    pub weighted_fee_rate_p25: f64,
+    pub weighted_median_fee_rate: f64,
+    pub weighted_fee_rate_p75: f64,
+    pub weighted_fee_rate_p90: f64,
 }
 
 /// Immutable polled-block payload handed from `ingest.rs` (`getblock` verbosity 2)
@@ -867,6 +904,314 @@ pub(crate) struct PolledBlockSeed {
     /// parity with `getblockstats.totalfee` with zero coinbase-minus-subsidy drift).
     pub exact_fees: Option<u64>,
     pub miner: Option<String>,
+}
+
+/// Whether raw `scriptPubKey` bytes are unspendable per Core's `IsUnspendable`.
+#[inline]
+pub(crate) fn is_unspendable_bytes(spk: &[u8]) -> bool {
+    spk.first() == Some(&0x6a) || spk.len() > 10_000
+}
+
+/// Extract a normalized merge-mining / commitment tag from a non-commitment
+/// coinbase `OP_RETURN` scriptPubKey (capped at 16 printable chars).
+pub(crate) fn extract_coinbase_op_return_tag(spk: &[u8]) -> Option<String> {
+    if spk.first() != Some(&0x6a) || spk.len() < 2 {
+        return None;
+    }
+    // Skip BIP-141 witness commitment (`6a24aa21a9ed`).
+    if spk.len() >= 6 && spk[1] == 0x24 && spk[2..6] == [0xaa, 0x21, 0xa9, 0xed]
+    {
+        return None;
+    }
+    let pushes = script_parse::extract_op_return_pushes(spk);
+    let payload: &[u8] = pushes
+        .as_deref()
+        .and_then(|v| v.first().map(Vec::as_slice))
+        .filter(|p| !p.is_empty())
+        .unwrap_or(&spk[1..]);
+
+    // Recognize canonical merge-mining / sidechain commitment prefixes first so
+    // trailing random hash bytes that happen to be printable ASCII don't pollute tags.
+    if payload.starts_with(b"RSKBLOCK:") {
+        return Some("RSKBLOCK".to_string());
+    }
+    if payload.starts_with(b"CORE") {
+        return Some("CORE".to_string());
+    }
+    if payload.starts_with(b"Hath") {
+        return Some("Hathor".to_string());
+    }
+    if payload.starts_with(b"sys") && payload.len() >= 35 {
+        return Some("Syscoin".to_string());
+    }
+    if payload.starts_with(b"ELA") && payload.len() >= 35 {
+        return Some("Elastos".to_string());
+    }
+    if payload.starts_with(b"VCASH") {
+        return Some("VCash".to_string());
+    }
+    if payload.starts_with(&[0xfa, 0xbe, 0x6d, 0x6d]) {
+        return Some("AuxPoW".to_string());
+    }
+    if payload.starts_with(b"omni") {
+        return Some("Omni".to_string());
+    }
+    if payload.starts_with(b"X2") {
+        return Some("Stacks".to_string());
+    }
+    if payload.starts_with(b"BBN") || payload.starts_with(b"bbn") {
+        return Some("Babylon".to_string());
+    }
+
+    // Fallback: leading printable ASCII token (excluding commas, capped at 16 chars).
+    let tag: String = payload
+        .iter()
+        .take_while(|&&b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'_' | b'-' | b':' | b'.' | b'/')
+        })
+        .take(16)
+        .map(|&b| b as char)
+        .collect();
+    let trimmed = tag.trim();
+    if trimmed.len() >= 3 {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Compute Bitcoin Core `getblockstats`-style weight-weighted fee rate
+/// percentiles `(p10, p25, p50, p75, p90)` from `(fee_rate_sat_vb, weight)` pairs,
+/// preserving floating-point precision so sub-1 sat/vB blocks remain visible.
+pub(crate) fn compute_weighted_fee_percentiles(
+    entries: &mut [(f64, u64)],
+) -> (f64, f64, f64, f64, f64) {
+    if entries.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    entries.sort_unstable_by(|a, b| {
+        a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let total_weight: u64 = entries.iter().map(|&(_, w)| w).sum();
+    if total_weight == 0 {
+        return (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    let targets = [
+        (total_weight * 10) / 100,
+        (total_weight * 25) / 100,
+        (total_weight * 50) / 100,
+        (total_weight * 75) / 100,
+        (total_weight * 90) / 100,
+    ];
+    let mut out = [0.0f64; 5];
+    let mut t_idx = 0usize;
+    let mut acc: u64 = 0;
+    for &(rate, w) in entries.iter() {
+        acc += w;
+        while t_idx < 5 && acc >= targets[t_idx] {
+            out[t_idx] = rate;
+            t_idx += 1;
+        }
+        if t_idx == 5 {
+            break;
+        }
+    }
+    (out[0], out[1], out[2], out[3], out[4])
+}
+
+/// Classify raw uncompressed `scriptPubKey` bytes into [`ScriptKind`],
+/// handling the three forms Core stores via compression tags in `dumptxoutset`
+/// (`P2PKH`, `P2SH`, `P2PK`) in addition to the raw-script shapes in
+/// [`utxo_snapshot::classify`].
+#[inline]
+pub(crate) fn classify_raw_script_kind(spk: &[u8]) -> ScriptKind {
+    // P2PKH: OP_DUP OP_HASH160 <20B> OP_EQUALVERIFY OP_CHECKSIG
+    if spk.len() == 25
+        && spk[0] == 0x76
+        && spk[1] == 0xa9
+        && spk[2] == 0x14
+        && spk[23] == 0x88
+        && spk[24] == 0xac
+    {
+        return ScriptKind::P2PKH;
+    }
+    // P2SH: OP_HASH160 <20B> OP_EQUAL
+    if spk.len() == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87 {
+        return ScriptKind::P2SH;
+    }
+    // P2PK: <33B compressed> OP_CHECKSIG or <65B uncompressed> OP_CHECKSIG
+    if (spk.len() == 35
+        && spk[0] == 0x21
+        && (spk[1] == 0x02 || spk[1] == 0x03)
+        && spk[34] == 0xac)
+        || (spk.len() == 67
+            && spk[0] == 0x41
+            && matches!(spk[1], 0x04 | 0x06 | 0x07)
+            && spk[66] == 0xac)
+    {
+        return ScriptKind::P2PK;
+    }
+    utxo_snapshot::classify(None, spk)
+}
+
+/// Apply a `+1` (created UTXO) or `-1` (spent prevout) delta to `ext.net_*`
+/// using the exact `utxo_snapshot::ScriptKind` taxonomy so cumulative sums
+/// match `dumptxoutset` to the exact UTXO and satoshi.
+#[inline]
+pub(crate) fn apply_utxo_delta(
+    ext: &mut BlockExtendedStats,
+    spk: &[u8],
+    sats: u64,
+    sign: i64,
+) {
+    if is_unspendable_bytes(spk) {
+        return;
+    }
+    let dv = (sats as i64) * sign;
+    match classify_raw_script_kind(spk) {
+        ScriptKind::P2PK => {
+            ext.net_p2pk_count += sign;
+            ext.net_p2pk_value += dv;
+        }
+        ScriptKind::P2TR => {
+            ext.net_p2tr_count += sign;
+            ext.net_p2tr_value += dv;
+        }
+        ScriptKind::BareMultisig => {
+            ext.net_multisig_count += sign;
+            ext.net_multisig_value += dv;
+        }
+        ScriptKind::P2PKH => {
+            ext.net_p2pkh_count += sign;
+            ext.net_p2pkh_value += dv;
+        }
+        ScriptKind::P2SH => {
+            ext.net_p2sh_count += sign;
+            ext.net_p2sh_value += dv;
+        }
+        ScriptKind::P2WPKH => {
+            ext.net_p2wpkh_count += sign;
+            ext.net_p2wpkh_value += dv;
+        }
+        ScriptKind::P2WSH => {
+            ext.net_p2wsh_count += sign;
+            ext.net_p2wsh_value += dv;
+        }
+        ScriptKind::P2A => {
+            ext.net_p2a_count += sign;
+            ext.net_p2a_value += dv;
+        }
+        ScriptKind::OtherWitness | ScriptKind::Other => {
+            ext.net_other_count += sign;
+            ext.net_other_value += dv;
+        }
+    }
+}
+
+/// Inspect a standard 2-push P2PKH `scriptSig` (`<sig> <pubkey>`) for an
+/// uncompressed 65-byte (`0x04...`) public key and/or non-`SIGHASH_ALL` sighash.
+/// Returns `(uncompressed_pubkey, non_all_sighash)`.
+#[inline]
+pub(crate) fn inspect_p2pkh_scriptsig(script_sig: &[u8]) -> (bool, bool) {
+    if script_sig.len() < 40 {
+        return (false, false);
+    }
+    let sig_len = script_sig[0] as usize;
+    if !(64..=73).contains(&sig_len) || 1 + sig_len >= script_sig.len() {
+        return (false, false);
+    }
+    let sig = &script_sig[1..1 + sig_len];
+    if sig[0] != 0x30 {
+        return (false, false);
+    }
+    let pk_pos = 1 + sig_len;
+    let pk_len = script_sig[pk_pos] as usize;
+    if (pk_len != 33 && pk_len != 65) || pk_pos + 1 + pk_len != script_sig.len()
+    {
+        return (false, false);
+    }
+    let pk = &script_sig[pk_pos + 1..];
+    let uncompressed = pk_len == 65 && pk[0] == 0x04;
+    let non_all = sig.last().copied().unwrap_or(0x01) != 0x01;
+    (uncompressed, non_all)
+}
+
+/// Check if an input witness stack contains a non-`SIGHASH_ALL` signature
+/// (Taproot 65-byte Schnorr key-path sig or P2WPKH 2-item DER sig).
+#[inline]
+pub(crate) fn is_non_all_sighash_in_witness(witness: &[&[u8]]) -> bool {
+    match witness.len() {
+        // Taproot key-path: 64 bytes = SIGHASH_DEFAULT (ALL); 65 bytes = explicit sighash byte.
+        1 => {
+            let item = witness[0];
+            item.len() == 65 && item[64] != 0x00 && item[64] != 0x01
+        }
+        // P2WPKH: [DER sig (64..=73B), compressed pubkey (33B)].
+        2 => {
+            let sig = witness[0];
+            let pk = witness[1];
+            (64..=73).contains(&sig.len())
+                && sig[0] == 0x30
+                && pk.len() == 33
+                && (pk[0] == 0x02 || pk[0] == 0x03)
+                && sig[sig.len() - 1] != 0x01
+        }
+        _ => false,
+    }
+}
+
+/// Check if a witness stack carries a BIP-341 Taproot annex (`0x50` trailing item
+/// on a valid script-path spend with `>= 3` items).
+#[inline]
+pub(crate) fn has_taproot_annex(witness: &[&[u8]]) -> bool {
+    if witness.len() < 3 {
+        return false;
+    }
+    if witness.last().and_then(|w| w.first().copied()) != Some(0x50) {
+        return false;
+    }
+    script_parse::is_valid_taproot_control_block(witness[witness.len() - 2])
+}
+
+/// Structural CoinJoin heuristic: `>= 5` inputs AND at least 5 spendable outputs
+/// sharing an identical value `>= 10_000` sats. Returns `Some(equal_pool_sats)`
+/// (sum of outputs at the largest qualifying equal denomination).
+pub(crate) fn detect_coinjoin(
+    input_count: usize,
+    spendable_values: &[u64],
+) -> Option<u64> {
+    if input_count < 5 || spendable_values.len() < 5 {
+        return None;
+    }
+    // Sort a small scratch slice of qualifying outputs (>= 10,000 sats).
+    let mut vals: Vec<u64> = spendable_values
+        .iter()
+        .copied()
+        .filter(|&v| v >= 10_000)
+        .collect();
+    if vals.len() < 5 {
+        return None;
+    }
+    vals.sort_unstable();
+    let mut best_pool = 0u64;
+    let mut i = 0;
+    while i < vals.len() {
+        let v = vals[i];
+        let mut j = i + 1;
+        while j < vals.len() && vals[j] == v {
+            j += 1;
+        }
+        let run = j - i;
+        if run >= 5 {
+            let pool = v.saturating_mul(run as u64);
+            if pool > best_pool {
+                best_pool = pool;
+            }
+        }
+        i = j;
+    }
+    (best_pool > 0).then_some(best_pool)
 }
 
 /// Decode a lowercase/uppercase even-length ASCII hex string into raw bytes.
@@ -1358,6 +1703,18 @@ impl BitcoinRpc {
     /// `unwrap_or`, so a malformed response yields zeros rather than an
     /// error, which is why callers get a `Block` and not a `Result`.
     pub(crate) fn parse_block_value(result: &Value) -> Block {
+        Self::parse_block_and_extended(result).0
+    }
+
+    /// Parse a `getblock` verbosity 2 or 3 JSON response into both the lean
+    /// `Block` row and the 1:1 `BlockExtendedStats` satellite row.
+    ///
+    /// When verbosity 3 (`vin.prevout`) is present, `ext` also populates
+    /// same-transaction address reuse, P2A spends, and real-time UTXO stock
+    /// spend deltas.
+    pub fn parse_block_and_extended(
+        result: &Value,
+    ) -> (Block, BlockExtendedStats) {
         // Hoisted: the coinbase section below is the first to touch it.
         let mut largest_tx_size = 0u64;
         // Hoisted above the coinbase section, which is now the first
@@ -1376,9 +1733,6 @@ impl BitcoinRpc {
         let mut coinbase_output_count = 0u64;
         let mut unspendable_output_count = 0u64;
         let mut taproot_spend_count = 0u64;
-        // Declared up here because the coinbase section below is the first
-        // place they are touched; see the comment there for why the coinbase
-        // counts toward these three and not toward `total_output_value`.
         let mut p2pk_value = 0u64;
         let mut p2tr_value = 0u64;
         let mut multisig_value = 0u64;
@@ -1391,13 +1745,25 @@ impl BitcoinRpc {
         let difficulty = result["difficulty"].as_f64().unwrap_or(0.0);
         let version = result["version"].as_u64().unwrap_or(0) as u32;
 
-        // === Coinbase extraction: fees, miner ID, locktime, text ===
+        let mut ext = BlockExtendedStats {
+            height,
+            ..Default::default()
+        };
+
+        // === Coinbase extraction: fees, miner ID, locktime, text, OP_RETURNs ===
         let mut total_fees = 0u64;
+        let mut coinbase_value = 0u64;
         let mut coinbase_text = String::new();
         let mut coinbase_payout_address = String::new();
         let mut coinbase_locktime = 0u64;
         let mut coinbase_sequence = 0xFFFF_FFFFu64;
         let mut miner = String::from("Unknown");
+        let mut coinbase_op_return_count = 0u64;
+        let mut coinbase_op_return_bytes = 0u64;
+        let mut coinbase_has_witness_commitment = 0u64;
+        let mut cb_tags: Vec<String> = Vec::new();
+        let subsidy = classifier::block_subsidy(height);
+
         if let Some(txs) = result["tx"].as_array() {
             if let Some(coinbase_tx) = txs.first() {
                 // BIP-54 signaling: coinbase nLockTime == height - 1 AND nSequence != 0xffffffff
@@ -1411,80 +1777,72 @@ impl BitcoinRpc {
                     }
                 }
 
-                // Total fees = coinbase output value - block subsidy
-                let mut coinbase_value = 0u64;
                 let mut best_payout_sats = 0u64;
+                let mut coinbase_payout_addrs: Vec<&str> = Vec::new();
                 if let Some(vouts) = coinbase_tx["vout"].as_array() {
-                    for vout in vouts {
+                    for (vout_idx, vout) in vouts.iter().enumerate() {
                         let sats = vout["value"]
                             .as_f64()
                             .map(|v| (v * 100_000_000.0).round() as u64)
                             .unwrap_or(0);
                         coinbase_value += sats;
 
-                        // Payout address: the coinbase's largest output.
-                        //
-                        // Not the first. Only 645 blocks since 2017 have a
-                        // single coinbase output; the rest carry two to
-                        // eight, and pools put the witness commitment or a
-                        // dust side output at vout[0]. The first output is
-                        // the payout only in the single-output era, which is
-                        // the era that motivated this column and is why
-                        // spot-checking 2015 blocks missed it.
-                        //
-                        // Guarded on an address being present, so a coinbase
-                        // paying a bare public key still stores empty rather
-                        // than reaching past it for a lesser output.
-                        if sats > best_payout_sats {
-                            if let Some(addr) =
-                                vout["scriptPubKey"]["address"].as_str()
-                            {
+                        if let Some(addr) =
+                            vout["scriptPubKey"]["address"].as_str()
+                        {
+                            coinbase_payout_addrs.push(addr);
+                            if sats > best_payout_sats {
                                 best_payout_sats = sats;
                                 coinbase_payout_address = addr.to_string();
                             }
                         }
                         coinbase_output_count += 1;
-                        if is_unspendable(
-                            vout["scriptPubKey"]["hex"].as_str().unwrap_or(""),
-                        ) {
+                        let spk_hex =
+                            vout["scriptPubKey"]["hex"].as_str().unwrap_or("");
+                        let raw_spk = script_parse::decode_hex(spk_hex)
+                            .unwrap_or_default();
+                        if is_unspendable_bytes(&raw_spk) {
                             unspendable_output_count += 1;
                         }
-                        // The exposed-value columns count coinbase outputs,
-                        // unlike `total_output_value` beside them, and the
-                        // difference is deliberate.
-                        //
-                        // `total_output_value` excludes the coinbase because
-                        // it measures transfers, and newly issued coins are
-                        // not a transfer. These three measure value placed
-                        // into script types whose public key is on chain, and
-                        // the 2009-2012 coinbase rewards paid to raw public
-                        // keys are the canonical case of exactly that:
-                        // Satoshi's coins are P2PK coinbase outputs.
-                        //
-                        // Excluding them read 0 where the truth was 50 BTC in
-                        // every early block, which an independent oracle
-                        // caught at heights 1, 57,043 and 170,000. The
-                        // differential test could not: both of its paths run
-                        // this function, so a wrong population is wrong
-                        // identically on both sides.
-                        // Coinbase outputs are classified by script type
-                        // exactly as every other output is, and are counted.
-                        //
-                        // The nine classified types are a partition of
-                        // *spendable* outputs, and a coinbase payout is one.
-                        // Excluding it made block 1 report no outputs at all,
-                        // and the early era, which is almost entirely
-                        // coinbase, read as empty on every address-type
-                        // chart. Modern blocks move by ~0.05%, since a
-                        // coinbase carries a handful of outputs against
-                        // thousands.
-                        //
-                        // `op_return_count` is deliberately *not* included
-                        // here and stays non-coinbase: merged-mining
-                        // commitments are not user data, which is the
-                        // decision the sweep exists to apply. The classified
-                        // denominator excludes OP_RETURN entirely, so the two
-                        // choices do not interact.
+                        // Real-time UTXO stock delta (skip Genesis and BIP-30 duplicate coinbase vout[0]).
+                        let skip_utxo = height == 0
+                            || ((height == 91_842 || height == 91_880)
+                                && vout_idx == 0);
+                        if !skip_utxo {
+                            apply_utxo_delta(&mut ext, &raw_spk, sats, 1);
+                        }
+                        // Uncompressed 65-byte P2PK coinbase output.
+                        if raw_spk.len() == 67
+                            && raw_spk[0] == 0x41
+                            && raw_spk[1] == 0x04
+                            && raw_spk[66] == 0xac
+                        {
+                            ext.uncompressed_pubkey_count += 1;
+                        }
+                        // Coinbase OP_RETURN tracking (raw 0x6a opcode so non-push-only
+                        // commitments like block 470,000's RSKBLOCK are also captured).
+                        if raw_spk.first() == Some(&0x6a) {
+                            if raw_spk.len() >= 6
+                                && raw_spk[1] == 0x24
+                                && raw_spk[2..6] == [0xaa, 0x21, 0xa9, 0xed]
+                            {
+                                coinbase_has_witness_commitment = 1;
+                            } else {
+                                coinbase_op_return_count += 1;
+                                coinbase_op_return_bytes +=
+                                    raw_spk.len() as u64;
+                                if cb_tags.len() < 8 {
+                                    if let Some(tag) =
+                                        extract_coinbase_op_return_tag(&raw_spk)
+                                    {
+                                        if !cb_tags.contains(&tag) {
+                                            cb_tags.push(tag);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         match vout["scriptPubKey"]["type"].as_str() {
                             Some("pubkey") => {
                                 p2pk_count += 1;
@@ -1493,18 +1851,22 @@ impl BitcoinRpc {
                             }
                             Some("pubkeyhash") => {
                                 p2pkh_count += 1;
+                                ext.p2pkh_value += sats;
                                 output_count += 1;
                             }
                             Some("scripthash") => {
                                 p2sh_count += 1;
+                                ext.p2sh_value += sats;
                                 output_count += 1;
                             }
                             Some("witness_v0_keyhash") => {
                                 p2wpkh_count += 1;
+                                ext.p2wpkh_value += sats;
                                 output_count += 1;
                             }
                             Some("witness_v0_scripthash") => {
                                 p2wsh_count += 1;
+                                ext.p2wsh_value += sats;
                                 output_count += 1;
                             }
                             Some("witness_v1_taproot") => {
@@ -1523,17 +1885,6 @@ impl BitcoinRpc {
                                 unknown_script_count += 1;
                                 output_count += 1;
                             }
-                            // `nulldata` is outside the nine classified
-                            // types but inside `output_count`, matching how
-                            // the non-coinbase loop treats it. The
-                            // embedded-data columns still skip coinbase
-                            // OP_RETURNs by decision; only the output tally
-                            // counts them.
-                            //
-                            // This is queue item E, coinbase outputs for UTXO
-                            // growth: `output_count` was short by the whole
-                            // coinbase, measured at 1 to 5 outputs per block
-                            // against mempool.space.
                             Some("nulldata") => output_count += 1,
                             _ => {
                                 unknown_script_count += 1;
@@ -1542,39 +1893,27 @@ impl BitcoinRpc {
                         }
                     }
                 }
-                // The coinbase counts toward the block's largest transaction.
-                //
-                // It is a transaction, and the chart's copy says "the biggest
-                // single transaction in each block". Excluding it made 89,939
-                // coinbase-only blocks store 0, which the chart drew as no
-                // data: 9.3% of the chain, almost all of it the early era.
-                // No modern block changes, since a coinbase is never the
-                // largest there.
                 if let Some(sz) = coinbase_tx["size"].as_u64() {
                     if sz > largest_tx_size {
                         largest_tx_size = sz;
                     }
                 }
 
-                let subsidy = classifier::block_subsidy(height);
                 total_fees = coinbase_value.saturating_sub(subsidy);
 
-                // Miner ID: check coinbase scriptSig first
+                // Miner ID: coinbase scriptSig tags (longest-match) + payout address fallback.
                 if let Some(vin) = coinbase_tx["vin"].as_array() {
                     if let Some(first_vin) = vin.first() {
                         if let Some(coinbase_hex) =
                             first_vin["coinbase"].as_str()
                         {
-                            miner = classifier::identify_miner(coinbase_hex);
-                            // Extract printable ASCII from coinbase for graffiti
-                            let cb_bytes: Vec<u8> = (0..coinbase_hex.len())
-                                .step_by(2)
-                                .filter_map(|i| {
-                                    coinbase_hex.get(i..i + 2).and_then(|s| {
-                                        u8::from_str_radix(s, 16).ok()
-                                    })
-                                })
-                                .collect();
+                            miner = classifier::identify_miner_with_addresses(
+                                coinbase_hex,
+                                &coinbase_payout_addrs,
+                            );
+                            let cb_bytes =
+                                script_parse::decode_hex(coinbase_hex)
+                                    .unwrap_or_default();
                             coinbase_text = cb_bytes
                                 .iter()
                                 .filter(|&&b| (0x20..=0x7e).contains(&b))
@@ -1582,7 +1921,7 @@ impl BitcoinRpc {
                                 .collect::<String>()
                                 .trim()
                                 .chars()
-                                .take(200) // cap at 200 chars
+                                .take(200)
                                 .collect();
                         }
                     }
@@ -1600,7 +1939,7 @@ impl BitcoinRpc {
                                 {
                                     let found = classifier::identify_miner(hex);
                                     if found != "Unknown" {
-                                        miner = found.to_string();
+                                        miner = found;
                                         break;
                                     }
                                 }
@@ -1610,16 +1949,23 @@ impl BitcoinRpc {
                 }
             }
         }
+        let coinbase_op_return_tags = cb_tags.join(",");
 
-        // === Single pass over non-coinbase txs: fees, OP_RETURN, outputs, inputs, RBF, witness ===
+        // === Single pass over non-coinbase txs ===
         let mut inscription_count = 0u64;
-        let mut inscription_bytes = 0u64; // payload only (envelope overhead subtracted)
-        let mut inscription_envelope_bytes = 0u64; // full witness item bytes (envelope + payload)
+        let mut inscription_bytes = 0u64;
+        let mut inscription_envelope_bytes = 0u64;
         let mut brc20_count = 0u64;
+        let mut brc20_envelope_bytes = 0u64;
+        let mut protocol_overlap_fees = 0u64;
 
         let cap = n_tx.saturating_sub(1) as usize;
         let mut tx_fees: Vec<u64> = Vec::with_capacity(cap);
         let mut tx_fee_rates: Vec<f64> = Vec::with_capacity(cap);
+        let mut tx_weighted_fee_rates: Vec<(f64, u64)> =
+            Vec::with_capacity(cap);
+        let mut exact_fee_sum = 0u64;
+        let mut exact_fee_count = 0u64;
         let mut op_return_count = 0u64;
         let mut op_return_bytes = 0u64;
         let mut runes_count = 0u64;
@@ -1653,23 +1999,18 @@ impl BitcoinRpc {
 
         if let Some(txs) = result["tx"].as_array() {
             for tx in txs.iter().skip(1) {
-                // Transaction version. v3 is TRUC, which Lightning's next
-                // generation is built on and which is only just appearing.
-                // Counted rather than stored per transaction, since the
-                // blocks table is one row per block.
-                //
-                // Excludes the coinbase, so these three sum to `nTx - 1`
-                // rather than `nTx`. That matches `legacy_tx_count`,
-                // `segwit_tx_count` and `taproot_tx_count` beside them, all
-                // of which describe user transactions; the coinbase has no
-                // inputs to classify and its version is the miner's choice
-                // rather than a wallet's. Checked against an oracle at ten
-                // heights, where the gap is exactly one every time.
-                match tx["version"].as_u64() {
-                    Some(1) => tx_v1_count += 1,
-                    Some(2) => tx_v2_count += 1,
-                    Some(3) => tx_v3_count += 1,
+                let tx_version = tx["version"].as_u64().unwrap_or(0);
+                match tx_version {
+                    1 => tx_v1_count += 1,
+                    2 => tx_v2_count += 1,
+                    3 => tx_v3_count += 1,
                     _ => {}
+                }
+                let locktime = tx["locktime"].as_u64().unwrap_or(0);
+                if locktime > 0 && locktime < 500_000_000 {
+                    ext.timelock_height_count += 1;
+                } else if locktime >= 500_000_000 {
+                    ext.timelock_time_count += 1;
                 }
 
                 // --- Fees ---
@@ -1677,252 +2018,265 @@ impl BitcoinRpc {
                 if let Some(fee_btc) = tx["fee"].as_f64() {
                     this_fee_sats = (fee_btc * 100_000_000.0).round() as u64;
                     tx_fees.push(this_fee_sats);
+                    exact_fee_sum = exact_fee_sum.saturating_add(this_fee_sats);
+                    exact_fee_count += 1;
+                    if this_fee_sats == 0 {
+                        ext.zero_fee_tx_count += 1;
+                    }
                     if this_fee_sats > max_tx_fee {
                         max_tx_fee = this_fee_sats;
                     }
-                    if let Some(vsize) = tx["vsize"].as_u64() {
-                        if vsize > 0 {
-                            tx_fee_rates
-                                .push(this_fee_sats as f64 / vsize as f64);
+                    let tx_vsize = tx["vsize"].as_u64().unwrap_or(0);
+                    let tx_weight =
+                        tx["weight"].as_u64().unwrap_or(tx_vsize * 4);
+                    if tx_vsize > 0 {
+                        let rate = this_fee_sats as f64 / tx_vsize as f64;
+                        tx_fee_rates.push(rate);
+                        if tx_weight > 0 {
+                            tx_weighted_fee_rates.push((rate, tx_weight));
+                        }
+                        if this_fee_sats > 0 && this_fee_sats < tx_vsize {
+                            ext.sub1_satvb_tx_count += 1;
                         }
                     }
                 }
-                // Per-tx protocol flags (set during output scan, used for fee attribution)
+
                 let mut tx_has_inscription = false;
                 let mut tx_has_runes = false;
+                let mut tx_has_stamps = false;
                 let mut tx_has_taproot_input = false;
                 let mut inputs_without_witness = 0u64;
 
-                // --- Inputs: counting, SegWit detection, RBF, witness bytes ---
-                // Track largest tx
                 if let Some(sz) = tx["size"].as_u64() {
                     if sz > largest_tx_size {
                         largest_tx_size = sz;
                     }
                 }
 
+                let first_input_txid = tx["vin"]
+                    .as_array()
+                    .and_then(|v| v.first())
+                    .and_then(|vin| vin["txid"].as_str());
+                let first_input_txid_bytes =
+                    first_input_txid.and_then(script_parse::decode_hex);
                 let mut has_witness = false;
                 let mut is_rbf = false;
+                let mut tx_input_spks: Vec<Vec<u8>> = Vec::new();
+                let mut tx_in_count = 0usize;
+
                 if let Some(vins) = tx["vin"].as_array() {
+                    tx_in_count = vins.len();
                     input_count += vins.len() as u64;
                     for vin in vins {
-                        // Witness detection + byte counting + inscription detection
+                        // Prevout inspection (verbosity 3): UTXO deltas, P2A spends, same-tx reuse.
+                        if let Some(prevout) = vin["prevout"].as_object() {
+                            let prev_sats = prevout
+                                .get("value")
+                                .and_then(|v| v.as_f64())
+                                .map(|v| (v * 100_000_000.0).round() as u64)
+                                .unwrap_or(0);
+                            if let Some(prev_hex) = prevout
+                                .get("scriptPubKey")
+                                .and_then(|s| s["hex"].as_str())
+                            {
+                                if let Some(prev_spk) =
+                                    script_parse::decode_hex(prev_hex)
+                                {
+                                    apply_utxo_delta(
+                                        &mut ext, &prev_spk, prev_sats, -1,
+                                    );
+                                    if prev_spk == [0x51, 0x02, 0x4e, 0x73] {
+                                        ext.p2a_spend_count += 1;
+                                    }
+                                    tx_input_spks.push(prev_spk);
+                                }
+                            }
+                        }
+
+                        // Legacy P2PKH scriptSig inspection: uncompressed pubkeys & non-ALL sighashes.
+                        if let Some(ss_hex) = vin["scriptSig"]["hex"].as_str() {
+                            if !ss_hex.is_empty() {
+                                if let Some(ss_bytes) =
+                                    script_parse::decode_hex(ss_hex)
+                                {
+                                    let (uncomp, non_all) =
+                                        inspect_p2pkh_scriptsig(&ss_bytes);
+                                    if uncomp {
+                                        ext.uncompressed_pubkey_count += 1;
+                                    }
+                                    if non_all {
+                                        ext.sighash_non_all_count += 1;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Witness detection + byte counting + exact Taproot inscription parsing
                         if vin["txinwitness"].as_array().is_none() {
                             inputs_without_witness += 1;
                         }
                         if let Some(wit) = vin["txinwitness"].as_array() {
                             has_witness = true;
-                            // Witness overhead: item count varint per input
-                            let wit_items = wit.len() as u64;
-                            witness_bytes += varint_size(wit_items);
+                            let wit_items_len = wit.len() as u64;
+                            let mut this_in_wit_bytes =
+                                varint_size(wit_items_len);
+                            let mut decoded_items: Vec<Vec<u8>> =
+                                Vec::with_capacity(wit.len());
                             for item in wit {
                                 if let Some(hex) = item.as_str() {
-                                    let item_bytes = (hex.len() as u64) / 2;
-                                    // Each item is prefixed by a length varint
-                                    witness_bytes += varint_size(item_bytes);
-                                    witness_bytes += item_bytes;
-                                    // Ordinals inscription envelope:
-                                    // OP_FALSE(00) OP_IF(63) OP_PUSH3(03) "ord"(6f7264)
-                                    if hex.contains("0063036f7264") {
-                                        inscription_count += 1;
-                                        tx_has_inscription = true;
-                                        // Calculate actual envelope overhead instead of fixed estimate.
-                                        // Envelope: OP_FALSE(1) OP_IF(1) OP_PUSH3(1) "ord"(3) = 6 bytes header
-                                        // + content-type marker OP_PUSH1(1) + type length(1) + type bytes(variable)
-                                        // + separator OP_0(1) + content-length push(1-3) + OP_ENDIF(1)
-                                        // Approximate: find envelope start, subtract from total
-                                        let overhead = if let Some(env_pos) =
-                                            hex.find("0063036f7264")
-                                        {
-                                            // Bytes before envelope + envelope header (6 bytes = 12 hex chars)
-                                            // + content-type section (scan for 00 separator after header)
-                                            let after_header = env_pos + 12; // past "0063036f7264"
-                                                                             // Find OP_0 separator (00) after content-type
-                                            let separator_pos = hex
-                                                [after_header..]
-                                                .find("00")
-                                                .map(|p| after_header + p)
-                                                .unwrap_or(after_header);
-                                            // overhead = header(6) + content-type section + separator(1) + OP_ENDIF(1)
-                                            let ct_bytes = (separator_pos
-                                                - after_header)
-                                                / 2;
-                                            (6 + ct_bytes + 2) as u64
-                                        } else {
-                                            10 // fallback
-                                        };
+                                    let raw = script_parse::decode_hex(hex)
+                                        .unwrap_or_default();
+                                    let item_bytes = raw.len() as u64;
+                                    this_in_wit_bytes +=
+                                        varint_size(item_bytes) + item_bytes;
+                                    decoded_items.push(raw);
+                                }
+                            }
+                            witness_bytes += this_in_wit_bytes;
+
+                            let wit_slices: Vec<&[u8]> = decoded_items
+                                .iter()
+                                .map(Vec::as_slice)
+                                .collect();
+
+                            let mut is_taproot_input = false;
+                            if wit_slices.len() == 1
+                                && (wit_slices[0].len() == 64
+                                    || wit_slices[0].len() == 65)
+                            {
+                                taproot_keypath_count += 1;
+                                tx_has_taproot_input = true;
+                                is_taproot_input = true;
+                            } else if let Some(tapscript) =
+                                script_parse::extract_tapscript(&wit_slices)
+                            {
+                                taproot_scriptpath_count += 1;
+                                tx_has_taproot_input = true;
+                                is_taproot_input = true;
+                                if has_taproot_annex(&wit_slices) {
+                                    ext.taproot_annex_count += 1;
+                                }
+                                let envelopes =
+                                    script_parse::parse_inscriptions_in_tapscript(
+                                        tapscript,
+                                    );
+                                if !envelopes.is_empty() {
+                                    inscription_count += envelopes.len() as u64;
+                                    inscription_envelope_bytes +=
+                                        tapscript.len() as u64;
+                                    tx_has_inscription = true;
+                                    for env in envelopes {
                                         inscription_bytes +=
-                                            item_bytes.saturating_sub(overhead);
-                                        inscription_envelope_bytes +=
-                                            item_bytes;
-                                        // BRC-20: inscription containing {"p":"brc-20"
-                                        if hex.contains(
-                                            "7b2270223a226272632d3230",
-                                        ) {
+                                            env.payload_bytes as u64;
+                                        if env.is_brc20 {
                                             brc20_count += 1;
-                                            // Estimated payload bytes, the
-                                            // same basis as
-                                            // `inscription_bytes`, so the
-                                            // CQ-19 volume split can subtract
-                                            // one from the other.
-                                            //
-                                            // It held whole witness items
-                                            // until 2026-10-11, which could
-                                            // not be subtracted from an
-                                            // envelope-adjusted payload
-                                            // without going negative. Two
-                                            // envelopes inside one item still
-                                            // count once, and a mixed item
-                                            // still counts in full; a
-                                            // substring test cannot partition
-                                            // either, and the chart copy has
-                                            // to say so.
-                                            brc20_bytes += item_bytes
-                                                .saturating_sub(overhead);
+                                            brc20_bytes +=
+                                                env.payload_bytes as u64;
+                                            brc20_envelope_bytes +=
+                                                env.envelope_bytes as u64;
                                         }
                                     }
                                 }
                             }
-                            // Taproot spend type detection:
-                            // Key-path: exactly 1 witness element (64-65 byte Schnorr sig)
-                            // Script-path: 2+ elements, last element starts with 0xc0 or 0xc1
-                            //              (taproot control block version byte)
-                            let wit_len = wit.len();
-                            if wit_len == 1 {
-                                if let Some(hex) = wit[0].as_str() {
-                                    let byte_len = hex.len() / 2;
-                                    if byte_len == 64 || byte_len == 65 {
-                                        taproot_keypath_count += 1;
-                                        tx_has_taproot_input = true;
-                                    }
-                                }
-                            } else if wit_len >= 2 {
-                                if let Some(last) =
-                                    wit.last().and_then(|v| v.as_str())
-                                {
-                                    if last.starts_with("c0")
-                                        || last.starts_with("c1")
-                                    {
-                                        taproot_scriptpath_count += 1;
-                                        tx_has_taproot_input = true;
-                                    }
-                                }
+                            if is_non_all_sighash_in_witness(&wit_slices) {
+                                ext.sighash_non_all_count += 1;
+                            }
+                            if is_taproot_input {
+                                ext.taproot_witness_bytes += this_in_wit_bytes;
+                            } else {
+                                ext.segwit_v0_witness_bytes +=
+                                    this_in_wit_bytes;
                             }
                         }
-                        // RBF: nSequence < 0xFFFFFFFE on any input signals
-                        // replaceability. This is BIP 125 as written and as
-                        // Core enforces it, with no carve-out.
-                        //
-                        // There was a carve-out here, skipping inputs that
-                        // spend a BIP 68 relative timelock on the grounds that
-                        // they set a low sequence for a different reason. It
-                        // never excluded anything, and could not:
-                        //
-                        //   - it read `vin.prevout`, which `getblock` returns
-                        //     only at verbosity 3. This call is verbosity 2.
-                        //     Probed against the node on 2026-09-25 at block
-                        //     900,000: prevout on 0 of 4,386 non-coinbase
-                        //     inputs at verbosity 2, 4,386 of 4,386 at 3.
-                        //   - it looked for OP_CHECKSEQUENCEVERIFY in the
-                        //     prevout's scriptPubKey asm, where a P2WSH or
-                        //     P2SH output shows a hash rather than a script.
-                        //     A Lightning close would not have matched even
-                        //     with prevout present.
-                        //
-                        // Removed rather than repaired, because the carve-out
-                        // was the deviation: a CSV-locked input really is
-                        // replaceable under BIP 125. Measured at verbosity 3
-                        // over blocks 850,000, 900,000 and the three at the
-                        // tip, 0 of 8,733 signalling transactions would have
-                        // been excluded, so no stored value changes.
+
                         if let Some(seq) = vin["sequence"].as_u64() {
                             if seq < 0xFFFF_FFFE {
                                 is_rbf = true;
+                            }
+                            // BIP-68 relative locktime active on tx v2+:
+                            // bit 31 clear and 16-bit value > 0.
+                            if tx_version >= 2
+                                && (seq & (1 << 31)) == 0
+                                && (seq & 0xFFFF) > 0
+                            {
+                                ext.csv_input_count += 1;
                             }
                         }
                     }
                 }
                 if has_witness {
                     segwit_spend_count += 1;
-                    // BIP 141 witness marker (0x00) + flag (0x01) = 2 bytes per witness tx
                     witness_bytes += 2;
-                    // Every input of a witness transaction serializes a
-                    // witness stack, and a non-witness input serializes an
-                    // empty one: a single 0x00 count byte. Core omits those
-                    // from `txinwitness` entirely, so counting only the
-                    // present arrays lost one byte per such input.
-                    //
-                    // Small and real: 128 bytes missing from 935,472 at
-                    // height 970,800, where 128 mixed-input transactions each
-                    // carried one. Independently established by checking
-                    // `tx.size - (tx.weight - tx.size) / 3` against the sum.
                     witness_bytes += inputs_without_witness;
                 }
                 if is_rbf {
                     rbf_count += 1;
                 }
 
-                // --- Outputs: counting, script type classification, OP_RETURN ---
+                // --- Outputs ---
+                let mut tx_spendable_values: Vec<u64> = Vec::new();
+                let mut tx_has_reuse = false;
+                let mut tx_reuse_value = 0u64;
                 if let Some(vouts) = tx["vout"].as_array() {
                     output_count += vouts.len() as u64;
                     for vout in vouts {
-                        if is_unspendable(
-                            vout["scriptPubKey"]["hex"].as_str().unwrap_or(""),
-                        ) {
+                        let spk_hex =
+                            vout["scriptPubKey"]["hex"].as_str().unwrap_or("");
+                        let raw_spk = script_parse::decode_hex(spk_hex)
+                            .unwrap_or_default();
+                        let unspendable = is_unspendable_bytes(&raw_spk);
+                        if unspendable {
                             unspendable_output_count += 1;
                         }
-                        // Sum output values (excludes coinbase: measures actual transfers)
                         let sats = vout["value"]
                             .as_f64()
                             .map(|v| (v * 100_000_000.0).round() as u64)
                             .unwrap_or(0);
                         total_output_value += sats;
+                        if !unspendable {
+                            apply_utxo_delta(&mut ext, &raw_spk, sats, 1);
+                            tx_spendable_values.push(sats);
+                            if sats <= 546 {
+                                ext.dust_output_count += 1;
+                            }
+                            if !tx_input_spks.is_empty()
+                                && tx_input_spks
+                                    .iter()
+                                    .any(|in_spk| in_spk == &raw_spk)
+                            {
+                                tx_has_reuse = true;
+                                tx_reuse_value += sats;
+                            }
+                        }
+                        if raw_spk.len() == 67
+                            && raw_spk[0] == 0x41
+                            && raw_spk[1] == 0x04
+                            && raw_spk[66] == 0xac
+                        {
+                            ext.uncompressed_pubkey_count += 1;
+                        }
+
                         match vout["scriptPubKey"]["type"].as_str() {
                             Some("pubkey") => {
                                 p2pk_count += 1;
                                 p2pk_value += sats;
                             }
-                            Some("pubkeyhash") => p2pkh_count += 1,
-                            Some("scripthash") => p2sh_count += 1,
-                            Some("witness_v0_keyhash") => p2wpkh_count += 1,
-                            Some("witness_v0_scripthash") => p2wsh_count += 1,
-                            // Core 28's pay-to-anchor, counted on its own
-                            // **and** left in the unknown bucket.
-                            //
-                            // The overlap is deliberate and temporary. These
-                            // had reached ~7% of outputs while sitting in
-                            // `unknown_script_count`, which is where the
-                            // eight-type denominator picks them up. Moving
-                            // them out without also adding `p2a_count` to
-                            // that denominator would shrink it by ~7% and
-                            // silently inflate every other type's share, on
-                            // 28 call sites across the chart builders whose
-                            // copy says "eight classified types".
-                            //
-                            // So the column is additive for now: new data,
-                            // zero change to any existing chart. Whether
-                            // anchors become a ninth classified type is a
-                            // semantics decision about live charts, recorded
-                            // as open in `backfill-scope-2026-09-30.md`.
-                            // Until it is taken, `p2a_count` is a subset of
-                            // `unknown_script_count`, not a sibling of it.
-                            // Counted here **and** left in the unknown
-                            // bucket, deliberately and temporarily.
-                            //
-                            // Promoting anchors to a ninth classified type
-                            // needs them added to four denominators in
-                            // `adoption.rs`, threaded through `BlockSummary`
-                            // for the per-block arm, and drawn as a ninth
-                            // line in `multi-velocity`, whose copy says the
-                            // lines sum to zero. Without all of that the
-                            // denominator loses ~7% and every other share
-                            // inflates.
-                            //
-                            // The parser and database layers for the
-                            // promotion are done; the chart layer is not. So
-                            // this stays a subset of `unknown_script_count`
-                            // until that lands. See
-                            // `notes/overnight-2026-10-11.md`.
+                            Some("pubkeyhash") => {
+                                p2pkh_count += 1;
+                                ext.p2pkh_value += sats;
+                            }
+                            Some("scripthash") => {
+                                p2sh_count += 1;
+                                ext.p2sh_value += sats;
+                            }
+                            Some("witness_v0_keyhash") => {
+                                p2wpkh_count += 1;
+                                ext.p2wpkh_value += sats;
+                            }
+                            Some("witness_v0_scripthash") => {
+                                p2wsh_count += 1;
+                                ext.p2wsh_value += sats;
+                            }
                             Some("anchor") => {
                                 p2a_count += 1;
                                 unknown_script_count += 1;
@@ -1933,27 +2287,19 @@ impl BitcoinRpc {
                                 taproot_spend_count += 1;
                             }
                             Some("nulldata") => {
-                                // OP_RETURN classification
-                                if let Some(hex) =
-                                    vout["scriptPubKey"]["hex"].as_str()
-                                {
-                                    let bytes = (hex.len() as u64) / 2;
-                                    // Tracked before classification, so the
-                                    // witness commitment and every protocol
-                                    // are measured alike: the question these
-                                    // answer is how big a payload policy
-                                    // allowed, not whose it was.
+                                if !spk_hex.is_empty() {
+                                    let bytes = raw_spk.len() as u64;
                                     if bytes > op_return_max_bytes {
                                         op_return_max_bytes = bytes;
                                     }
-                                    // 83 = OP_RETURN + pushdata + 80 payload,
-                                    // the old datacarrier ceiling as it
-                                    // appears on chain.
                                     if bytes > 83 {
                                         op_return_over_80_count += 1;
                                     }
-                                    let classification =
-                                        classifier::classify(hex, height);
+                                    let classification = classifier::classify(
+                                        spk_hex,
+                                        height,
+                                        first_input_txid,
+                                    );
                                     match classification {
                                         OpReturnType::SegwitCommit => continue,
                                         OpReturnType::Runes => {
@@ -1981,45 +2327,15 @@ impl BitcoinRpc {
                             Some("multisig") => {
                                 multisig_count += 1;
                                 multisig_value += sats;
-                                // Stamps: bare multisig with fake pubkeys (data encoding).
-                                // Real compressed pubkeys start with 02 or 03. If the hex
-                                // contains keys that don't, it's likely a Stamps output.
-                                if let Some(_hex) =
-                                    vout["scriptPubKey"]["hex"].as_str()
+                                if !tx_has_stamps
+                                    && classifier::is_bitcoin_stamp_output(
+                                        &raw_spk,
+                                        height,
+                                        first_input_txid_bytes.as_deref(),
+                                    )
                                 {
-                                    // Stamps multisig pattern: 1-of-N where N keys contain data.
-                                    // The asm starts with "1 <key1> <key2> ... N OP_CHECKMULTISIG"
-                                    // KNOWN BROKEN: this never fires. Stamps prefix
-                                    // their data keys with 02/03 precisely to
-                                    // look like valid compressed pubkeys, so
-                                    // testing the prefix tests the wrong
-                                    // property; validity means the point is on
-                                    // the secp256k1 curve. Measured 2026-09:
-                                    // zero detections chain-wide against 2.78M
-                                    // bare multisig outputs. Kept rather than
-                                    // deleted so stamps_count keeps a defined
-                                    // meaning until a real decoder replaces it.
-                                    // Check if any 33-byte "key" doesn't start with 02/03.
-                                    if let Some(asm) =
-                                        vout["scriptPubKey"]["asm"].as_str()
-                                    {
-                                        let parts: Vec<&str> =
-                                            asm.split_whitespace().collect();
-                                        // Valid multisig: M key1 key2 ... N OP_CHECKMULTISIG
-                                        if parts.len() >= 4 {
-                                            let has_fake_key = parts
-                                                [1..parts.len() - 2]
-                                                .iter()
-                                                .any(|k| {
-                                                    k.len() == 66
-                                                        && !k.starts_with("02")
-                                                        && !k.starts_with("03")
-                                                });
-                                            if has_fake_key {
-                                                stamps_count += 1;
-                                            }
-                                        }
-                                    }
+                                    stamps_count += 1;
+                                    tx_has_stamps = true;
                                 }
                             }
                             Some("nonstandard") => {
@@ -2030,12 +2346,26 @@ impl BitcoinRpc {
                     }
                 }
 
-                // Per-tx fee attribution by protocol
+                if tx_has_reuse {
+                    ext.same_tx_reuse_tx_count += 1;
+                    ext.same_tx_reuse_value += tx_reuse_value;
+                }
+                if let Some(pool) =
+                    detect_coinjoin(tx_in_count, &tx_spendable_values)
+                {
+                    ext.coinjoin_tx_count += 1;
+                    ext.coinjoin_value += pool;
+                }
+
+                // Per-tx fee attribution by protocol + exact overlap
                 if tx_has_inscription {
                     inscription_fees += this_fee_sats;
                 }
                 if tx_has_runes {
                     runes_fees += this_fee_sats;
+                }
+                if tx_has_inscription && tx_has_runes {
+                    protocol_overlap_fees += this_fee_sats;
                 }
 
                 // Classify tx by input type (taproot > segwit > legacy)
@@ -2047,6 +2377,12 @@ impl BitcoinRpc {
                     legacy_tx_count += 1;
                 }
             }
+        }
+
+        if exact_fee_count == n_tx.saturating_sub(1) && n_tx > 0 {
+            ext.unclaimed_reward_sats = subsidy
+                .saturating_add(exact_fee_sum)
+                .saturating_sub(coinbase_value);
         }
 
         tx_fees.sort_unstable();
@@ -2083,8 +2419,15 @@ impl BitcoinRpc {
         } else {
             0.0
         };
+        let (
+            weighted_fee_rate_p10,
+            weighted_fee_rate_p25,
+            weighted_median_fee_rate,
+            weighted_fee_rate_p75,
+            weighted_fee_rate_p90,
+        ) = compute_weighted_fee_percentiles(&mut tx_weighted_fee_rates);
 
-        Block {
+        let block = Block {
             hash,
             height,
             time,
@@ -2142,16 +2485,6 @@ impl BitcoinRpc {
             inscription_envelope_bytes,
             brc20_count,
             total_output_value,
-            // Derived, not observed. This used to sum `vin.prevout.value`,
-            // but `getblock` is called at verbosity 2 and Core only returns
-            // prevout at verbosity 3, so the field silently never matched and
-            // the column was 0 for all 965,970 blocks while one chart plotted
-            // it as data. Verbosity 3 would fix the read at the cost of a much
-            // larger response on a 4GB box; the accounting identity gives the
-            // same number for free, and exactly: every satoshi entering the
-            // non-coinbase transactions either leaves as an output or is the
-            // fee. `total_output_value` skips the coinbase (txs.iter().skip(1))
-            // and `total_fees` is the block's fee total, so the two sides match.
             total_input_value: total_output_value + total_fees,
             fee_rate_p10,
             fee_rate_p90,
@@ -2167,7 +2500,19 @@ impl BitcoinRpc {
             coinbase_payout_address,
             fee_rate_p25,
             fee_rate_p75,
-        }
+            brc20_envelope_bytes,
+            protocol_overlap_fees,
+            coinbase_op_return_count,
+            coinbase_op_return_bytes,
+            coinbase_has_witness_commitment,
+            coinbase_op_return_tags,
+            weighted_fee_rate_p10,
+            weighted_fee_rate_p25,
+            weighted_median_fee_rate,
+            weighted_fee_rate_p75,
+            weighted_fee_rate_p90,
+        };
+        (block, ext)
     }
 
     /// Fetch a block by height over the raw path.
@@ -2807,6 +3152,12 @@ mod raw_parity {
                 | "max_tx_fee"
                 | "inscription_fees"
                 | "runes_fees"
+                | "protocol_overlap_fees"
+                | "weighted_fee_rate_p10"
+                | "weighted_fee_rate_p25"
+                | "weighted_median_fee_rate"
+                | "weighted_fee_rate_p75"
+                | "weighted_fee_rate_p90"
                 | "total_input_value"
         )
     }

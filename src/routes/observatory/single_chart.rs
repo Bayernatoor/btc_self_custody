@@ -269,6 +269,9 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
     // the fee unit. Defaults match what the card shows.
     let (pct_mode, set_pct_mode) = signal(true);
     let (fee_sats, set_fee_sats) = signal(false);
+    // Weight-weighted (Core/mempool.space vbyte weighting) vs equal-vote per-tx
+    // fee rate percentiles on `median-rate` and `fee-heatmap`.
+    let (fee_weighted, set_fee_weighted) = signal(true);
     // Collapsing the rail is the lever that actually makes the chart fill a
     // wide monitor: more height alone still leaves a 16:9 plot. Only applies
     // from `lg` up, since below that the rail is stacked underneath and costs
@@ -492,6 +495,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         let flags = overlay_flags.get();
         let pct = pct_mode.get();
         let sats = fee_sats.get();
+        let weighted = fee_weighted.get();
         let logv = log_scale.get() && meta.supports_log();
 
         let cmp = compare_meta.get();
@@ -598,12 +602,36 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     (
                         DashboardData::PerBlock(blocks),
                         Source::Dashboard { per_block, .. },
-                    ) => finish(per_block(blocks), false),
+                    ) => {
+                        let v = match meta.slug {
+                            "median-rate" => {
+                                crate::stats::charts::median_fee_rate_chart_mode(
+                                    blocks, weighted,
+                                )
+                            }
+                            "fee-heatmap" => {
+                                crate::stats::charts::fee_rate_heatmap_chart_mode(
+                                    blocks, weighted,
+                                )
+                            }
+                            _ => per_block(blocks),
+                        };
+                        finish(v, false)
+                    }
                     (
                         DashboardData::Daily(days),
                         Source::Dashboard { daily, .. },
                     ) => match daily {
-                        Daily::Fn(f) => finish(f(days), true),
+                        Daily::Fn(f) => {
+                            let v = if meta.slug == "median-rate" {
+                                crate::stats::charts::median_fee_rate_chart_daily_mode(
+                                    days, weighted,
+                                )
+                            } else {
+                                f(days)
+                            };
+                            finish(v, true)
+                        }
                         Daily::Unavailable => String::new(),
                     },
                     (DashboardData::PerBlock(blocks), Source::ChainSize) => {
@@ -964,6 +992,29 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                             class=move || if fee_sats.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
                             on:click=move |_| set_fee_sats.set(true)
                         >"sats"</button>
+                    </div>
+                })}
+
+                {matches!(meta.slug, "median-rate" | "fee-heatmap").then(|| view! {
+                    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs text-white/60">"Weighting"</span>
+                            <button
+                                class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
+                                on:click=move |_| set_fee_weighted.set(true)
+                            >"By vbyte (Core)"</button>
+                            <button
+                                class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" }
+                                on:click=move |_| set_fee_weighted.set(false)
+                            >"By tx"</button>
+                        </div>
+                        <span class="text-[11px] text-white/50">
+                            {move || if fee_weighted.get() {
+                                "Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
+                            } else {
+                                "Gives every transaction one equal vote, showing what the typical transaction paid."
+                            }}
+                        </span>
                     </div>
                 })}
             </div>

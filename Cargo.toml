@@ -56,6 +56,15 @@ path = "src/bin/backfill_notable.rs"
 name = "backfill_notable"
 required-features = ["ssr"]
 
+# Unified Sweep 16 + Lookout v2 + BlockExtendedStats backfill CLI.
+# Reads Bitcoin Core's `blk*.dat` + `rev*.dat` strictly read-only (~1-3 hours
+# for the full chain) with automatic RPC `getblock(..., 3)` fallback and
+# 50-block parity verification.
+[[bin]]
+path = "src/bin/backfill_unified.rs"
+name = "backfill_unified"
+required-features = ["ssr"]
+
 [dependencies]
 axum = { version = "0.8", optional = true }
 console_error_panic_hook = "0.1"

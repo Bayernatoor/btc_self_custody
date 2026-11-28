@@ -562,6 +562,13 @@ fn uniform_block(height: u64, timestamp: u64) -> BlockSummary {
         taproot_tx_count: 799,
         coinbase_text: "/uniform/".to_string(),
         miner: String::new(),
+        brc20_envelope_bytes: 7_500,
+        protocol_overlap_fees: 250_000,
+        weighted_fee_rate_p10: 3.5,
+        weighted_fee_rate_p25: 7.0,
+        weighted_median_fee_rate: 13.0,
+        weighted_fee_rate_p75: 22.0,
+        weighted_fee_rate_p90: 45.0,
     }
 }
 
@@ -635,6 +642,13 @@ fn uniform_day(b: &BlockSummary, date: &str) -> DailyAggregate {
         avg_legacy_tx_count: b.legacy_tx_count as f64,
         avg_segwit_tx_count: b.segwit_tx_count as f64,
         avg_taproot_tx_count: b.taproot_tx_count as f64,
+        avg_brc20_envelope_bytes: b.brc20_envelope_bytes as f64,
+        total_protocol_overlap_fees: b.protocol_overlap_fees * n,
+        avg_weighted_fee_rate_p10: b.weighted_fee_rate_p10,
+        avg_weighted_fee_rate_p25: b.weighted_fee_rate_p25,
+        avg_weighted_median_fee_rate: b.weighted_median_fee_rate,
+        avg_weighted_fee_rate_p75: b.weighted_fee_rate_p75,
+        avg_weighted_fee_rate_p90: b.weighted_fee_rate_p90,
     }
 }
 

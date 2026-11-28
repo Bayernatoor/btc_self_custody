@@ -940,8 +940,9 @@ pub fn extract_readable_op_return(
 
     // Fast byte check + canonical protocol classifier reuse (when Sweep 16
     // upgrades classifier::classify with Counterparty RC4, this stays in sync).
-    let spk_hex = encode_hex_lower(script_pubkey);
-    if classifier::classify(&spk_hex, height) != OpReturnType::DataCarrier {
+    if classifier::classify_bytes(script_pubkey, height, None)
+        != OpReturnType::DataCarrier
+    {
         return None;
     }
 
@@ -1186,16 +1187,6 @@ pub fn extract_readable_text(payload: &[u8]) -> Option<String> {
         return filter_human_message(payload);
     }
     None
-}
-
-fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 #[cfg(test)]

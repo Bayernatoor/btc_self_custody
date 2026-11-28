@@ -456,6 +456,15 @@ pub async fn reconcile_live_block(
         }
     };
 
+    // Persist 1:1 `block_extended_stats` (same-tx reuse, live PQ UTXO deltas,
+    // P2A spends, protocol quirks) from the v3 JSON we already fetched.
+    let (_, ext) = BitcoinRpc::parse_block_and_extended(&block_json);
+    if let Err(e) = db::upsert_block_extended_stats(&conn, &[ext]) {
+        tracing::warn!(
+            "BlockExtendedStats: upsert failed at height {height}: {e}"
+        );
+    }
+
     let rolling_med = db::query_rolling_median_fee_rate(
         &conn,
         height,
