@@ -2878,14 +2878,24 @@ impl BitcoinRpc {
             .map_err(|e| StatsError::Rpc(e.to_string()))
     }
 
-    /// Fetch a transaction by txid using getrawtransaction with verbose=true.
-    /// Requires txindex=1 on the node. Returns the full decoded tx JSON.
+    /// Fetch a transaction by txid using `getrawtransaction` at verbosity 2
+    /// (which includes `fee` and `vin[].prevout` for both mempool and confirmed
+    /// blocks on archival nodes), falling back to verbosity 1 if needed.
+    /// Requires `txindex=1` for historical confirmed transactions.
     pub async fn get_raw_transaction(
         &self,
         txid: &str,
     ) -> Result<Value, StatsError> {
-        self.call("getrawtransaction", &[json!(txid), json!(true)])
+        match self
+            .call("getrawtransaction", &[json!(txid), json!(2)])
             .await
+        {
+            Ok(v) => Ok(v),
+            Err(_) => {
+                self.call("getrawtransaction", &[json!(txid), json!(true)])
+                    .await
+            }
+        }
     }
 
     /// Fetch a transaction inside a specific block using getrawtransaction's

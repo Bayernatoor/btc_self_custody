@@ -526,8 +526,8 @@ pub fn ObservatoryNav() -> impl IntoView {
         ("/observatory/logbook", "Logbook"),
         ("/observatory/almanac", "Almanac"),
         ("/observatory/archives", "The Archives"),
-        ("/observatory/signaling", "Signaling"),
         ("/observatory/lookout", "The Lookout"),
+        ("/observatory/signaling", "Signaling"),
     ];
 
     let charts: Vec<(&'static str, &'static str)> = vec![

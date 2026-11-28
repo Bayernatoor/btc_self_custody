@@ -1232,12 +1232,27 @@
             return bytes + ' B';
         };
 
+        var fmtSats = function(sats) {
+            if (sats == null) return '\u2014';
+            if (sats === 0) return '0 BTC';
+            if (sats >= 100000) return (sats / 1e8).toFixed(8) + ' BTC';
+            return sats.toLocaleString() + ' sats';
+        };
+
+        var fmtFee = function(sats) {
+            if (sats == null) return '\u2014';
+            if (sats >= 100000) {
+                return sats.toLocaleString() + ' sats (' + (sats / 1e8).toFixed(5) + ' BTC)';
+            }
+            return sats.toLocaleString() + ' sats';
+        };
+
         var titleEl = document.getElementById('tx-detail-title');
         var shortTxid = txid.substring(0, 10) + '\u2026' + txid.slice(-8);
         titleEl.textContent = 'Transaction';
         titleEl.className = 'text-white font-medium';
 
-        var fmtFirstSeen = function(ts) {
+        var fmtTimestamp = function(ts) {
             if (!ts || !isFinite(ts) || ts <= 0) return null;
             var d = new Date(ts * 1000);
             var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -1249,15 +1264,23 @@
             if (ageSec < 60) ageStr = ageSec + 's ago';
             else if (ageSec < 3600) ageStr = Math.floor(ageSec / 60) + 'm ' + (ageSec % 60) + 's ago';
             else if (ageSec < 86400) ageStr = Math.floor(ageSec / 3600) + 'h ' + Math.floor((ageSec % 3600) / 60) + 'm ago';
-            else ageStr = Math.floor(ageSec / 86400) + 'd ' + Math.floor((ageSec % 86400) / 3600) + 'h ago';
+            else if (ageSec < 365 * 86400) ageStr = Math.floor(ageSec / 86400) + 'd ' + Math.floor((ageSec % 86400) / 3600) + 'h ago';
+            else ageStr = (ageSec / (365.25 * 86400)).toFixed(1) + 'y ago';
+
             var now = new Date();
-            var sameDay = d.getFullYear() === now.getFullYear()
+            var sameYear = d.getFullYear() === now.getFullYear();
+            var sameDay = sameYear
                 && d.getMonth() === now.getMonth()
                 && d.getDate() === now.getDate()
                 && ageSec < 18 * 3600;
-            var clock = sameDay
-                ? (hh + ':' + mm + ':' + ss)
-                : (months[d.getMonth()] + ' ' + d.getDate() + ', ' + hh + ':' + mm + ':' + ss);
+            var clock;
+            if (sameDay) {
+                clock = hh + ':' + mm + ':' + ss;
+            } else if (sameYear) {
+                clock = months[d.getMonth()] + ' ' + d.getDate() + ', ' + hh + ':' + mm + ':' + ss;
+            } else {
+                clock = months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + ', ' + hh + ':' + mm + ':' + ss;
+            }
             return clock + ' (' + ageStr + ')';
         };
 
@@ -1271,163 +1294,264 @@
             return '$' + v.toFixed(0);
         };
 
-        // Category badges row (when opened from The Lookout)
-        if (localData && Array.isArray(localData.tags) && localData.tags.length > 0) {
-            var tagRow = document.createElement('div');
-            tagRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;';
-            for (var ti = 0; ti < localData.tags.length; ti++) {
-                var tg = localData.tags[ti];
-                if (!tg || !tg.label) continue;
-                var tc = tg.color || '#f7931a';
-                var pill = document.createElement('span');
-                pill.style.cssText = 'padding:2px 8px;border-radius:9999px;font-family:monospace;font-size:11px;font-weight:700;background:' + tc + '22;color:' + tc + ';border:1px solid ' + tc + '55;';
-                pill.textContent = tg.label;
-                tagRow.appendChild(pill);
+        var buildFooterLink = function() {
+            var link = document.createElement('div');
+            link.style.cssText = 'text-align:center;padding-top:4px';
+            var a = document.createElement('a');
+            a.href = 'https://mempool.space/tx/' + txid;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.style.cssText = 'color:#f7931a;font-size:12px;opacity:0.85;transition:opacity 0.15s';
+            a.textContent = 'View on mempool.space \u2192';
+            a.addEventListener('mouseenter', function() { a.style.opacity = '1'; });
+            a.addEventListener('mouseleave', function() { a.style.opacity = '0.85'; });
+            link.appendChild(a);
+            return link;
+        };
+
+        var appendBanners = function(container, landmarks) {
+            if (Array.isArray(landmarks) && landmarks.length > 0) {
+                for (var li = 0; li < landmarks.length; li++) {
+                    var lm = landmarks[li];
+                    var lmColor = lm.color || '#f7931a';
+                    var card = document.createElement('div');
+                    card.style.cssText = 'margin-bottom:10px;padding:10px 12px;border-radius:10px;background:rgba(247,147,26,0.08);border:1px solid ' + lmColor + '55;';
+
+                    var topRow = document.createElement('div');
+                    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-family:monospace;font-size:10px;';
+                    var catBadge = document.createElement('span');
+                    catBadge.style.cssText = 'color:' + lmColor + ';font-weight:700;text-transform:uppercase;letter-spacing:0.06em;';
+                    catBadge.textContent = '\u2605 ' + (lm.category || 'Landmark');
+                    var dateSpan = document.createElement('span');
+                    dateSpan.style.cssText = 'color:rgba(255,255,255,0.6);';
+                    dateSpan.textContent = lm.date || '';
+                    topRow.appendChild(catBadge);
+                    topRow.appendChild(dateSpan);
+                    card.appendChild(topRow);
+
+                    var lmTitle = document.createElement('div');
+                    lmTitle.style.cssText = 'font-weight:600;font-size:13px;color:#ffffff;margin-bottom:4px;';
+                    lmTitle.textContent = lm.title || '';
+                    card.appendChild(lmTitle);
+
+                    var lmDesc = document.createElement('p');
+                    lmDesc.style.cssText = 'margin:0;font-size:12px;line-height:1.5;color:rgba(255,255,255,0.82);';
+                    lmDesc.textContent = lm.description || '';
+                    card.appendChild(lmDesc);
+
+                    if (window.location.pathname !== '/observatory/archives') {
+                        var lmActions = document.createElement('div');
+                        lmActions.style.cssText = 'margin-top:8px;font-size:11px;font-family:monospace;';
+                        var archLink = document.createElement('a');
+                        archLink.href = lm.slug ? '/observatory/archives#' + lm.slug : '/observatory/archives';
+                        archLink.style.cssText = 'color:rgba(247,147,26,0.9);text-decoration:none;';
+                        archLink.textContent = 'Read in The Archives \u2192';
+                        lmActions.appendChild(archLink);
+                        card.appendChild(lmActions);
+                    }
+                    container.appendChild(card);
+                }
             }
-            body.appendChild(tagRow);
-        }
 
-        // Decoded OP_RETURN message callout (strictly textContent, never innerHTML)
-        if (localData && localData.opReturnText) {
-            var msgBox = document.createElement('div');
-            msgBox.style.cssText = 'margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,165,0,0.08);border:1px solid rgba(255,165,0,0.35);';
-            var msgHead = document.createElement('div');
-            msgHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-family:monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:#ffa500;';
-            var msgLabel = document.createElement('span');
-            msgLabel.textContent = 'OP_RETURN Message';
-            var copyMsgBtn = document.createElement('button');
-            copyMsgBtn.type = 'button';
-            copyMsgBtn.style.cssText = 'padding:2px 7px;border-radius:5px;background:rgba(255,165,0,0.16);border:1px solid rgba(255,165,0,0.35);color:#ffd599;cursor:pointer;font-family:monospace;font-size:10px;';
-            copyMsgBtn.textContent = 'Copy';
-            (function(rawMsg, btn) {
-                btn.addEventListener('click', function() {
-                    navigator.clipboard.writeText(rawMsg);
-                    btn.textContent = 'Copied!';
-                    setTimeout(function() { btn.textContent = 'Copy'; }, 1400);
-                });
-            })(String(localData.opReturnText), copyMsgBtn);
-            msgHead.appendChild(msgLabel);
-            msgHead.appendChild(copyMsgBtn);
-            msgBox.appendChild(msgHead);
+            // Category badges row (when opened from The Lookout)
+            if (localData && Array.isArray(localData.tags) && localData.tags.length > 0) {
+                var tagRow = document.createElement('div');
+                tagRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;';
+                for (var ti = 0; ti < localData.tags.length; ti++) {
+                    var tg = localData.tags[ti];
+                    if (!tg || !tg.label) continue;
+                    var tc = tg.color || '#f7931a';
+                    var pill = document.createElement('span');
+                    pill.style.cssText = 'padding:2px 8px;border-radius:9999px;font-family:monospace;font-size:11px;font-weight:700;background:' + tc + '22;color:' + tc + ';border:1px solid ' + tc + '55;';
+                    pill.textContent = tg.label;
+                    tagRow.appendChild(pill);
+                }
+                container.appendChild(tagRow);
+            }
 
-            var msgBody = document.createElement('div');
-            msgBody.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.5;color:#ffffff;white-space:pre-wrap;word-break:break-word;';
-            msgBody.textContent = String(localData.opReturnText);
-            msgBox.appendChild(msgBody);
-            body.appendChild(msgBox);
-        }
+            // Decoded OP_RETURN message callout (strictly textContent, never innerHTML)
+            if (localData && localData.opReturnText) {
+                var msgBox = document.createElement('div');
+                msgBox.style.cssText = 'margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,165,0,0.08);border:1px solid rgba(255,165,0,0.35);';
+                var msgHead = document.createElement('div');
+                msgHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-family:monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:#ffa500;';
+                var msgLabel = document.createElement('span');
+                msgLabel.textContent = 'OP_RETURN Message';
+                var copyMsgBtn = document.createElement('button');
+                copyMsgBtn.type = 'button';
+                copyMsgBtn.style.cssText = 'padding:2px 7px;border-radius:5px;background:rgba(255,165,0,0.16);border:1px solid rgba(255,165,0,0.35);color:#ffd599;cursor:pointer;font-family:monospace;font-size:10px;';
+                copyMsgBtn.textContent = 'Copy';
+                (function(rawMsg, btn) {
+                    btn.addEventListener('click', function() {
+                        navigator.clipboard.writeText(rawMsg);
+                        btn.textContent = 'Copied!';
+                        setTimeout(function() { btn.textContent = 'Copy'; }, 1400);
+                    });
+                })(String(localData.opReturnText), copyMsgBtn);
+                msgHead.appendChild(msgLabel);
+                msgHead.appendChild(copyMsgBtn);
+                msgBox.appendChild(msgHead);
 
-        // Show local data immediately (from brick or Lookout row)
+                var msgBody = document.createElement('div');
+                msgBody.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.5;color:#ffffff;white-space:pre-wrap;word-break:break-word;';
+                msgBody.textContent = String(localData.opReturnText);
+                msgBox.appendChild(msgBody);
+                container.appendChild(msgBox);
+            }
+        };
+
+        var buildIoSection = function(title, items, totalCount) {
+            var frag = document.createDocumentFragment();
+            if (!Array.isArray(items) || items.length === 0) return frag;
+
+            var startOpen = items.length <= 4;
+            var toggle = document.createElement('div');
+            toggle.className = 'bd-section';
+            toggle.style.cssText = 'cursor:pointer;user-select:none;display:flex;align-items:center;justify-content:space-between';
+            var lbl = document.createElement('span');
+            lbl.textContent = title + ' (' + (totalCount || items.length).toLocaleString() + ')';
+            var arrow = document.createElement('span');
+            arrow.textContent = '\u25B6';
+            arrow.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.5);transition:transform 0.2s;' + (startOpen ? 'transform:rotate(90deg)' : '');
+            toggle.appendChild(lbl);
+            toggle.appendChild(arrow);
+            frag.appendChild(toggle);
+
+            var list = document.createElement('div');
+            list.style.cssText = startOpen ? 'display:block' : 'display:none';
+
+            for (var i = 0; i < items.length; i++) {
+                var it = items[i];
+                var rawLabel = (it && it.label) ? String(it.label) : '\u2014';
+                var displayLabel = rawLabel.length > 26
+                    ? (rawLabel.substring(0, 12) + '\u2026' + rawLabel.slice(-10))
+                    : rawLabel;
+                var valStr = (it && it.value != null) ? fmtSats(it.value) : '\u2014';
+
+                var row = document.createElement('div');
+                row.className = 'bd-row';
+                row.style.cssText = 'gap:8px;align-items:center';
+
+                var left = document.createElement('span');
+                left.className = 'bd-label';
+                left.style.cssText = 'font-family:monospace;font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                if (it && it.copy) {
+                    left.style.cursor = 'pointer';
+                    left.style.color = 'rgba(255,255,255,0.82)';
+                    left.title = 'Click to copy: ' + it.copy;
+                    left.textContent = displayLabel;
+                    (function(el, fullCopy, origDisp) {
+                        el.addEventListener('click', function() {
+                            navigator.clipboard.writeText(String(fullCopy));
+                            el.textContent = 'Copied!';
+                            el.style.color = '#22c55e';
+                            setTimeout(function() {
+                                el.textContent = origDisp;
+                                el.style.color = 'rgba(255,255,255,0.82)';
+                            }, 1300);
+                        });
+                    })(left, it.copy, displayLabel);
+                } else {
+                    left.textContent = displayLabel;
+                }
+
+                var right = document.createElement('span');
+                right.className = 'bd-val';
+                right.style.cssText = 'font-size:11px;white-space:nowrap;flex-shrink:0';
+                right.textContent = valStr;
+
+                row.appendChild(left);
+                row.appendChild(right);
+                list.appendChild(row);
+            }
+
+            if (totalCount && totalCount > items.length) {
+                var more = document.createElement('div');
+                more.style.cssText = 'font-size:11px;color:rgba(255,255,255,0.55);text-align:right;padding-top:4px;font-style:italic';
+                more.textContent = 'Showing first ' + items.length + ' of ' + totalCount.toLocaleString();
+                list.appendChild(more);
+            }
+
+            toggle.addEventListener('click', function() {
+                var open = list.style.display !== 'none';
+                list.style.display = open ? 'none' : 'block';
+                arrow.style.transform = open ? '' : 'rotate(90deg)';
+            });
+
+            frag.appendChild(list);
+            return frag;
+        };
+
+        // Immediate preview while /api/stats/tx/{txid} loads
+        appendBanners(body, null);
+        body.appendChild(bdCopyRow('TXID', shortTxid, txid));
         if (localData) {
-            body.appendChild(bdCopyRow('TXID', shortTxid, txid));
             if (localData.fee != null)
-                body.appendChild(bdRow('Fee', localData.fee.toLocaleString() + ' sats'));
-            if (localData.vsize != null)
-                body.appendChild(bdRow('Virtual Size', localData.vsize.toLocaleString() + ' vB'));
+                body.appendChild(bdRow('Fee', fmtFee(localData.fee)));
             if (localData.feeRate != null)
                 body.appendChild(bdRow('Fee Rate', localData.feeRate.toFixed(1) + ' sat/vB'));
-            var effSats = localData.effectiveValue && localData.effectiveValue > 0 ? localData.effectiveValue : localData.value;
-            var effUsd = localData.effectiveValueUsd && localData.effectiveValueUsd > 0 ? localData.effectiveValueUsd : localData.valueUsd;
-            if (effSats != null && effSats > 0) {
-                var usdSuffix = fmtUsd(effUsd);
-                var valLabel = (localData.effectiveValue > 0 && localData.value > 0 && localData.effectiveValue < localData.value)
-                    ? 'Effective Value'
-                    : 'Value';
-                body.appendChild(bdRow(valLabel, (effSats / 1e8).toFixed(8) + ' BTC' + (usdSuffix ? ' (' + usdSuffix + ')' : '')));
-            }
-            if (localData.effectiveValue > 0 && localData.value > 0 && localData.effectiveValue < localData.value) {
-                body.appendChild(bdRow('Raw Output Total', (localData.value / 1e8).toFixed(8) + ' BTC'));
-            }
-            if (localData.matchedOutputValue && localData.matchedOutputValue > 0) {
-                body.appendChild(bdRow('Matched Output', (localData.matchedOutputValue / 1e8).toFixed(8) + ' BTC'));
-            }
-            if (localData.inscriptionBytes && localData.inscriptionBytes > 0) {
-                var mimeTxt = localData.inscriptionMime ? ' \u00b7 ' + localData.inscriptionMime : '';
-                body.appendChild(bdRow('Inscription', fmtSize(localData.inscriptionBytes) + mimeTxt));
-            }
-            if (localData.witnessBytes && localData.witnessBytes > 0) {
-                body.appendChild(bdRow('Witness Data', fmtSize(localData.witnessBytes)));
+            if (localData.vsize != null)
+                body.appendChild(bdRow('Virtual Size', localData.vsize.toLocaleString() + ' vB'));
+            var initEffSats = localData.effectiveValue && localData.effectiveValue > 0 ? localData.effectiveValue : localData.value;
+            var initEffUsd = localData.effectiveValueUsd && localData.effectiveValueUsd > 0 ? localData.effectiveValueUsd : localData.valueUsd;
+            if (initEffSats != null && initEffSats > 0) {
+                var initUsd = fmtUsd(initEffUsd);
+                body.appendChild(bdRow('Value', (initEffSats / 1e8).toFixed(8) + ' BTC' + (initUsd ? ' (' + initUsd + ')' : '')));
             }
             if (localFirstSeen) {
-                var lfs = fmtFirstSeen(localFirstSeen);
+                var lfs = fmtTimestamp(localFirstSeen);
                 if (lfs) body.appendChild(bdRow('First Seen', lfs));
             }
-        } else {
-            body.appendChild(bdCopyRow('TXID', shortTxid, txid));
         }
-
-        // Loading indicator for API fetch
-        var loadingRow = bdRow('', 'Loading details...');
+        var loadingRow = bdRow('', 'Loading node details...');
         body.appendChild(bdDivider());
         body.appendChild(loadingRow);
-
-        // External link
         body.appendChild(bdDivider());
-        var link = document.createElement('div');
-        link.style.cssText = 'text-align:center;padding-top:4px';
-        var a = document.createElement('a');
-        a.href = 'https://mempool.space/tx/' + txid;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.style.cssText = 'color:#f7931a;font-size:12px;opacity:0.7;transition:opacity 0.15s';
-        a.textContent = 'View on mempool.space \u2192';
-        a.addEventListener('mouseenter', function() { a.style.opacity = '1'; });
-        a.addEventListener('mouseleave', function() { a.style.opacity = '0.7'; });
-        link.appendChild(a);
-        body.appendChild(link);
+        body.appendChild(buildFooterLink());
 
         modal.classList.remove('hidden');
 
-        // Fetch full details via local node RPC (getrawtransaction)
+        // Fetch full details via local node RPC (getrawtransaction verbosity 2)
         fetch('/api/stats/tx/' + txid)
             .then(function(r) { return r.ok ? r.json() : null; })
             .then(function(tx) {
                 if (!tx) {
-                    loadingRow.lastChild.textContent = 'Details unavailable';
+                    if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
                     return;
                 }
-                // Remove loading row and rebuild with full data
-                if (loadingRow.parentNode) loadingRow.parentNode.removeChild(loadingRow);
 
-                // Find the divider before the link and insert details there
-                var dividers = body.querySelectorAll('.bd-divider');
-                var insertBefore = dividers.length > 1 ? dividers[dividers.length - 1] : link;
+                // Rebuild cleanly into unified, logically grouped sections (no duplicates)
+                body.textContent = '';
+                appendBanners(body, tx.landmarks);
+                body.appendChild(bdCopyRow('TXID', shortTxid, txid));
 
-                var details = document.createDocumentFragment();
-                details.appendChild(bdSection('Transaction Details'));
-
-                // Inputs & outputs
-                if (tx.inputs) details.appendChild(bdRow('Inputs', tx.inputs.toLocaleString()));
-                if (tx.outputs) details.appendChild(bdRow('Outputs', tx.outputs.toLocaleString()));
-
-                // Size & weight
-                if (tx.size) details.appendChild(bdRow('Size', fmtSize(tx.size)));
-                if (tx.weight) details.appendChild(bdRow('Weight', tx.weight.toLocaleString() + ' WU'));
-
-                // Fee
-                if (tx.fee) {
-                    details.appendChild(bdRow('Fee', tx.fee.toLocaleString() + ' sats'));
-                }
-                if (tx.fee_rate) {
-                    details.appendChild(bdRow('Fee Rate', tx.fee_rate.toFixed(1) + ' sat/vB'));
-                }
-
-                // Total output value
-                if (tx.total_output) {
-                    details.appendChild(bdRow('Total Output', (tx.total_output / 1e8).toFixed(8) + ' BTC'));
-                }
-
-                // First seen / block time
-                if (!localFirstSeen && tx.first_seen) {
-                    var apiFs = fmtFirstSeen(tx.first_seen);
-                    if (apiFs) details.appendChild(bdRow('First Seen', apiFs));
-                }
-
-                // Confirmation status
+                // -- Confirmation --
+                body.appendChild(bdDivider());
+                body.appendChild(bdSection('Confirmation'));
+                var statusRow = document.createElement('div');
+                statusRow.className = 'bd-row';
+                var statusLbl = document.createElement('span');
+                statusLbl.className = 'bd-label';
+                statusLbl.textContent = 'Status';
+                var statusVal = document.createElement('span');
+                statusVal.className = 'bd-val';
                 if (tx.confirmed) {
-                    details.appendChild(bdRow('Status', 'Confirmed'));
-                    var bh = tx.block_height || (localData && localData.confirmedHeight) || null;
-                    if (bh) {
+                    statusVal.textContent = 'Confirmed';
+                    statusVal.style.color = '#22c55e';
+                } else {
+                    statusVal.textContent = 'Unconfirmed (Mempool)';
+                    statusVal.style.color = '#f7931a';
+                }
+                statusRow.appendChild(statusLbl);
+                statusRow.appendChild(statusVal);
+                body.appendChild(statusRow);
+
+                if (tx.confirmed) {
+                    if (tx.confirmations) {
+                        body.appendChild(bdRow('Confirmations', tx.confirmations.toLocaleString()));
+                    }
+                    var bh = tx.block_height != null ? tx.block_height : (localData && localData.confirmedHeight != null ? localData.confirmedHeight : null);
+                    if (bh != null) {
                         var bRow = document.createElement('div');
                         bRow.className = 'bd-row';
                         var bLbl = document.createElement('span');
@@ -1445,28 +1569,99 @@
                         })(Number(bh));
                         bRow.appendChild(bLbl);
                         bRow.appendChild(bBtn);
-                        details.appendChild(bRow);
+                        body.appendChild(bRow);
                     }
                     if (tx.block_time) {
-                        var bt = fmtFirstSeen(tx.block_time);
-                        if (bt) details.appendChild(bdRow('Block Time', bt));
+                        var bt = fmtTimestamp(tx.block_time);
+                        if (bt) body.appendChild(bdRow('Block Time', bt));
                     }
-                    if (tx.confirmations)
-                        details.appendChild(bdRow('Confirmations', tx.confirmations.toLocaleString()));
-                } else {
-                    details.appendChild(bdRow('Status', 'Unconfirmed'));
+                }
+                var fsTs = localFirstSeen || tx.first_seen;
+                if (fsTs) {
+                    var fsStr = fmtTimestamp(fsTs);
+                    if (fsStr) body.appendChild(bdRow('First Seen', fsStr));
                 }
 
-                // Features
+                // -- Value & Fees --
+                body.appendChild(bdDivider());
+                body.appendChild(bdSection('Value & Fees'));
+                var effSats = (localData && localData.effectiveValue > 0) ? localData.effectiveValue : null;
+                var rawSats = (localData && localData.value > 0) ? localData.value : tx.total_output;
+                var effUsd = localData
+                    ? ((localData.effectiveValueUsd > 0) ? localData.effectiveValueUsd : localData.valueUsd)
+                    : null;
+                if (effSats != null && rawSats != null && effSats < rawSats) {
+                    var uSuf = fmtUsd(effUsd);
+                    body.appendChild(bdRow('Effective Value', (effSats / 1e8).toFixed(8) + ' BTC' + (uSuf ? ' (' + uSuf + ')' : '')));
+                    body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC'));
+                } else if (rawSats != null && rawSats > 0) {
+                    var uSuf2 = fmtUsd(effUsd);
+                    body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC' + (uSuf2 ? ' (' + uSuf2 + ')' : '')));
+                }
+                if (localData && localData.matchedOutputValue > 0) {
+                    body.appendChild(bdRow('Matched Output', (localData.matchedOutputValue / 1e8).toFixed(8) + ' BTC'));
+                }
+                if (tx.total_input && tx.total_input > 0) {
+                    body.appendChild(bdRow('Total Input', (tx.total_input / 1e8).toFixed(8) + ' BTC'));
+                }
+                if (!tx.is_coinbase) {
+                    var feeVal = tx.fee_known ? tx.fee : (localData && localData.fee != null ? localData.fee : null);
+                    if (feeVal != null) {
+                        body.appendChild(bdRow('Fee', fmtFee(feeVal)));
+                    }
+                    var rateVal = tx.fee_known ? tx.fee_rate : (localData && localData.feeRate != null ? localData.feeRate : null);
+                    if (rateVal != null) {
+                        body.appendChild(bdRow('Fee Rate', Number(rateVal).toFixed(1) + ' sat/vB'));
+                    }
+                }
+
+                // -- Technical --
+                body.appendChild(bdDivider());
+                body.appendChild(bdSection('Technical'));
+                var vsizeVal = tx.vsize || (localData && localData.vsize) || null;
+                if (vsizeVal) body.appendChild(bdRow('Virtual Size', vsizeVal.toLocaleString() + ' vB'));
+                if (tx.size) body.appendChild(bdRow('Size', fmtSize(tx.size)));
+                if (tx.weight) body.appendChild(bdRow('Weight', tx.weight.toLocaleString() + ' WU'));
+                if (tx.inputs != null && tx.outputs != null) {
+                    body.appendChild(bdRow('Inputs & Outputs', tx.inputs.toLocaleString() + ' in / ' + tx.outputs.toLocaleString() + ' out'));
+                }
+                if (tx.version != null) {
+                    var verStr = tx.version === 3 ? 'v3 (TRUC)' : ('v' + tx.version);
+                    body.appendChild(bdRow('Version', verStr));
+                }
+                if (tx.locktime && tx.locktime > 0) {
+                    var ltStr = tx.locktime < 500000000
+                        ? ('Block #' + tx.locktime.toLocaleString())
+                        : new Date(tx.locktime * 1000).toLocaleString();
+                    body.appendChild(bdRow('Locktime', ltStr));
+                }
                 if (tx.features && tx.features.length > 0) {
-                    details.appendChild(bdRow('Features', tx.features.join(', ')));
+                    body.appendChild(bdRow('Features', tx.features.join(' \u00b7 ')));
+                }
+                if (localData && localData.inscriptionBytes > 0) {
+                    var mimeTxt = localData.inscriptionMime ? ' \u00b7 ' + localData.inscriptionMime : '';
+                    body.appendChild(bdRow('Inscription', fmtSize(localData.inscriptionBytes) + mimeTxt));
+                }
+                if (localData && localData.witnessBytes > 0) {
+                    body.appendChild(bdRow('Witness Data', fmtSize(localData.witnessBytes)));
                 }
 
-                details.appendChild(bdDivider());
-                body.insertBefore(details, insertBefore);
+                // -- Inputs & Outputs (collapsible, auto-open when <= 4) --
+                if (Array.isArray(tx.input_items) && tx.input_items.length > 0) {
+                    body.appendChild(bdDivider());
+                    body.appendChild(buildIoSection('Inputs', tx.input_items, tx.inputs));
+                }
+                if (Array.isArray(tx.output_items) && tx.output_items.length > 0) {
+                    body.appendChild(bdDivider());
+                    body.appendChild(buildIoSection('Outputs', tx.output_items, tx.outputs));
+                }
+
+                // -- Footer --
+                body.appendChild(bdDivider());
+                body.appendChild(buildFooterLink());
             })
             .catch(function() {
-                if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Details unavailable';
+                if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
             });
     };
 

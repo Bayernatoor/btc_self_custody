@@ -890,8 +890,13 @@ pub async fn get_tx_detail(
                 })
                 .unwrap_or(0);
 
-            // Fee: if vin prevout values are present (utxo index), compute fee.
-            // Otherwise check mempool entry for unconfirmed txs.
+            // Detect coinbase early so fee accounting knows whether fees apply.
+            let is_coinbase = vin
+                .map(|inputs| inputs.iter().any(|i| !i["coinbase"].is_null()))
+                .unwrap_or(false);
+
+            // Fee: Core verbosity 2 returns exact `fee` (BTC) directly even
+            // when zero. Fall back to `sum(prevout) - sum(vout)` if absent.
             let input_total_sats: u64 = vin
                 .map(|inputs| {
                     inputs
@@ -901,19 +906,48 @@ pub async fn get_tx_detail(
                         .sum()
                 })
                 .unwrap_or(0);
-            let fee_sats = input_total_sats.saturating_sub(total_output_sats);
-            let fee_rate = if vsize > 0 && fee_sats > 0 {
+            let fee_opt: Option<u64> = if is_coinbase {
+                None
+            } else if let Some(fee_btc) = tx["fee"].as_f64() {
+                if fee_btc.is_finite() && fee_btc >= 0.0 {
+                    Some((fee_btc * 100_000_000.0).round() as u64)
+                } else {
+                    None
+                }
+            } else if input_total_sats >= total_output_sats
+                && input_total_sats > 0
+            {
+                Some(input_total_sats.saturating_sub(total_output_sats))
+            } else {
+                None
+            };
+            let fee_sats = fee_opt.unwrap_or(0);
+            let fee_rate = if vsize > 0 && fee_opt.is_some() {
                 fee_sats as f64 / vsize as f64
             } else {
                 0.0
             };
 
-            // Confirmation status
+            // Confirmation status & block height (Core verbosity 1/2 returns
+            // `blockhash` rather than `blockheight`, so resolve from our
+            // indexed `blocks.hash` table when absent).
             let confirmations = tx["confirmations"].as_u64().unwrap_or(0);
             let block_hash = tx["blockhash"].as_str().unwrap_or("");
-            let block_height = tx["blockheight"].as_u64();
+            let block_height = tx["blockheight"].as_u64().or_else(|| {
+                if block_hash.is_empty() {
+                    None
+                } else {
+                    state.db.get().ok().and_then(|conn| {
+                        db::query_block_height_by_hash(&conn, block_hash)
+                            .ok()
+                            .flatten()
+                    })
+                }
+            });
             let block_time =
                 tx["blocktime"].as_u64().or_else(|| tx["time"].as_u64());
+            let version = tx["version"].as_i64();
+            let locktime = tx["locktime"].as_u64().unwrap_or(0);
 
             // Authoritative first-seen observation timestamp from our live mirror
             // (zero-cost O(log n) in-memory lookup when unconfirmed).
@@ -926,10 +960,7 @@ pub async fn get_tx_detail(
                 _ => None,
             };
 
-            // Detect features from vin
-            let is_coinbase = vin
-                .map(|inputs| inputs.iter().any(|i| !i["coinbase"].is_null()))
-                .unwrap_or(false);
+            // Detect features from vin / vout
             let has_witness = vin
                 .map(|inputs| {
                     inputs.iter().any(|i| {
@@ -947,17 +978,27 @@ pub async fn get_tx_detail(
                             == Some("witness_v1_taproot")
                     })
                 })
-                .unwrap_or(false);
-            let is_rbf = vin
-                .map(|inputs| {
-                    inputs.iter().any(|i| {
-                        i["sequence"]
-                            .as_u64()
-                            .map(|s| s < 0xFFFFFFFE)
-                            .unwrap_or(false)
+                .unwrap_or(false)
+                || vout
+                    .map(|outputs| {
+                        outputs.iter().any(|o| {
+                            o["scriptPubKey"]["type"].as_str()
+                                == Some("witness_v1_taproot")
+                        })
                     })
-                })
-                .unwrap_or(false);
+                    .unwrap_or(false);
+            let is_rbf = !is_coinbase
+                && vin
+                    .map(|inputs| {
+                        inputs.iter().any(|i| {
+                            i["sequence"]
+                                .as_u64()
+                                .map(|s| s < 0xFFFFFFFE)
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+            let is_truc = version == Some(3);
 
             let mut features = Vec::new();
             if is_coinbase {
@@ -972,6 +1013,29 @@ pub async fn get_tx_detail(
             if is_rbf {
                 features.push("RBF");
             }
+            if is_truc {
+                features.push("v3 / TRUC");
+            }
+
+            // Archive landmarks matching this exact txid (if any)
+            let landmarks: Vec<serde_json::Value> =
+                super::hall_of_fame_data::HALL_OF_FAME
+                    .iter()
+                    .filter(|e| {
+                        e.txid.is_some_and(|t| t.eq_ignore_ascii_case(&txid))
+                    })
+                    .map(|e| {
+                        serde_json::json!({
+                            "slug": e.slug,
+                            "title": e.title,
+                            "description": e.description,
+                            "category": e.category.label(),
+                            "color": e.category.color(),
+                            "date": e.date,
+                            "block": e.block,
+                        })
+                    })
+                    .collect();
 
             // Cap preview lists to 25 entries each so 500-input consolidations or
             // 200-output fan-outs stay fast and lightweight on the droplet and UI.
@@ -1069,6 +1133,9 @@ pub async fn get_tx_detail(
 
             Ok(Json(serde_json::json!({
                 "txid": txid,
+                "version": version,
+                "locktime": locktime,
+                "is_coinbase": is_coinbase,
                 "inputs": input_count,
                 "outputs": output_count,
                 "input_items": input_items,
@@ -1077,7 +1144,9 @@ pub async fn get_tx_detail(
                 "vsize": vsize,
                 "weight": weight,
                 "fee": fee_sats,
+                "fee_known": fee_opt.is_some(),
                 "fee_rate": (fee_rate * 10.0).round() / 10.0,
+                "total_input": if input_total_sats > 0 { Some(input_total_sats) } else { None },
                 "total_output": total_output_sats,
                 "confirmed": confirmations > 0,
                 "confirmations": confirmations,
@@ -1086,6 +1155,7 @@ pub async fn get_tx_detail(
                 "block_time": block_time,
                 "first_seen": first_seen,
                 "features": features,
+                "landmarks": landmarks,
             })))
         }
         Err(_) => {
