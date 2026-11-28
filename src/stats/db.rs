@@ -1350,6 +1350,105 @@ pub fn update_block_extras(
     Ok(())
 }
 
+/// Execute the full v16 `blocks` UPDATE on an existing connection or active
+/// transaction without opening a nested transaction. Returns the exact number
+/// of rows updated (`WHERE height = ? AND hash = ?`) so callers can assert
+/// zero hash mismatches.
+pub fn update_block_extras_in_conn(
+    conn: &Connection,
+    blocks: &[Block],
+    target_version: u64,
+) -> rusqlite::Result<usize> {
+    let mut updated = 0usize;
+    let mut stmt = conn.prepare_cached(
+        "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, median_fee = ?4, median_fee_rate = ?5, coinbase_locktime = ?6, coinbase_sequence = ?7, segwit_spend_count = ?8, taproot_spend_count = ?9, omni_count = ?10, omni_bytes = ?11, counterparty_count = ?12, counterparty_bytes = ?13, runes_count = ?14, runes_bytes = ?15, data_carrier_count = ?16, data_carrier_bytes = ?17, p2pk_count = ?18, p2pkh_count = ?19, p2sh_count = ?20, p2wpkh_count = ?21, p2wsh_count = ?22, p2tr_count = ?23, multisig_count = ?24, unknown_script_count = ?25, input_count = ?26, output_count = ?27, rbf_count = ?28, witness_bytes = ?29, inscription_count = ?30, inscription_bytes = ?31, inscription_envelope_bytes = ?32, brc20_count = ?33, taproot_keypath_count = ?34, taproot_scriptpath_count = ?35, total_output_value = ?36, total_input_value = ?37, fee_rate_p10 = ?38, fee_rate_p90 = ?39, stamps_count = ?40, largest_tx_size = ?41, max_tx_fee = ?42, inscription_fees = ?43, runes_fees = ?44, legacy_tx_count = ?45, segwit_tx_count = ?46, taproot_tx_count = ?47, coinbase_text = ?48, fee_rate_p25 = ?49, fee_rate_p75 = ?50, op_return_count = ?51, op_return_bytes = ?52, p2a_count = ?53, op_return_max_bytes = ?54, op_return_over_80_count = ?55, tx_v1_count = ?56, tx_v2_count = ?57, tx_v3_count = ?58, p2pk_value = ?59, p2tr_value = ?60, multisig_value = ?61, brc20_bytes = ?62, coinbase_output_count = ?63, unspendable_output_count = ?64, coinbase_payout_address = ?65, brc20_envelope_bytes = ?66, protocol_overlap_fees = ?67, coinbase_op_return_count = ?68, coinbase_op_return_bytes = ?69, coinbase_has_witness_commitment = ?70, coinbase_op_return_tags = ?71, weighted_fee_rate_p10 = ?72, weighted_fee_rate_p25 = ?73, weighted_median_fee_rate = ?74, weighted_fee_rate_p75 = ?75, weighted_fee_rate_p90 = ?76, backfill_version = ?77 WHERE height = ?78 AND hash = ?79",
+    )?;
+    for block in blocks {
+        updated += stmt.execute(params![
+            block.version,
+            block.total_fees,
+            block.miner,
+            block.median_fee,
+            block.median_fee_rate,
+            block.coinbase_locktime,
+            block.coinbase_sequence,
+            block.segwit_spend_count,
+            block.taproot_spend_count,
+            block.omni_count,
+            block.omni_bytes,
+            block.counterparty_count,
+            block.counterparty_bytes,
+            block.runes_count,
+            block.runes_bytes,
+            block.data_carrier_count,
+            block.data_carrier_bytes,
+            block.p2pk_count,
+            block.p2pkh_count,
+            block.p2sh_count,
+            block.p2wpkh_count,
+            block.p2wsh_count,
+            block.p2tr_count,
+            block.multisig_count,
+            block.unknown_script_count,
+            block.input_count,
+            block.output_count,
+            block.rbf_count,
+            block.witness_bytes,
+            block.inscription_count,
+            block.inscription_bytes,
+            block.inscription_envelope_bytes,
+            block.brc20_count,
+            block.taproot_keypath_count,
+            block.taproot_scriptpath_count,
+            block.total_output_value,
+            block.total_input_value,
+            block.fee_rate_p10,
+            block.fee_rate_p90,
+            block.stamps_count,
+            block.largest_tx_size,
+            block.max_tx_fee,
+            block.inscription_fees,
+            block.runes_fees,
+            block.legacy_tx_count,
+            block.segwit_tx_count,
+            block.taproot_tx_count,
+            block.coinbase_text,
+            block.fee_rate_p25,
+            block.fee_rate_p75,
+            block.op_return_count,
+            block.op_return_bytes,
+            block.p2a_count,
+            block.op_return_max_bytes,
+            block.op_return_over_80_count,
+            block.tx_v1_count,
+            block.tx_v2_count,
+            block.tx_v3_count,
+            block.p2pk_value,
+            block.p2tr_value,
+            block.multisig_value,
+            block.brc20_bytes,
+            block.coinbase_output_count,
+            block.unspendable_output_count,
+            block.coinbase_payout_address,
+            block.brc20_envelope_bytes,
+            block.protocol_overlap_fees,
+            block.coinbase_op_return_count,
+            block.coinbase_op_return_bytes,
+            block.coinbase_has_witness_commitment,
+            block.coinbase_op_return_tags,
+            block.weighted_fee_rate_p10,
+            block.weighted_fee_rate_p25,
+            block.weighted_median_fee_rate,
+            block.weighted_fee_rate_p75,
+            block.weighted_fee_rate_p90,
+            target_version,
+            block.height,
+            block.hash
+        ])?;
+    }
+    Ok(updated)
+}
+
 /// Same as [`update_block_extras`], but stamps an explicit `target_version` and
 /// optionally skips per-batch `daily_blocks` refresh (for bulk offline sweeps
 /// that run `rebuild_daily_blocks_force` once at the end).
@@ -1360,95 +1459,7 @@ pub fn update_block_extras_bulk(
     refresh_daily: bool,
 ) -> rusqlite::Result<usize> {
     let tx = conn.unchecked_transaction()?;
-    let mut updated = 0usize;
-    {
-        let mut stmt = tx.prepare_cached(
-            "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, median_fee = ?4, median_fee_rate = ?5, coinbase_locktime = ?6, coinbase_sequence = ?7, segwit_spend_count = ?8, taproot_spend_count = ?9, omni_count = ?10, omni_bytes = ?11, counterparty_count = ?12, counterparty_bytes = ?13, runes_count = ?14, runes_bytes = ?15, data_carrier_count = ?16, data_carrier_bytes = ?17, p2pk_count = ?18, p2pkh_count = ?19, p2sh_count = ?20, p2wpkh_count = ?21, p2wsh_count = ?22, p2tr_count = ?23, multisig_count = ?24, unknown_script_count = ?25, input_count = ?26, output_count = ?27, rbf_count = ?28, witness_bytes = ?29, inscription_count = ?30, inscription_bytes = ?31, inscription_envelope_bytes = ?32, brc20_count = ?33, taproot_keypath_count = ?34, taproot_scriptpath_count = ?35, total_output_value = ?36, total_input_value = ?37, fee_rate_p10 = ?38, fee_rate_p90 = ?39, stamps_count = ?40, largest_tx_size = ?41, max_tx_fee = ?42, inscription_fees = ?43, runes_fees = ?44, legacy_tx_count = ?45, segwit_tx_count = ?46, taproot_tx_count = ?47, coinbase_text = ?48, fee_rate_p25 = ?49, fee_rate_p75 = ?50, op_return_count = ?51, op_return_bytes = ?52, p2a_count = ?53, op_return_max_bytes = ?54, op_return_over_80_count = ?55, tx_v1_count = ?56, tx_v2_count = ?57, tx_v3_count = ?58, p2pk_value = ?59, p2tr_value = ?60, multisig_value = ?61, brc20_bytes = ?62, coinbase_output_count = ?63, unspendable_output_count = ?64, coinbase_payout_address = ?65, brc20_envelope_bytes = ?66, protocol_overlap_fees = ?67, coinbase_op_return_count = ?68, coinbase_op_return_bytes = ?69, coinbase_has_witness_commitment = ?70, coinbase_op_return_tags = ?71, weighted_fee_rate_p10 = ?72, weighted_fee_rate_p25 = ?73, weighted_median_fee_rate = ?74, weighted_fee_rate_p75 = ?75, weighted_fee_rate_p90 = ?76, backfill_version = ?77 WHERE height = ?78 AND hash = ?79",
-        )?;
-        for block in blocks {
-            updated += stmt.execute(params![
-                block.version,
-                block.total_fees,
-                block.miner,
-                block.median_fee,
-                block.median_fee_rate,
-                block.coinbase_locktime,
-                block.coinbase_sequence,
-                block.segwit_spend_count,
-                block.taproot_spend_count,
-                block.omni_count,
-                block.omni_bytes,
-                block.counterparty_count,
-                block.counterparty_bytes,
-                block.runes_count,
-                block.runes_bytes,
-                block.data_carrier_count,
-                block.data_carrier_bytes,
-                block.p2pk_count,
-                block.p2pkh_count,
-                block.p2sh_count,
-                block.p2wpkh_count,
-                block.p2wsh_count,
-                block.p2tr_count,
-                block.multisig_count,
-                block.unknown_script_count,
-                block.input_count,
-                block.output_count,
-                block.rbf_count,
-                block.witness_bytes,
-                block.inscription_count,
-                block.inscription_bytes,
-                block.inscription_envelope_bytes,
-                block.brc20_count,
-                block.taproot_keypath_count,
-                block.taproot_scriptpath_count,
-                block.total_output_value,
-                block.total_input_value,
-                block.fee_rate_p10,
-                block.fee_rate_p90,
-                block.stamps_count,
-                block.largest_tx_size,
-                block.max_tx_fee,
-                block.inscription_fees,
-                block.runes_fees,
-                block.legacy_tx_count,
-                block.segwit_tx_count,
-                block.taproot_tx_count,
-                block.coinbase_text,
-                block.fee_rate_p25,
-                block.fee_rate_p75,
-                block.op_return_count,
-                block.op_return_bytes,
-                block.p2a_count,
-                block.op_return_max_bytes,
-                block.op_return_over_80_count,
-                block.tx_v1_count,
-                block.tx_v2_count,
-                block.tx_v3_count,
-                block.p2pk_value,
-                block.p2tr_value,
-                block.multisig_value,
-                block.brc20_bytes,
-                block.coinbase_output_count,
-                block.unspendable_output_count,
-                block.coinbase_payout_address,
-                block.brc20_envelope_bytes,
-                block.protocol_overlap_fees,
-                block.coinbase_op_return_count,
-                block.coinbase_op_return_bytes,
-                block.coinbase_has_witness_commitment,
-                block.coinbase_op_return_tags,
-                block.weighted_fee_rate_p10,
-                block.weighted_fee_rate_p25,
-                block.weighted_median_fee_rate,
-                block.weighted_fee_rate_p75,
-                block.weighted_fee_rate_p90,
-                target_version,
-                block.height,
-                block.hash
-            ])?;
-        }
-    }
+    let updated = update_block_extras_in_conn(&tx, blocks, target_version)?;
     if refresh_daily {
         refresh_daily_blocks_for_timestamps(
             &tx,
@@ -4763,13 +4774,18 @@ pub fn query_heartbeat_block_window(
     query_heartbeat_block_range(conn, from, to)
 }
 
-/// Delete a block at a specific height (for reorg correction).
+/// Delete a block (and its 1:1 `block_extended_stats` row) atomically at a
+/// specific height (for reorg correction).
 pub fn delete_block(conn: &Connection, height: u64) -> rusqlite::Result<usize> {
-    let _ = conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "DELETE FROM block_extended_stats WHERE height = ?1",
         params![height],
-    );
-    conn.execute("DELETE FROM blocks WHERE height = ?1", params![height])
+    )?;
+    let deleted =
+        tx.execute("DELETE FROM blocks WHERE height = ?1", params![height])?;
+    tx.commit()?;
+    Ok(deleted)
 }
 
 // ---------------------------------------------------------------------------
@@ -4903,6 +4919,92 @@ pub fn init_block_extended_stats_table(
     )
 }
 
+/// Insert or replace a batch of `block_extended_stats` rows using an existing
+/// connection or active transaction (for atomic unified batch commits).
+pub fn upsert_block_extended_stats_in_conn(
+    conn: &Connection,
+    rows: &[BlockExtendedStats],
+) -> rusqlite::Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut written = 0usize;
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR REPLACE INTO block_extended_stats (
+            height,
+            same_tx_reuse_tx_count, same_tx_reuse_value,
+            p2pkh_value, p2sh_value, p2wpkh_value, p2wsh_value,
+            uncompressed_pubkey_count,
+            net_p2pk_count, net_p2pk_value,
+            net_p2tr_count, net_p2tr_value,
+            net_multisig_count, net_multisig_value,
+            net_p2pkh_count, net_p2pkh_value,
+            net_p2sh_count, net_p2sh_value,
+            net_p2wpkh_count, net_p2wpkh_value,
+            net_p2wsh_count, net_p2wsh_value,
+            net_p2a_count, net_p2a_value,
+            net_other_count, net_other_value,
+            timelock_height_count, timelock_time_count,
+            csv_input_count, sighash_non_all_count,
+            taproot_annex_count, p2a_spend_count,
+            coinjoin_tx_count, coinjoin_value,
+            dust_output_count, sub1_satvb_tx_count,
+            zero_fee_tx_count, unclaimed_reward_sats,
+            taproot_witness_bytes, segwit_v0_witness_bytes
+         ) VALUES (
+            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,
+            ?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
+            ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,
+            ?31,?32,?33,?34,?35,?36,?37,?38,?39,?40
+         )",
+    )?;
+    for r in rows {
+        written += stmt.execute(params![
+            r.height as i64,
+            r.same_tx_reuse_tx_count as i64,
+            r.same_tx_reuse_value as i64,
+            r.p2pkh_value as i64,
+            r.p2sh_value as i64,
+            r.p2wpkh_value as i64,
+            r.p2wsh_value as i64,
+            r.uncompressed_pubkey_count as i64,
+            r.net_p2pk_count,
+            r.net_p2pk_value,
+            r.net_p2tr_count,
+            r.net_p2tr_value,
+            r.net_multisig_count,
+            r.net_multisig_value,
+            r.net_p2pkh_count,
+            r.net_p2pkh_value,
+            r.net_p2sh_count,
+            r.net_p2sh_value,
+            r.net_p2wpkh_count,
+            r.net_p2wpkh_value,
+            r.net_p2wsh_count,
+            r.net_p2wsh_value,
+            r.net_p2a_count,
+            r.net_p2a_value,
+            r.net_other_count,
+            r.net_other_value,
+            r.timelock_height_count as i64,
+            r.timelock_time_count as i64,
+            r.csv_input_count as i64,
+            r.sighash_non_all_count as i64,
+            r.taproot_annex_count as i64,
+            r.p2a_spend_count as i64,
+            r.coinjoin_tx_count as i64,
+            r.coinjoin_value as i64,
+            r.dust_output_count as i64,
+            r.sub1_satvb_tx_count as i64,
+            r.zero_fee_tx_count as i64,
+            r.unclaimed_reward_sats as i64,
+            r.taproot_witness_bytes as i64,
+            r.segwit_v0_witness_bytes as i64,
+        ])?;
+    }
+    Ok(written)
+}
+
 /// Insert or replace a batch of `block_extended_stats` rows in one transaction.
 pub fn upsert_block_extended_stats(
     conn: &Connection,
@@ -4912,84 +5014,25 @@ pub fn upsert_block_extended_stats(
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
-    let mut written = 0usize;
-    {
-        let mut stmt = tx.prepare_cached(
-            "INSERT OR REPLACE INTO block_extended_stats (
-                height,
-                same_tx_reuse_tx_count, same_tx_reuse_value,
-                p2pkh_value, p2sh_value, p2wpkh_value, p2wsh_value,
-                uncompressed_pubkey_count,
-                net_p2pk_count, net_p2pk_value,
-                net_p2tr_count, net_p2tr_value,
-                net_multisig_count, net_multisig_value,
-                net_p2pkh_count, net_p2pkh_value,
-                net_p2sh_count, net_p2sh_value,
-                net_p2wpkh_count, net_p2wpkh_value,
-                net_p2wsh_count, net_p2wsh_value,
-                net_p2a_count, net_p2a_value,
-                net_other_count, net_other_value,
-                timelock_height_count, timelock_time_count,
-                csv_input_count, sighash_non_all_count,
-                taproot_annex_count, p2a_spend_count,
-                coinjoin_tx_count, coinjoin_value,
-                dust_output_count, sub1_satvb_tx_count,
-                zero_fee_tx_count, unclaimed_reward_sats,
-                taproot_witness_bytes, segwit_v0_witness_bytes
-             ) VALUES (
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,
-                ?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
-                ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,
-                ?31,?32,?33,?34,?35,?36,?37,?38,?39,?40
-             )",
-        )?;
-        for r in rows {
-            written += stmt.execute(params![
-                r.height as i64,
-                r.same_tx_reuse_tx_count as i64,
-                r.same_tx_reuse_value as i64,
-                r.p2pkh_value as i64,
-                r.p2sh_value as i64,
-                r.p2wpkh_value as i64,
-                r.p2wsh_value as i64,
-                r.uncompressed_pubkey_count as i64,
-                r.net_p2pk_count,
-                r.net_p2pk_value,
-                r.net_p2tr_count,
-                r.net_p2tr_value,
-                r.net_multisig_count,
-                r.net_multisig_value,
-                r.net_p2pkh_count,
-                r.net_p2pkh_value,
-                r.net_p2sh_count,
-                r.net_p2sh_value,
-                r.net_p2wpkh_count,
-                r.net_p2wpkh_value,
-                r.net_p2wsh_count,
-                r.net_p2wsh_value,
-                r.net_p2a_count,
-                r.net_p2a_value,
-                r.net_other_count,
-                r.net_other_value,
-                r.timelock_height_count as i64,
-                r.timelock_time_count as i64,
-                r.csv_input_count as i64,
-                r.sighash_non_all_count as i64,
-                r.taproot_annex_count as i64,
-                r.p2a_spend_count as i64,
-                r.coinjoin_tx_count as i64,
-                r.coinjoin_value as i64,
-                r.dust_output_count as i64,
-                r.sub1_satvb_tx_count as i64,
-                r.zero_fee_tx_count as i64,
-                r.unclaimed_reward_sats as i64,
-                r.taproot_witness_bytes as i64,
-                r.segwit_v0_witness_bytes as i64,
-            ])?;
-        }
-    }
+    let written = upsert_block_extended_stats_in_conn(&tx, rows)?;
     tx.commit()?;
     Ok(written)
+}
+
+/// Count heights in `blocks` within `[from, to]` missing a matching row in
+/// `block_extended_stats`.
+pub fn count_missing_extended_stats(
+    conn: &Connection,
+    from: u64,
+    to: u64,
+) -> rusqlite::Result<u64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM blocks b
+         LEFT JOIN block_extended_stats e ON e.height = b.height
+         WHERE b.height >= ?1 AND b.height <= ?2 AND e.height IS NULL",
+        params![from as i64, to as i64],
+        |r| r.get::<_, i64>(0).map(|v| v as u64),
+    )
 }
 
 /// Sum real-time UTXO stock by script type up to `max_height` (inclusive).

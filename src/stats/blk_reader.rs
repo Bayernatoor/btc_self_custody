@@ -1292,8 +1292,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decompress_p2pkh_and_p2sh_and_p2pk() {
-        // P2PKH (type 0)
+    fn decompress_all_six_script_compressor_types_and_raw() {
+        // 0: P2PKH
         let mut buf = vec![0x00];
         buf.extend_from_slice(&[0x11; 20]);
         let mut pos = 0;
@@ -1303,7 +1303,7 @@ mod tests {
         assert_eq!(&spk[..3], &[0x76, 0xa9, 0x14]);
         assert_eq!(&spk[23..], &[0x88, 0xac]);
 
-        // P2SH (type 1)
+        // 1: P2SH
         let mut buf = vec![0x01];
         buf.extend_from_slice(&[0x22; 20]);
         let mut pos = 0;
@@ -1313,20 +1313,50 @@ mod tests {
         assert_eq!(&spk[..2], &[0xa9, 0x14]);
         assert_eq!(spk[22], 0x87);
 
-        // Uncompressed P2PK (type 4: even y for generator G)
         let g_x = script_parse::decode_hex(
             "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
         )
         .unwrap();
-        let mut buf = vec![0x04];
-        buf.extend_from_slice(&g_x);
+
+        // 2 & 3: Compressed P2PK (even y = 0x02, odd y = 0x03)
+        for tag in [2u8, 3u8] {
+            let mut buf = vec![tag];
+            buf.extend_from_slice(&g_x);
+            let mut pos = 0;
+            let spk = decompress_script(&buf, &mut pos).unwrap();
+            assert_eq!(pos, 33);
+            assert_eq!(spk.len(), 35);
+            assert_eq!(spk[0], 33);
+            assert_eq!(spk[1], tag);
+            assert_eq!(spk[34], 0xac);
+        }
+
+        // 4 & 5: Uncompressed P2PK (reconstructs valid 65-byte secp256k1 point)
+        for tag in [4u8, 5u8] {
+            let mut buf = vec![tag];
+            buf.extend_from_slice(&g_x);
+            let mut pos = 0;
+            let spk = decompress_script(&buf, &mut pos).unwrap();
+            assert_eq!(pos, 33);
+            assert_eq!(spk.len(), 67);
+            assert_eq!(spk[0], 65);
+            assert_eq!(spk[1], 0x04);
+            assert_eq!(spk[66], 0xac);
+            assert_eq!(spk[65] & 1, tag - 4);
+        }
+
+        // >= 6: Raw script of length (n_size - 6)
+        let raw_p2tr = {
+            let mut v = vec![0x51, 0x20];
+            v.extend_from_slice(&[0x77; 32]);
+            v
+        };
+        let mut buf = vec![(raw_p2tr.len() + 6) as u8];
+        buf.extend_from_slice(&raw_p2tr);
         let mut pos = 0;
         let spk = decompress_script(&buf, &mut pos).unwrap();
-        assert_eq!(pos, 33);
-        assert_eq!(spk.len(), 67);
-        assert_eq!(spk[0], 65);
-        assert_eq!(spk[1], 0x04);
-        assert_eq!(spk[66], 0xac);
+        assert_eq!(pos, 35);
+        assert_eq!(spk, raw_p2tr);
     }
 
     #[test]
@@ -1341,7 +1371,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_script_kind_classifies_all_nine_types() {
+    fn raw_script_kind_classifies_all_nine_types_and_rejects_invalid_p2pk() {
         use crate::stats::rpc::classify_raw_script_kind;
         use crate::stats::utxo_snapshot::ScriptKind;
 
@@ -1355,15 +1385,32 @@ mod tests {
         p2sh.push(0x87);
         assert_eq!(classify_raw_script_kind(&p2sh), ScriptKind::P2SH);
 
-        let mut p2pk_comp = vec![0x21, 0x02];
-        p2pk_comp.extend_from_slice(&[0x11; 32]);
+        let g_comp = script_parse::decode_hex(
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        )
+        .unwrap();
+        let mut p2pk_comp = vec![0x21];
+        p2pk_comp.extend_from_slice(&g_comp);
         p2pk_comp.push(0xac);
         assert_eq!(classify_raw_script_kind(&p2pk_comp), ScriptKind::P2PK);
 
-        let mut p2pk_uncomp = vec![0x41, 0x04];
-        p2pk_uncomp.extend_from_slice(&[0x22; 64]);
+        let g_uncomp = PublicKey::from_slice(&g_comp)
+            .unwrap()
+            .serialize_uncompressed();
+        let mut p2pk_uncomp = vec![0x41];
+        p2pk_uncomp.extend_from_slice(&g_uncomp);
         p2pk_uncomp.push(0xac);
         assert_eq!(classify_raw_script_kind(&p2pk_uncomp), ScriptKind::P2PK);
+
+        // Off-curve 0x04 and hybrid 0x06 keys stay ScriptKind::Other (matching dumptxoutset!)
+        let mut off_curve = vec![0x41, 0x04];
+        off_curve.extend_from_slice(&[0x22; 64]);
+        off_curve.push(0xac);
+        assert_eq!(classify_raw_script_kind(&off_curve), ScriptKind::Other);
+
+        let mut hybrid = p2pk_uncomp.clone();
+        hybrid[1] = 0x06;
+        assert_eq!(classify_raw_script_kind(&hybrid), ScriptKind::Other);
 
         let mut p2wpkh = vec![0x00, 0x14];
         p2wpkh.extend_from_slice(&[0x33; 20]);

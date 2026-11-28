@@ -1368,8 +1368,8 @@ pub const CHARTS: &[ChartMeta] = &[
             },
         ],
         about: Some(About {
-            definition: Some("Shows what different transactions in the same block paid in fee rates. Each line is a percentile: p10 is the rate 10% of transactions paid less than, the median is the middle transaction, and p90 is the rate only 10% paid more than. A wide gap between p10 and p90 shows a wide spread of fee rates inside the block."),
-            technical: "Sorts every non-coinbase transaction in the block by fee rate (sat/vB) with each transaction weighted equally, then takes five points: p10, p25, p50 (median), p75, and p90. Because every transaction has equal weight here, these percentiles can differ slightly from Bitcoin Core's getblockstats, which weights percentiles by transaction size.\n\nA block needs at least 10 user transactions for p10 and p90, and at least 4 for p25 and p75. Below those thresholds the chart leaves a gap instead of dropping to zero. The span from p10 to p90 covers the middle 80% of transactions; click legend items to isolate individual lines.",
+            definition: Some("Shows what different transactions in the same block paid in fee rates. Each line is a percentile: p10 is the rate 10% of block space (or transactions) paid less than, the median is the midpoint, and p90 is the rate only 10% paid more than. A wide gap between p10 and p90 shows a wide spread of fee rates inside the block."),
+            technical: "Sorts every non-coinbase transaction in the block by fee rate (sat/vB) and takes five points: p10, p25, p50 (median), p75, and p90. By default, transactions are weighted by their virtual size (matching Bitcoin Core's getblockstats and mempool.space while keeping decimal precision for sub-1 sat/vB blocks). Use the Weighting toggle below the chart to switch to equal-weight per-transaction percentiles.\n\nIn equal-weight mode, a block needs at least 10 user transactions for p10 and p90, and at least 4 for p25 and p75; below those thresholds the chart leaves a gap instead of dropping to zero. Click legend items to isolate individual lines.",
         }),
     },
     ChartMeta {
@@ -1574,7 +1574,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("The median fee rate (in satoshis per virtual byte) paid by transactions in each block. Fees depend on how much block space a transaction uses, not how much bitcoin it transfers."),
-            technical: "Computes fee divided by virtual size (weight divided by 4) for every non-coinbase transaction in the block and takes the median, weighting each transaction equally. Because every transaction counts once regardless of size, this can differ slightly from Bitcoin Core's getblockstats, which weights percentiles by transaction size.\n\nOn per-block ranges, each point is the block's median (with a 144-block moving average when more than 200 blocks are shown) and coinbase-only blocks leave a gap. On daily ranges, each point averages the block medians across all blocks that day (currently including coinbase-only blocks stored as zero, which barely affects recent days but lowers early-chain averages).",
+            technical: "Computes fee divided by virtual size for every non-coinbase transaction in the block and takes the median. By default, transactions are weighted by their virtual size (matching Bitcoin Core's getblockstats and mempool.space while keeping decimal precision for sub-1 sat/vB blocks). Use the Weighting toggle below the chart to switch to equal-weight per-transaction medians.\n\nOn per-block ranges, each point is the block's median (with a 144-block moving average when more than 200 blocks are shown) and coinbase-only blocks leave a gap. On daily ranges, each point averages the block medians across non-empty blocks that day.",
         }),
     },
     ChartMeta {

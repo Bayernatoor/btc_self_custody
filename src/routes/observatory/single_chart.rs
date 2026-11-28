@@ -996,26 +996,28 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 })}
 
                 {matches!(meta.slug, "median-rate" | "fee-heatmap").then(|| view! {
-                    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                        <div class="flex items-center gap-2">
-                            <span class="text-xs text-white/60">"Weighting"</span>
-                            <button
-                                class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
-                                on:click=move |_| set_fee_weighted.set(true)
-                            >"By vbyte (Core)"</button>
-                            <button
-                                class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" }
-                                on:click=move |_| set_fee_weighted.set(false)
-                            >"By tx"</button>
+                    <Show when=move || !daily_gap.get()>
+                        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs text-white/60">"Weighting"</span>
+                                <button
+                                    class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
+                                    on:click=move |_| set_fee_weighted.set(true)
+                                >"By vbyte (Core)"</button>
+                                <button
+                                    class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" }
+                                    on:click=move |_| set_fee_weighted.set(false)
+                                >"By tx"</button>
+                            </div>
+                            <span class="text-[11px] text-white/50">
+                                {move || if fee_weighted.get() {
+                                    "Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
+                                } else {
+                                    "Gives every transaction one equal vote, showing what the typical transaction paid."
+                                }}
+                            </span>
                         </div>
-                        <span class="text-[11px] text-white/50">
-                            {move || if fee_weighted.get() {
-                                "Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
-                            } else {
-                                "Gives every transaction one equal vote, showing what the typical transaction paid."
-                            }}
-                        </span>
-                    </div>
+                    </Show>
                 })}
             </div>
 

@@ -194,13 +194,18 @@ fn classify_counterparty_rc4_bytes(spk: &[u8], txid_hex: &str) -> bool {
     rc4_xor_prefix(&key, first, &mut dec) == 8 && &dec == b"CNTRPRTY"
 }
 
-/// Detect a Bitcoin Stamps / SRC-20 bare-multisig output.
+/// Detect a Bitcoin Stamps bare-multisig output (both Classic Counterparty
+/// issuance Stamps and SRC-20 direct Stamps).
 ///
 /// Bitcoin Stamps packs RC4-encrypted data into the 31-byte middle slice
-/// (`pk[1..32]`) of fake compressed public keys inside 1-of-3 bare multisig
-/// outputs, keyed by the display-order bytes of `vin[0].txid`. Decrypted bytes
-/// `[0..2]` are a big-endian payload length and bytes `[2..8]` are `"stamp:"`
-/// (case-insensitive).
+/// (`pk[1..32]`) of fake compressed public keys inside bare multisig outputs,
+/// keyed by the display-order bytes of `vin[0].txid`:
+/// - **SRC-20 / Direct Stamps:** decrypted bytes `[2..8]` (after a 2-byte BE
+///   length prefix) or `[0..6]` equal `"stamp:"` (case-insensitive).
+/// - **Classic Counterparty Stamps (e.g. Stamp #0 at block 779,652):**
+///   decrypted across `pk0[1..32] || pk1[1..32]`, byte 0 is chunk length,
+///   bytes `[1..9]` equal `"CNTRPRTY"`, and the issuance description in bytes
+///   `[9..]` contains `"stamp:"` (case-insensitive).
 pub fn is_bitcoin_stamp_output(
     spk: &[u8],
     height: u64,
@@ -215,8 +220,7 @@ pub fn is_bitcoin_stamp_output(
     if key.len() != 32 {
         return false;
     }
-    // Classic 1-of-3 bare multisig: OP_1 (0x51) <33B pk0> <33B pk1> <33B pk2> OP_3 (0x53) OP_CHECKMULTISIG (0xae)
-    // Allow any m-of-n bare multisig whose first key is 33 bytes (starts with 0x02 or 0x03).
+    // Require m-of-n bare multisig: OP_M ... OP_N OP_CHECKMULTISIG.
     if spk.len() < 37
         || !(0x51..=0x60).contains(&spk[0])
         || spk[spk.len() - 1] != 0xae
@@ -224,20 +228,65 @@ pub fn is_bitcoin_stamp_output(
     {
         return false;
     }
-    if spk[1] != 33 {
+    // Extract up to two 33-byte fake compressed pubkey data slices (62 bytes total)
+    // from the non-change keys (all keys except the trailing real pubkey when n >= 2).
+    let end = spk.len() - 2;
+    let mut pos = 1usize;
+    let mut pks: [&[u8]; 3] = [&[]; 3];
+    let mut pk_count = 0usize;
+    while pos < end && pk_count < 3 {
+        let len = spk[pos] as usize;
+        pos += 1;
+        if (len != 33 && len != 65) || pos + len > end {
+            return false;
+        }
+        pks[pk_count] = &spk[pos..pos + len];
+        pk_count += 1;
+        pos += len;
+    }
+    if pk_count < 2 || pks[0].len() != 33 {
         return false;
     }
-    let pk0 = &spk[2..35];
-    if pk0[0] != 0x02 && pk0[0] != 0x03 {
+    if pks[0][0] != 0x02 && pks[0][0] != 0x03 {
         return false;
     }
-    let data = &pk0[1..32]; // 31 bytes of RC4 ciphertext
-    let mut dec = [0u8; 8];
-    if rc4_xor_prefix(key, data, &mut dec) < 8 {
+
+    let mut cipher = [0u8; 62];
+    let mut cipher_len = 31usize;
+    cipher[..31].copy_from_slice(&pks[0][1..32]);
+    // For 1-of-3 (the standard Stamps / Counterparty multisig layout), pk1 also
+    // carries 31 bytes of ciphertext while pk2 is the real burn/change key.
+    if pk_count >= 3
+        && pks[1].len() == 33
+        && (pks[1][0] == 0x02 || pks[1][0] == 0x03)
+    {
+        cipher[31..62].copy_from_slice(&pks[1][1..32]);
+        cipher_len = 62;
+    }
+
+    let mut dec = [0u8; 62];
+    let n = rc4_xor_prefix(key, &cipher[..cipher_len], &mut dec);
+    if n < 8 {
         return false;
     }
-    dec[2..8].eq_ignore_ascii_case(b"stamp:")
+    // 1. SRC-20 / direct Stamps
+    if dec[2..8].eq_ignore_ascii_case(b"stamp:")
         || dec[0..6].eq_ignore_ascii_case(b"stamp:")
+    {
+        return true;
+    }
+    // 2. Classic Counterparty multisig Stamps (len_byte + "CNTRPRTY" + ... + "stamp:"/"STAMP:")
+    if n >= 16 && &dec[1..9] == b"CNTRPRTY" {
+        let payload_end = (1 + dec[0] as usize).min(n);
+        if payload_end > 9
+            && dec[9..payload_end]
+                .windows(6)
+                .any(|w| w.eq_ignore_ascii_case(b"stamp:"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Check if the payload (after OP_RETURN) starts with the given prefix
@@ -340,6 +389,13 @@ pub fn identify_miner_with_addresses(
 
 /// Same as [`identify_miner_with_addresses`], taking raw coinbase scriptSig
 /// bytes directly (avoids hex round-trip in raw-block parsers).
+///
+/// Matching order (aligned with mempool.space's `pools-v2.json` precedence):
+/// 1. OCEAN template miners (`ocean.xyz` -> `"OCEAN / <subminer>"` or `"OCEAN"`).
+/// 2. Known coinbase payout addresses (so a pool's payout address beats
+///    accidental username collisions in tags like `"Mined by haobtckds3"`).
+/// 3. Exact case-sensitive coinbase tags (longest tag wins).
+/// 4. Case-insensitive coinbase tags (`len >= 5`, longest tag wins).
 pub fn identify_miner_from_bytes(
     bytes: &[u8],
     payout_addresses: &[&str],
@@ -358,23 +414,23 @@ pub fn identify_miner_from_bytes(
 
     let idx = pool_index();
 
-    // 2. Exact case-sensitive longest-tag match.
+    // 2. Known coinbase payout addresses (mempool.space checks addresses before tags).
+    for addr in payout_addresses {
+        if let Some(name) = idx.addresses.get(*addr) {
+            return name.clone();
+        }
+    }
+
+    // 3. Exact case-sensitive longest-tag match.
     for (tag, name) in &idx.tags_cs {
         if text.contains(tag.as_str()) {
             return name.clone();
         }
     }
 
-    // 3. Case-insensitive longest-tag match for non-trivial tags (>= 5 bytes).
+    // 4. Case-insensitive longest-tag match for non-trivial tags (>= 5 bytes).
     for (tag_lc, name) in &idx.tags_ci {
         if lower.contains(tag_lc.as_str()) {
-            return name.clone();
-        }
-    }
-
-    // 4. Payout address fallback (covers untagged blocks from known pool addresses).
-    for addr in payout_addresses {
-        if let Some(name) = idx.addresses.get(*addr) {
             return name.clone();
         }
     }
@@ -390,9 +446,16 @@ pub fn identify_miner(coinbase_hex: &str) -> String {
 
 /// Extract the sub-miner name from an OCEAN coinbase.
 /// Looks for printable ASCII (2+ chars) after the `>` closing `< OCEAN.XYZ >`.
+/// Searches starting AFTER `"ocean.xyz"` so a `0x3e` (`'>'`) byte inside the
+/// leading BIP-34 height push (e.g. block 922,430 = `0x0e133e`) cannot
+/// prematurely match.
 fn extract_ocean_subminer(bytes: &[u8]) -> Option<String> {
-    let gt_pos = bytes.iter().position(|&b| b == b'>')?;
-    let after_gt = gt_pos + 1;
+    let domain_pos = bytes
+        .windows(9)
+        .position(|w| w.eq_ignore_ascii_case(b"ocean.xyz"))?;
+    let search_from = domain_pos + 9;
+    let rel_gt = bytes[search_from..].iter().position(|&b| b == b'>')?;
+    let after_gt = search_from + rel_gt + 1;
 
     let name: String = bytes[after_gt..]
         .iter()
@@ -679,6 +742,35 @@ mod tests {
         bytes.extend_from_slice(b"Barefoot Mining");
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(identify_miner(&hex), "OCEAN / Barefoot Mining");
+    }
+
+    #[test]
+    fn detect_classic_bitcoin_stamps_real_mainnet_block_779652() {
+        // Real mainnet Classic Bitcoin Stamp #0 + #1 captured from block 779,652
+        // (Counterparty 1-of-3 bare multisig with RC4("CNTRPRTY...stamp:" / "STAMP:")).
+        let vectors = [
+            (
+                "af31bed989102b9515995c8398aa29acaac5a53438f113c929072232adb87208",
+                "51210315313f706e3f478ba0802b41c38f79f277252bd2268ddd4f81828af66eb2217a21039ccb085a6116e957474e4cefc439c66362d37ffaff342d0e321523fe39f5bd6021033225504a8f32259982a0b57160ef2b898d186bfa6e7aadb0d9a760ed2d46885353ae",
+            ),
+            (
+                "17686488353b65b128d19031240478ba50f1387d0ea7e5f188ea7fda78ea06f4",
+                "512103da8f0bfca783094cc44dd682f752424fdb6a0a23699442d27e0c6b158b79b2992102f3a4b056f35d16bd58a50a4260e8ff6d469f85312ea9583fe549ceac14296c7321033225504a8f32259982a0b57160ef2b898d186bfa6e7aadb0d9a760ed2d46885353ae",
+            ),
+        ];
+        for (vin0, spk_hex) in vectors {
+            let key = script_parse::decode_hex(vin0).unwrap();
+            let spk = script_parse::decode_hex(spk_hex).unwrap();
+            assert!(is_bitcoin_stamp_output(&spk, 779_652, Some(&key)));
+            assert!(!is_bitcoin_stamp_output(&spk, 779_651, Some(&key)));
+        }
+    }
+
+    #[test]
+    fn miner_ocean_height_with_gt_byte_block_922430() {
+        // Real mainnet block 922,430: height push `033e130e` contains `0x3e` ('>').
+        let cb_hex = "033e130e173c204f4345414e2e58595a203e0f5a65747461504f57000713921042be905e0eb8d6b40cf02e6347000000000000";
+        assert_eq!(identify_miner(cb_hex), "OCEAN / ZettaPOW");
     }
 
     #[test]

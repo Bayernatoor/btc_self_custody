@@ -1,39 +1,31 @@
 //! Unified Sweep 16 + Lookout v2 + BlockExtendedStats historical backfill CLI.
 //!
-//! Performs all historical updates in a **single** pass over the chain:
+//! Performs all historical updates in a **single** pass over the chain with
+//! single-transaction batch atomicity:
 //! - `blocks` (Sweep 16: exact multi-envelope Taproot inscriptions, BRC-20
-//!   payload & envelope bytes, Counterparty RC4 + cleartext, Bitcoin Stamps RC4,
-//!   4 coinbase OP_RETURN columns, vendored mempool.space `pools-v2.json` tags +
-//!   payout addresses, weight-weighted fee rate percentiles, `protocol_overlap_fees`)
+//!   payload & envelope bytes, Counterparty RC4 + cleartext, Classic + SRC-20
+//!   Bitcoin Stamps RC4, 4 coinbase OP_RETURN columns, vendored mempool.space
+//!   `pools-v2.json` addresses + tags, weight-weighted fee rate percentiles,
+//!   `protocol_overlap_fees`)
 //! - `block_extended_stats` (1:1 satellite table: same-tx address reuse, output
 //!   value by script type, uncompressed pubkeys, real-time PQ/script-type UTXO
-//!   stock deltas, timelocks, CSV, sighashes, Taproot annex, P2A spends,
-//!   CoinJoin, dust, sub-1 sat/vB, zero-fee, unclaimed rewards, witness split)
-//! - `notable_txs` (Lookout v2 canonical classification, `classifier_version = 2`)
+//!   stock deltas matching `dumptxoutset`, timelocks, CSV, sighashes, Taproot
+//!   annex, P2A spends, CoinJoin, dust, sub-1 sat/vB, zero-fee, unclaimed
+//!   rewards, witness split)
+//! - `notable_txs` (Lookout v2 canonical classification, `classifier_version = 2`,
+//!   preserving existing mempool `first_seen` arrival timestamps)
 //! - `daily_blocks` (full rollup rebuild with C3 `FILTER (WHERE tx_count > 1)`)
 //!
 //! ## Modes
 //!
 //! 1. **Parity check (read-only, zero DB writes):**
 //!    `cargo run --release --bin backfill_unified --features ssr -- --verify-parity [--blocks-dir DIR]`
-//!    Verifies `blk_reader::parse_native_block` matches `getblock(..., 3)` JSON
-//!    parsing (`BitcoinRpc::parse_block_and_extended` + `notable_ingest::parse_block_v3`)
-//!    across multi-era mainnet blocks (0 to tip).
-//!
 //! 2. **Dry-run on a DB copy:**
-//!    `cargo run --release --bin backfill_unified --features ssr -- --dry-run --db /tmp/copy.db [--blocks-dir DIR] [--from 460000 --to 460050]`
-//!    Updates the copy DB and prints a before/after diff report. Refuses to touch
-//!    `BITCOIN_STATS_DB_PATH` unless `--allow-live` is explicitly passed.
-//!
+//!    `cargo run --release --bin backfill_unified --features ssr -- --dry-run --db /tmp/copy.db [--seed-prices] [--blocks-dir DIR] [--from 460000 --to 460050]`
 //! 3. **Full unified sweep (strictly read-only on `blocks/`):**
-//!    `cargo run --release --bin backfill_unified --features ssr -- --run --db /path/to/copy.db --blocks-dir /mnt/node/blocks [--from 0 --to TIP] [--target-version 16]`
-//!    Streams `blk*.dat` + `rev*.dat` in ascending `0 -> tip` order using a
-//!    bounded height-reorder buffer, falling back to RPC `getblock(..., 3)` for
-//!    any tip blocks not yet flushed to `rev*.dat`, then rebuilds `daily_blocks`
-//!    and prints the final `PqLiveStock` totals for cross-checking against
-//!    `dumptxoutset`.
+//!    `cargo run --release --bin backfill_unified --features ssr -- --run --db /path/to/copy.db --blocks-dir /mnt/node/blocks [--seed-prices] [--from 0 --to TIP]`
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -44,7 +36,9 @@ use we_hodl_btc::stats::blk_reader::{
     read_blk_file_canonical, read_xor_key, BlockUndo,
 };
 use we_hodl_btc::stats::config::StatsConfig;
-use we_hodl_btc::stats::daily_prices::PriceTable;
+use we_hodl_btc::stats::daily_prices::{
+    self, PriceTable, FIRST_MARKET_PRICE_DATE,
+};
 use we_hodl_btc::stats::db::{self, BlockExtendedStats, NotableTxInsert};
 use we_hodl_btc::stats::notable::{PeelTracker, TxView, CLASSIFIER_VERSION};
 use we_hodl_btc::stats::notable_ingest::{
@@ -55,13 +49,23 @@ use we_hodl_btc::stats::rpc::{BitcoinRpc, Block};
 
 /// Stratified multi-era mainnet heights covering every consensus/protocol milestone:
 /// Genesis, early P2PK, BIP-30 duplicates, 2014-2017 Counterparty RC4, block 470k
-/// nonstandard coinbase RSKBLOCK, SegWit activation, Taproot activation, Stamps
-/// peak (821,338), Runes launch (840,000), modern P2A/TRUC/merge-mining (976,950+).
+/// nonstandard coinbase RSKBLOCK, SegWit activation, Taproot activation, Classic
+/// Stamps #0 (779,652), SRC-20 peak (821,338), Runes launch (840,000), OCEAN `>`
+/// height byte (922,430), modern P2A/TRUC/merge-mining (976,950+).
 const PARITY_HEIGHTS: &[u64] = &[
     0, 1, 170, 57_043, 91_842, 91_880, 170_000, 270_035, 350_000, 400_000,
     460_000, 470_000, 481_824, 550_000, 630_000, 709_632, 709_635, 779_652,
-    800_000, 821_338, 840_000, 880_000, 900_000, 942_000, 976_950, 977_000,
+    800_000, 821_338, 840_000, 880_000, 900_000, 922_430, 942_000, 976_950,
+    977_000,
 ];
+
+/// Hard ceiling on the out-of-order block buffer before we eagerly fetch
+/// `next_height` over RPC so a missing undo or height gap can never OOM.
+const MAX_REORDER_BUF_BLOCKS: usize = 512;
+
+/// Height of the `dumptxoutset` UTXO snapshot in `utxo_snapshot_data.rs` for
+/// automatic exact stock cross-check when running a full `0 -> tip` sweep.
+const UTXO_SNAPSHOT_CROSSCHECK_HEIGHT: u64 = 975_464;
 
 struct CliArgs {
     mode: Mode,
@@ -72,6 +76,7 @@ struct CliArgs {
     target_version: u64,
     batch_size: usize,
     allow_live: bool,
+    seed_prices: bool,
     skip_daily_rebuild: bool,
     skip_notable: bool,
 }
@@ -91,8 +96,9 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut from_height = 0u64;
     let mut to_height: Option<u64> = None;
     let mut target_version = 16u64;
-    let mut batch_size = 2_000usize;
+    let mut batch_size = 200usize;
     let mut allow_live = false;
+    let mut seed_prices = false;
     let mut skip_daily_rebuild = false;
     let mut skip_notable = false;
 
@@ -132,6 +138,7 @@ fn parse_args() -> Result<CliArgs, String> {
                     v.parse().map_err(|_| format!("bad --batch-size: {v}"))?;
             }
             "--allow-live" => allow_live = true,
+            "--seed-prices" => seed_prices = true,
             "--skip-daily-rebuild" => skip_daily_rebuild = true,
             "--skip-notable" => skip_notable = true,
             "-h" | "--help" => {
@@ -159,6 +166,7 @@ fn parse_args() -> Result<CliArgs, String> {
         target_version,
         batch_size: batch_size.max(1),
         allow_live,
+        seed_prices,
         skip_daily_rebuild,
         skip_notable,
     })
@@ -167,7 +175,7 @@ fn parse_args() -> Result<CliArgs, String> {
 fn usage() -> String {
     "Usage: backfill_unified [MODE] [OPTIONS]\n\
      Modes:\n\
-       --verify-parity              Verify native blk/rev parser vs Core getblock(..., 3)\n\
+       --verify-parity              Verify native blk/rev parser vs Core getblock(..., 3) + getblockstats\n\
        --dry-run --db COPY.db       Run sweep on a DB copy and print before/after diff\n\
        --run --db TARGET.db         Run unified Sweep 16 + Lookout v2 + ExtendedStats backfill\n\
      Options:\n\
@@ -175,16 +183,19 @@ fn usage() -> String {
        --from HEIGHT                Start height (default: 0)\n\
        --to HEIGHT                  End height inclusive (default: DB max height)\n\
        --target-version N           backfill_version stamp (default: 16)\n\
-       --batch-size N               Blocks per SQLite commit batch (default: 2000)\n\
+       --batch-size N               Blocks per atomic SQLite commit batch (default: 200)\n\
+       --seed-prices                Seed/refresh daily_prices before verifying coverage\n\
        --skip-daily-rebuild         Do not run rebuild_daily_blocks_force at end\n\
        --skip-notable               Skip Lookout v2 notable_txs updates\n\
        --allow-live                 Allow writing to BITCOIN_STATS_DB_PATH directly"
         .to_string()
 }
 
-/// Rolling 144-block median fee rate window for Lookout v2 `fee_outlier` baseline.
+/// Rolling 144-block median fee rate window aligned identically with live
+/// `db::query_rolling_median_fee_rate`: keeps all blocks with `tx_count > 1`
+/// (including genuine 0.0-rate blocks) and returns the upper median `vals[len/2]`.
 struct RollingFeeWindow {
-    buf: VecDeque<f64>,
+    buf: VecDeque<Option<f64>>,
     cap: usize,
 }
 
@@ -197,23 +208,143 @@ impl RollingFeeWindow {
     }
 
     fn median(&self) -> f64 {
-        let mut vals: Vec<f64> =
-            self.buf.iter().copied().filter(|&v| v > 0.0).collect();
+        let mut vals: Vec<f64> = self.buf.iter().flatten().copied().collect();
         if vals.is_empty() {
             return 0.0;
         }
         vals.sort_unstable_by(|a, b| {
             a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
         });
-        vals[(vals.len() - 1) / 2]
+        vals[vals.len() / 2]
     }
 
-    fn push(&mut self, block_median_fee_rate: f64) {
+    fn push(&mut self, tx_count: u64, block_median_fee_rate: f64) {
         if self.buf.len() == self.cap {
             self.buf.pop_front();
         }
-        self.buf.push_back(block_median_fee_rate);
+        let entry = (tx_count > 1).then_some(block_median_fee_rate);
+        self.buf.push_back(entry);
     }
+}
+
+/// Verify that a `getblock(..., 3)` JSON payload actually carries `vin.prevout`
+/// on every non-coinbase input so missing prevouts can never silently zero out
+/// fees or UTXO spend deltas.
+fn ensure_v3_has_prevouts(
+    height: u64,
+    v3: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(txs) = v3["tx"].as_array() else {
+        return Err(format!("height {height}: getblock(v3) missing tx array"));
+    };
+    for (ti, tx) in txs.iter().skip(1).enumerate() {
+        let Some(vins) = tx["vin"].as_array() else {
+            return Err(format!("height {height} tx[{ti}]: missing vin array"));
+        };
+        for (vi, vin) in vins.iter().enumerate() {
+            if vin["prevout"].is_null() {
+                return Err(format!(
+                    "height {height} tx[{ti}] vin[{vi}]: missing prevout (got verbosity 2 instead of 3?)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify that `daily_prices` covers every market-era block timestamp in
+/// `[from, to]` with zero internal calendar gaps so Lookout v2 never silently
+/// classifies history at `$0`.
+fn verify_price_coverage(
+    conn: &Connection,
+    prices: &PriceTable,
+    from: u64,
+    to: u64,
+) -> Result<(), String> {
+    let audit = daily_prices::audit_daily_prices(conn)
+        .map_err(|e| format!("audit_daily_prices failed: {e}"))?;
+    let first_market_day =
+        daily_prices::date_str_to_day(FIRST_MARKET_PRICE_DATE)
+            .unwrap_or(14_838);
+
+    // Find the earliest and latest market-era block timestamps in [from, to].
+    let (market_blocks, min_mkt_ts, max_mkt_ts): (
+        u64,
+        Option<u64>,
+        Option<u64>,
+    ) = conn
+        .query_row(
+            "SELECT COUNT(*), MIN(timestamp), MAX(timestamp)
+             FROM blocks
+             WHERE height >= ?1 AND height <= ?2 AND (timestamp / 86400) >= ?3",
+            params![from as i64, to as i64, first_market_day],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get::<_, Option<i64>>(1)?.map(|v| v as u64),
+                    r.get::<_, Option<i64>>(2)?.map(|v| v as u64),
+                ))
+            },
+        )
+        .map_err(|e| format!("price coverage timestamp query failed: {e}"))?;
+
+    if market_blocks == 0 {
+        return Ok(());
+    }
+
+    if audit.row_count == 0 {
+        return Err(
+            "daily_prices table is empty; refusing to classify Lookout v2 at $0. \
+             Re-run with `--seed-prices` or run `backfill_notable --seed-prices` first."
+                .to_string(),
+        );
+    }
+    if audit.internal_gap_days > 0 {
+        return Err(format!(
+            "daily_prices has {} internal gap days (rows={}, span={:?}..={:?}); \
+             re-run with `--seed-prices` to fill gaps first.",
+            audit.internal_gap_days, audit.row_count, audit.min_date, audit.max_date
+        ));
+    }
+
+    let min_ts = min_mkt_ts.unwrap_or(0);
+    let max_ts = max_mkt_ts.unwrap_or(0);
+    if prices.price_at(min_ts) <= 0.0 || prices.price_at(max_ts) <= 0.0 {
+        return Err(format!(
+            "daily_prices (rows={}, span={:?}..={:?}) does not cover market-era blocks \
+             {}..={} (price_at(min)={:.2}, price_at(max)={:.2}). \
+             Re-run with `--seed-prices` first.",
+            audit.row_count,
+            audit.min_date,
+            audit.max_date,
+            daily_prices::unix_to_utc_date(min_ts),
+            daily_prices::unix_to_utc_date(max_ts),
+            prices.price_at(min_ts),
+            prices.price_at(max_ts),
+        ));
+    }
+
+    // Ensure max_date is not more than 7 days behind max_mkt_ts (catches stale 1-row/old tables).
+    if let Some(ref max_date) = audit.max_date {
+        if let Some(price_max_day) = daily_prices::date_str_to_day(max_date) {
+            let block_max_day = (max_ts / 86_400) as i64;
+            if block_max_day - price_max_day > 7 {
+                return Err(format!(
+                    "daily_prices ends at {} which is {} days behind max block date {}; \
+                     re-run with `--seed-prices` first.",
+                    max_date,
+                    block_max_day - price_max_day,
+                    daily_prices::unix_to_utc_date(max_ts)
+                ));
+            }
+        }
+    }
+
+    println!(
+        "Price coverage OK: {} rows ({:?}..={:?}, 0 gaps) covering {} market-era blocks",
+        audit.row_count, audit.min_date, audit.max_date, market_blocks
+    );
+    Ok(())
 }
 
 /// Summary counters for before/after dry-run diffs.
@@ -282,7 +413,6 @@ fn compare_blocks(height: u64, a: &Block, b: &Block) -> Vec<String> {
             if v1 == v2 {
                 continue;
             }
-            // Float tolerance for difficulty / fee rates (serde_json f64 ULP).
             if let (Some(f1), Some(f2)) = (v1.as_f64(), v2.as_f64()) {
                 let rel = (f1 - f2).abs() / f1.abs().max(1.0);
                 if rel < 1e-12 {
@@ -320,6 +450,8 @@ fn compare_extended(
     diffs
 }
 
+/// Deep TxView comparison covering every field read by the Lookout v2 classifier
+/// (including inputs, prev_outpoints, prevout_spk_hash, prevout_value, and outputs).
 fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
     let mut diffs = Vec::new();
     if a.len() != b.len() {
@@ -331,18 +463,37 @@ fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
         return diffs;
     }
     for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        let inputs_match = x.inputs.len() == y.inputs.len()
+            && x.inputs.iter().zip(y.inputs.iter()).all(|(xi, yi)| {
+                xi.prev_outpoint == yi.prev_outpoint
+                    && xi.prevout_spk_hash == yi.prevout_spk_hash
+                    && xi.prevout_value == yi.prevout_value
+            });
+        let outputs_match = x.outputs.len() == y.outputs.len()
+            && x.outputs.iter().zip(y.outputs.iter()).all(|(xo, yo)| {
+                xo.vout == yo.vout
+                    && xo.value == yo.value
+                    && xo.spk_hash == yo.spk_hash
+                    && xo.is_op_return == yo.is_op_return
+            });
+
         if x.txid != y.txid
+            || x.txid_bytes != y.txid_bytes
             || x.fee != y.fee
             || x.vsize != y.vsize
             || x.value != y.value
             || x.max_output_value != y.max_output_value
+            || x.value_output_count != y.value_output_count
+            || x.non_dust_output_count != y.non_dust_output_count
             || x.witness_bytes != y.witness_bytes
             || x.max_inscription_bytes != y.max_inscription_bytes
             || x.inscription_mime != y.inscription_mime
             || x.op_return_text != y.op_return_text
+            || !inputs_match
+            || !outputs_match
         {
             diffs.push(format!(
-                "h={height} TxView[{i}] ({}): mismatch native(fee={:?},vsize={},val={},inscr={},opret={:?}) vs rpc(fee={:?},vsize={},val={},inscr={},opret={:?})",
+                "h={height} TxView[{i}] ({}): mismatch inputs_ok={inputs_match} outputs_ok={outputs_match} native(fee={:?},vsize={},val={},inscr={},opret={:?}) vs rpc(fee={:?},vsize={},val={},inscr={},opret={:?})",
                 x.txid,
                 x.fee,
                 x.vsize,
@@ -363,8 +514,6 @@ fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
     diffs
 }
 
-/// Extract a synthetic `BlockUndo` directly from `getblock(..., 3)` JSON so
-/// `--verify-parity` can test `parse_native_block` even without `--blocks-dir`.
 fn undo_from_v3_json(block_json: &serde_json::Value) -> BlockUndo {
     let txs = block_json["tx"].as_array().cloned().unwrap_or_default();
     let mut tx_undos = Vec::with_capacity(txs.len().saturating_sub(1));
@@ -396,11 +545,10 @@ async fn run_verify_parity(
     blocks_dir: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!(
-        "=== Parity check: {} stratified mainnet blocks (native vs Core getblock v3) ===",
+        "=== Parity check: {} stratified mainnet blocks (native vs Core getblock v3 + getblockstats) ===",
         PARITY_HEIGHTS.len()
     );
 
-    // If `--blocks-dir` was provided, load those exact heights from `blk*.dat` + `rev*.dat`!
     let mut disk_blocks: HashMap<u64, (bitcoin::Block, Option<BlockUndo>)> =
         HashMap::new();
     if let Some(dir) = blocks_dir {
@@ -439,19 +587,25 @@ async fn run_verify_parity(
             disk_blocks.len(),
             PARITY_HEIGHTS.len()
         );
+    } else {
+        println!(
+            "(Note: --blocks-dir not passed; exercising native parser with RPC v0 + v3 undo synthesis. \
+             Pass --blocks-dir before running the full sweep to also verify rev*.dat decompression & pairing.)"
+        );
     }
 
     let mut total_diffs = 0usize;
     for &h in PARITY_HEIGHTS {
         let hash = rpc.get_block_hash_fresh(h).await?;
         let v3 = rpc.get_block_v3(&hash).await?;
+        ensure_v3_has_prevouts(h, &v3)?;
         let (rpc_block, rpc_ext) = BitcoinRpc::parse_block_and_extended(&v3);
         let (_, _, _, _, rpc_views) =
             parse_block_v3(&v3).expect("valid v3 block");
 
-        let (native_blk_raw, native_undo) =
+        let (native_blk_raw, native_undo, src_tag) =
             if let Some((b, u)) = disk_blocks.remove(&h) {
-                (b, u)
+                (b, u, "disk")
             } else {
                 let raw_hex = rpc.get_block_raw_hex(&hash).await?;
                 let raw_bytes =
@@ -460,7 +614,7 @@ async fn run_verify_parity(
                 let b: bitcoin::Block =
                     bitcoin::consensus::encode::deserialize(&raw_bytes)?;
                 let u = (h > 0).then(|| undo_from_v3_json(&v3));
-                (b, u)
+                (b, u, "rpc0")
             };
 
         let (nat_block, nat_ext, nat_views) =
@@ -470,9 +624,19 @@ async fn run_verify_parity(
         diffs.extend(compare_extended(h, &nat_ext, &rpc_ext));
         diffs.extend(compare_views(h, &nat_views, &rpc_views));
 
+        // Cross-check weighted median against Core `getblockstats` when available (h > 0).
+        let core_med = if h > 0 && nat_block.n_tx > 1 {
+            rpc.get_block_feerate_percentiles(h)
+                .await
+                .ok()
+                .map(|p| p[2])
+        } else {
+            None
+        };
+
         if diffs.is_empty() {
             println!(
-                "  [OK] h={h:7} txs={:4} miner={:18} xcp={:2} stamps={:3} inscr={:3} brc20={:3} cb_tags={:?} w_med={:.2}",
+                "  [OK/{src_tag}] h={h:7} txs={:4} miner={:19} xcp={:2} stamps={:3} inscr={:4} brc20={:4} cb_tags={:?} w_med={:.2} (core={:?})",
                 nat_block.n_tx,
                 nat_block.miner,
                 nat_block.counterparty_count,
@@ -481,10 +645,11 @@ async fn run_verify_parity(
                 nat_block.brc20_count,
                 nat_block.coinbase_op_return_tags,
                 nat_block.weighted_median_fee_rate,
+                core_med,
             );
         } else {
             total_diffs += diffs.len();
-            eprintln!("  [FAIL] h={h}:");
+            eprintln!("  [FAIL/{src_tag}] h={h}:");
             for d in diffs {
                 eprintln!("    {d}");
             }
@@ -493,7 +658,7 @@ async fn run_verify_parity(
 
     if total_diffs == 0 {
         println!(
-            "PARITY PASS: 0 mismatches across all {} blocks (Block, BlockExtendedStats, TxView)!",
+            "PARITY PASS: 0 mismatches across all {} blocks (Block, BlockExtendedStats, deep TxView)!",
             PARITY_HEIGHTS.len()
         );
         Ok(())
@@ -518,6 +683,13 @@ struct FlushCtx<'a> {
     report: &'a mut BackfillReport,
 }
 
+/// Commit `blocks`, `block_extended_stats`, and `notable_txs` for the entire
+/// batch inside ONE atomic SQLite transaction so a crash can never leave rows
+/// stamped `v16` without their extended stats or notables.
+///
+/// Crucially, `notable_txs` upserts newly flagged v2 rows BEFORE pruning
+/// non-flagged rows at each height, so `MIN(first_seen, excluded.first_seen)`
+/// inside `db::upsert_notable_tx` preserves all historical mempool arrival times!
 fn flush_batch(
     ctx: &mut FlushCtx<'_>,
     batch: &mut Vec<ParsedUnit>,
@@ -530,15 +702,30 @@ fn flush_batch(
     let exts: Vec<BlockExtendedStats> =
         batch.iter().map(|u| u.ext.clone()).collect();
 
-    db::update_block_extras_bulk(ctx.conn, &blocks, ctx.target_version, false)?;
-    db::upsert_block_extended_stats(ctx.conn, &exts)?;
+    let tx = ctx.conn.unchecked_transaction()?;
+    {
+        let updated =
+            db::update_block_extras_in_conn(&tx, &blocks, ctx.target_version)?;
+        if updated != blocks.len() {
+            return Err(format!(
+                "update_block_extras_in_conn matched {updated}/{} rows (height/hash mismatch between h={} and h={}); aborting batch",
+                blocks.len(),
+                blocks.first().map(|b| b.height).unwrap_or(0),
+                blocks.last().map(|b| b.height).unwrap_or(0),
+            )
+            .into());
+        }
 
-    if !ctx.skip_notable {
-        let tx = ctx.conn.unchecked_transaction()?;
-        {
-            let mut del_stale = tx.prepare_cached(
-                "DELETE FROM notable_txs WHERE confirmed_height = ?1 AND classifier_version < ?2",
+        db::upsert_block_extended_stats_in_conn(&tx, &exts)?;
+
+        if !ctx.skip_notable {
+            let mut sel_existing = tx.prepare_cached(
+                "SELECT txid FROM notable_txs WHERE confirmed_height = ?1",
             )?;
+            let mut del_one = tx.prepare_cached(
+                "DELETE FROM notable_txs WHERE txid = ?1 AND confirmed_height = ?2",
+            )?;
+
             for unit in batch.iter() {
                 let h = unit.block.height;
                 let ts = unit.block.time;
@@ -558,15 +745,18 @@ fn flush_batch(
                     baseline,
                     ctx.peel,
                 );
-                del_stale
-                    .execute(params![h as i64, CLASSIFIER_VERSION as i64])?;
 
                 ctx.report.blocks_processed += 1;
                 ctx.report.txs_scanned += unit.views.len() as u64;
                 ctx.report.op_return_dups_suppressed += dups;
 
+                // 1. Upsert newly flagged v2 rows FIRST so `MIN(first_seen, ...)`
+                //    preserves any earlier mempool arrival timestamp.
+                let mut kept_txids: HashSet<&str> =
+                    HashSet::with_capacity(flagged.len());
                 for (idx, cls) in &flagged {
                     let v = &unit.views[*idx];
+                    kept_txids.insert(v.txid.as_str());
                     db::upsert_notable_tx(
                         &tx,
                         &NotableTxInsert {
@@ -597,14 +787,117 @@ fn flush_batch(
                     ctx.report.record_flags(cls.flags_bits);
                 }
 
-                ctx.rolling.push(unit.block.median_fee_rate);
+                // 2. Delete any previously stored row at this confirmed height
+                //    (v0, v1, or stale v2) that no longer qualifies under v2.
+                let existing_txids: Vec<String> = sel_existing
+                    .query_map(params![h as i64], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for old_txid in existing_txids {
+                    if !kept_txids.contains(old_txid.as_str()) {
+                        del_one.execute(params![&old_txid, h as i64])?;
+                    }
+                }
+
+                ctx.rolling
+                    .push(unit.block.n_tx, unit.block.median_fee_rate);
             }
         }
-        tx.commit()?;
     }
-
+    tx.commit()?;
     batch.clear();
     Ok(())
+}
+
+async fn fetch_unit_via_rpc(
+    rpc: &BitcoinRpc,
+    height: u64,
+    expected_hash: Option<&str>,
+) -> Result<ParsedUnit, Box<dyn std::error::Error>> {
+    let hash = match expected_hash {
+        Some(h) => h.to_string(),
+        None => rpc.get_block_hash_fresh(height).await?,
+    };
+    let v3 = rpc.get_block_v3(&hash).await?;
+    ensure_v3_has_prevouts(height, &v3)?;
+    let (block, ext) = BitcoinRpc::parse_block_and_extended(&v3);
+    let (_, _, _, _, views) =
+        parse_block_v3(&v3).ok_or("malformed v3 block in RPC fetch")?;
+    Ok(ParsedUnit { block, ext, views })
+}
+
+fn print_stock(label: &str, stock: &db::PqLiveStock) {
+    println!(
+        "\n=== {label} ({} rows, max_h={}) ===",
+        stock.row_count, stock.max_height
+    );
+    let total_utxos = stock.p2pk_count
+        + stock.p2tr_count
+        + stock.multisig_count
+        + stock.p2pkh_count
+        + stock.p2sh_count
+        + stock.p2wpkh_count
+        + stock.p2wsh_count
+        + stock.p2a_count
+        + stock.other_count;
+    let total_sats = stock.p2pk_value
+        + stock.p2tr_value
+        + stock.multisig_value
+        + stock.p2pkh_value
+        + stock.p2sh_value
+        + stock.p2wpkh_value
+        + stock.p2wsh_value
+        + stock.p2a_value
+        + stock.other_value;
+    println!(
+        "  TOTAL        : {:12} UTXOs | {:16.8} BTC",
+        total_utxos,
+        total_sats as f64 / 1e8
+    );
+    println!(
+        "  P2PK         : {:12} UTXOs | {:16.8} BTC",
+        stock.p2pk_count,
+        stock.p2pk_value as f64 / 1e8
+    );
+    println!(
+        "  P2TR         : {:12} UTXOs | {:16.8} BTC",
+        stock.p2tr_count,
+        stock.p2tr_value as f64 / 1e8
+    );
+    println!(
+        "  BareMultisig : {:12} UTXOs | {:16.8} BTC",
+        stock.multisig_count,
+        stock.multisig_value as f64 / 1e8
+    );
+    println!(
+        "  P2PKH        : {:12} UTXOs | {:16.8} BTC",
+        stock.p2pkh_count,
+        stock.p2pkh_value as f64 / 1e8
+    );
+    println!(
+        "  P2SH         : {:12} UTXOs | {:16.8} BTC",
+        stock.p2sh_count,
+        stock.p2sh_value as f64 / 1e8
+    );
+    println!(
+        "  P2WPKH       : {:12} UTXOs | {:16.8} BTC",
+        stock.p2wpkh_count,
+        stock.p2wpkh_value as f64 / 1e8
+    );
+    println!(
+        "  P2WSH        : {:12} UTXOs | {:16.8} BTC",
+        stock.p2wsh_count,
+        stock.p2wsh_value as f64 / 1e8
+    );
+    println!(
+        "  P2A          : {:12} UTXOs | {:16.8} BTC",
+        stock.p2a_count,
+        stock.p2a_value as f64 / 1e8
+    );
+    println!(
+        "  Other        : {:12} UTXOs | {:16.8} BTC",
+        stock.other_count,
+        stock.other_value as f64 / 1e8
+    );
 }
 
 #[tokio::main]
@@ -651,11 +944,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     db::init_schema(&conn)?;
 
+    if args.seed_prices {
+        println!("Seeding daily_prices from blockchain.info...");
+        let audit = daily_prices::seed_daily_prices(&rpc, &conn).await?;
+        println!(
+            "Seeded daily_prices: {} rows ({:?}..={:?}, {} internal gaps)",
+            audit.row_count,
+            audit.min_date,
+            audit.max_date,
+            audit.internal_gap_days
+        );
+    }
+
     let db_max = db::max_height(&conn)?.ok_or("DB has no blocks")?;
     let from = args.from_height;
     let to = args.to_height.unwrap_or(db_max).min(db_max);
     if from > to {
         return Err(format!("invalid range: {from} > {to}").into());
+    }
+
+    let prices = PriceTable::load(&conn)?;
+    if !args.skip_notable {
+        verify_price_coverage(&conn, &prices, from, to)?;
     }
 
     let before = if args.mode == Mode::DryRun {
@@ -664,25 +974,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
-    let prices = PriceTable::load(&conn)?;
     let mut rolling =
         RollingFeeWindow::new(FEE_BASELINE_WINDOW_BLOCKS as usize);
-    // Seed rolling window from the 144 blocks immediately preceding `from`.
     if from > 0 {
         let seed_from = from.saturating_sub(FEE_BASELINE_WINDOW_BLOCKS);
         let mut stmt = conn.prepare(
-            "SELECT median_fee_rate FROM blocks WHERE height >= ?1 AND height < ?2 ORDER BY height ASC",
+            "SELECT tx_count, median_fee_rate FROM blocks WHERE height >= ?1 AND height < ?2 ORDER BY height ASC",
         )?;
         let rows = stmt
             .query_map(params![seed_from as i64, from as i64], |r| {
-                r.get::<_, f64>(0)
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, f64>(1)?))
             })?;
         for r in rows {
-            rolling.push(r?);
+            let (tx_cnt, med) = r?;
+            rolling.push(tx_cnt, med);
         }
     }
 
-    let mut peel = PeelTracker::default();
+    let mut peel = PeelTracker::with_default_capacity();
     let mut report = BackfillReport::default();
     let started = Instant::now();
     let total_blocks = to - from + 1;
@@ -696,8 +1005,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     );
     println!(
-        "DB: {} | range: {from}..={to} ({total_blocks} blocks) | target_version={} | blocks_dir={}",
+        "DB: {} | range: {from}..={to} ({total_blocks} blocks) | batch_size={} | target_version={} | blocks_dir={}",
         db_path.display(),
+        args.batch_size,
         args.target_version,
         args.blocks_dir
             .as_ref()
@@ -716,25 +1026,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if let Some(ref dir) = args.blocks_dir {
-        // Load canonical (hash -> height) for the target range from SQLite.
         let mut canonical_hashes: HashMap<[u8; 32], u64> =
             HashMap::with_capacity(total_blocks as usize);
         let mut height_to_hash: HashMap<u64, String> =
+            HashMap::with_capacity(total_blocks as usize);
+        let mut height_to_internal: HashMap<u64, [u8; 32]> =
             HashMap::with_capacity(total_blocks as usize);
         {
             let mut stmt = flush_ctx.conn.prepare(
                 "SELECT height, hash FROM blocks WHERE height >= ?1 AND height <= ?2",
             )?;
-            let rows = stmt
-                .query_map(params![from as i64, to as i64], |r| {
-                    Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
-                })?;
+            let rows = stmt.query_map(
+                params![from.saturating_sub(1) as i64, to as i64],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)),
+            )?;
             for row in rows {
                 let (h, hash_hex) = row?;
                 if let Some(raw) = display_hash_to_internal(&hash_hex) {
-                    canonical_hashes.insert(raw, h);
+                    height_to_internal.insert(h, raw);
+                    if h >= from {
+                        canonical_hashes.insert(raw, h);
+                    }
                 }
-                height_to_hash.insert(h, hash_hex);
+                if h >= from {
+                    height_to_hash.insert(h, hash_hex);
+                }
             }
         }
 
@@ -748,10 +1064,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
 
         let mut reorder_buf: BTreeMap<u64, ParsedUnit> = BTreeMap::new();
-        let mut missing_undo_heights: Vec<u64> = Vec::new();
         let mut next_height = from;
         let mut batch: Vec<ParsedUnit> = Vec::with_capacity(args.batch_size);
         let mut flushed_total = 0u64;
+        let mut rpc_fallbacks = 0u64;
 
         for (file_idx, (_num, blk_path, rev_path)) in files.iter().enumerate() {
             if next_height > to {
@@ -767,13 +1083,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if h < next_height || h > to {
                     continue;
                 }
-                if h > 0 && undo.is_none() {
-                    missing_undo_heights.push(h);
-                    continue;
+                // Verify chain linkage (`prev_blockhash == hash[h-1]`) against DB map.
+                if h > 0 {
+                    if let Some(expected_prev) =
+                        height_to_internal.get(&(h - 1))
+                    {
+                        let got_prev: &[u8] =
+                            raw_blk.header.prev_blockhash.as_ref();
+                        if got_prev != expected_prev.as_slice() {
+                            return Err(format!(
+                                "Chain linkage broken at height {h}: blk prev_blockhash does not match DB hash at {}",
+                                h - 1
+                            )
+                            .into());
+                        }
+                    }
                 }
-                let (block, ext, views) =
-                    parse_native_block(&raw_blk, h, undo.as_ref());
-                reorder_buf.insert(h, ParsedUnit { block, ext, views });
+                if h > 0 && undo.is_none() {
+                    // Fetch immediately via RPC so a missing undo never stalls `next_height`.
+                    let unit = fetch_unit_via_rpc(
+                        &rpc,
+                        h,
+                        height_to_hash.get(&h).map(String::as_str),
+                    )
+                    .await?;
+                    reorder_buf.insert(h, unit);
+                    rpc_fallbacks += 1;
+                } else {
+                    let (block, ext, views) =
+                        parse_native_block(&raw_blk, h, undo.as_ref());
+                    reorder_buf.insert(h, ParsedUnit { block, ext, views });
+                }
+            }
+
+            // If `reorder_buf` exceeds our memory cap because `next_height` is
+            // missing from the current blk window (e.g. gap or distant IBD file),
+            // eagerly fetch `next_height` over RPC to keep draining smoothly.
+            while reorder_buf.len() > MAX_REORDER_BUF_BLOCKS
+                && !reorder_buf.contains_key(&next_height)
+                && next_height <= to
+            {
+                let unit = fetch_unit_via_rpc(
+                    &rpc,
+                    next_height,
+                    height_to_hash.get(&next_height).map(String::as_str),
+                )
+                .await?;
+                reorder_buf.insert(next_height, unit);
+                rpc_fallbacks += 1;
             }
 
             // Drain contiguous ascending heights ready at `next_height`.
@@ -789,35 +1146,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let rem = total_blocks.saturating_sub(flushed_total) as f64
                         / rate.max(0.1);
                     println!(
-                        "  progress: {flushed_total}/{total_blocks} (h={} | file {}/{}) | {:.1} blk/s | ETA {:.0}s | notable={} | buf={}",
+                        "  progress: {flushed_total}/{total_blocks} (h={} | file {}/{}) | {:.1} blk/s | ETA {:.0}s | notable={} | buf={} | rpc_fb={}",
                         next_height - 1,
                         file_idx + 1,
                         files.len(),
                         rate,
                         rem,
                         flush_ctx.report.notable_total,
-                        reorder_buf.len()
+                        reorder_buf.len(),
+                        rpc_fallbacks
                     );
                 }
             }
         }
 
-        // Fallback to RPC `getblock(..., 3)` for any remaining heights (e.g.
-        // last few tip blocks whose `rev*.dat` wasn't flushed yet, or gaps).
-        let mut rpc_fallbacks = 0u64;
+        // Fill any remaining heights at the tip via RPC `getblock(..., 3)`.
         while next_height <= to {
             if let Some(unit) = reorder_buf.remove(&next_height) {
                 batch.push(unit);
             } else {
-                let hash = match height_to_hash.get(&next_height) {
-                    Some(h) => h.clone(),
-                    None => rpc.get_block_hash_fresh(next_height).await?,
-                };
-                let v3 = rpc.get_block_v3(&hash).await?;
-                let (block, ext) = BitcoinRpc::parse_block_and_extended(&v3);
-                let (_, _, _, _, views) = parse_block_v3(&v3)
-                    .ok_or("malformed v3 block in RPC fallback")?;
-                batch.push(ParsedUnit { block, ext, views });
+                let unit = fetch_unit_via_rpc(
+                    &rpc,
+                    next_height,
+                    height_to_hash.get(&next_height).map(String::as_str),
+                )
+                .await?;
+                batch.push(unit);
                 rpc_fallbacks += 1;
             }
             next_height += 1;
@@ -833,22 +1187,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             flushed_total += n;
         }
         println!(
-            "Disk stream complete: {flushed_total} blocks ({rpc_fallbacks} via RPC fallback, {} missing-undo notices) in {:.1}s",
-            missing_undo_heights.len(),
+            "Disk stream complete: {flushed_total} blocks ({rpc_fallbacks} via RPC fallback) in {:.1}s",
             started.elapsed().as_secs_f64()
         );
     } else {
-        // Pure RPC `getblock(..., 3)` path (ascending `from..=to`, good for
-        // small dry-runs without mounting `blocks/`).
         let mut batch: Vec<ParsedUnit> = Vec::with_capacity(args.batch_size);
         let mut done = 0u64;
         for h in from..=to {
-            let hash = rpc.get_block_hash_fresh(h).await?;
-            let v3 = rpc.get_block_v3(&hash).await?;
-            let (block, ext) = BitcoinRpc::parse_block_and_extended(&v3);
-            let (_, _, _, _, views) =
-                parse_block_v3(&v3).ok_or("malformed v3 block")?;
-            batch.push(ParsedUnit { block, ext, views });
+            let unit = fetch_unit_via_rpc(&rpc, h, None).await?;
+            batch.push(unit);
             if batch.len() >= args.batch_size || h == to {
                 let n = batch.len() as u64;
                 flush_batch(&mut flush_ctx, &mut batch)?;
@@ -870,6 +1217,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Rebuilt {days} daily_blocks rows in {:.2}s",
             t0.elapsed().as_secs_f64()
         );
+    }
+
+    // Post-run integrity assertions
+    let stale_ver: u64 = conn.query_row(
+        "SELECT COUNT(*) FROM blocks WHERE height >= ?1 AND height <= ?2 AND backfill_version < ?3",
+        params![from as i64, to as i64, args.target_version as i64],
+        |r| r.get::<_, i64>(0).map(|v| v as u64),
+    )?;
+    let missing_ext = db::count_missing_extended_stats(&conn, from, to)?;
+    println!(
+        "\n=== Post-Run Integrity ({from}..={to}) ===\n  blocks < v{}: {}\n  missing block_extended_stats: {}",
+        args.target_version, stale_ver, missing_ext
+    );
+    if stale_ver > 0 || missing_ext > 0 {
+        return Err(format!(
+            "Post-run integrity FAILED: stale_ver={stale_ver}, missing_ext={missing_ext}"
+        )
+        .into());
     }
 
     if let Some(b) = before {
@@ -944,55 +1309,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let stock = db::query_pq_live_stock(&conn, None)?;
-    println!(
-        "\n=== block_extended_stats Live UTXO Stock ({} rows, max_h={}) ===",
-        stock.row_count, stock.max_height
-    );
-    println!(
-        "  P2PK         : {:10} UTXOs | {:14.8} BTC",
-        stock.p2pk_count,
-        stock.p2pk_value as f64 / 1e8
-    );
-    println!(
-        "  P2TR         : {:10} UTXOs | {:14.8} BTC",
-        stock.p2tr_count,
-        stock.p2tr_value as f64 / 1e8
-    );
-    println!(
-        "  BareMultisig : {:10} UTXOs | {:14.8} BTC",
-        stock.multisig_count,
-        stock.multisig_value as f64 / 1e8
-    );
-    println!(
-        "  P2PKH        : {:10} UTXOs | {:14.8} BTC",
-        stock.p2pkh_count,
-        stock.p2pkh_value as f64 / 1e8
-    );
-    println!(
-        "  P2SH         : {:10} UTXOs | {:14.8} BTC",
-        stock.p2sh_count,
-        stock.p2sh_value as f64 / 1e8
-    );
-    println!(
-        "  P2WPKH       : {:10} UTXOs | {:14.8} BTC",
-        stock.p2wpkh_count,
-        stock.p2wpkh_value as f64 / 1e8
-    );
-    println!(
-        "  P2WSH        : {:10} UTXOs | {:14.8} BTC",
-        stock.p2wsh_count,
-        stock.p2wsh_value as f64 / 1e8
-    );
-    println!(
-        "  P2A          : {:10} UTXOs | {:14.8} BTC",
-        stock.p2a_count,
-        stock.p2a_value as f64 / 1e8
-    );
-    println!(
-        "  Other        : {:10} UTXOs | {:14.8} BTC",
-        stock.other_count,
-        stock.other_value as f64 / 1e8
+    if from == 0 && to >= UTXO_SNAPSHOT_CROSSCHECK_HEIGHT {
+        let snap_stock = db::query_pq_live_stock(
+            &conn,
+            Some(UTXO_SNAPSHOT_CROSSCHECK_HEIGHT),
+        )?;
+        print_stock(
+            &format!(
+                "UTXO Stock Cross-Check at Snapshot Height {UTXO_SNAPSHOT_CROSSCHECK_HEIGHT}"
+            ),
+            &snap_stock,
+        );
+    }
+    let tip_stock = db::query_pq_live_stock(&conn, None)?;
+    print_stock(
+        "block_extended_stats Live UTXO Stock (All Rows)",
+        &tip_stock,
     );
 
     Ok(())

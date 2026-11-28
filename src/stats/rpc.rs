@@ -1021,9 +1021,14 @@ pub(crate) fn compute_weighted_fee_percentiles(
 }
 
 /// Classify raw uncompressed `scriptPubKey` bytes into [`ScriptKind`],
-/// handling the three forms Core stores via compression tags in `dumptxoutset`
-/// (`P2PKH`, `P2SH`, `P2PK`) in addition to the raw-script shapes in
-/// [`utxo_snapshot::classify`].
+/// matching Core's `CScriptCompressor` + [`utxo_snapshot::classify`] taxonomy
+/// exactly so `SUM(net_*)` matches `dumptxoutset` to the exact UTXO and satoshi.
+///
+/// Core only compresses valid secp256k1 compressed (`0x02`/`0x03`) and
+/// uncompressed (`0x04`) P2PK keys into special tags `2..=5`. Hybrid keys
+/// (`0x06`/`0x07`) and off-curve keys are stored raw in `dumptxoutset` and
+/// classified as [`ScriptKind::Other`] by `utxo_snapshot::classify`, so we
+/// validate the point with `secp256k1::PublicKey::from_slice` here too.
 #[inline]
 pub(crate) fn classify_raw_script_kind(spk: &[u8]) -> ScriptKind {
     // P2PKH: OP_DUP OP_HASH160 <20B> OP_EQUALVERIFY OP_CHECKSIG
@@ -1040,15 +1045,22 @@ pub(crate) fn classify_raw_script_kind(spk: &[u8]) -> ScriptKind {
     if spk.len() == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87 {
         return ScriptKind::P2SH;
     }
-    // P2PK: <33B compressed> OP_CHECKSIG or <65B uncompressed> OP_CHECKSIG
-    if (spk.len() == 35
+    // P2PK compressed: <33B 0x02|0x03> OP_CHECKSIG (valid curve point only)
+    if spk.len() == 35
         && spk[0] == 0x21
         && (spk[1] == 0x02 || spk[1] == 0x03)
-        && spk[34] == 0xac)
-        || (spk.len() == 67
-            && spk[0] == 0x41
-            && matches!(spk[1], 0x04 | 0x06 | 0x07)
-            && spk[66] == 0xac)
+        && spk[34] == 0xac
+        && bitcoin::secp256k1::PublicKey::from_slice(&spk[1..34]).is_ok()
+    {
+        return ScriptKind::P2PK;
+    }
+    // P2PK uncompressed: <65B 0x04> OP_CHECKSIG (valid curve point only;
+    // hybrid 0x06/0x07 and off-curve keys stay ScriptKind::Other like dumptxoutset).
+    if spk.len() == 67
+        && spk[0] == 0x41
+        && spk[1] == 0x04
+        && spk[66] == 0xac
+        && bitcoin::secp256k1::PublicKey::from_slice(&spk[1..66]).is_ok()
     {
         return ScriptKind::P2PK;
     }
@@ -2972,6 +2984,37 @@ impl BitcoinRpc {
 
     /// Fetch raw serialized block hex (`getblock(hash, 0)`). Used by node-backed
     /// raw-vs-v3 parity tests.
+    /// Fetch Core's `getblockstats(height, ["feerate_percentiles"])` array
+    /// (`[p10, p25, p50, p75, p90]` in truncated integer sat/vB) for parity checks.
+    pub async fn get_block_feerate_percentiles(
+        &self,
+        height: u64,
+    ) -> Result<[u64; 5], StatsError> {
+        let v = self
+            .call(
+                "getblockstats",
+                &[json!(height), json!(["feerate_percentiles"])],
+            )
+            .await?;
+        let arr = v["feerate_percentiles"].as_array().ok_or_else(|| {
+            StatsError::Rpc(
+                "getblockstats missing feerate_percentiles array".into(),
+            )
+        })?;
+        if arr.len() < 5 {
+            return Err(StatsError::Rpc(
+                "getblockstats feerate_percentiles shorter than 5".into(),
+            ));
+        }
+        Ok([
+            arr[0].as_u64().unwrap_or(0),
+            arr[1].as_u64().unwrap_or(0),
+            arr[2].as_u64().unwrap_or(0),
+            arr[3].as_u64().unwrap_or(0),
+            arr[4].as_u64().unwrap_or(0),
+        ])
+    }
+
     pub async fn get_block_raw_hex(
         &self,
         hash: &str,
@@ -2984,16 +3027,18 @@ impl BitcoinRpc {
         })
     }
 
-    /// Look up a single UTXO's `scriptPubKey.hex` via `gettxout` (used in the
-    /// live ZMQ path exclusively for candidate whales to detect exact
-    /// same-address self-change). Returns `Ok(None)` if already spent.
+    /// Look up a single UTXO's `scriptPubKey.hex` via `gettxout(..., false)`
+    /// (confirmed chainstate only). Using `include_mempool = false` is required
+    /// because the live ZMQ whale tx calling this has already entered the
+    /// mempool and spent `(txid, vout)`; `include_mempool = true` would hide it
+    /// and return `null`.
     pub async fn get_txout_spk_hex(
         &self,
         txid: &str,
         vout: u32,
     ) -> Result<Option<String>, StatsError> {
         let res = self
-            .call("gettxout", &[json!(txid), json!(vout), json!(true)])
+            .call("gettxout", &[json!(txid), json!(vout), json!(false)])
             .await?;
         if res.is_null() {
             return Ok(None);

@@ -438,14 +438,30 @@ pub async fn reconcile_live_block(
     live_price_usd: f64,
     peel_tracker: &Mutex<PeelTracker>,
 ) {
-    let block_json = match rpc.get_block_v3(hash).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(
-                "Lookout v2: getblock(v3) failed at height {height}: {e}"
-            );
-            return;
+    // Retry transient RPC hiccups so live tip blocks don't leave permanent
+    // holes in `block_extended_stats` or `notable_txs`.
+    let mut block_json = None;
+    for attempt in 1..=3u32 {
+        match rpc.get_block_v3(hash).await {
+            Ok(v) => {
+                block_json = Some(v);
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Lookout v2: getblock(v3) failed at height {height} (attempt {attempt}/3): {e}"
+                );
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        500 * u64::from(attempt),
+                    ))
+                    .await;
+                }
+            }
         }
+    }
+    let Some(block_json) = block_json else {
+        return;
     };
 
     let conn = match pool.get() {
@@ -456,13 +472,26 @@ pub async fn reconcile_live_block(
         }
     };
 
-    // Persist 1:1 `block_extended_stats` (same-tx reuse, live PQ UTXO deltas,
-    // P2A spends, protocol quirks) from the v3 JSON we already fetched.
-    let (_, ext) = BitcoinRpc::parse_block_and_extended(&block_json);
-    if let Err(e) = db::upsert_block_extended_stats(&conn, &[ext]) {
-        tracing::warn!(
-            "BlockExtendedStats: upsert failed at height {height}: {e}"
+    // Guard against verbosity-2 payloads sneaking into `block_extended_stats`
+    // (which would drop spend deltas and corrupt `SUM(net_*)`).
+    let missing_prevout = block_json["tx"].as_array().is_some_and(|txs| {
+        txs.iter().skip(1).any(|tx| {
+            tx["vin"]
+                .as_array()
+                .is_some_and(|vins| vins.iter().any(|v| v["prevout"].is_null()))
+        })
+    });
+    if missing_prevout {
+        tracing::error!(
+            "BlockExtendedStats: getblock(v3) at height {height} missing vin.prevout; skipping extended stats upsert"
         );
+    } else {
+        let (_, ext) = BitcoinRpc::parse_block_and_extended(&block_json);
+        if let Err(e) = db::upsert_block_extended_stats(&conn, &[ext]) {
+            tracing::warn!(
+                "BlockExtendedStats: upsert failed at height {height}: {e}"
+            );
+        }
     }
 
     let rolling_med = db::query_rolling_median_fee_rate(
@@ -534,27 +563,24 @@ pub async fn warmup_live_peel_tracker(
         .and_then(|c| PriceTable::load(&c).ok())
         .unwrap_or_default();
 
-    let fetched: Vec<(u64, Result<Value, StatsError>)> =
-        stream::iter(start..=tip)
-            .map(|h| async move {
-                let hash = match rpc.get_block_hash(h).await {
-                    Ok(bh) => bh,
-                    Err(e) => return (h, Err(e)),
-                };
-                (h, rpc.get_block_v3(&hash).await)
-            })
-            .buffered(6)
-            .collect()
-            .await;
+    let mut stream = stream::iter(start..=tip)
+        .map(|h| async move {
+            let hash = match rpc.get_block_hash(h).await {
+                Ok(bh) => bh,
+                Err(e) => return (h, Err(e)),
+            };
+            (h, rpc.get_block_v3(&hash).await)
+        })
+        .buffered(3);
 
     let mut warmed = 0u64;
-    let mut tracker = peel_tracker
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (_h, res) in fetched {
+    while let Some((_h, res)) = stream.next().await {
         if let Ok(json) = res {
             if let Some((_bh, _hash, ts, _med, views)) = parse_block_v3(&json) {
                 let price = prices.price_at(ts);
+                let mut tracker = peel_tracker
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 for v in &views {
                     tracker.observe_warmup_tx(v, price);
                 }
@@ -562,9 +588,12 @@ pub async fn warmup_live_peel_tracker(
             }
         }
     }
+    let tracked_len = peel_tracker
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .len();
     tracing::info!(
-        "Lookout v2: warmed PeelTracker over {warmed} blocks ({start}..={tip}, {} tracked outputs)",
-        tracker.len()
+        "Lookout v2: warmed PeelTracker over {warmed} blocks ({start}..={tip}, {tracked_len} tracked outputs)",
     );
 }
 

@@ -271,10 +271,11 @@ pub(crate) async fn poll_new_blocks(
     }
     publish_polled(state, chain, &announce).await;
 
-    // Lookout v2 canonical reconciliation for newly confirmed tip blocks via
-    // `getblock(..., 3)`. Bounded to live batches (<= 16 blocks) so large
-    // post-outage catch-ups don't stall the 15s poll loop.
-    if blocks.len() <= 16 {
+    // Lookout v2 + `block_extended_stats` canonical reconciliation for newly
+    // confirmed blocks via `getblock(..., 3)`. Reconcile up to 500 blocks so
+    // post-outage catch-ups and backfilled-DB swap-ins leave zero gaps in
+    // `block_extended_stats` or `notable_txs`.
+    if blocks.len() <= 500 {
         let live_price =
             state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
         for b in &blocks {
@@ -288,6 +289,13 @@ pub(crate) async fn poll_new_blocks(
             )
             .await;
         }
+    } else if let Some(first) = blocks.first() {
+        tracing::warn!(
+            "Poll: caught up {} blocks ({}..={tip}); skipped inline v3 reconcile — run `backfill_unified --run --from {}` to fill block_extended_stats and notable_txs",
+            blocks.len(),
+            first.height,
+            first.height
+        );
     }
 
     tracing::info!("Poll: ingested {} blocks up to {tip}", blocks.len());

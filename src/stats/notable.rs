@@ -148,11 +148,17 @@ struct TrackedOutput {
 /// depth; once `hop_depth >= 2`, that continuation output is subtracted from
 /// `effective_value` so peel chains are measured by their peeled transfer
 /// rather than re-counting the entire remaining UTXO on every hop.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PeelTracker {
     entries: HashMap<Outpoint, TrackedOutput>,
     order: VecDeque<Outpoint>,
     capacity: usize,
+}
+
+impl Default for PeelTracker {
+    fn default() -> Self {
+        Self::with_default_capacity()
+    }
 }
 
 impl PeelTracker {
@@ -1551,6 +1557,29 @@ mod tests {
     }
 
     // --- Large inscription ---
+
+    #[test]
+    fn peel_tracker_default_has_non_zero_capacity() {
+        let mut tracker = PeelTracker::default();
+        for i in 0..5u8 {
+            tracker.insert(
+                Outpoint {
+                    txid: [i; 32],
+                    vout: 0,
+                },
+                TrackedOutput {
+                    sats: 100 * 100_000_000,
+                    hop_depth: 1,
+                    root_txid: [i; 32],
+                },
+            );
+        }
+        assert_eq!(
+            tracker.len(),
+            5,
+            "PeelTracker::default() must use PEEL_TRACKER_CAPACITY, not 0"
+        );
+    }
 
     #[test]
     fn large_inscription_height_gated_and_single_envelope_only() {
