@@ -172,18 +172,18 @@ pub const RECORD_DERIVATIONS: &[RecordDerivation] = &[
         kind: RecordKind::Superlative,
         sql: "SELECT height, inscription_count FROM blocks \
               ORDER BY inscription_count DESC LIMIT 1",
-        stated: 12_835.0,
+        stated: 24_901.0,
         tolerance: 0.0,
-        as_written: "12,835 Ordinals inscriptions",
+        as_written: "24,901 Ordinals inscriptions",
     },
     RecordDerivation {
         slug: "most-inscriptions-block",
         kind: RecordKind::BlockFact,
-        sql: "SELECT height, inscription_bytes/1000.0 FROM blocks \
-              WHERE height = 806480",
-        stated: 766.0,
-        tolerance: 0.5,
-        as_written: "766 KB",
+        sql: "SELECT height, inscription_bytes/1000000.0 FROM blocks \
+              WHERE height = 947257",
+        stated: 3.24,
+        tolerance: 0.01,
+        as_written: "3.24 MB",
     },
     RecordDerivation {
         slug: "most-taproot-spends",
@@ -475,8 +475,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_copy_still_matches_the_records() {
+        let db_path = std::env::var("BITCOIN_STATS_DB_PATH")
+            .unwrap_or_else(|_| "bitcoin_stats.db".to_string());
         let conn = rusqlite::Connection::open_with_flags(
-            "bitcoin_stats.db",
+            &db_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .expect("bitcoin_stats.db in the working directory");

@@ -352,14 +352,14 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
     },
     HallOfFameEntry {
         slug: "most-inscriptions-block",
-        title: "Most Inscriptions in a Block (12,835)",
-        // DB: height 806480, inscription_count 12,835, 766,244 bytes, miner AntPool
-        description: "Block 806,480 contained 12,835 Ordinals inscriptions totaling 766 KB of embedded data during the September 2023 inscription craze. Mined by AntPool.",
-        short_context: Some("12,835 Ordinals inscriptions in a single block, totalling 766 KB of embedded data"),
+        title: "Most Inscriptions in a Block (24,901)",
+        // DB: height 947257, inscription_count 24,901, 3,238,001 payload bytes (3.24 MB), miner SpiderPool
+        description: "Block 947,257 contained 24,901 Ordinals inscriptions packed into batch Taproot reveals, totaling 3.24 MB of inscription payload data. Mined by SpiderPool.",
+        short_context: Some("24,901 Ordinals inscriptions in a single block, totaling 3.24 MB of payload data"),
         almanac: true,
         category: Records,
-        date: "2023-09-06",
-        block: Some(806_480),
+        date: "2026-04-30",
+        block: Some(947_257),
         txid: None,
         highlight: false,
         source: None,
@@ -517,7 +517,7 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         // DB: block 806480 had 12,835 inscriptions
         description: "A massive inscription minting frenzy in September 2023 pushed block space demand to extremes. Block 806,480 alone contained 12,835 inscriptions. Fee rates spiked across the network.",
         short_context: Some("A minting frenzy pushed block space demand to extremes through September 2023, spiking fee rates across the network"),
-        almanac: false,
+        almanac: true,
         category: Milestones,
         date: "2023-09-06",
         block: Some(806_480),

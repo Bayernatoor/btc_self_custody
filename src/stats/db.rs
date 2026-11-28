@@ -59,7 +59,12 @@ use super::rpc::Block;
 /// a full sweep, including a local `cargo leptos watch` or a debug binary run for
 /// an unrelated reason. Between a bump and a deliberate sweep, do not start the
 /// app.
-pub const BACKFILL_VERSION: u64 = 15;
+/// v16: Sweep 16 unified backfill (exact BIP-341 Taproot multi-envelope
+///      inscriptions, BRC-20 envelope bytes, Counterparty RC4 + cleartext,
+///      Classic + SRC-20 Stamps RC4, 4 coinbase OP_RETURN columns, vendored
+///      mempool.space pools-v2.json addresses+tags, weight-weighted fee rate
+///      percentiles, protocol_overlap_fees, and 1:1 block_extended_stats).
+pub const BACKFILL_VERSION: u64 = 16;
 
 /// Type alias for the connection pool used throughout the stats module.
 pub type DbPool = r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>;

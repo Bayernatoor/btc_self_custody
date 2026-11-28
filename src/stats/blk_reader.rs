@@ -448,9 +448,35 @@ pub fn read_blk_file_canonical(
             if let Some(candidates) = rev_map.get(&non_cb) {
                 for rec in candidates {
                     if sha256d(&[prev_hash_bytes, &rec.undo_bytes])
-                        == rec.checksum
+                        != rec.checksum
                     {
-                        matched_undo = Some(parse_block_undo(&rec.undo_bytes)?);
+                        continue;
+                    }
+                    let parsed = parse_block_undo(&rec.undo_bytes)?;
+                    // A stale sibling at the same height shares `prev_blockhash`
+                    // (and can rarely share `non_cb`, as observed at height
+                    // 925,605). Verify every tx's input count and value balance
+                    // before accepting this undo record.
+                    let matches_shape = parsed.tx_undos.len() == non_cb
+                        && parsed
+                            .tx_undos
+                            .iter()
+                            .zip(block.txdata.iter().skip(1))
+                            .all(|(coins, tx)| {
+                                if coins.len() != tx.input.len() {
+                                    return false;
+                                }
+                                let in_sum: u64 =
+                                    coins.iter().map(|c| c.value_sats).sum();
+                                let out_sum: u64 = tx
+                                    .output
+                                    .iter()
+                                    .map(|o| o.value.to_sat())
+                                    .sum();
+                                in_sum >= out_sum
+                            });
+                    if matches_shape {
+                        matched_undo = Some(parsed);
                         break;
                     }
                 }

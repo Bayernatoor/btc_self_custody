@@ -775,26 +775,26 @@ pub const CHARTS: &[ChartMeta] = &[
                 series: "Payload",
                 series_daily: "",
                 quantity: "Witness item bytes less subtracted envelope markers",
-                method_per_block: Method::HeuristicallyDetected,
-                method_daily: Method::HeuristicallyDetected,
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "Matching witness item bytes less the estimated envelope markers (header, content-type section and terminator). Any Taproot reveal script before the envelope currently remains in this band. Denominated in kB of 1,000 bytes, matching every other byte unit on the site.",
+                population: "Exact inscription body payload bytes summed across parsed Taproot envelopes (excluding the reveal script prefix, envelope headers, tags, and terminators). Denominated in kB of 1,000 bytes, matching every other byte unit on the site.",
             },
             Measurement {
                 series: "Envelope Overhead",
                 series_daily: "",
-                quantity: "Estimated inscription envelope marker bytes",
-                method_per_block: Method::HeuristicallyDetected,
-                method_daily: Method::HeuristicallyDetected,
+                quantity: "Taproot reveal script and Ordinals envelope overhead",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "The envelope header, content-type section and terminator subtracted from the matching witness item, floored at zero. Does not yet include the Taproot reveal script prefix before the envelope.",
+                population: "Full matching Taproot witness item bytes minus exact body payload bytes, capturing the 34-byte Taproot reveal prefix, envelope opcodes, content-type tags, and terminators.",
             },
         ],
         about: Some(About {
-            definition: Some("An Ordinals inscription wraps its content inside a small script envelope containing header markers, a content type, and a terminator. This chart separates those subtracted envelope markers from the rest of each matching witness item so you can see how much overhead small inscriptions pay."),
-            technical: "Each Ordinals inscription uses a witness envelope (OP_FALSE OP_IF ... OP_ENDIF with push opcodes and the 'ord' marker). Here the split is estimated by locating the envelope header, content-type section, and terminator by pattern and subtracting them from the matching witness item.\n\nBecause this subtraction does not yet strip the Taproot reveal script that comes before the envelope (typically 34 bytes for the key push and OP_CHECKSIG), that prefix is currently included in the Payload band. Across the more than 200,000 blocks with a detection, the subtracted envelope markers alone account for 7.6% of all matching witness bytes, while the median block is 18.0% and individual blocks range up to 94%. Small inscriptions like BRC-20 JSON operations have the highest overhead share because the marker size is nearly fixed.",
+            definition: Some("An Ordinals inscription wraps its content inside a Taproot reveal script and envelope containing header markers, a content type, and a terminator. This chart separates exact body payload bytes from all script and envelope overhead so you can see how much overhead small inscriptions pay."),
+            technical: "Walks each verified BIP-341 Taproot script-path witness item opcode by opcode to extract exact Ordinals envelopes (OP_FALSE OP_IF 'ord' ... OP_ENDIF), summing body push bytes into Payload and attributing the remainder of the witness item (reveal prefix, tags, push opcodes, and OP_ENDIF) to Envelope Overhead.\n\nAcross the more than 200,000 blocks with a detection, script and envelope overhead accounts for 18.7% of all matching witness bytes, while the median block is 41.6% and individual blocks range up to 94%. Small inscriptions like BRC-20 JSON operations carry the highest overhead share because the reveal prefix and envelope framing are nearly fixed.",
         }),
     },
     ChartMeta {
@@ -854,8 +854,8 @@ pub const CHARTS: &[ChartMeta] = &[
     ChartMeta {
         slug: "inscriptions",
         title: "Ordinals Inscriptions",
-        desc_per_block: "Inscription-bearing witness items per block: images, text, and other data stored in witness data",
-        desc_daily: "Daily average inscription-bearing witness items per block",
+        desc_per_block: "Ordinals inscriptions per block: images, text, and other data stored in Taproot witness envelopes",
+        desc_daily: "Daily average Ordinals inscriptions per block",
         category: Category::Embedded,
         unit: Unit::Count,
         shape: Shape::Line,
@@ -866,16 +866,16 @@ pub const CHARTS: &[ChartMeta] = &[
         measurements: &[Measurement {
             series: "",
             series_daily: "",
-            quantity: "Witness items matching the Ordinals marker",
-            method_per_block: Method::HeuristicallyDetected,
-            method_daily: Method::HeuristicallyDetected,
+            quantity: "Ordinals inscription envelopes parsed from Taproot witness scripts",
+            method_per_block: Method::Measured,
+            method_daily: Method::Measured,
             per_block: Aggregation::PerBlockObservation,
             daily: Aggregation::MeanOfPerBlockValues,
-            population: "Every witness item in the block is scanned; a matching item counts once, so several envelopes in one item count once. The scan is not restricted to verified Taproot scripts.",
+            population: "Every verified BIP-341 Taproot script-path witness item is walked opcode by opcode; batch reveals carrying multiple envelopes count each envelope individually.",
         }],
         about: Some(About {
             definition: Some("Inscriptions attach data such as images or text to individual satoshis using the Ordinals convention, which first appeared on chain in block [767,430](block:767,430) on 2022-12-14. The data is stored in the witness section of a Taproot transaction, where each byte counts as 1 weight unit against the block limit instead of 4."),
-            technical: "Scans every witness item of every input for the Ordinals envelope marker (0063036f7264), without restricting the scan to verified Taproot scripts. Each matching witness item counts once, so a batch reveal containing multiple envelopes in a single witness item counts as one. Because inscriptions are an application-layer convention and not a consensus rule, different data-embedding schemes will not appear here.",
+            technical: "Validates BIP-341 Taproot control blocks and walks each tapscript leaf opcode by opcode for Ordinals envelopes (OP_FALSE OP_IF 'ord' ... OP_ENDIF). Batch reveals carrying multiple envelopes in one witness item count every envelope individually, and arbitrary payload bytes containing the marker pattern are skipped cleanly. Because inscriptions are an application-layer convention and not a consensus rule, different data-embedding schemes will not appear here.",
         }),
     },
     ChartMeta {
@@ -1164,8 +1164,8 @@ pub const CHARTS: &[ChartMeta] = &[
             },
         ],
         about: Some(About {
-            definition: Some("All detected embedded data items in one stacked chart. The first four bands count OP_RETURN outputs in the transaction body, and the last two count inscription-bearing witness items in Taproot inputs.\n\nOver the last 90 days, Runes has accounted for about 95% of all detections. Zoom out to ALL and the chart changes dramatically as different eras and protocols come and go."),
-            technical: "Counts one unit per non-coinbase OP_RETURN output and one unit per witness item carrying an Ordinals envelope.\n\nEach band uses a raw script marker test. Runes matches OP_RETURN followed by OP_13 from block [840,000](block:840,000) onward (before Runes existed, those bytes were ordinary data). Omni and Counterparty match their cleartext ASCII tags. Other OP_RETURN holds every remaining OP_RETURN output so the four OP_RETURN bands sum exactly to the block's OP_RETURN count. BRC-20 is a subset of Inscriptions and is subtracted from the Inscriptions band here so the two bands do not double-count.\n\nCoinbase transactions are excluded completely, including both the SegWit witness commitment and miner merge-mining OP_RETURN outputs (for example, block [976,950](block:976,950) carries 4 merge-mining OP_RETURNs in its coinbase). See [Coinbase Message Length](/observatory/chart/coinbase-msg-length) for miner coinbase data.\n\nMarker tests do not mislabel ordinary outputs, but protocols that obfuscate their payloads (such as RC4-obfuscated Counterparty outputs) are missed by cleartext matching and land in Other OP_RETURN. See the Methodology page for the full taxonomy.",
+            definition: Some("All detected embedded data items in one stacked chart. The first four bands count OP_RETURN outputs in the transaction body, and the last two count Ordinals inscription envelopes in Taproot inputs.\n\nOver the last 90 days, Runes has accounted for about 95% of all detections. Zoom out to ALL and the chart changes dramatically as different eras and protocols come and go."),
+            technical: "Counts one unit per non-coinbase OP_RETURN output and one unit per parsed Taproot Ordinals inscription envelope.\n\nEach band uses its protocol parser. Runes matches OP_RETURN followed by OP_13 from block [840,000](block:840,000) onward (before Runes existed, those bytes were ordinary data). Omni matches its ASCII prefix, and Counterparty matches both cleartext 'CNTRPRTY' prefixes and RC4-obfuscated payloads decrypted with the first input's txid. Other OP_RETURN holds every remaining OP_RETURN output so the four OP_RETURN bands sum exactly to the block's OP_RETURN count. BRC-20 is a subset of Inscriptions and is subtracted from the Inscriptions band here so the two bands do not double-count.\n\nCoinbase transactions are excluded completely, including both the SegWit witness commitment and miner merge-mining OP_RETURN outputs (for example, block [976,950](block:976,950) carries 4 merge-mining OP_RETURNs in its coinbase). See [Coinbase Message Length](/observatory/chart/coinbase-msg-length) for miner coinbase data. See the Methodology page for the full taxonomy.",
         }),
     },
     ChartMeta {
@@ -1802,7 +1802,7 @@ pub const CHARTS: &[ChartMeta] = &[
         }],
         about: Some(About {
             definition: Some("Measures how concentrated Bitcoin block production is using the Herfindahl-Hirschman Index (HHI) from economics: square each pool's percentage share and sum the results. Two pools at 50% each score 5,000, while 100 pools at 1% each score 100. Higher scores indicate greater concentration."),
-            technical: "Squares each identified pool's percentage share of blocks in the selected range and sums them. A single pool mining 100% of blocks scores 10,000; perfectly dispersed mining approaches zero. The gauge arc caps at 5,000 so modern readings remain easy to see (historical windows above 5,000 pin the arc while showing the exact score). The 1,000 and 1,800 color thresholds are standard antitrust conventions, not Bitcoin protocol limits.\n\nBlocks with no matched pool tag are excluded and shares are renormalized across identified blocks. On recent ranges almost all blocks are tagged so this makes little difference, but no block before 2012 carries a tag and half the chain to date is untagged: over ALL, excluding untagged blocks scores about 1,300, treating them as one miner scores about 2,900, and treating each as its own miner scores about 300. This metric is most reliable over recent years where pool tagging is nearly complete.\n\nOCEAN member sub-tags are folded into a single OCEAN pool here, matching [Mining Pool Share](/observatory/chart/miner-dominance).",
+            technical: "Squares each identified pool's percentage share of blocks in the selected range and sums them. A single pool mining 100% of blocks scores 10,000; perfectly dispersed mining approaches zero. The gauge arc caps at 5,000 so modern readings remain easy to see (historical windows above 5,000 pin the arc while showing the exact score). The 1,000 and 1,800 color thresholds are standard antitrust conventions, not Bitcoin protocol limits.\n\nBlocks with no matched pool tag or payout address are excluded and shares are renormalized across identified blocks. On recent ranges almost all blocks are attributed so this makes little difference, while across all history about 23% of blocks remain unattributed (mostly early solo mining before 2012, with about 2,111 pre-2012 blocks attributed via early pool tags and payout addresses): over ALL, excluding unattributed blocks scores about 706, treating them as one miner scores about 940, and treating each as its own miner scores about 421. This metric is most reliable over recent years where pool attribution is nearly complete.\n\nOCEAN member sub-tags are folded into a single OCEAN pool here, matching [Mining Pool Share](/observatory/chart/miner-dominance).",
         }),
     },
     ChartMeta {
@@ -1826,7 +1826,7 @@ pub const CHARTS: &[ChartMeta] = &[
         }],
         about: Some(About {
             definition: Some("Blocks containing only the miner's coinbase transaction (no user transactions and zero fees collected). Close to 90,000 empty blocks exist across the whole chain: 78,800 are from before 2011 and 91.6% are from before 2012.\n\nIn 2009, 99% of blocks were empty simply because very few people were transacting. Today empty blocks are rare and usually happen right after another block: since 2022, empty blocks have arrived under a minute after the previous block on average (compared to about ten minutes for normal blocks), with two in three arriving within thirty seconds.\n\nWhen a new block arrives, pools immediately send miners a temporary coinbase-only job while validating the new block and building a full template. How quickly a pool switches to a full template varies widely across operators; see [Empty Blocks by Pool](/observatory/chart/empty-by-pool)."),
-            technical: "Counts blocks with a transaction count of 1 (coinbase only), grouped by calendar month. The short arrival intervals behind modern empty blocks are consistent with temporary coinbase-only templates during block validation, though the chain data only records what was in the block.\n\n86,656 empty blocks are unattributed because coinbase pool tagging did not exist before 2012, when most empty blocks were mined.",
+            technical: "Counts blocks with a transaction count of 1 (coinbase only), grouped by calendar month. The short arrival intervals behind modern empty blocks are consistent with temporary coinbase-only templates during block validation, though the chain data only records what was in the block.\n\n84,050 empty blocks are unattributed because most empty blocks were mined before 2012, before coinbase pool tagging became standard.",
         }),
     },
     ChartMeta {
@@ -3781,8 +3781,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_copy_still_matches_the_chain() {
+        let db_path = std::env::var("BITCOIN_STATS_DB_PATH")
+            .unwrap_or_else(|_| "bitcoin_stats.db".to_string());
         let conn = rusqlite::Connection::open_with_flags(
-            "bitcoin_stats.db",
+            &db_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .expect("bitcoin_stats.db in the working directory");
@@ -3941,15 +3943,15 @@ mod tests {
             ),
             (
                 "inscription-envelope",
-                "the median block puts them at 18.0%",
+                "the median block is 41.6%",
                 "SELECT pct FROM (SELECT 100.0*(inscription_envelope_bytes \
                  - inscription_bytes)/inscription_envelope_bytes AS pct \
                  FROM blocks WHERE inscription_count > 0 \
                  AND inscription_envelope_bytes > 0 ORDER BY pct) \
                  LIMIT 1 OFFSET (SELECT COUNT(*)/2 FROM blocks \
                  WHERE inscription_count > 0 AND inscription_envelope_bytes > 0)",
-                16.5,
-                19.5,
+                40.0,
+                43.5,
             ),
             (
                 "inscription-fee-share",
@@ -4049,10 +4051,10 @@ mod tests {
             ),
             (
                 "empty-blocks",
-                "86,656 are unattributed",
+                "84,050 empty blocks are unattributed",
                 "SELECT COUNT(*) FROM blocks WHERE tx_count = 1 AND miner = 'Unknown'",
-                86_656.0,
-                86_656.0,
+                84_050.0,
+                84_050.0,
             ),
             (
                 "address-types",
@@ -4734,7 +4736,7 @@ mod tests {
             (
                 "largest-tx",
                 "MARA mined more than nine in ten of them",
-                "SELECT 1.0*SUM(miner = 'MARA')/COUNT(*) FROM blocks \
+                "SELECT 1.0*SUM(miner = 'MARA Pool')/COUNT(*) FROM blocks \
                  WHERE largest_tx_size > 3900000",
                 0.85,
                 1.0,
@@ -4992,12 +4994,12 @@ mod tests {
             ),
             (
                 "inscription-envelope",
-                "subtracted envelope markers alone account for 7.6% of all matching witness bytes",
+                "script and envelope overhead accounts for 18.7% of all matching witness bytes",
                 "SELECT 100.0*SUM(inscription_envelope_bytes-inscription_bytes)/ \
                  NULLIF(SUM(inscription_envelope_bytes),0) FROM blocks \
                  WHERE inscription_count > 0",
-                7.0,
-                8.2,
+                18.0,
+                19.5,
             ),
             (
                 "max-tx-fee",
@@ -5247,52 +5249,51 @@ mod tests {
             ),
             (
                 "diversity",
-                "dropping those blocks scores about 1,300",
+                "excluding unattributed blocks scores about 706",
                 "SELECT SUM(s*s) FROM (SELECT 100.0*COUNT(*)/ \
                  (SELECT COUNT(*) FROM blocks WHERE miner <> 'Unknown') s \
                  FROM blocks WHERE miner <> 'Unknown' \
                  GROUP BY CASE WHEN miner LIKE 'OCEAN%' THEN 'OCEAN' \
                  ELSE miner END)",
-                1_150.0,
-                1_420.0,
+                650.0,
+                770.0,
             ),
             (
                 "diversity",
-                "counting them as one participant scores about 2,900",
+                "treating them as one miner scores about 940",
                 "SELECT SUM(s*s) FROM (SELECT 100.0*COUNT(*)/ \
                  (SELECT COUNT(*) FROM blocks) s FROM blocks GROUP BY miner)",
-                2_700.0,
-                3_200.0,
+                850.0,
+                1_050.0,
             ),
             (
                 "diversity",
-                "counting each as its own miner scores about 300",
+                "treating each as its own miner scores about 421",
                 "SELECT (SELECT SUM(s*s) FROM (SELECT 100.0*COUNT(*)/ \
                  (SELECT COUNT(*) FROM blocks) s FROM blocks \
                  WHERE miner <> 'Unknown' GROUP BY miner)) \
                  + (SELECT COUNT(*) FROM blocks WHERE miner = 'Unknown') \
                  * (100.0/(SELECT COUNT(*) FROM blocks)) \
                  * (100.0/(SELECT COUNT(*) FROM blocks))",
-                260.0,
-                350.0,
+                380.0,
+                470.0,
             ),
-            // The claim that no block before 2012 carries a tag.
             (
                 "diversity",
-                "no block before 2012 carries a tag",
+                "about 2,111 pre-2012 blocks attributed",
                 "SELECT COUNT(*) FROM blocks \
                  WHERE miner <> 'Unknown' \
                  AND timestamp < strftime('%s','2012-01-01')",
-                0.0,
-                0.0,
+                2_100.0,
+                2_125.0,
             ),
             (
                 "diversity",
-                "half the chain to date is untagged",
+                "about 23% of blocks remain unattributed",
                 "SELECT 100.0*SUM(CASE WHEN miner = 'Unknown' THEN 1 ELSE 0 \
                  END)/COUNT(*) FROM blocks",
-                45.0,
-                56.0,
+                21.0,
+                25.0,
             ),
             (
                 "diff-adjustment",
