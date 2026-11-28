@@ -38,12 +38,12 @@ fn StatCard(
             data-tip=tooltip.unwrap_or("")
             tabindex=if tooltip.is_some() { "0" } else { "-1" }
         >
-            <p class="text-[10px] sm:text-xs text-white/40 uppercase tracking-wider mb-1">{label}</p>
+            <p class="text-[10px] sm:text-xs text-white/70 uppercase tracking-wider mb-1">{label}</p>
             <p class="text-base sm:text-lg font-semibold text-[#f7931a] font-mono truncate" title=move || value.get()>
                 {move || value.get()}
             </p>
             {sub.map(|s| view! {
-                <p class="text-[10px] sm:text-xs text-white/30 mt-0.5 truncate">{move || s.get()}</p>
+                <p class="text-[10px] sm:text-xs text-white/60 mt-0.5 truncate">{move || s.get()}</p>
             })}
         </div>
     }
@@ -57,11 +57,11 @@ fn SectionHeader(
 ) -> impl IntoView {
     view! {
         <div class="col-span-2 sm:col-span-3 lg:col-span-4 mt-6 first:mt-0">
-            <h2 class="text-sm font-semibold text-white/60 uppercase tracking-wider">{title}</h2>
+            <h2 class="text-sm font-semibold text-white/90 uppercase tracking-wider">{title}</h2>
             {subtitle.map(|s| view! {
-                <p class="text-[11px] text-white/40 mt-0.5">{s}</p>
+                <p class="text-xs text-white/65 mt-0.5">{s}</p>
             })}
-            <div class="border-b border-white/10 mt-2"></div>
+            <div class="border-b border-white/15 mt-2"></div>
         </div>
     }
 }
@@ -120,14 +120,14 @@ fn ExtremeCard(
             on:click=move |_| show_block_detail(height)
         >
             <div class="flex items-center justify-between mb-1.5">
-                <p class="text-[10px] sm:text-xs text-[#8899aa] uppercase tracking-wider font-medium">{label}</p>
+                <p class="text-[10px] sm:text-xs text-[#a3b5c7] uppercase tracking-wider font-medium">{label}</p>
             </div>
             <p class="text-lg sm:text-xl font-bold text-[#f7931a] font-mono truncate mb-2">{value}</p>
             <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] text-white/60 font-mono truncate">"Block #"{height_str}</span>
-                <span class="text-[11px] text-[#f7931a]/50 truncate text-right font-medium">{miner}</span>
+                <span class="text-[11px] text-white/80 font-mono truncate">"Block #"{height_str}</span>
+                <span class="text-[11px] text-[#f7931a]/85 truncate text-right font-medium">{miner}</span>
             </div>
-            <div class="text-[10px] text-white/40 mt-0.5">{date}</div>
+            <div class="text-[10px] text-white/60 mt-0.5">{date}</div>
         </div>
     }
 }
@@ -159,7 +159,7 @@ fn ExtremesHero(data: ExtremesData) -> impl IntoView {
             height: d.largest_block.height,
             miner: d.largest_block.miner.clone(),
             date: fmt_date(d.largest_block.timestamp),
-            tooltip: "The heaviest single block by raw byte size",
+            tooltip: "Largest single block by serialized byte size (including SegWit witness data)",
         },
         Card {
             label: "Most Transactions",
@@ -608,6 +608,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
         stat(|s| format!("{} data", format_data_size(s.total_op_return_bytes)));
     let omni = stat(|s| format_compact(s.total_omni));
     let counterparty = stat(|s| format_compact(s.total_counterparty));
+    let stamps = stat(|s| format_compact(s.total_stamps));
 
     // === Volume ===
     let total_btc_transferred = stat(|s| {
@@ -681,13 +682,13 @@ pub fn StatsSummaryPage() -> impl IntoView {
             <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
             <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
                 <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"The Logbook"</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">"Network observations across any selected time range"</p>
+                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"Network observations across any selected time range"</p>
             </div>
         </div>
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-6">
             <div class="flex items-center gap-1.5">
                 // Short dates on mobile, full timestamps on desktop
-                <p class="text-xs text-white/40 font-mono sm:hidden">
+                <p class="text-xs text-white/70 font-mono sm:hidden">
                     {move || {
                         data.get().map(|s| {
                             let fmt = |ts: u64| {
@@ -699,7 +700,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                         }).unwrap_or_default()
                     }}
                 </p>
-                <p class="hidden sm:block text-sm text-white/40 font-mono">
+                <p class="hidden sm:block text-sm text-white/70 font-mono">
                     {move || {
                         data.get().map(|s| {
                             let fmt = |ts: u64| {
@@ -714,7 +715,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 // Pill with Bitcoin glyph + label on desktop so users notice
                 // the date-range explanation (most missed it as a bare icon).
                 <span
-                    class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[#f7931a]/30 text-[#f7931a]/70 hover:text-[#f7931a] hover:border-[#f7931a]/60 hover:bg-[#f7931a]/5 transition-colors cursor-help"
+                    class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[#f7931a]/40 text-[#f7931a]/90 hover:text-[#f7931a] hover:border-[#f7931a]/70 hover:bg-[#f7931a]/10 transition-colors cursor-help"
                     data-tip="Timestamps reflect the actual first and last block mined in this range, not the query boundaries. Bitcoin blocks are mined at irregular intervals so times won\u{2019}t align exactly with midnight."
                     tabindex="0"
                 >
@@ -744,7 +745,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
         // ===================================================================
         <div class="bg-[#0d2137] border border-[#f7931a]/25 rounded-2xl p-4 sm:p-6 mb-6">
             <h2 class="text-sm font-bold text-[#f7931a] uppercase tracking-widest">"Records"</h2>
-            <p class="text-[11px] text-white/40 mt-0.5 mb-2">"Notable extremes across the selected range"</p>
+            <p class="text-xs text-white/65 mt-0.5 mb-2">"Notable extremes across the selected range (click any card to inspect the block)"</p>
             <div class="border-b border-[#f7931a]/25 mb-4"></div>
 
             <Suspense fallback=move || view! {
@@ -789,11 +790,11 @@ pub fn StatsSummaryPage() -> impl IntoView {
             <StatCard label="Total Fees" value=total_fees_btc sub=total_fees_sub
                 tooltip="Sum of all transaction fees paid to miners in this range"/>
             <StatCard label="Avg Fee Rate" value=avg_fee_rate
-                tooltip="Average of per-block median fee rates in satoshis per virtual byte. Multiply by transaction vsize to estimate the actual fee paid"/>
+                tooltip="Average of per-block vbyte-weighted median fee rates (Bitcoin Core method, excluding empty coinbase-only blocks) in satoshis per virtual byte"/>
             <StatCard label="Avg Fee/Tx" value=avg_fee_per_tx
                 tooltip="Total fees divided by non-coinbase transaction count"/>
             <StatCard label="Avg Median Fee" value=avg_median_fee
-                tooltip="Average of per-block median absolute fees in satoshis"/>
+                tooltip="Average of per-block median absolute fees in satoshis (excluding empty coinbase-only blocks)"/>
             <StatCard label="Avg Fees/Block" value=avg_fees_per_block_btc sub=avg_fees_per_block_sub
                 tooltip="Total fees in this range divided by the number of blocks"/>
             <StatCard label="Median Fees/Block" value=median_fees_per_block_btc sub=median_fees_per_block_sub
@@ -815,23 +816,25 @@ pub fn StatsSummaryPage() -> impl IntoView {
 
             <SectionHeader title="Embedded Data" subtitle="Non-financial protocols using block space"/>
             <StatCard label="Inscriptions" value=inscriptions sub=inscriptions_sub
-                tooltip="Ordinals inscriptions detected via witness envelope (OP_FALSE OP_IF OP_PUSH 'ord')"/>
+                tooltip="Ordinals inscriptions parsed from Taproot witness script envelopes (OP_FALSE OP_IF 'ord' ... OP_ENDIF), including multi-envelope witnesses"/>
             <StatCard label="BRC-20" value=brc20 sub=brc20_sub
                 tooltip="BRC-20 token operations (a subset of inscriptions with JSON payload)"/>
             <StatCard label="Runes" value=runes sub=runes_sub
-                tooltip="Runes protocol outputs (OP_RETURN with OP_13 prefix, active since block 840,000)"/>
+                tooltip="Runes protocol outputs (OP_RETURN OP_13 runestones, active since block 840,000)"/>
             <StatCard label="OP_RETURN Outputs" value=op_return sub=op_return_sub
-                tooltip="All OP_RETURN outputs across all protocols (Runes + Omni + Counterparty + other)"/>
+                tooltip="All non-coinbase OP_RETURN outputs across all protocols (Runes + Omni + Counterparty + other data carriers)"/>
             <StatCard label="Omni Layer" value=omni
-                tooltip="Omni Layer protocol outputs (includes Tether USDT on Bitcoin)"/>
+                tooltip="Omni Layer protocol transactions (includes early Tether USDT on Bitcoin)"/>
             <StatCard label="Counterparty" value=counterparty
-                tooltip="Counterparty protocol outputs (XCP, identified by CNTRPRTY marker)"/>
+                tooltip="Counterparty protocol transactions (XCP, detected via both cleartext and ARC4-obfuscated CNTRPRTY markers across OP_RETURN and multisig)"/>
+            <StatCard label="Bitcoin Stamps" value=stamps
+                tooltip="Bitcoin Stamps and SRC-20 transactions (bare-multisig STAMP: images and SRC-20 token payloads)"/>
 
             <SectionHeader title="Mining" subtitle="Pool distribution and block production"/>
             <StatCard label="Top Pool" value=top_pool sub=top_pool_sub
-                tooltip="Mining pool that found the most blocks in this range"/>
+                tooltip="Named mining pool that found the most blocks in this range (OCEAN sub-miners grouped under OCEAN)"/>
             <StatCard label="Unique Pools" value=pool_count
-                tooltip="Number of distinct mining pools identified by coinbase signature"/>
+                tooltip="Distinct named mining pools identified via payout addresses and coinbase signatures (mempool.space pool catalog)"/>
 
             <SectionHeader title="Price" subtitle="BTC/USD at the boundaries of the selected range"/>
             <StatCard label="Start Price" value=price_start

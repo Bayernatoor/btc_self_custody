@@ -1358,13 +1358,28 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         </span>
                                                     }
                                                 }).collect_view()}
-                                                {notable.map(|(label, color)| view! {
-                                                    <span
-                                                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide border"
-                                                        style=format!("color: {color}; border-color: {color}66; background-color: {color}1a")
-                                                    >
-                                                        {label}
-                                                    </span>
+                                                {notable.map(|(label, color)| {
+                                                    let slug = match label {
+                                                        "Whale" => "whale",
+                                                        "Round #" => "round_number",
+                                                        "Large Inscription" => "large_inscription",
+                                                        "Consolidation" => "consolidation",
+                                                        "Fan-out" => "fan_out",
+                                                        "Fee Outlier" => "fee_outlier",
+                                                        "OP_RETURN Msg" => "op_return_msg",
+                                                        _ => "all",
+                                                    };
+                                                    let href = format!("/observatory/lookout?type={slug}");
+                                                    view! {
+                                                        <a
+                                                            href=href
+                                                            title="Browse this category in The Lookout"
+                                                            class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide border hover:brightness-125 transition-all"
+                                                            style=format!("color: {color}; border-color: {color}66; background-color: {color}1a")
+                                                        >
+                                                            {label}
+                                                        </a>
+                                                    }
                                                 })}
                                             </div>
                                             <button
@@ -1813,14 +1828,37 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     {move || if copied_tx_link.get() { "Link copied" } else { "Copy link" }}
                                                 </button>
                                             </div>
-                                            <a
-                                                href=mempool_url
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                class="text-[11px] lg:text-xs text-white/80 hover:text-[#f7931a] transition-colors"
-                                            >
-                                                "mempool.space \u{2192}"
-                                            </a>
+                                            <div class="flex items-center gap-3">
+                                                {notable.map(|(label, _)| {
+                                                    let slug = match label {
+                                                        "Whale" => "whale",
+                                                        "Round #" => "round_number",
+                                                        "Large Inscription" => "large_inscription",
+                                                        "Consolidation" => "consolidation",
+                                                        "Fan-out" => "fan_out",
+                                                        "Fee Outlier" => "fee_outlier",
+                                                        "OP_RETURN Msg" => "op_return_msg",
+                                                        _ => "all",
+                                                    };
+                                                    let href = format!("/observatory/lookout?type={slug}");
+                                                    view! {
+                                                        <a
+                                                            href=href
+                                                            class="text-[11px] lg:text-xs text-[#f7931a]/90 hover:text-[#f7931a] font-medium transition-colors"
+                                                        >
+                                                            "The Lookout \u{2192}"
+                                                        </a>
+                                                    }
+                                                })}
+                                                <a
+                                                    href=mempool_url
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    class="text-[11px] lg:text-xs text-white/80 hover:text-[#f7931a] transition-colors"
+                                                >
+                                                    "mempool.space \u{2192}"
+                                                </a>
+                                            </div>
                                         </div>
                                     </div>
                                 }.into_any()
@@ -3832,6 +3870,7 @@ mod tests {
                 total_fee: 0.0,
                 maxmempool: 300_000_000,
                 mempoolminfee: 0.00001,
+                tx_per_sec: None,
             },
             next_block_fee: 2.0,
             hour_fee: 1.5,

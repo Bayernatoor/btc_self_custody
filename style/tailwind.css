@@ -294,11 +294,11 @@
 
 /* ── Block detail modal ────────── */
 .bd-row { display: flex; justify-content: space-between; align-items: baseline; padding: 5px 0; gap: 12px; }
-.bd-row span:first-child { color: rgba(255,255,255,0.4); font-size: 12px; flex-shrink: 0; }
-.bd-row span:last-child { color: rgba(255,255,255,0.85); font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; text-align: right; word-break: break-all; }
+.bd-row span:first-child { color: rgba(255,255,255,0.68); font-size: 12px; flex-shrink: 0; }
+.bd-row span:last-child { color: rgba(255,255,255,0.92); font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; text-align: right; word-break: break-all; }
 .bd-hash { color: #f7931a !important; word-break: break-all; }
-.bd-divider { border-top: 1px solid rgba(255,255,255,0.06); margin: 10px 0; }
-.bd-section { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: rgba(255,255,255,0.25); margin-bottom: 4px; margin-top: 2px; }
+.bd-divider { border-top: 1px solid rgba(255,255,255,0.1); margin: 10px 0; }
+.bd-section { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: rgba(255,255,255,0.55); margin-bottom: 4px; margin-top: 2px; }
 .bd-copy { cursor: pointer; transition: color 0.15s; position: relative; }
 .bd-copy:hover { color: #f7931a !important; }
 .bd-copied { color: #22c55e !important; }

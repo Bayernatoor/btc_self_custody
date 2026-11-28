@@ -438,6 +438,8 @@ pub struct RangeSummary {
     pub total_runes_bytes: u64,
     pub total_omni: u64,
     pub total_counterparty: u64,
+    #[serde(default)]
+    pub total_stamps: u64,
     pub total_data_carrier: u64,
     /// Total non-coinbase output value in satoshis.
     pub total_output_value: u64,
@@ -655,6 +657,10 @@ pub struct OnThisDayYear {
     pub avg_weight_util: f64,
     pub total_inscriptions: u64,
     pub total_runes: u64,
+    #[serde(default)]
+    pub total_counterparty: u64,
+    #[serde(default)]
+    pub total_stamps: u64,
     /// Percentage of transactions using SegWit inputs.
     pub segwit_pct: f64,
     /// Total taproot outputs created.
@@ -805,6 +811,9 @@ pub struct LiveMempool {
     pub maxmempool: u64,
     /// Minimum fee rate (BTC/kvB) to enter the mempool.
     pub mempoolminfee: f64,
+    /// Live mempool arrival rate (tx/s over the last 60 seconds), when ZMQ is active.
+    #[serde(default)]
+    pub tx_per_sec: Option<f64>,
 }
 
 /// Derived network-level stats combining RPC data and external APIs.

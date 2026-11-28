@@ -79,6 +79,9 @@ struct StoreInner {
     node_observed_at: Option<u64>,
     replay: VecDeque<ReplayEntry>,
     replay_bytes: usize,
+    /// Rolling 60-second window of live ZMQ tx arrival instants for Readings tx/s.
+    arrival_times: VecDeque<Instant>,
+    first_arrival_at: Option<Instant>,
 }
 
 /// Authoritative server-side owner of Heartbeat v2 state, replay buffer,
@@ -148,6 +151,8 @@ impl HeartbeatStore {
                 node_observed_at: None,
                 replay: VecDeque::new(),
                 replay_bytes: 0,
+                arrival_times: VecDeque::new(),
+                first_arrival_at: None,
             }),
             snapshot_cache: RwLock::new(None),
             snapshot_build_lock: tokio::sync::Mutex::new(()),
@@ -433,11 +438,45 @@ impl HeartbeatStore {
         if inner.mirror.has_tx(&txid) {
             return;
         }
+        let now_inst = Instant::now();
+        if inner.first_arrival_at.is_none() {
+            inner.first_arrival_at = Some(now_inst);
+        }
+        inner.arrival_times.push_back(now_inst);
+        let cutoff = Duration::from_secs(60);
+        while inner
+            .arrival_times
+            .front()
+            .is_some_and(|t| now_inst.saturating_duration_since(*t) > cutoff)
+        {
+            inner.arrival_times.pop_front();
+        }
         self.emit_delta_locked(
             &mut inner,
             first_seen,
             DeltaKind::MembershipAdd { txid, first_seen },
         );
+    }
+
+    /// Live transaction arrival rate (tx/s) over the trailing 60-second window.
+    /// Returns `None` until ZMQ has observed arrivals for at least 3 seconds.
+    pub fn arrival_rate_tx_per_sec(&self) -> Option<f64> {
+        let inner = self.read_inner();
+        let first = inner.first_arrival_at?;
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(first).as_secs_f64();
+        if elapsed < 3.0 {
+            return None;
+        }
+        let cutoff = Duration::from_secs(60);
+        let count = inner
+            .arrival_times
+            .iter()
+            .rev()
+            .take_while(|t| now.saturating_duration_since(**t) <= cutoff)
+            .count();
+        let window = elapsed.min(60.0);
+        Some((count as f64 / window * 10.0).round() / 10.0)
     }
 
     /// Remove a batch of non-block departed transactions observed via ZMQ

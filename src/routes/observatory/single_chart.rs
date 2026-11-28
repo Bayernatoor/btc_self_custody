@@ -1009,7 +1009,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                     on:click=move |_| set_fee_weighted.set(false)
                                 >"By tx"</button>
                             </div>
-                            <span class="text-[11px] text-white/50">
+                            <span class="text-xs text-white/75">
                                 {move || if fee_weighted.get() {
                                     "Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
                                 } else {

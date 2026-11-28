@@ -89,6 +89,7 @@ impl Scales {
 /// Update the browser URL bar to reflect current Observatory state
 /// without triggering a Leptos router navigation (uses history.replaceState).
 #[cfg(feature = "hydrate")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_url_to_state(
     pathname: &str,
     range: &str,

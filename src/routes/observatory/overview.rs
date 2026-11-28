@@ -2,7 +2,7 @@
 //!
 //! This is the landing page at `/observatory`. It displays real-time data from
 //! the connected Bitcoin node, organized into three panels:
-//! - **Mempool**: unconfirmed tx count, size, next-block fee estimate, usage gauge
+//! - **Mempool**: unconfirmed tx count, size, next-block fee, mempool fees, load %, arrival rate (tx/s)
 //! - **Mining**: block height, difficulty, hashrate, chain size, avg block time, last retarget
 //! - **Economic**: price, sats/dollar, market cap, total supply, % issued, UTXO count
 //!
@@ -105,17 +105,70 @@ pub fn ObservatoryOverview() -> impl IntoView {
     let next_fee = Signal::derive(move || {
         live_field(|s| format!("{:.1} sat/vB", s.next_block_fee))
     });
-
-    let gauge_option = Signal::derive(move || {
+    let mempool_total_fee = Signal::derive(move || {
+        live_field(|s| {
+            if s.mempool.total_fee >= 10.0 {
+                format!("{:.2} BTC", s.mempool.total_fee)
+            } else {
+                format!("{:.4} BTC", s.mempool.total_fee)
+            }
+        })
+    });
+    let mempool_min_fee = Signal::derive(move || {
+        live_field(|s| {
+            let sat_vb = s.mempool.mempoolminfee * 100_000.0;
+            if sat_vb >= 10.0 {
+                format!("min {:.1} sat/vB", sat_vb)
+            } else {
+                format!("min {:.2} sat/vB", sat_vb)
+            }
+        })
+    });
+    let mempool_load_pct = Signal::derive(move || {
+        live_field(|s| {
+            if s.mempool.maxmempool > 0 {
+                format!(
+                    "{:.1}%",
+                    s.mempool.usage as f64 / s.mempool.maxmempool as f64
+                        * 100.0
+                )
+            } else {
+                "0.0%".to_string()
+            }
+        })
+    });
+    let mempool_load_sub = Signal::derive(move || {
+        live_field(|s| {
+            format!(
+                "{:.0} / {:.0} MB",
+                s.mempool.usage as f64 / 1e6,
+                s.mempool.maxmempool as f64 / 1e6
+            )
+        })
+    });
+    let mempool_tx_rate = Signal::derive(move || {
         cached_live
             .get()
-            .map(|s| {
-                crate::stats::charts::mempool_gauge(
-                    s.mempool.usage,
-                    s.mempool.maxmempool,
-                )
+            .and_then(|s| s.mempool.tx_per_sec)
+            .map(|r| {
+                if r >= 100.0 {
+                    format!("{:.0} tx/s", r)
+                } else {
+                    format!("{:.1} tx/s", r)
+                }
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| "\u{2014}".to_string())
+    });
+    let mempool_tx_rate_sub = Signal::derive(move || {
+        if cached_live
+            .get()
+            .and_then(|s| s.mempool.tx_per_sec)
+            .is_some()
+        {
+            "60s live avg".to_string()
+        } else {
+            "warming up".to_string()
+        }
     });
 
     // Halving countdown
@@ -194,11 +247,6 @@ pub fn ObservatoryOverview() -> impl IntoView {
     let diff_progress_pct = Signal::derive(move || {
         let into = diff_blocks_into_period.get();
         (into as f64 / 2016.0 * 100.0 * 10.0).round() / 10.0
-    });
-
-    let diff_est_remaining_days = Signal::derive(move || {
-        let remaining = diff_blocks_remaining.get();
-        format!("{:.1}", remaining as f64 * 10.0 / 1440.0)
     });
 
     let period_start_ts = LocalResource::new(move || {
@@ -328,12 +376,19 @@ pub fn ObservatoryOverview() -> impl IntoView {
         }
     });
 
+    let diff_est_remaining_days = Signal::derive(move || {
+        let remaining = diff_blocks_remaining.get();
+        let avg_min = measured_block_min.get();
+        format!("{:.1}", remaining as f64 * avg_min / 1440.0)
+    });
+
     let diff_est_date = Signal::derive(move || {
         let remaining = diff_blocks_remaining.get();
         if remaining == 0 {
             return "\u{2014}".to_string();
         }
-        let days = remaining as f64 * 10.0 / 1440.0;
+        let avg_min = measured_block_min.get();
+        let days = remaining as f64 * avg_min / 1440.0;
         let est = chrono::Utc::now()
             + chrono::Duration::seconds((days * 86400.0) as i64);
         est.format("%b %d, %Y").to_string()
@@ -387,8 +442,8 @@ pub fn ObservatoryOverview() -> impl IntoView {
                     }}
                 </div>
                 <div class="flex items-center gap-2 sm:ml-auto">
-                    <span class="text-xs text-white/30">{move || live_ctx.last_updated.get()}</span>
-                    <span class="text-xs text-white/20">
+                    <span class="text-xs text-white/60">{move || live_ctx.last_updated.get()}</span>
+                    <span class="text-xs text-white/50 font-mono">
                         {move || format!("{}s", live_ctx.countdown.get())}
                     </span>
                     {
@@ -404,9 +459,9 @@ pub fn ObservatoryOverview() -> impl IntoView {
                             <button
                                 class=move || {
                                     if cooldown.get() > 0 {
-                                        "text-xs text-white/20 px-2 py-0.5 rounded border border-white/5 cursor-not-allowed transition-all inline-flex items-center gap-1.5"
+                                        "text-xs text-white/40 px-2.5 py-0.5 rounded border border-white/10 cursor-not-allowed transition-all inline-flex items-center gap-1.5"
                                     } else {
-                                        "text-xs text-white/40 hover:text-white/70 px-2 py-0.5 rounded border border-white/10 hover:border-white/20 cursor-pointer transition-all active:scale-95 inline-flex items-center gap-1.5 group"
+                                        "text-xs text-white/75 hover:text-white px-2.5 py-0.5 rounded border border-white/15 hover:border-white/30 bg-white/[0.04] hover:bg-white/[0.08] cursor-pointer transition-all active:scale-95 inline-flex items-center gap-1.5 group"
                                     }
                                 }
                                 on:click=move |_| {
@@ -445,16 +500,23 @@ pub fn ObservatoryOverview() -> impl IntoView {
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 // Mempool section
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 overflow-hidden">
-                    <h3 class="text-xs font-bold text-[#f7931a] uppercase tracking-widest mb-4">"Mempool"</h3>
-                    <div class="grid grid-cols-2 gap-3 mb-3">
+                    <div class="flex items-center justify-between gap-2 mb-4">
+                        <h3 class="text-xs font-bold text-[#f7931a] uppercase tracking-widest">"Mempool"</h3>
+                        <a
+                            href="/observatory/heartbeat"
+                            class="text-[11px] font-mono text-[#f7931a]/85 hover:text-[#f7931a] transition-colors inline-flex items-center gap-1"
+                            title="Watch transactions arrive live in Heartbeat"
+                        >
+                            "Live Heartbeat \u{2192}"
+                        </a>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
                         <LiveCard label="Transactions" value=mempool_size tooltip="Unconfirmed transactions waiting in the mempool"/>
                         <LiveCard label="Size" value=mempool_bytes sub_value=mempool_usage tooltip="Top line: sum of virtual transaction sizes (what miners care about for block space). Bottom line: memory usage in Bitcoin Core's mempool including bookkeeping overhead. Mempool eviction is based on memory usage against the 300 MB default maxmempool."/>
                         <LiveCard label="Next Block Fee" value=next_fee tooltip="Estimated minimum fee rate to be included in the next block"/>
-                    </div>
-                    <div class="flex justify-center">
-                        <Show when=move || cached_live.get().is_some()>
-                            <Chart id="mempool-gauge".to_string() option=gauge_option class="w-[220px] h-[200px]".to_string()/>
-                        </Show>
+                        <LiveCard label="Mempool Fees" value=mempool_total_fee sub_value=mempool_min_fee tooltip="Total BTC in fees waiting across all unconfirmed transactions. Bottom line: current minimum relay fee rate accepted by this node's mempool."/>
+                        <LiveCard label="Mempool Load" value=mempool_load_pct sub_value=mempool_load_sub tooltip="Mempool memory usage as a percentage of Bitcoin Core's maxmempool limit (default 300 MB). When full, the lowest-fee transactions are evicted."/>
+                        <LiveCard label="Arrival Rate" value=mempool_tx_rate sub_value=mempool_tx_rate_sub tooltip="Live rate of new unconfirmed transactions entering this node's mempool over the trailing 60 seconds via ZMQ."/>
                     </div>
                 </div>
 
@@ -462,7 +524,17 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5">
                     <h3 class="text-xs font-bold text-[#f7931a] uppercase tracking-widest mb-4">"Mining"</h3>
                     <div class="grid grid-cols-2 gap-3 mb-2">
-                        <LiveCard label="Block Height" value=block_height tooltip="The latest confirmed block number in the blockchain"/>
+                        <LiveCard
+                            label="Block Height"
+                            value=block_height
+                            tooltip="The latest confirmed block number in the blockchain (click to inspect)"
+                            on_click=Callback::new(move |_| {
+                                let h = raw_block_height.get_untracked();
+                                if h > 0 {
+                                    show_block_detail(h);
+                                }
+                            })
+                        />
                         <LiveCard label="Difficulty" value=difficulty tooltip="Current mining difficulty in trillions. Adjusts every 2,016 blocks (~2 weeks) to target 10-minute block times"/>
                         <LiveCard label="Hashrate" value=hashrate tooltip="Estimated total network hash power based on current difficulty and block times"/>
                         <LiveCard label="Chain Size" value=chain_size tooltip="Total size of all block data plus undo files and indexes on disk"/>
@@ -490,29 +562,29 @@ pub fn ObservatoryOverview() -> impl IntoView {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 mt-8">
             <div class="flex items-baseline justify-between mb-3">
                 <h3 class="text-sm sm:text-base text-white font-semibold">"Next Difficulty Adjustment"</h3>
-                <span class="text-xs text-white/40 font-mono">{move || diff_est_date.get()}</span>
+                <span class="text-xs text-white/65 font-mono">{move || diff_est_date.get()}</span>
             </div>
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Period Start"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Period Start"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(diff_period_start.get())}</div>
                 </div>
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Blocks Into Period"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Blocks Into Period"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(diff_blocks_into_period.get())}</div>
                 </div>
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Blocks Remaining"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Blocks Remaining"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(diff_blocks_remaining.get())}</div>
                 </div>
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Est. Days Left"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Est. Days Left"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || diff_est_remaining_days.get()}</div>
                 </div>
             </div>
             <div class="mt-4 px-1">
                 <div class="flex items-center justify-between mb-1.5">
-                    <span class="text-xs text-white/40">"Progress"</span>
+                    <span class="text-xs text-white/65">"Progress"</span>
                     <span class="text-xs text-[#f7931a] font-mono font-semibold">{move || format!("{:.1}%", diff_progress_pct.get())}</span>
                 </div>
                 <div class="w-full h-2.5 bg-white/5 rounded-full overflow-hidden border border-white/10">
@@ -523,8 +595,8 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 </div>
             </div>
             <div class="mt-3 text-center">
-                <span class="text-xs text-white/40">"Expected change: "</span>
-                <span class="text-xs text-white/70 font-mono font-semibold">{move || diff_expected_change.get()}</span>
+                <span class="text-xs text-white/65">"Expected change: "</span>
+                <span class="text-xs text-white/90 font-mono font-semibold">{move || diff_expected_change.get()}</span>
             </div>
         </div>
 
@@ -532,29 +604,29 @@ pub fn ObservatoryOverview() -> impl IntoView {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 mt-8">
             <div class="flex items-baseline justify-between mb-3">
                 <h3 class="text-sm sm:text-base text-white font-semibold">"Next Halving"</h3>
-                <span class="text-xs text-white/40 font-mono">{move || halving_est_date.get()}</span>
+                <span class="text-xs text-white/65 font-mono">{move || halving_est_date.get()}</span>
             </div>
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Target Height"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Target Height"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(next_halving_height.get())}</div>
                 </div>
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Blocks Remaining"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Blocks Remaining"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(halving_blocks_remaining.get())}</div>
                 </div>
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Est. Days"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Est. Days"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format!("{:.1}", halving_est_days.get())}</div>
                 </div>
                 <div class="text-center">
-                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">"Current Subsidy"</div>
+                    <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Current Subsidy"</div>
                     <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || current_subsidy_btc.get()}</div>
                 </div>
             </div>
             <div class="mt-4 px-1">
                 <div class="flex items-center justify-between mb-1.5">
-                    <span class="text-xs text-white/40">"Progress through epoch"</span>
+                    <span class="text-xs text-white/65">"Progress through epoch"</span>
                     <span class="text-xs text-[#f7931a] font-mono font-semibold">{move || format!("{:.1}%", halving_progress_pct.get())}</span>
                 </div>
                 <div class="w-full h-2.5 bg-white/5 rounded-full overflow-hidden border border-white/10">
@@ -565,8 +637,8 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 </div>
             </div>
             <div class="mt-3 text-center">
-                <span class="text-xs text-white/40">"Next subsidy: "</span>
-                <span class="text-xs text-white/70 font-mono font-semibold">{move || next_subsidy_btc.get()}</span>
+                <span class="text-xs text-white/65">"Next subsidy: "</span>
+                <span class="text-xs text-white/90 font-mono font-semibold">{move || next_subsidy_btc.get()}</span>
             </div>
         </div>
     }

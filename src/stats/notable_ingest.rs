@@ -557,11 +557,14 @@ pub async fn warmup_live_peel_tracker(
         _ => return,
     };
     let start = tip.saturating_sub(warmup_blocks.saturating_sub(1));
-    let prices = pool
-        .get()
-        .ok()
-        .and_then(|c| PriceTable::load(&c).ok())
-        .unwrap_or_default();
+    let (prices, missing_ext) = match pool.get() {
+        Ok(c) => (
+            PriceTable::load(&c).unwrap_or_default(),
+            db::query_missing_extended_stats_heights(&c, start, tip)
+                .unwrap_or_default(),
+        ),
+        Err(_) => (PriceTable::default(), HashSet::new()),
+    };
 
     let mut stream = stream::iter(start..=tip)
         .map(|h| async move {
@@ -574,8 +577,62 @@ pub async fn warmup_live_peel_tracker(
         .buffered(3);
 
     let mut warmed = 0u64;
-    while let Some((_h, res)) = stream.next().await {
+    let mut healed = 0u64;
+    while let Some((h, res)) = stream.next().await {
         if let Ok(json) = res {
+            if missing_ext.contains(&h) {
+                // Heal startup catch-up blocks (ingested via v2 in `ingest::run`)
+                // using the exact v3 JSON already fetched for peel warmup:
+                // zero extra RPC calls, zero gaps in `block_extended_stats` or
+                // Lookout v2 `notable_txs`.
+                if let Ok(conn) = pool.get() {
+                    let missing_prevout =
+                        json["tx"].as_array().is_some_and(|txs| {
+                            txs.iter().skip(1).any(|tx| {
+                                tx["vin"].as_array().is_some_and(|vins| {
+                                    vins.iter().any(|v| v["prevout"].is_null())
+                                })
+                            })
+                        });
+                    if !missing_prevout {
+                        let (_, ext) =
+                            BitcoinRpc::parse_block_and_extended(&json);
+                        if let Err(e) =
+                            db::upsert_block_extended_stats(&conn, &[ext])
+                        {
+                            tracing::warn!(
+                                "Startup heal: extended stats upsert failed at #{h}: {e}"
+                            );
+                        }
+                    }
+                    let ts = json["time"].as_u64().unwrap_or(0);
+                    let price = prices.price_at(ts);
+                    let rolling_med = db::query_rolling_median_fee_rate(
+                        &conn,
+                        h,
+                        FEE_BASELINE_WINDOW_BLOCKS,
+                    )
+                    .unwrap_or(0.0);
+                    let mut tracker = peel_tracker
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Err(e) = reconcile_confirmed_block_v3(
+                        &conn,
+                        &json,
+                        price,
+                        rolling_med,
+                        &mut tracker,
+                    ) {
+                        tracing::warn!(
+                            "Startup heal: Lookout v2 reconcile failed at #{h}: {e}"
+                        );
+                    } else {
+                        healed += 1;
+                    }
+                    warmed += 1;
+                    continue;
+                }
+            }
             if let Some((_bh, _hash, ts, _med, views)) = parse_block_v3(&json) {
                 let price = prices.price_at(ts);
                 let mut tracker = peel_tracker
@@ -593,7 +650,7 @@ pub async fn warmup_live_peel_tracker(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .len();
     tracing::info!(
-        "Lookout v2: warmed PeelTracker over {warmed} blocks ({start}..={tip}, {tracked_len} tracked outputs)",
+        "Lookout v2: warmed PeelTracker over {warmed} blocks ({start}..={tip}, healed {healed} missing extended/notable blocks, {tracked_len} tracked outputs)",
     );
 }
 

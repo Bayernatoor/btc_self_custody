@@ -136,6 +136,11 @@ impl TestApp {
             Duration::from_secs(60),
             &[CacheTag::OnNewBlock],
         );
+        let notable_stats_cache = cb.cache::<u64, types::NotableStatsInfo>(
+            "notable_stats",
+            Duration::from_secs(60),
+            &[CacheTag::OnNewBlock],
+        );
         let state = Arc::new(StatsState {
             db: pool,
             rpc,
@@ -152,6 +157,7 @@ impl TestApp {
             price_history_cache,
             range_summary_cache,
             extremes_cache,
+            notable_stats_cache,
             heartbeat_tx,
             heartbeat_store,
             heartbeat_blocks: Default::default(),

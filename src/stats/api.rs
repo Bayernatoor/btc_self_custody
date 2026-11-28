@@ -140,6 +140,10 @@ pub struct StatsState {
     /// Extremes cache, keyed by (from_ts, to_ts). 60s TTL.
     /// Invalidated on new block.
     pub extremes_cache: Arc<Cache<(u64, u64), super::types::ExtremesData>>,
+    /// Lookout aggregate stats cache, keyed by bucketed `since` (0 for ALL).
+    /// 60s TTL + invalidated on new block, pre-warmed for ALL at startup so
+    /// clicking ALL never triggers repeated multi-million-row scans.
+    pub notable_stats_cache: Arc<Cache<u64, super::types::NotableStatsInfo>>,
     /// Broadcast channel for real-time heartbeat events (ZMQ → SSE).
     pub heartbeat_tx: broadcast::Sender<super::zmq_subscriber::HeartbeatEvent>,
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.

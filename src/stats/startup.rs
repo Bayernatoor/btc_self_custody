@@ -179,6 +179,11 @@ pub async fn init() -> Option<(
         Duration::from_secs(60),
         &[CacheTag::OnNewBlock],
     );
+    let notable_stats_cache = cb.cache::<u64, types::NotableStatsInfo>(
+        "notable_stats",
+        Duration::from_secs(60),
+        &[CacheTag::OnNewBlock],
+    );
 
     let state = Arc::new(StatsState {
         db: pool,
@@ -194,6 +199,7 @@ pub async fn init() -> Option<(
         price_history_cache,
         range_summary_cache,
         extremes_cache,
+        notable_stats_cache,
         time_histogram_cache,
         fullness_histogram_cache,
         heartbeat_tx,
@@ -285,6 +291,18 @@ pub fn spawn_background_tasks(
                     db::query_range_summary(&conn, from_ts, to_ts)
                 {
                     state.range_summary_cache.insert((from_ts, to_ts), summary);
+                }
+                if let Ok(nstats) = db::query_notable_stats(&conn, 0) {
+                    state.notable_stats_cache.insert(
+                        0,
+                        super::types::NotableStatsInfo {
+                            total_count: nstats.total_count,
+                            total_value_usd: nstats.total_value_usd,
+                            by_type: nstats.by_type,
+                            top_value_usd: nstats.top_value_usd,
+                            top_txid: nstats.top_txid,
+                        },
+                    );
                 }
                 tracing::info!("Cache pre-warm complete");
             }

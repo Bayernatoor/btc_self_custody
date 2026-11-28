@@ -288,7 +288,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
             <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
             <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
                 <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"The Lookout"</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">"Notable transactions spotted in real-time"</p>
+                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"Notable transactions spotted in real-time"</p>
             </div>
         </div>
 
@@ -299,7 +299,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                 // reads as an actionable element rather than a subtle glyph.
                 // Mobile keeps the compact icon-only form.
                 <button
-                    class="inline-flex items-center gap-1.5 px-2 py-1 rounded-full border border-[#f7931a]/30 text-[#f7931a]/70 hover:text-[#f7931a] hover:border-[#f7931a]/60 hover:bg-[#f7931a]/5 transition-colors cursor-pointer shrink-0"
+                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#f7931a]/45 text-[#f7931a]/90 hover:text-[#f7931a] hover:border-[#f7931a]/75 hover:bg-[#f7931a]/10 transition-colors cursor-pointer shrink-0"
                     title="About The Lookout"
                     on:click=move |_| set_info_open.update(|v| *v = !*v)
                 >
@@ -309,7 +309,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     </svg>
                     <span class="hidden sm:inline text-[11px] font-mono uppercase tracking-wider">"About"</span>
                 </button>
-                <a href="/observatory/heartbeat" class="text-xs text-white/30 hover:text-[#f7931a] transition-colors">
+                <a href="/observatory/heartbeat" class="text-xs text-white/65 hover:text-[#f7931a] transition-colors">
                     "Live on the Heartbeat \u{2192}"
                 </a>
             </div>
@@ -321,7 +321,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                         if confirmed_only.get() {
                             "px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40 whitespace-nowrap transition-all active:scale-95"
                         } else {
-                            "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/40 border border-white/10 hover:bg-white/10 hover:text-white/60 whitespace-nowrap transition-all active:scale-95"
+                            "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/70 border border-white/15 hover:bg-white/10 hover:text-white whitespace-nowrap transition-all active:scale-95"
                         }
                     }
                 >
@@ -335,7 +335,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                 if window.get() == w {
                                     "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap transition-all active:scale-95 active:opacity-70"
                                 } else {
-                                    "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/50 hover:bg-white/10 hover:text-white/70 whitespace-nowrap transition-all active:scale-95 active:opacity-70"
+                                    "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/75 hover:bg-white/10 hover:text-white whitespace-nowrap transition-all active:scale-95 active:opacity-70"
                                 }
                             }
                         >
@@ -348,13 +348,13 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
         // Info panel (toggleable)
         <Show when=move || info_open.get()>
-            <div class="mb-5 p-3 sm:p-4 bg-white/[0.03] border border-white/5 rounded-xl text-xs sm:text-sm text-white/60 leading-relaxed space-y-2 opacity-0 animate-fadeinone">
+            <div class="mb-5 p-3 sm:p-4 bg-white/[0.04] border border-white/10 rounded-xl text-xs sm:text-sm text-white/80 leading-relaxed space-y-2 opacity-0 animate-fadeinone">
                 <p>"Transactions are flagged tentatively as they enter my node's mempool and reconciled canonically upon block confirmation via Bitcoin Core (getblock v3). Transactions matching multiple categories carry all tags simultaneously."</p>
                 <p>
-                    <span class="text-[#f7931a]/80 font-semibold">"Change & peel-chain adjustment."</span>
+                    <span class="text-[#f7931a] font-semibold">"Change & peel-chain adjustment."</span>
                     " Whale classification subtracts exact same-address self-change (from spent prevout scripts) and multi-hop rotating-address peel-chain change so exchange hot-wallet churn does not inflate volume or hijack the leaderboard."
                 </p>
-                <p class="text-white/40 text-[11px] sm:text-xs">"Fee outliers adapt to the rolling 144-block fee regime; OP_RETURN messages are extracted with full Bitcoin Script pushdata decoding and protocol filtering; large inscriptions measure the largest single Taproot envelope payload."</p>
+                <p class="text-white/65 text-[11px] sm:text-xs">"Fee outliers adapt to the rolling 144-block fee regime; OP_RETURN messages are extracted with full Bitcoin Script pushdata decoding and protocol filtering; large inscriptions measure the largest single Taproot envelope payload."</p>
             </div>
         </Show>
 
@@ -398,8 +398,8 @@ pub fn WhaleWatchPage() -> impl IntoView {
         // Main tx list
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
             <div class="flex items-center justify-between px-3 sm:px-4 py-2.5 border-b border-white/10">
-                <span class="text-[10px] sm:text-xs font-mono text-white/60 uppercase tracking-wider">"Transactions"</span>
-                <span class="text-[10px] sm:text-xs font-mono text-white/30">
+                <span class="text-[10px] sm:text-xs font-mono text-white/80 uppercase tracking-wider">"Transactions"</span>
+                <span class="text-[10px] sm:text-xs font-mono text-white/65">
                     {move || match tx_list.get() {
                         Some(Ok(p)) => format!("{} total", p.total),
                         _ => "Loading...".to_string(),
@@ -407,13 +407,13 @@ pub fn WhaleWatchPage() -> impl IntoView {
                 </span>
             </div>
                 <Suspense fallback=|| view! {
-                    <div class="px-4 py-8 text-center text-white/30 text-sm">"Loading transactions..."</div>
+                    <div class="px-4 py-8 text-center text-white/60 text-sm">"Loading transactions..."</div>
                 }>
                     {move || tx_list.get().map(|result| match result {
                         Ok(page_data) => {
                             if page_data.items.is_empty() {
                                 view! {
-                                    <div class="px-4 py-12 text-center text-white/30 text-sm italic">
+                                    <div class="px-4 py-12 text-center text-white/60 text-sm italic">
                                         "No notable transactions in this window"
                                     </div>
                                 }.into_any()
@@ -447,11 +447,11 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         if current_page > 0 { set_page.set(current_page - 1); }
                                     }
                                     disabled=move || page.get() == 0
-                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-mono bg-white/5 text-white/60 border border-white/10 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-mono bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                                 >
                                     "\u{2190} Prev"
                                 </button>
-                                <span class="text-[10px] sm:text-xs font-mono text-white/40">
+                                <span class="text-[10px] sm:text-xs font-mono text-white/70">
                                     {format!("Page {} of {}", current_page + 1, total_pages)}
                                 </span>
                                 <button
@@ -463,7 +463,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         let p = page.get();
                                         p + 1 >= total_pages
                                     }
-                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-mono bg-white/5 text-white/60 border border-white/10 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-mono bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                                 >
                                     "Next \u{2192}"
                                 </button>
@@ -524,9 +524,9 @@ fn StatsCards(
 fn StatCard(label: String, value: String, sub: String) -> impl IntoView {
     view! {
         <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4">
-            <div class="text-[10px] font-mono text-white/40 uppercase tracking-wider mb-1">{label}</div>
+            <div class="text-[10px] font-mono text-white/70 uppercase tracking-wider mb-1">{label}</div>
             <div class="text-xl sm:text-2xl font-bold text-[#f7931a] font-mono leading-tight">{value}</div>
-            <div class="text-[11px] font-mono text-white/30 mt-0.5">{sub}</div>
+            <div class="text-[11px] font-mono text-white/60 mt-0.5">{sub}</div>
         </div>
     }
 }
@@ -538,12 +538,12 @@ fn TopLeaderboard(
     view! {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
             <div class="px-3 sm:px-4 py-2.5 border-b border-white/10">
-                <span class="text-[10px] sm:text-xs font-mono text-[#ffd700]/80 uppercase tracking-wider">
+                <span class="text-[10px] sm:text-xs font-mono text-[#ffd700] uppercase tracking-wider">
                     "\u{2605} Top 10 by Value"
                 </span>
             </div>
             <Suspense fallback=|| view! {
-                <div class="px-4 py-6 text-center text-white/30 text-sm">"Loading leaderboard..."</div>
+                <div class="px-4 py-6 text-center text-white/60 text-sm">"Loading leaderboard..."</div>
             }>
                 {move || top.get().map(|result| match result {
                     Ok(items) if !items.is_empty() => {
@@ -557,7 +557,7 @@ fn TopLeaderboard(
                         }.into_any()
                     }
                     _ => view! {
-                        <div class="px-4 py-6 text-center text-white/30 text-sm italic">"No data in this window"</div>
+                        <div class="px-4 py-6 text-center text-white/60 text-sm italic">"No data in this window"</div>
                     }.into_any(),
                 })}
             </Suspense>
@@ -596,16 +596,16 @@ fn LeaderRow(rank: usize, tx: NotableTxInfo) -> impl IntoView {
             class="flex items-baseline gap-x-3 gap-y-0.5 flex-wrap px-3 sm:px-4 py-2 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
             on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
         >
-            <span class="text-white/30 w-5 shrink-0">{format!("#{}", rank)}</span>
+            <span class="text-white/60 w-5 shrink-0">{format!("#{}", rank)}</span>
             <span class="font-bold shrink-0" style=format!("color: {}", type_color)>
                 {format!("${}", usd_str)}
             </span>
-            <span class="text-white/50 shrink-0">{btc_str}</span>
-            <span class="text-[10px] shrink-0" style=format!("color: {}aa", type_color)>
+            <span class="text-white/85 shrink-0">{btc_str}</span>
+            <span class="text-[10px] shrink-0" style=format!("color: {}", type_color)>
                 {type_label}
             </span>
-            <span class="text-white/30 text-[11px] ml-auto shrink-0 hidden sm:inline">{txid_short}</span>
-            <span class="text-white/20 text-[10px] shrink-0">{time_str}</span>
+            <span class="text-white/65 text-[11px] ml-auto shrink-0 hidden sm:inline">{txid_short}</span>
+            <span class="text-white/60 text-[11px] shrink-0">{time_str}</span>
         </div>
     }
 }
@@ -678,11 +678,7 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
 
     view! {
         <div
-            class=if confirmed {
-                "px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
-            } else {
-                "px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all opacity-75"
-            }
+            class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
             on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
         >
             // Row 1: primary badge + secondary tags + value + BTC
@@ -695,33 +691,37 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
                     let lbl = pretty_type(slug);
                     view! {
                         <span
-                            class="px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0"
-                            style=format!("background-color: {c}18; color: {c}cc; border: 1px solid {c}33;")
+                            class="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
+                            style=format!("background-color: {c}22; color: {c}; border: 1px solid {c}44;")
                         >
                             {lbl}
                         </span>
                     }
                 }).collect::<Vec<_>>()}
-                <span class="text-[#f7931a] shrink-0">{format!("${}", usd_str)}</span>
-                <span class="text-white/50 shrink-0">{btc_str}</span>
+                <span class="text-[#f7931a] font-semibold shrink-0">{format!("${}", usd_str)}</span>
+                <span class="text-white/85 shrink-0">{btc_str}</span>
                 {raw_hint.map(|rh| view! {
-                    <span class="text-white/25 text-[10px] shrink-0 hidden md:inline">{rh}</span>
+                    <span class="text-white/55 text-[11px] shrink-0 hidden md:inline">{rh}</span>
                 })}
                 {mime_badge.map(|m| view! {
-                    <span class="px-1.5 py-0.5 rounded text-[9px] bg-white/5 text-white/50 border border-white/10 shrink-0">{m}</span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white/80 border border-white/15 shrink-0">{m}</span>
                 })}
-                <span class="text-white/40 shrink-0 hidden sm:inline">{io_str}</span>
-                <span class="text-white/40 shrink-0 hidden sm:inline">{fee_str}</span>
-                <span class="text-white/30 text-[10px] shrink-0">
+                <span class="text-white/75 shrink-0 hidden sm:inline">{io_str}</span>
+                <span class="text-white/75 shrink-0 hidden sm:inline">{fee_str}</span>
+                <span class=if confirmed {
+                    "text-emerald-300/85 text-[11px] shrink-0"
+                } else {
+                    "text-amber-300/80 text-[11px] shrink-0"
+                }>
                     {if confirmed { "\u{2713}" } else { "\u{25CB}" }}
                     " "
                     {conf_badge}
                 </span>
-                <span class="text-white/20 text-[11px] ml-auto shrink-0">{time_str}</span>
-                <span class="text-white/30 text-[11px] shrink-0 hidden sm:inline">{txid_short}</span>
+                <span class="text-white/60 text-[11px] ml-auto shrink-0">{time_str}</span>
+                <span class="text-white/65 text-[11px] shrink-0 hidden sm:inline">{txid_short}</span>
             </div>
             // Row 2: mobile-only compact details
-            <div class="flex items-baseline gap-2 mt-0.5 sm:hidden text-[10px] text-white/30">
+            <div class="flex items-baseline gap-2 mt-0.5 sm:hidden text-[11px] text-white/65">
                 <span>{io_str_mobile}</span>
                 <span>{fee_str_mobile}</span>
                 <span>{txid_short_mobile}</span>
@@ -730,7 +730,7 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
                 let quoted =
                     format!("\"{}\"", msg_text.chars().take(120).collect::<String>());
                 view! {
-                    <div class="mt-1 text-[10px] sm:text-[11px] text-white/40 italic truncate">{quoted}</div>
+                    <div class="mt-1 text-[11px] sm:text-xs text-white/80 italic truncate">{quoted}</div>
                 }.into_any()
             } else {
                 view! { <div></div> }.into_any()
@@ -871,7 +871,7 @@ fn fmt_time_ago(ts: u64) -> String {
     }
 }
 
-/// Open the tx detail modal with local data pre-populated.
+/// Open the tx detail modal with full Lookout v2 metadata pre-populated.
 #[cfg(feature = "hydrate")]
 fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
     let fee_rate = if tx.vsize > 0 {
@@ -879,10 +879,38 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
     } else {
         0.0
     };
-    let json = format!(
-        r#"{{"fee":{},"vsize":{},"feeRate":{:.1},"value":{}}}"#,
-        tx.fee, tx.vsize, fee_rate, tx.value,
-    );
+    let mut tags: Vec<serde_json::Value> = Vec::new();
+    tags.push(serde_json::json!({
+        "label": pretty_type(&tx.notable_type),
+        "color": notable_color(&tx.notable_type),
+    }));
+    for slug in secondary_tags(tx.flags, &tx.notable_type) {
+        tags.push(serde_json::json!({
+            "label": pretty_type(slug),
+            "color": notable_color(slug),
+        }));
+    }
+    let payload = serde_json::json!({
+        "fee": tx.fee,
+        "vsize": tx.vsize,
+        "feeRate": fee_rate,
+        "value": tx.value,
+        "valueUsd": tx.value_usd,
+        "effectiveValue": tx.effective_value,
+        "effectiveValueUsd": tx.effective_value_usd,
+        "matchedOutputValue": tx.matched_output_value,
+        "notableType": tx.notable_type,
+        "tags": tags,
+        "opReturnText": tx.op_return_text,
+        "inscriptionBytes": tx.inscription_bytes,
+        "inscriptionMime": tx.inscription_mime,
+        "witnessBytes": tx.witness_bytes,
+        "firstSeen": tx.first_seen,
+        "confirmedHeight": tx.confirmed_height,
+        "inputCount": tx.input_count,
+        "outputCount": tx.output_count,
+    });
+    let json = payload.to_string();
     let local_data =
         web_sys::js_sys::JSON::parse(&json).unwrap_or(JsValue::NULL);
     let _ = js_show_tx_detail(txid, local_data);

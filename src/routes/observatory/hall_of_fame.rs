@@ -17,7 +17,8 @@ use leptos::web_sys;
 use leptos_meta::*;
 use leptos_router::hooks::use_query_map;
 
-use super::components::show_block_detail;
+use super::components::{show_block_detail, show_tx_detail};
+use super::helpers::format_number;
 use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::types::{HallOfFameEntry, HofCategory};
 
@@ -103,13 +104,50 @@ pub fn HallOfFamePage() -> impl IntoView {
         .unwrap_or(Filter::Highlights);
 
     let (active_filter, set_active_filter) = signal(initial_filter);
+    let (search_query, set_search_query) = signal(String::new());
+    let (newest_first, set_newest_first) = signal(false);
 
-    // Filtered + sorted entries
+    // Filtered + searched + sorted entries
     let filtered = Signal::derive(move || {
         let f = active_filter.get();
-        let mut entries: Vec<&HallOfFameEntry> =
-            HALL_OF_FAME.iter().filter(|e| f.matches(e)).collect();
+        let q = search_query.get().trim().to_lowercase();
+        let desc = newest_first.get();
+        let mut entries: Vec<&HallOfFameEntry> = HALL_OF_FAME
+            .iter()
+            .filter(|e| {
+                if q.is_empty() {
+                    f.matches(e)
+                } else {
+                    // When searching, match across the current category filter (or all if on Highlights so nothing is hidden)
+                    let cat_ok = matches!(f, Filter::Highlights | Filter::All)
+                        || f.matches(e);
+                    if !cat_ok {
+                        return false;
+                    }
+                    let block_match = e
+                        .block
+                        .map(|h| {
+                            h.to_string().contains(&q)
+                                || format_number(h).to_lowercase().contains(&q)
+                        })
+                        .unwrap_or(false);
+                    let tx_match = e
+                        .txid
+                        .map(|t| t.to_lowercase().contains(&q))
+                        .unwrap_or(false);
+                    e.title.to_lowercase().contains(&q)
+                        || e.description.to_lowercase().contains(&q)
+                        || e.date.contains(&q)
+                        || e.category.label().to_lowercase().contains(&q)
+                        || block_match
+                        || tx_match
+                }
+            })
+            .collect();
         entries.sort_by_key(|e| e.date);
+        if desc {
+            entries.reverse();
+        }
         entries
     });
 
@@ -174,46 +212,107 @@ pub fn HallOfFamePage() -> impl IntoView {
             <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
             <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
                 <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"The Archives"</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">"Remarkable blocks, transactions, and events that shaped Bitcoin"</p>
+                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"Remarkable blocks, transactions, and events that shaped Bitcoin"</p>
             </div>
         </div>
 
-        // Filter bar
-        <div class="flex items-center gap-2 overflow-x-auto pb-2 mb-2 scrollbar-hide">
-            {FILTERS.iter().map(|f| {
-                let f = *f;
-                let is_active = Signal::derive(move || active_filter.get() == f);
-                view! {
-                    <button
-                        class=move || if is_active.get() {
-                            "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap transition-all flex-shrink-0"
-                        } else {
-                            "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/50 hover:bg-white/10 hover:text-white/70 whitespace-nowrap transition-all flex-shrink-0"
-                        }
-                        on:click=move |_| set_active_filter.set(f)
-                    >
-                        {f.label()}
-                    </button>
-                }
-            }).collect::<Vec<_>>()}
+        // Controls: category pills + search + sort
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-3">
+            <div class="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 scrollbar-hide">
+                {FILTERS.iter().map(|f| {
+                    let f = *f;
+                    let is_active = Signal::derive(move || active_filter.get() == f);
+                    view! {
+                        <button
+                            class=move || if is_active.get() {
+                                "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap transition-all flex-shrink-0 cursor-pointer"
+                            } else {
+                                "px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] text-white/75 hover:bg-white/15 hover:text-white whitespace-nowrap transition-all flex-shrink-0 cursor-pointer"
+                            }
+                            on:click=move |_| set_active_filter.set(f)
+                        >
+                            {f.label()}
+                        </button>
+                    }
+                }).collect::<Vec<_>>()}
+            </div>
+
+            <div class="flex items-center gap-2">
+                <div class="relative flex-1 sm:w-64 lg:w-60">
+                    <svg class="w-3.5 h-3.5 text-white/55 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"/>
+                    </svg>
+                    <input
+                        type="text"
+                        aria-label="Search The Archives"
+                        placeholder="Search block, year, BIP, keyword..."
+                        prop:value=move || search_query.get()
+                        on:input=move |ev| set_search_query.set(event_target_value(&ev))
+                        class="w-full bg-[#0a1a2e] border border-white/15 focus:border-[#f7931a]/60 rounded-lg pl-8 pr-7 py-1.5 text-xs text-white placeholder-white/45 focus:outline-none transition-colors"
+                    />
+                    {move || (!search_query.get().is_empty()).then(|| view! {
+                        <button
+                            type="button"
+                            aria-label="Clear search"
+                            on:click=move |_| set_search_query.set(String::new())
+                            class="absolute right-2 top-1/2 -translate-y-1/2 text-white/55 hover:text-white text-xs cursor-pointer px-1"
+                        >"\u{2715}"</button>
+                    })}
+                </div>
+                <button
+                    type="button"
+                    on:click=move |_| set_newest_first.update(|v| *v = !*v)
+                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#0a1a2e] border border-white/15 text-white/80 hover:text-white hover:border-white/30 whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                    title="Toggle chronological order"
+                >
+                    <svg class="w-3.5 h-3.5 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/>
+                    </svg>
+                    {move || if newest_first.get() { "Newest" } else { "Oldest" }}
+                </button>
+            </div>
         </div>
 
         // Count
-        <p class="text-xs text-white/30 mb-4">
+        <p class="text-xs text-white/65 mb-4">
             {move || {
                 let count = filtered.get().len();
-                format!("Showing {} of {} entries", count, total)
+                let q = search_query.get();
+                if q.trim().is_empty() {
+                    format!("Showing {} of {} entries", count, total)
+                } else {
+                    format!("{} matching entries for \"{}\"", count, q.trim())
+                }
             }}
         </p>
 
-        // Card grid
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {move || {
-                filtered.get().into_iter().map(|entry| {
-                    view! { <HofEntryCard entry=entry/> }
-                }).collect::<Vec<_>>()
-            }}
-        </div>
+        // Card grid (or empty state)
+        {move || {
+            let items = filtered.get();
+            if items.is_empty() {
+                view! {
+                    <div class="bg-[#0d2137] border border-white/10 rounded-xl p-10 text-center">
+                        <p class="text-sm text-white/80 mb-3">"No Archive entries match your search."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                set_search_query.set(String::new());
+                                set_active_filter.set(Filter::All);
+                            }
+                            class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] border border-[#f7931a]/40 transition-colors cursor-pointer"
+                        >"Clear search & show all"</button>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {items.into_iter().map(|entry| {
+                            view! { <HofEntryCard entry=entry/> }
+                        }).collect::<Vec<_>>()}
+                    </div>
+                }.into_any()
+            }
+        }}
     }
 }
 
@@ -222,14 +321,14 @@ pub fn HallOfFamePage() -> impl IntoView {
 // ---------------------------------------------------------------------------
 
 /// Individual Hall of Fame entry card with category badge, date, title, description,
-/// and links (mempool.space TX, block detail modal, On This Day, source reference).
+/// and links (in-app TX modal, block detail modal, Almanac date, source reference).
 #[component]
 fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
     let cat_color = entry.category.color();
     let cat_label = entry.category.label();
     let border_style = format!("border-left: 3px solid {cat_color}");
     let badge_style =
-        format!("background: {}20; color: {cat_color}", cat_color);
+        format!("background: {}24; color: {cat_color}", cat_color);
 
     // Format date nicely + build the Almanac link
     let parsed_date =
@@ -246,7 +345,6 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
         )
     });
 
-    let tx_link = entry.txid.map(|t| format!("https://mempool.space/tx/{t}"));
     let tx_short = entry.txid.map(|t| {
         if t.len() > 16 {
             format!("{}...{}", &t[..8], &t[t.len() - 8..])
@@ -255,17 +353,16 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
         }
     });
 
-    let has_block_in_db = entry.block.is_some();
-    let block_height = entry.block.unwrap_or(0);
+    let block_height = entry.block;
 
     view! {
         <div
             id=entry.slug
-            class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/20 transition-all"
+            class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/25 transition-all flex flex-col"
             style=border_style
         >
             // Header: badge + date
-            <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center justify-between gap-2 mb-2">
                 <span
                     class="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full"
                     style=badge_style
@@ -274,12 +371,12 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
                     Some(href) => view! {
                         <a
                             href=href
-                            class="text-[11px] text-white/40 hover:text-[#f7931a]/70 font-mono transition-colors"
+                            class="text-[11px] text-white/70 hover:text-[#f7931a] font-mono transition-colors underline decoration-white/20 hover:decoration-[#f7931a] underline-offset-2"
                             title="View this date in the Almanac"
                         >{date_display.clone()}</a>
                     }.into_any(),
                     None => view! {
-                        <span class="text-[11px] text-white/40 font-mono">{date_display.clone()}</span>
+                        <span class="text-[11px] text-white/70 font-mono">{date_display.clone()}</span>
                     }.into_any(),
                 }}
             </div>
@@ -288,39 +385,36 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
             <h3 class="text-sm sm:text-base text-white font-bold mb-2 leading-snug">{entry.title}</h3>
 
             // Description
-            <p class="text-xs sm:text-sm text-white/60 leading-relaxed mb-3">{entry.description}</p>
+            <p class="text-xs sm:text-sm text-white/80 leading-relaxed mb-3 flex-1">{entry.description}</p>
 
-            // Links row
-            <div class="flex flex-wrap items-center gap-2">
-                // TX link
-                {tx_link.map(|href| {
-                    let short = tx_short.clone().unwrap_or_default();
+            // Action pills row
+            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                // View Block button (opens BlockDetailModal with live DB data)
+                {block_height.map(|height| {
+                    let label = format!("Block #{}", format_number(height));
                     view! {
-                        <a
-                            href=href
-                            target="_blank"
-                            rel="noopener"
-                            class="inline-flex items-center gap-1 text-[11px] text-[#a78bfa] hover:text-[#c4b5fd] font-mono transition-colors"
-                        >
-                            "TX "{short}
-                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
-                            </svg>
-                        </a>
+                        <button
+                            type="button"
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-medium bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] border border-[#f7931a]/35 hover:border-[#f7931a]/60 transition-colors cursor-pointer"
+                            on:click=move |_| show_block_detail(height)
+                        >{label}</button>
                     }
                 })}
 
-                // View Block button (opens BlockDetailModal with live DB data)
-                {if has_block_in_db {
-                    Some(view! {
+                // In-app TX modal button (with mempool.space link inside modal)
+                {entry.txid.map(|txid| {
+                    let short = tx_short.clone().unwrap_or_default();
+                    view! {
                         <button
-                            class="text-[11px] text-[#f7931a]/70 hover:text-[#f7931a] font-medium transition-colors cursor-pointer"
-                            on:click=move |_| show_block_detail(block_height)
-                        >"View Block Data"</button>
-                    })
-                } else {
-                    None
-                }}
+                            type="button"
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-[#a78bfa]/15 hover:bg-[#a78bfa]/25 text-[#c4b5fd] hover:text-white border border-[#a78bfa]/35 hover:border-[#a78bfa]/60 transition-colors cursor-pointer"
+                            title="Inspect transaction details"
+                            on:click=move |_| show_tx_detail(txid)
+                        >
+                            "TX "{short}
+                        </button>
+                    }
+                })}
 
                 // Source / reference link
                 {entry.source.map(|(label, url)| {
@@ -329,7 +423,7 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
                             href=url
                             target="_blank"
                             rel="noopener"
-                            class="inline-flex items-center gap-1 text-[11px] text-[#34d399] hover:text-[#6ee7b7] transition-colors"
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-[#34d399]/10 hover:bg-[#34d399]/20 text-[#6ee7b7] hover:text-white border border-[#34d399]/30 hover:border-[#34d399]/55 transition-colors"
                         >
                             {label}
                             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">

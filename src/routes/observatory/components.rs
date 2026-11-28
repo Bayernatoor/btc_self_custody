@@ -18,6 +18,9 @@ extern "C" {
     #[wasm_bindgen(js_name = showBlockDetail)]
     pub fn show_block_detail(height: u64);
 
+    #[wasm_bindgen(js_name = showTxDetail)]
+    pub fn show_tx_detail(txid: &str);
+
     #[wasm_bindgen(js_name = downloadChartCSV)]
     fn download_chart_csv(chart_id: &str, title: &str, range: &str);
 
@@ -30,6 +33,9 @@ fn set_chart_option_lazy(_id: &str, _json: &str) {}
 
 #[cfg(not(feature = "hydrate"))]
 pub fn show_block_detail(_height: u64) {}
+
+#[cfg(not(feature = "hydrate"))]
+pub fn show_tx_detail(_txid: &str) {}
 
 #[cfg(not(feature = "hydrate"))]
 fn download_chart_csv(_id: &str, _title: &str, _range: &str) {}
@@ -431,19 +437,34 @@ pub fn LiveCard(
     #[prop(into)] label: String,
     #[prop(into)] value: Signal<String>,
     #[prop(optional, into)] tooltip: Option<&'static str>,
-    /// Secondary value shown on a second dim line below the main value.
+    /// Secondary value shown on a second line below the main value.
     /// Useful for pairing related metrics (e.g. vsize vs memory usage).
     #[prop(optional, into)]
     sub_value: Option<Signal<String>>,
+    /// Optional click action (e.g., opening Block Detail on Block Height).
+    #[prop(optional)]
+    on_click: Option<Callback<()>>,
 ) -> impl IntoView {
     let is_loading = Signal::derive(move || value.get() == "\u{2014}");
+    let clickable = on_click.is_some();
+    let card_class = if clickable {
+        "bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#112a46] rounded-lg p-2 sm:p-3 text-center overflow-hidden min-w-0 cursor-pointer transition-colors"
+    } else {
+        "bg-[#0d2137] border border-white/10 rounded-lg p-2 sm:p-3 text-center overflow-hidden min-w-0"
+    };
     view! {
         <div
-            class="bg-[#0d2137] border border-white/10 rounded-lg p-2 sm:p-3 text-center overflow-hidden min-w-0"
+            class=card_class
             data-tip=tooltip.unwrap_or("")
-            tabindex=if tooltip.is_some() { "0" } else { "-1" }
+            tabindex=if tooltip.is_some() || clickable { "0" } else { "-1" }
+            role=if clickable { Some("button") } else { None }
+            on:click=move |_| {
+                if let Some(cb) = on_click {
+                    cb.run(());
+                }
+            }
         >
-            <div class="text-[0.6rem] sm:text-[0.7rem] text-[#8899aa] uppercase tracking-widest mb-1">{label}</div>
+            <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">{label}</div>
             <div
                 class="text-sm sm:text-lg font-bold font-mono truncate"
                 title=move || value.get()
@@ -461,7 +482,7 @@ pub fn LiveCard(
                 }}
             </div>
             {sub_value.map(|sv| view! {
-                <div class="text-[0.6rem] sm:text-[0.65rem] text-white/40 font-mono truncate mt-0.5" title=move || sv.get()>
+                <div class="text-[0.6rem] sm:text-[0.65rem] text-white/60 font-mono truncate mt-0.5" title=move || sv.get()>
                     {move || sv.get()}
                 </div>
             })}

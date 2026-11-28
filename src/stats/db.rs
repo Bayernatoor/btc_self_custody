@@ -1988,6 +1988,13 @@ pub struct FullBlockRow {
     pub p2tr_count: u64,
     pub input_count: u64,
     pub output_count: u64,
+    pub weighted_median_fee_rate: f64,
+    pub brc20_count: u64,
+    pub counterparty_count: u64,
+    pub counterparty_bytes: u64,
+    pub stamps_count: u64,
+    pub omni_count: u64,
+    pub omni_bytes: u64,
 }
 
 /// Query a single block by height. Returns None if not found.
@@ -2003,7 +2010,10 @@ pub fn query_block_by_height(
                 version, total_fees, miner,
                 median_fee, median_fee_rate, coinbase_locktime, coinbase_sequence,
                 segwit_spend_count, taproot_spend_count,
-                p2tr_count, input_count, output_count
+                p2tr_count, input_count, output_count,
+                weighted_median_fee_rate, brc20_count,
+                counterparty_count, counterparty_bytes, stamps_count,
+                omni_count, omni_bytes
          FROM blocks WHERE height = ?1",
         params![height],
         |row| {
@@ -2036,6 +2046,13 @@ pub fn query_block_by_height(
                 p2tr_count: row.get(25)?,
                 input_count: row.get(26)?,
                 output_count: row.get(27)?,
+                weighted_median_fee_rate: row.get(28)?,
+                brc20_count: row.get(29)?,
+                counterparty_count: row.get(30)?,
+                counterparty_bytes: row.get(31)?,
+                stamps_count: row.get(32)?,
+                omni_count: row.get(33)?,
+                omni_bytes: row.get(34)?,
             }))
         },
     )
@@ -2072,8 +2089,22 @@ pub fn query_cumulative_size_before_ts(
 /// One year's aggregates for a calendar date, as returned by [`query_on_this_day`]:
 /// year, blocks, txs, fees, avg size, avg weight, inscriptions, runes, segwit txs,
 /// taproot outputs, total inputs, total outputs.
-pub type OnThisDayRow =
-    (u32, u64, u64, u64, f64, f64, u64, u64, u64, u64, u64, u64);
+pub type OnThisDayRow = (
+    u32,
+    u64,
+    u64,
+    u64,
+    f64,
+    f64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+);
 
 /// "On This Day": aggregate block data grouped by year for a given month+day.
 pub fn query_on_this_day(
@@ -2087,7 +2118,8 @@ pub fn query_on_this_day(
                 AVG(size), AVG(weight),
                 SUM(inscription_count), SUM(runes_count),
                 SUM(segwit_spend_count), SUM(taproot_spend_count),
-                MIN(height), MAX(height)
+                MIN(height), MAX(height),
+                SUM(counterparty_count), SUM(stamps_count)
          FROM blocks
          WHERE strftime('%m-%d', datetime(timestamp, 'unixepoch')) = ?1
          GROUP BY year
@@ -2095,18 +2127,20 @@ pub fn query_on_this_day(
     )?;
     let rows = stmt.query_map(params![month_day], |row| {
         Ok((
-            row.get::<_, u32>(0)?,  // year
-            row.get::<_, u64>(1)?,  // block_count
-            row.get::<_, u64>(2)?,  // total_tx
-            row.get::<_, u64>(3)?,  // total_fees
-            row.get::<_, f64>(4)?,  // avg_size
-            row.get::<_, f64>(5)?,  // avg_weight
-            row.get::<_, u64>(6)?,  // inscriptions
-            row.get::<_, u64>(7)?,  // runes
-            row.get::<_, u64>(8)?,  // segwit_txs
-            row.get::<_, u64>(9)?,  // taproot_outputs
-            row.get::<_, u64>(10)?, // first_block
-            row.get::<_, u64>(11)?, // last_block
+            row.get::<_, u32>(0)?,                       // year
+            row.get::<_, u64>(1)?,                       // block_count
+            row.get::<_, u64>(2)?,                       // total_tx
+            row.get::<_, u64>(3)?,                       // total_fees
+            row.get::<_, f64>(4)?,                       // avg_size
+            row.get::<_, f64>(5)?,                       // avg_weight
+            row.get::<_, u64>(6)?,                       // inscriptions
+            row.get::<_, u64>(7)?,                       // runes
+            row.get::<_, u64>(8)?,                       // segwit_txs
+            row.get::<_, u64>(9)?,                       // taproot_outputs
+            row.get::<_, u64>(10)?,                      // first_block
+            row.get::<_, u64>(11)?,                      // last_block
+            row.get::<_, Option<u64>>(12)?.unwrap_or(0), // counterparty
+            row.get::<_, Option<u64>>(13)?.unwrap_or(0), // stamps
         ))
     })?;
     rows.collect()
@@ -2846,7 +2880,8 @@ pub fn query_range_summary(
     conn.query_row(
         "SELECT COUNT(*),
                 SUM(tx_count), SUM(size), SUM(weight),
-                SUM(total_fees), AVG(median_fee_rate),
+                SUM(total_fees),
+                COALESCE(AVG(weighted_median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
                 MIN(timestamp), MAX(timestamp),
                 SUM(segwit_spend_count), SUM(taproot_spend_count),
                 SUM(taproot_keypath_count), SUM(taproot_scriptpath_count),
@@ -2861,9 +2896,10 @@ pub fn query_range_summary(
                 SUM(total_output_value),
                 MAX(size), MAX(total_fees),
                 SUM(CASE WHEN tx_count <= 1 THEN 1 ELSE 0 END),
-                AVG(median_fee),
-                MAX(median_fee_rate),
-                SUM(inscription_envelope_bytes)
+                COALESCE(AVG(median_fee) FILTER (WHERE tx_count > 1), 0.0),
+                MAX(weighted_median_fee_rate),
+                SUM(inscription_envelope_bytes),
+                SUM(stamps_count)
          FROM blocks
          WHERE timestamp >= ?1 AND timestamp <= ?2",
         params![from_ts, to_ts],
@@ -2919,6 +2955,7 @@ pub fn query_range_summary(
                 total_runes_bytes: row.get(27)?,
                 total_omni: row.get(28)?,
                 total_counterparty: row.get(29)?,
+                total_stamps: row.get::<_, Option<u64>>(38)?.unwrap_or(0),
                 total_data_carrier: row.get(30)?,
                 total_output_value: row.get::<_, Option<u64>>(31)?.unwrap_or(0),
                 max_block_size: row.get::<_, Option<u64>>(32)?.unwrap_or(0),
@@ -4311,6 +4348,17 @@ pub fn query_notable_top(
     since: u64,
     limit: u64,
 ) -> rusqlite::Result<Vec<NotableTx>> {
+    if since == 0 {
+        let sql = format!(
+            "SELECT {NOTABLE_SELECT_COLS}
+             FROM notable_txs
+             ORDER BY effective_value_usd DESC
+             LIMIT ?1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64], notable_from_row)?;
+        return rows.collect();
+    }
     let sql = format!(
         "SELECT {NOTABLE_SELECT_COLS}
          FROM notable_txs
@@ -4326,21 +4374,18 @@ pub fn query_notable_top(
 
 /// Get aggregate stats for notable txs in a time window.
 /// Counts multi-tag transactions in every category bit they carry.
+///
+/// Combines total count, total USD, and all 7 bitmask category sums into a
+/// **single** scan, and omits `WHERE first_seen >= 0` when `since == 0` so
+/// SQLite uses a sequential table scan instead of ~5M random index lookups.
 pub fn query_notable_stats(
     conn: &Connection,
     since: u64,
 ) -> rusqlite::Result<NotableStats> {
-    // Total count + total effective USD
-    let (total_count, total_value_usd): (u64, f64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(effective_value_usd), 0)
-         FROM notable_txs WHERE first_seen >= ?1",
-        params![since as i64],
-        |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, f64>(1)?)),
-    )?;
-
-    // Multi-tag counts across the 7 category bits in a single scan over the window.
-    let mut by_type: Vec<(String, u64, f64)> = conn.query_row(
+    let agg_sql = if since == 0 {
         "SELECT
+           COUNT(*),
+           COALESCE(SUM(effective_value_usd), 0),
            SUM(CASE WHEN (flags & 1)  != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 1)  != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 2)  != 0 THEN 1 ELSE 0 END),
@@ -4355,41 +4400,77 @@ pub fn query_notable_stats(
            COALESCE(SUM(CASE WHEN (flags & 32) != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 64) != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 64) != 0 THEN effective_value_usd ELSE 0 END), 0)
-         FROM notable_txs WHERE first_seen >= ?1",
-        params![since as i64],
-        |r| {
-            let slugs = [
-                "whale",
-                "fee_outlier",
-                "consolidation",
-                "fan_out",
-                "large_inscription",
-                "round_number",
-                "op_return_msg",
-            ];
-            let mut v = Vec::new();
-            for (i, slug) in slugs.iter().enumerate() {
-                let cnt = r.get::<_, Option<i64>>(i * 2)?.unwrap_or(0) as u64;
-                let usd = r.get::<_, Option<f64>>(i * 2 + 1)?.unwrap_or(0.0);
-                if cnt > 0 {
-                    v.push(((*slug).to_string(), cnt, usd));
-                }
+         FROM notable_txs"
+    } else {
+        "SELECT
+           COUNT(*),
+           COALESCE(SUM(effective_value_usd), 0),
+           SUM(CASE WHEN (flags & 1)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 1)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 2)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 2)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 4)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 4)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 8)  != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 8)  != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 16) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 16) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 32) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 32) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 64) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 64) != 0 THEN effective_value_usd ELSE 0 END), 0)
+         FROM notable_txs WHERE first_seen >= ?1"
+    };
+
+    let map_agg = |r: &rusqlite::Row| {
+        let total_count = r.get::<_, i64>(0)? as u64;
+        let total_value_usd = r.get::<_, f64>(1)?;
+        let slugs = [
+            "whale",
+            "fee_outlier",
+            "consolidation",
+            "fan_out",
+            "large_inscription",
+            "round_number",
+            "op_return_msg",
+        ];
+        let mut by_type = Vec::new();
+        for (i, slug) in slugs.iter().enumerate() {
+            let cnt = r.get::<_, Option<i64>>(2 + i * 2)?.unwrap_or(0) as u64;
+            let usd = r.get::<_, Option<f64>>(3 + i * 2)?.unwrap_or(0.0);
+            if cnt > 0 {
+                by_type.push(((*slug).to_string(), cnt, usd));
             }
-            Ok(v)
-        },
-    )?;
+        }
+        Ok((total_count, total_value_usd, by_type))
+    };
+
+    let (total_count, total_value_usd, mut by_type) = if since == 0 {
+        conn.query_row(agg_sql, [], map_agg)?
+    } else {
+        conn.query_row(agg_sql, params![since as i64], map_agg)?
+    };
     by_type.sort_by_key(|b| std::cmp::Reverse(b.1));
 
-    // Top single tx by effective USD value
-    let top: Option<(String, f64)> = conn
-        .query_row(
+    // Top single tx by effective USD value (indexed via idx_notable_eff_value_usd).
+    let top: Option<(String, f64)> = if since == 0 {
+        conn.query_row(
+            "SELECT txid, effective_value_usd FROM notable_txs
+             ORDER BY effective_value_usd DESC LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
+        )
+        .ok()
+    } else {
+        conn.query_row(
             "SELECT txid, effective_value_usd FROM notable_txs
              WHERE first_seen >= ?1
              ORDER BY effective_value_usd DESC LIMIT 1",
             params![since as i64],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
         )
-        .ok();
+        .ok()
+    };
 
     Ok(NotableStats {
         total_count,
@@ -5038,6 +5119,25 @@ pub fn count_missing_extended_stats(
         params![from as i64, to as i64],
         |r| r.get::<_, i64>(0).map(|v| v as u64),
     )
+}
+
+/// Return heights in `blocks` within `[from, to]` missing a matching row in
+/// `block_extended_stats` (used by startup warmup to heal catch-up gaps with
+/// zero extra RPC calls).
+pub fn query_missing_extended_stats_heights(
+    conn: &Connection,
+    from: u64,
+    to: u64,
+) -> rusqlite::Result<std::collections::HashSet<u64>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.height FROM blocks b
+         LEFT JOIN block_extended_stats e ON e.height = b.height
+         WHERE b.height >= ?1 AND b.height <= ?2 AND e.height IS NULL",
+    )?;
+    let rows = stmt.query_map(params![from as i64, to as i64], |r| {
+        r.get::<_, i64>(0).map(|v| v as u64)
+    })?;
+    rows.collect()
 }
 
 /// Sum real-time UTXO stock by script type up to `max_height` (inclusive).
@@ -6206,6 +6306,13 @@ mod tests {
             p2tr_count: 22_367,
             input_count: 327,
             output_count: 22_679,
+            weighted_median_fee_rate: 8.2,
+            brc20_count: 2,
+            counterparty_count: 1,
+            counterparty_bytes: 40,
+            stamps_count: 1,
+            omni_count: 0,
+            omni_bytes: 0,
         };
         let json = serde_json::to_value(&row).expect("serialisable");
         let obj = json.as_object().expect("an object");

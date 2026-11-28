@@ -453,6 +453,7 @@ pub async fn fetch_live_stats() -> Result<LiveStats, ServerFnError> {
             total_fee: mempool.total_fee,
             maxmempool: mempool.maxmempool,
             mempoolminfee: mempool.mempoolminfee,
+            tx_per_sec: state.heartbeat_store.arrival_rate_tx_per_sec(),
         },
         next_block_fee,
         hour_fee,
@@ -844,42 +845,64 @@ pub async fn fetch_mining_price_summary(
 ) -> Result<MiningPriceSummary, ServerFnError> {
     let conn = conn().await?;
 
-    // Mining dominance
+    // Mining dominance: fold OCEAN sub-tags into "OCEAN" and exclude "Unknown"
+    // from named-pool leadership / pool count, matching `miner-dominance` & `diversity`.
     let miners = super::db::query_miner_dominance_daily(&conn, from_ts, to_ts)
         .map_err(|e| internal_err("DB query", e))?;
     let total_mined: u64 = miners.iter().map(|m| m.count).sum();
-    let (top_name, top_blocks) = miners
-        .first()
-        .map(|m| (m.miner.clone(), m.count))
+    let mut named_pools: std::collections::HashMap<String, u64> =
+        std::collections::HashMap::new();
+    for m in &miners {
+        if m.miner.is_empty() || m.miner == "Unknown" {
+            continue;
+        }
+        let key = if m.miner.starts_with("OCEAN") {
+            "OCEAN".to_string()
+        } else {
+            m.miner.clone()
+        };
+        *named_pools.entry(key).or_insert(0) += m.count;
+    }
+    let pool_count = named_pools.len() as u64;
+    let (top_name, top_blocks) = named_pools
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
         .unwrap_or_else(|| ("Unknown".to_string(), 0));
     let top_pct = if total_mined > 0 {
         top_blocks as f64 / total_mined as f64 * 100.0
     } else {
         0.0
     };
-    let pool_count = miners.len() as u64;
 
-    // Price context: use cached price history
-    let prices = fetch_price_history(0, 4_000_000_000)
-        .await
-        .unwrap_or_default();
-    let from_ms = from_ts * 1000;
-    let to_ms = to_ts * 1000;
-
-    // Find closest price points to range boundaries
-    let price_start = prices
-        .iter()
-        .filter(|p| p.timestamp_ms >= from_ms)
-        .map(|p| p.price_usd)
-        .next()
-        .unwrap_or(0.0);
-    let price_end = prices
-        .iter()
-        .rev()
-        .filter(|p| p.timestamp_ms <= to_ms)
-        .map(|p| p.price_usd)
-        .next()
-        .unwrap_or(0.0);
+    // Price context: prefer local deterministic `daily_prices` (offline-proof &
+    // instant), falling back to `fetch_price_history` only if empty.
+    let local_prices =
+        super::daily_prices::PriceTable::load(&conn).unwrap_or_default();
+    let (price_start, price_end) = if !local_prices.is_empty() {
+        let p_start = local_prices.price_at(from_ts);
+        let p_end = local_prices.price_at(to_ts);
+        (p_start, p_end)
+    } else {
+        let prices = fetch_price_history(0, 4_000_000_000)
+            .await
+            .unwrap_or_default();
+        let from_ms = from_ts * 1000;
+        let to_ms = to_ts * 1000;
+        let p_start = prices
+            .iter()
+            .filter(|p| p.timestamp_ms >= from_ms)
+            .map(|p| p.price_usd)
+            .next()
+            .unwrap_or(0.0);
+        let p_end = prices
+            .iter()
+            .rev()
+            .filter(|p| p.timestamp_ms <= to_ms)
+            .map(|p| p.price_usd)
+            .next()
+            .unwrap_or(0.0);
+        (p_start, p_end)
+    };
     let price_change_pct = if price_start > 0.0 {
         (price_end - price_start) / price_start * 100.0
     } else {
@@ -1062,107 +1085,121 @@ pub async fn fetch_on_this_day(
     let rows = super::db::query_on_this_day(&conn, &month_day)
         .map_err(|e| internal_err("DB query", e))?;
 
-    // Fetch price history for annotation
-    let prices = fetch_price_history(0, 4_000_000_000)
-        .await
-        .unwrap_or_default();
+    // Prefer local deterministic `daily_prices` (instant & offline-proof),
+    // falling back to `fetch_price_history` / early-2010 table when needed.
+    let local_prices =
+        super::daily_prices::PriceTable::load(&conn).unwrap_or_default();
+    let prices = if local_prices.is_empty() {
+        fetch_price_history(0, 4_000_000_000)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
-    // Notable Bitcoin events by (year, MM-DD, description)
-    // (year, MM-DD, title, context, optional_block_height)
-
-    let years: Vec<OnThisDayYear> = rows
-        .into_iter()
-        .map(
-            |(
-                year,
-                block_count,
-                total_tx,
-                total_fees,
-                avg_size,
-                avg_weight,
-                inscriptions,
-                runes,
-                segwit_txs,
-                taproot_outputs,
-                first_block,
-                last_block,
-            )| {
-                // Closest price for this date. See `resolve_price_usd`.
-                let price_usd =
-                    chrono::NaiveDate::from_ymd_opt(year as i32, month, day)
-                        .and_then(|d| d.and_hms_opt(12, 0, 0))
-                        .map(|dt| {
-                            resolve_price_usd(
-                                &prices,
-                                dt.and_utc().timestamp() as u64 * 1000,
-                                year,
-                                month,
-                            )
-                        })
-                        .unwrap_or(0.0);
-
-                // Collect events for this date AND year
-                let mut events = Vec::new();
-                // Events come from the Archives, which is the one curated
-                // list of Bitcoin history this site keeps. There used to be a
-                // second list inline here with 31 entries, and the two had
-                // drifted: half the Archives entries had no Almanac
-                // counterpart, so their date link landed on a page with year
-                // cards and no event row, and the three events both lists did
-                // hold carried different dates. An entry appears here only if
-                // it has `short_context`, because the full description does
-                // not fit this layout, and only if `almanac` is set, which is
-                // how the three entries that would restate a same-day sibling
-                // stay on their Archives card without printing a second row
-                // about the same subject here.
-                for entry in super::hall_of_fame_data::HALL_OF_FAME {
-                    let Some(context) = entry.short_context else {
-                        continue;
-                    };
-                    if !entry.almanac {
-                        continue;
-                    }
-                    // date is "YYYY-MM-DD"; compare the tail to "MM-DD" and
-                    // the head to the year being rendered.
-                    let matches = entry.date.len() == 10
-                        && entry.date[5..] == month_day
-                        && entry.date[..4].parse::<u32>() == Ok(year);
-                    if matches {
-                        events.push(NotableEvent {
-                            title: entry.title.to_string(),
-                            context: context.to_string(),
-                            block: entry.block,
-                        });
-                    }
-                }
-
-                let segwit_pct = if total_tx > block_count {
-                    segwit_txs as f64 / (total_tx - block_count) as f64 * 100.0
-                } else {
-                    0.0
-                };
-
-                let avg_weight_util = avg_weight / 4_000_000.0 * 100.0;
-
-                OnThisDayYear {
+    let years: Vec<OnThisDayYear> =
+        rows.into_iter()
+            .map(
+                |(
                     year,
                     block_count,
                     total_tx,
                     total_fees,
-                    avg_block_size: avg_size,
-                    avg_weight_util,
-                    total_inscriptions: inscriptions,
-                    total_runes: runes,
-                    segwit_pct,
+                    avg_size,
+                    avg_weight,
+                    inscriptions,
+                    runes,
+                    segwit_txs,
                     taproot_outputs,
-                    price_usd,
-                    events,
                     first_block,
                     last_block,
-                }
-            },
-        )
-        .collect();
+                    counterparty,
+                    stamps,
+                )| {
+                    // Closest price for this date: local daily_prices first, then
+                    // early-2010 / external fallback.
+                    let price_usd = chrono::NaiveDate::from_ymd_opt(
+                        year as i32,
+                        month,
+                        day,
+                    )
+                    .and_then(|d| d.and_hms_opt(12, 0, 0))
+                    .map(|dt| {
+                        let ts = dt.and_utc().timestamp() as u64;
+                        let local_p = local_prices.price_at(ts);
+                        if local_p > 0.0 {
+                            local_p
+                        } else {
+                            resolve_price_usd(&prices, ts * 1000, year, month)
+                        }
+                    })
+                    .unwrap_or(0.0);
+
+                    // Collect events for this date AND year
+                    let mut events = Vec::new();
+                    // Events come from the Archives, which is the one curated
+                    // list of Bitcoin history this site keeps. There used to be a
+                    // second list inline here with 31 entries, and the two had
+                    // drifted: half the Archives entries had no Almanac
+                    // counterpart, so their date link landed on a page with year
+                    // cards and no event row, and the three events both lists did
+                    // hold carried different dates. An entry appears here only if
+                    // it has `short_context`, because the full description does
+                    // not fit this layout, and only if `almanac` is set, which is
+                    // how the three entries that would restate a same-day sibling
+                    // stay on their Archives card without printing a second row
+                    // about the same subject here.
+                    for entry in super::hall_of_fame_data::HALL_OF_FAME {
+                        let Some(context) = entry.short_context else {
+                            continue;
+                        };
+                        if !entry.almanac {
+                            continue;
+                        }
+                        // date is "YYYY-MM-DD"; compare the tail to "MM-DD" and
+                        // the head to the year being rendered.
+                        let matches = entry.date.len() == 10
+                            && entry.date[5..] == month_day
+                            && entry.date[..4].parse::<u32>() == Ok(year);
+                        if matches {
+                            events.push(NotableEvent {
+                                title: entry.title.to_string(),
+                                context: context.to_string(),
+                                block: entry.block,
+                            });
+                        }
+                    }
+
+                    let segwit_pct = if total_tx > block_count {
+                        segwit_txs as f64 / (total_tx - block_count) as f64
+                            * 100.0
+                    } else {
+                        0.0
+                    };
+
+                    let avg_weight_util = avg_weight / 4_000_000.0 * 100.0;
+
+                    OnThisDayYear {
+                        year,
+                        block_count,
+                        total_tx,
+                        total_fees,
+                        avg_block_size: avg_size,
+                        avg_weight_util,
+                        total_inscriptions: inscriptions,
+                        total_runes: runes,
+                        total_counterparty: counterparty,
+                        total_stamps: stamps,
+                        segwit_pct,
+                        taproot_outputs,
+                        price_usd,
+                        events,
+                        first_block,
+                        last_block,
+                    }
+                },
+            )
+            .collect();
 
     Ok(OnThisDayData { month, day, years })
 }
@@ -1256,18 +1293,27 @@ pub async fn fetch_notable_txs(
 pub async fn fetch_notable_stats(
     since: u64,
 ) -> Result<NotableStatsInfo, ServerFnError> {
-    let conn = conn().await?;
-
-    let stats = super::db::query_notable_stats(&conn, since)
-        .map_err(|e| internal_err("DB query", e))?;
-
-    Ok(NotableStatsInfo {
-        total_count: stats.total_count,
-        total_value_usd: stats.total_value_usd,
-        by_type: stats.by_type,
-        top_value_usd: stats.top_value_usd,
-        top_txid: stats.top_txid,
-    })
+    let state = state().await?;
+    // Bucket non-zero sliding windows to 60s so concurrent visitors share one
+    // cached scan; `since == 0` (ALL) stays exact and is pre-warmed at startup.
+    let key = if since == 0 { 0 } else { since - (since % 60) };
+    state
+        .notable_stats_cache
+        .clone()
+        .get_or_compute(key, || async move {
+            let conn =
+                state.db.get().map_err(|e| internal_err("DB pool", e))?;
+            let stats = super::db::query_notable_stats(&conn, key)
+                .map_err(|e| internal_err("DB query", e))?;
+            Ok(NotableStatsInfo {
+                total_count: stats.total_count,
+                total_value_usd: stats.total_value_usd,
+                by_type: stats.by_type,
+                top_value_usd: stats.top_value_usd,
+                top_txid: stats.top_txid,
+            })
+        })
+        .await
 }
 
 /// Fetch top N notable txs by USD value in a time window (leaderboard).

@@ -761,8 +761,8 @@ pub const CHARTS: &[ChartMeta] = &[
     ChartMeta {
         slug: "inscription-envelope",
         title: "Inscription Payload vs Envelope",
-        desc_per_block: "Detected inscription witness bytes split into the remainder and the subtracted envelope markers",
-        desc_daily: "Daily average inscription remainder against subtracted envelope markers per block",
+        desc_per_block: "Inscription witness bytes split into exact body payload and script/envelope overhead",
+        desc_daily: "Daily average inscription payload vs script and envelope overhead per block",
         category: Category::Embedded,
         unit: Unit::Kilobytes,
         shape: Shape::StackedAbsolute,
@@ -774,7 +774,7 @@ pub const CHARTS: &[ChartMeta] = &[
             Measurement {
                 series: "Payload",
                 series_daily: "",
-                quantity: "Witness item bytes less subtracted envelope markers",
+                quantity: "Exact Ordinals inscription body payload bytes",
                 method_per_block: Method::Measured,
                 method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
@@ -960,8 +960,8 @@ pub const CHARTS: &[ChartMeta] = &[
             },
         ],
         about: Some(About {
-            definition: Some("How many kilobytes of OP_RETURN scripts each block carried, broken down by protocol prefix. Runes, Omni, and Counterparty are token protocols that store state in OP_RETURN outputs; any unrecognized or obfuscated output is grouped under Other."),
-            technical: "Counts scriptPubKey bytes only (the OP_RETURN opcode, push opcodes, and payload), divided by 1,000 for decimal kilobytes on both per-block and daily ranges. Each output also adds 9 bytes of transaction serialization (value and length prefix) that are not included here; see [OP_RETURN Block Share](/observatory/chart/op-block-share) for full output weight.\n\nCoinbase OP_RETURN outputs are excluded. Protocol matching checks leading payload bytes in cleartext, so protocols that obfuscate their payloads (notably RC4-obfuscated Counterparty outputs from 2014 onward) currently appear under Other.",
+            definition: Some("How many kilobytes of OP_RETURN scripts each block carried, broken down by protocol. Runes, Omni, and Counterparty are token protocols that store state in OP_RETURN outputs; any unrecognized output is grouped under Other."),
+            technical: "Counts scriptPubKey bytes only (the OP_RETURN opcode, push opcodes, and payload), divided by 1,000 for decimal kilobytes on both per-block and daily ranges. Each output also adds 9 bytes of transaction serialization (value and length prefix) that are not included here; see [OP_RETURN Block Share](/observatory/chart/op-block-share) for full output weight.\n\nCoinbase OP_RETURN outputs are excluded. Runes matches OP_RETURN OP_13 from block [840,000](block:840,000) onward, Omni matches its ASCII prefix, and Counterparty matches both cleartext 'CNTRPRTY' prefixes and RC4-obfuscated payloads decrypted with the first input's txid. Unrecognized scripts appear under Other.",
         }),
     },
     ChartMeta {
@@ -1019,8 +1019,8 @@ pub const CHARTS: &[ChartMeta] = &[
             },
         ],
         about: Some(About {
-            definition: Some("How many OP_RETURN outputs each block carried, broken down by protocol prefix. Because this counts outputs instead of bytes, protocols with many small records stand out here, while protocols with fewer large payloads stand out on [OP_RETURN Volume](/observatory/chart/opreturn-bytes)."),
-            technical: "Matches the leading bytes of each non-coinbase OP_RETURN script against known protocol prefixes: Runes (6a5d from block [840,000](block:840,000)), cleartext Omni, and cleartext Counterparty. Coinbase OP_RETURN outputs are excluded.\n\nUnrecognized scripts and protocols that obfuscate their payloads (such as RC4-obfuscated Counterparty outputs) fall into the Other band, which represents everything left over.",
+            definition: Some("How many OP_RETURN outputs each block carried, broken down by protocol. Because this counts outputs instead of bytes, protocols with many small records stand out here, while protocols with fewer large payloads stand out on [OP_RETURN Volume](/observatory/chart/opreturn-bytes)."),
+            technical: "Classifies each non-coinbase OP_RETURN script by protocol: Runes (6a5d from block [840,000](block:840,000) onward), Omni (ASCII prefix), and Counterparty (both cleartext 'CNTRPRTY' and RC4-obfuscated payloads decrypted with the first input's txid). Coinbase OP_RETURN outputs are excluded.\n\nAny remaining OP_RETURN script falls into the Other band, which represents generic data carriers and unrecognized protocols.",
         }),
     },
     ChartMeta {
@@ -1092,8 +1092,8 @@ pub const CHARTS: &[ChartMeta] = &[
     ChartMeta {
         slug: "unified-count",
         title: "Detected Embedded Data, Count",
-        desc_per_block: "Per block, by protocol: OP_RETURN outputs for the first four bands and inscription-bearing witness items for the last two",
-        desc_daily: "Daily average per block: OP_RETURN outputs and inscription-bearing witness items, by protocol",
+        desc_per_block: "Per block, by protocol: OP_RETURN outputs for the first four bands and Ordinals inscriptions for the last two",
+        desc_daily: "Daily average per block: OP_RETURN outputs and Ordinals inscriptions, by protocol",
         category: Category::Embedded,
         unit: Unit::Count,
         shape: Shape::StackedAbsolute,
@@ -1145,19 +1145,19 @@ pub const CHARTS: &[ChartMeta] = &[
             Measurement {
                 series: "Inscriptions",
                 series_daily: "",
-                quantity: "Matching witness items other than BRC-20",
-                method_per_block: Method::HeuristicallyDetected,
-                method_daily: Method::HeuristicallyDetected,
+                quantity: "Parsed Taproot inscription envelopes other than BRC-20",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "BRC-20 is subtracted so the bands are disjoint as drawn, even though BRC-20 is a subset of inscriptions in the raw taxonomy. The chart mixes OP_RETURN outputs with witness items, which are different objects.",
+                population: "BRC-20 is subtracted so the bands are disjoint as drawn, even though BRC-20 is a subset of inscriptions in the raw taxonomy. The chart mixes OP_RETURN outputs with Taproot inscription envelopes, which are different objects.",
             },
             Measurement {
                 series: "BRC-20",
                 series_daily: "",
-                quantity: "Matching witness items carrying a BRC-20 marker",
-                method_per_block: Method::HeuristicallyDetected,
-                method_daily: Method::HeuristicallyDetected,
+                quantity: "Parsed Taproot inscription envelopes carrying a BRC-20 payload",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
                 population: "Plotted separately, hence its removal from the Inscriptions band.",
@@ -1240,8 +1240,8 @@ pub const CHARTS: &[ChartMeta] = &[
             },
         ],
         about: Some(About {
-            definition: Some("All detected embedded data by volume in kilobytes. About 63% of all blocks contain an OP_RETURN output and over 20% contain a detected inscription. OP_RETURN bands count script bytes, while the inscription band counts full matching witness items."),
-            technical: "Plots decimal kilobytes (bytes divided by 1,000) on both per-block and daily ranges. The OP_RETURN bands count the exact scriptPubKey bytes. BRC-20 is combined into the Inscriptions band here instead of drawn separately as it is on [Detected Embedded Data, Count](/observatory/chart/unified-count).\n\nInscriptions are found by scanning witness items for the Ordinals envelope marker and counting the full matching witness item (payload, envelope, and content-type together). Across the whole chain, that comes to about 6.7 GB of OP_RETURN scripts and about 45 GB of inscription witness data.\n\nRunes is detected by its OP_RETURN OP_13 runestone opcode from block [840,000](block:840,000) onward, accounting for 96.9% of OP_RETURN outputs since launch. Stamps is not currently detected and is excluded. Coinbase OP_RETURN outputs are excluded throughout.",
+            definition: Some("All detected embedded data by volume in kilobytes. About 63% of all blocks contain an OP_RETURN output and over 20% contain a detected inscription. OP_RETURN bands count script bytes, while the inscription band counts full matching Taproot witness items."),
+            technical: "Plots decimal kilobytes (bytes divided by 1,000) on both per-block and daily ranges. The OP_RETURN bands count the exact scriptPubKey bytes (with Counterparty decoded in both cleartext and RC4). BRC-20 is combined into the Inscriptions band here instead of drawn separately as it is on [Detected Embedded Data, Count](/observatory/chart/unified-count).\n\nInscriptions are parsed from verified BIP-341 Taproot script-path witness items, counting the full matching witness item (reveal script, envelope, content-type, and payload together). Across the whole chain, that comes to about 6.7 GB of OP_RETURN scripts and about 45 GB of inscription witness data.\n\nRunes is detected by its OP_RETURN OP_13 runestone opcode from block [840,000](block:840,000) onward, accounting for 96.9% of OP_RETURN outputs since launch. Bitcoin Stamps uses bare multisig outputs rather than OP_RETURN or witness data and is excluded from this volume stack. Coinbase OP_RETURN outputs are excluded throughout.",
         }),
     },
     ChartMeta {
@@ -1569,7 +1569,7 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::Calculated,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "Per block, coinbase-only blocks leave a gap because they have no user transactions to take a median of. Daily, the pre-aggregated mean currently averages across all blocks in the day (including coinbase-only zeros), which is negligible on recent days and drags early-chain days lower.",
+                population: "Per block, coinbase-only blocks leave a gap because they have no user transactions to take a median of. Daily, the pre-aggregated mean averages across non-empty blocks only (tx_count > 1) so coinbase-only blocks do not dilute the day's fee rate.",
             },
         ],
         about: Some(About {
@@ -1852,11 +1852,11 @@ pub const CHARTS: &[ChartMeta] = &[
             method_daily: Method::HeuristicallyDetected,
             per_block: Aggregation::GroupedSummary,
             daily: Aggregation::GroupedSummary,
-            population: "As the Empty Blocks chart, grouped by matched coinbase tag instead of by month, so it inherits the attribution gap: unmatched blocks group as Unknown, and the early chain is largely unmatched.",
+            population: "As the Empty Blocks chart, grouped by matched payout address or coinbase tag instead of by month, so it inherits the attribution gap: unmatched blocks group as Unknown, and early pre-2012 solo mining is largely unmatched.",
         }],
         about: Some(About {
-            definition: Some("Shows which mining pools produced coinbase-only (empty) blocks in the selected range. Over the full chain, most empty blocks appear under Unknown because pool tagging did not exist before 2012, when over nine in ten empty blocks were mined."),
-            technical: "Groups blocks with a transaction count of 1 by their matched coinbase pool tag (unmatched blocks are grouped as Unknown).\n\nBecause these are raw counts, compare each bar against the pool's total block share: over the past year, SpiderPool leads named pools in empty blocks while mining about half as many total blocks as AntPool.\n\nRoughly 4% to 6% of blocks arrive within thirty seconds of the previous header timestamp (depending on whether backward-stamped pairs are included), yet pools handle those rapid blocks very differently: over the last two years, about a tenth of SpiderPool's rapid blocks came out empty compared to about a fortieth of AntPool's, and Foundry USA has never mined an empty block since its first block in December 2020.",
+            definition: Some("Shows which mining pools produced coinbase-only (empty) blocks in the selected range. Over the full chain, most empty blocks appear under Unknown because pool tagging was rare before 2012, when over nine in ten empty blocks were mined."),
+            technical: "Groups blocks with a transaction count of 1 by their identified mining pool (matched via known payout addresses and voluntary coinbase tags; unmatched blocks are grouped as Unknown).\n\nBecause these are raw counts, compare each bar against the pool's total block share: over the past year, SpiderPool leads named pools in empty blocks while mining about half as many total blocks as AntPool.\n\nRoughly 4% to 6% of blocks arrive within thirty seconds of the previous header timestamp (depending on whether backward-stamped pairs are included), yet pools handle those rapid blocks very differently: over the last two years, about a tenth of SpiderPool's rapid blocks came out empty compared to about a fortieth of AntPool's, and Foundry USA has never mined an empty block since its first block in December 2020.",
         }),
     },
     ChartMeta {
@@ -1872,18 +1872,15 @@ pub const CHARTS: &[ChartMeta] = &[
             series: "",
             series_daily: "",
             quantity: "Share of blocks found, by mining pool",
-            // Attribution is pattern-matching on coinbase contents, not a
-            // signature. Roughly half of all blocks ever mined carry no tag
-            // this can match.
             method_per_block: Method::HeuristicallyDetected,
             method_daily: Method::HeuristicallyDetected,
             per_block: Aggregation::GroupedSummary,
             daily: Aggregation::GroupedSummary,
-            population: "Blocks in the window grouped by matched pool tag, with OCEAN sub-tags folded into OCEAN. Unmatched blocks are grouped as Unknown in their own slice outside the top-10 named pools; attribution is far weaker before 2012, when pools did not tag coinbases.",
+            population: "Blocks in the window grouped by identified pool (known payout address or coinbase tag), with OCEAN sub-tags folded into OCEAN. Unmatched blocks are grouped as Unknown in their own slice outside the top-10 named pools; attribution is far weaker before 2012, when solo mining dominated.",
         }],
         about: Some(About {
             definition: Some("Shows each mining pool's share of blocks found in the selected range. Miners pool hash rate to smooth out payouts, while the pool operator typically builds the block template and selects which transactions to include."),
-            technical: "Pools are identified by matching voluntary tags in the coinbase transaction. Because tagging is optional, a pool that changes or omits its tag shifts into Unknown without anything changing on the network. OCEAN member sub-tags are combined into a single OCEAN slice, matching [Mining Diversity Index](/observatory/chart/diversity).\n\nThe ten largest identified pools each get their own slice, smaller identified pools are grouped into Other, and untagged blocks appear in a separate Unknown slice outside the top ten.",
+            technical: "Pools are identified by matching known coinbase payout addresses and voluntary coinbase tags (from the mempool.space pool registry). Because attribution is not a consensus rule, a pool that rotates to an unlisted address and omits its tag shifts into Unknown without anything changing on the network. OCEAN member sub-tags are combined into a single OCEAN slice, matching [Mining Diversity Index](/observatory/chart/diversity).\n\nThe ten largest identified pools each get their own slice, smaller identified pools are grouped into Other, and unattributed blocks appear in a separate Unknown slice outside the top ten.",
         }),
     },
     ChartMeta {
