@@ -543,59 +543,109 @@ fn undo_from_v3_json(block_json: &serde_json::Value) -> BlockUndo {
 async fn run_verify_parity(
     rpc: &BitcoinRpc,
     blocks_dir: Option<&Path>,
+    ro_db_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!(
-        "=== Parity check: {} stratified mainnet blocks (native vs Core getblock v3 + getblockstats) ===",
-        PARITY_HEIGHTS.len()
-    );
-
-    let mut disk_blocks: HashMap<u64, (bitcoin::Block, Option<BlockUndo>)> =
-        HashMap::new();
-    if let Some(dir) = blocks_dir {
-        let mut target_hashes: HashMap<[u8; 32], u64> = HashMap::new();
-        for &h in PARITY_HEIGHTS {
-            let hash = rpc.get_block_hash_fresh(h).await?;
-            if let Some(raw) = display_hash_to_internal(&hash) {
-                target_hashes.insert(raw, h);
-            }
-        }
+    let mut disk_blocks: BTreeMap<u64, (bitcoin::Block, Option<BlockUndo>)> =
+        BTreeMap::new();
+    let heights_to_check: Vec<u64> = if let Some(dir) = blocks_dir {
         let xor_key = read_xor_key(dir)?;
         let files = list_blk_files(dir)?;
+        if files.is_empty() {
+            return Err(format!(
+                "no blk*.dat files found in {}",
+                dir.display()
+            )
+            .into());
+        }
+        // Load canonical (hash -> height) strictly read-only from the DB so we
+        // can sample 5 evenly-spaced real blk/rev file pairs across all eras
+        // in ~20 seconds instead of scanning all ~850 GiB.
+        let ro_conn = Connection::open_with_flags(
+            ro_db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut canonical_hashes: HashMap<[u8; 32], u64> = HashMap::new();
+        {
+            let mut stmt =
+                ro_conn.prepare("SELECT height, hash FROM blocks")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (h, hash_hex) = row?;
+                if let Some(raw) = display_hash_to_internal(&hash_hex) {
+                    canonical_hashes.insert(raw, h);
+                }
+            }
+        }
+
+        let n = files.len();
+        let mut sample_indices =
+            vec![0, n / 4, n / 2, (3 * n) / 4, n.saturating_sub(3)];
+        sample_indices.sort_unstable();
+        sample_indices.dedup();
+
         println!(
-            "Scanning {} blk*.dat files in {} for {} target heights (xor={:02x?})...",
-            files.len(),
+            "=== Real-Disk Parity check: sampling {} of {} blk/rev pairs in {} (xor={:02x?}) ===",
+            sample_indices.len(),
+            n,
             dir.display(),
-            target_hashes.len(),
             xor_key
         );
-        for (_, blk_path, rev_path) in files {
-            if disk_blocks.len() == target_hashes.len() {
-                break;
-            }
-            let found = read_blk_file_canonical(
-                &blk_path,
-                Some(&rev_path),
+
+        let mut picked_heights = Vec::new();
+        for idx in sample_indices {
+            let (fnum, ref blk_path, ref rev_path) = files[idx];
+            let mut found = read_blk_file_canonical(
+                blk_path,
+                Some(rev_path.as_path()),
                 xor_key,
-                &target_hashes,
+                &canonical_hashes,
             )?;
-            for (h, blk, undo) in found {
+            found.sort_by_key(|(h, _, _)| *h);
+            let total_in_file = found.len();
+            // Pick up to 3 blocks from this file (first, middle, last) that
+            // have real rev*.dat undo (or height 0).
+            let mut usable: Vec<(u64, bitcoin::Block, Option<BlockUndo>)> =
+                found
+                    .into_iter()
+                    .filter(|(h, _, u)| *h == 0 || u.is_some())
+                    .collect();
+            let u_len = usable.len();
+            let take_idxs: Vec<usize> = match u_len {
+                0 => vec![],
+                1 => vec![0],
+                2 => vec![0, 1],
+                _ => vec![0, u_len / 2, u_len - 1],
+            };
+            println!(
+                "  blk{fnum:05}.dat + rev{fnum:05}.dat: {total_in_file} canonical blocks ({u_len} with verified SHA256d undo), testing {}",
+                take_idxs.len()
+            );
+            for &ti in take_idxs.iter().rev() {
+                let (h, blk, undo) = usable.swap_remove(ti);
+                picked_heights.push(h);
                 disk_blocks.insert(h, (blk, undo));
             }
         }
+        picked_heights.sort_unstable();
+        picked_heights.dedup();
+        picked_heights
+    } else {
         println!(
-            "Loaded {}/{} blocks directly from blk*.dat + rev*.dat",
-            disk_blocks.len(),
+            "=== Parity check: {} stratified mainnet blocks (native vs Core getblock v3 + getblockstats) ===",
             PARITY_HEIGHTS.len()
         );
-    } else {
         println!(
             "(Note: --blocks-dir not passed; exercising native parser with RPC v0 + v3 undo synthesis. \
              Pass --blocks-dir before running the full sweep to also verify rev*.dat decompression & pairing.)"
         );
-    }
+        PARITY_HEIGHTS.to_vec()
+    };
 
     let mut total_diffs = 0usize;
-    for &h in PARITY_HEIGHTS {
+    for h in &heights_to_check {
+        let h = *h;
         let hash = rpc.get_block_hash_fresh(h).await?;
         let v3 = rpc.get_block_v3(&hash).await?;
         ensure_v3_has_prevouts(h, &v3)?;
@@ -659,7 +709,7 @@ async fn run_verify_parity(
     if total_diffs == 0 {
         println!(
             "PARITY PASS: 0 mismatches across all {} blocks (Block, BlockExtendedStats, deep TxView)!",
-            PARITY_HEIGHTS.len()
+            heights_to_check.len()
         );
         Ok(())
     } else {
@@ -921,7 +971,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if args.mode == Mode::VerifyParity {
-        return run_verify_parity(&rpc, args.blocks_dir.as_deref()).await;
+        let ro_db = args.db_path.as_deref().unwrap_or(Path::new(&cfg.db_path));
+        return run_verify_parity(&rpc, args.blocks_dir.as_deref(), ro_db)
+            .await;
     }
 
     let db_path = args.db_path.clone().ok_or(
