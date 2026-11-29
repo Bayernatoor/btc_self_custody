@@ -1,20 +1,29 @@
 use leptos::prelude::*;
 use leptos_meta::*;
 
-/// Lightning Address for donations. Offered as both a `lightning:` link and a
-/// one-click copy button (handy on desktop where URI handlers are rare).
+/// Lightning Address for donations. Offered as both a `lightning:` link, a
+/// scannable LUD-06 LNURL-pay QR (`/img/lightning_qr.png`), and a one-click copy.
 const LIGHTNING_ADDRESS: &str = "bayer@primal.net";
 
 /// BIP-352 Silent Payment donation address. Clicking copies the address rather
 /// than firing a URI scheme, and pairs with `/img/silent_payment_qr.png`.
 const SILENT_PAYMENT_ADDRESS: &str = "sp1qqwg9sgfvqw6u9ppjl5kkuxpxlzrhcyvvyfguut2ejnfqld4xneuazq6wzcqqxyv9wpku8l322s59p6xgr4sqpys2078f5lrtk736yj02dg9sv0v7";
 
+/// BIP-47 payment code behind the PayNym (`+questionablebrother85`). Offered
+/// alongside the friendly handle because the handle depends on paynym.rs,
+/// whereas the raw payment code and QR (`/img/paynym_qr.png`) work directly in
+/// any BIP-47 wallet with no server involved.
+const PAYNYM_HANDLE: &str = "+questionablebrother85";
+#[allow(dead_code)] // only read inside the hydrate clipboard handler
+const PAYNYM_CODE: &str = "PM8TJVCNSQmaTZddhwNYhbdNXcxGqY8fPCC7Sab6SZDa9nar1z5JBaSMKtTLTeNHsjVyRocXgH35jCxs6roFMChDKTUTXatjud4XGvewzJcS1Gg5ogSS";
+
 /// Renders the About page of the application.
 #[allow(unused_variables)] // clipboard setters only used in the hydrate feature
 #[component]
 pub fn AboutPage() -> impl IntoView {
-    let (sp_copied, set_sp_copied) = signal(false);
     let (ln_copied, set_ln_copied) = signal(false);
+    let (sp_copied, set_sp_copied) = signal(false);
+    let (pn_copied, set_pn_copied) = signal(false);
 
     view! {
         <Title text="About | We Hodl BTC"/>
@@ -29,7 +38,7 @@ pub fn AboutPage() -> impl IntoView {
                 </h1>
                 <div class="w-16 h-0.5 bg-[#f7931a] mx-auto mt-3 mb-5"></div>
                 <p class="text-base text-white/80 max-w-2xl mx-auto leading-relaxed lg:text-lg">
-                    "We Hodl BTC helps you take true ownership of your bitcoin, whether it's your first 100 sats or your life savings. Self-sovereignty starts with self-custody."
+                    "We Hodl BTC is a free, open-source Bitcoin education project. From step-by-step self-custody guides to live mempool telemetry and full-chain charts powered by my own archival node, everything here is built to help you understand Bitcoin and verify it for yourself."
                 </p>
             </header>
 
@@ -120,7 +129,7 @@ pub fn AboutPage() -> impl IntoView {
 
             </div>
 
-            // Row 2: Full-width Donate card with Lightning & Silent Payments side-by-side
+            // Row 2: Full-width Donate card with 3 symmetrical QR columns
             <div class="bg-white/5 border border-white/10 rounded-xl p-6">
                 <div class="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-5">
                     <h2 class="text-base text-[#f7931a] font-semibold">"Donate"</h2>
@@ -129,130 +138,200 @@ pub fn AboutPage() -> impl IntoView {
                     </p>
                 </div>
 
-                <div class="grid gap-4 md:grid-cols-2">
-                    // Lightning card (with scannable LNURL-pay QR)
-                    <div class="rounded-xl bg-white/[0.04] border border-white/10 p-4 flex flex-col justify-between gap-3">
-                        <div class="flex items-center justify-between gap-2">
-                            <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-white/60">
-                                <svg class="w-3.5 h-3.5 text-[#f7931a]" fill="currentColor" viewBox="0 0 24 24">
-                                    <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/>
-                                </svg>
-                                "Lightning"
-                            </span>
-                            <button
-                                type="button"
-                                class=move || if ln_copied.get() {
-                                    "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
-                                } else {
-                                    "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
-                                }
-                                on:click=move |_| {
-                                    #[cfg(feature = "hydrate")]
-                                    {
-                                        let _ = leptos::prelude::window()
-                                            .navigator()
-                                            .clipboard()
-                                            .write_text(LIGHTNING_ADDRESS);
-                                        set_ln_copied.set(true);
-                                        leptos::prelude::set_timeout(
-                                            move || set_ln_copied.set(false),
-                                            std::time::Duration::from_secs(2),
-                                        );
+                <div class="grid gap-4 lg:grid-cols-3">
+                    // 1. Lightning (LNURL-pay QR)
+                    <div class="rounded-xl bg-white/[0.04] border border-white/10 p-4 flex flex-col justify-between gap-3.5">
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-white/70">
+                                    <svg class="w-3.5 h-3.5 text-[#f7931a]" fill="currentColor" viewBox="0 0 24 24">
+                                        <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/>
+                                    </svg>
+                                    "Lightning"
+                                </span>
+                                <button
+                                    type="button"
+                                    class=move || if ln_copied.get() {
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
+                                    } else {
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
                                     }
-                                }
-                            >
-                                {move || if ln_copied.get() { "\u{2713} Copied" } else { "Copy address" }}
-                            </button>
+                                    on:click=move |_| {
+                                        #[cfg(feature = "hydrate")]
+                                        {
+                                            let _ = leptos::prelude::window()
+                                                .navigator()
+                                                .clipboard()
+                                                .write_text(LIGHTNING_ADDRESS);
+                                            set_ln_copied.set(true);
+                                            leptos::prelude::set_timeout(
+                                                move || set_ln_copied.set(false),
+                                                std::time::Duration::from_secs(2),
+                                            );
+                                        }
+                                    }
+                                >
+                                    {move || if ln_copied.get() { "\u{2713} Copied" } else { "Copy" }}
+                                </button>
+                            </div>
+                            <p class="text-xs text-white/60 leading-relaxed">
+                                "Instant low-fee sats via LNURL-pay. Scan with any Lightning wallet or click below."
+                            </p>
                         </div>
-                        <p class="text-xs text-white/60 leading-relaxed">
-                            "Instant low-fee sats over Lightning. Scan the LNURL-pay QR with any Lightning wallet or open the address directly."
-                        </p>
-                        <div class="flex flex-col sm:flex-row items-center gap-3.5">
-                            <div class="bg-white p-1.5 rounded-lg shadow shrink-0">
+
+                        <div class="flex justify-center py-1">
+                            <div class="bg-white p-2 rounded-lg shadow">
                                 <img
-                                    class="w-28 h-28 block"
+                                    class="w-32 h-32 block"
                                     src="/img/lightning_qr.png"
                                     alt="Lightning LNURL-pay donation QR code for bayer@primal.net"
                                 />
                             </div>
-                            <a
-                                class="w-full text-center sm:text-left font-mono text-sm text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors break-all"
-                                href=format!("lightning:{LIGHTNING_ADDRESS}")
-                            >
-                                {LIGHTNING_ADDRESS}
-                            </a>
                         </div>
+
+                        <a
+                            class="block w-full text-center font-mono text-xs text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors break-all"
+                            href=format!("lightning:{LIGHTNING_ADDRESS}")
+                        >
+                            {LIGHTNING_ADDRESS}
+                        </a>
                     </div>
 
-                    // Silent Payments (BIP-352) card
-                    <div class="rounded-xl bg-white/[0.04] border border-white/10 p-4 flex flex-col justify-between gap-3">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div class="inline-flex items-center gap-2">
-                                <span class="text-xs font-semibold uppercase tracking-wide text-white/60">
-                                    "Silent Payments"
-                                </span>
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#f7931a]/10 text-[#f7931a] border border-[#f7931a]/30">
-                                    "BIP-352"
-                                </span>
-                            </div>
-                            <button
-                                type="button"
-                                class=move || if sp_copied.get() {
-                                    "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
-                                } else {
-                                    "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
-                                }
-                                on:click=move |_| {
-                                    #[cfg(feature = "hydrate")]
-                                    {
-                                        let _ = leptos::prelude::window()
-                                            .navigator()
-                                            .clipboard()
-                                            .write_text(SILENT_PAYMENT_ADDRESS);
-                                        set_sp_copied.set(true);
-                                        leptos::prelude::set_timeout(
-                                            move || set_sp_copied.set(false),
-                                            std::time::Duration::from_secs(2),
-                                        );
+                    // 2. Silent Payments (BIP-352)
+                    <div class="rounded-xl bg-white/[0.04] border border-white/10 p-4 flex flex-col justify-between gap-3.5">
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="inline-flex items-center gap-2">
+                                    <span class="text-xs font-semibold uppercase tracking-wide text-white/70">
+                                        "Silent Payments"
+                                    </span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#f7931a]/10 text-[#f7931a] border border-[#f7931a]/30">
+                                        "BIP-352"
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    class=move || if sp_copied.get() {
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
+                                    } else {
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
                                     }
-                                }
-                            >
-                                {move || if sp_copied.get() { "\u{2713} Copied" } else { "Copy address" }}
-                            </button>
+                                    on:click=move |_| {
+                                        #[cfg(feature = "hydrate")]
+                                        {
+                                            let _ = leptos::prelude::window()
+                                                .navigator()
+                                                .clipboard()
+                                                .write_text(SILENT_PAYMENT_ADDRESS);
+                                            set_sp_copied.set(true);
+                                            leptos::prelude::set_timeout(
+                                                move || set_sp_copied.set(false),
+                                                std::time::Duration::from_secs(2),
+                                            );
+                                        }
+                                    }
+                                >
+                                    {move || if sp_copied.get() { "\u{2713} Copied" } else { "Copy" }}
+                                </button>
+                            </div>
+                            <p class="text-xs text-white/60 leading-relaxed">
+                                "Private reusable on-chain address. Wallets derive a unique address automatically."
+                            </p>
                         </div>
-                        <p class="text-xs text-white/60 leading-relaxed">
-                            "Reusable private on-chain address. Supported wallets derive a fresh one-time address automatically with zero address reuse."
-                        </p>
-                        <div class="flex flex-col sm:flex-row items-center gap-3.5">
-                            <div class="bg-white p-1.5 rounded-lg shadow shrink-0">
+
+                        <div class="flex justify-center py-1">
+                            <div class="bg-white p-2 rounded-lg shadow">
                                 <img
-                                    class="w-28 h-28 block"
+                                    class="w-32 h-32 block"
                                     src="/img/silent_payment_qr.png"
                                     alt="BIP-352 Silent Payment bitcoin donation QR code"
                                 />
                             </div>
-                            <button
-                                type="button"
-                                class="w-full text-left font-mono text-[11px] leading-relaxed text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg p-2.5 break-all cursor-pointer transition-colors"
-                                title="Click to copy Silent Payment address"
-                                on:click=move |_| {
-                                    #[cfg(feature = "hydrate")]
-                                    {
-                                        let _ = leptos::prelude::window()
-                                            .navigator()
-                                            .clipboard()
-                                            .write_text(SILENT_PAYMENT_ADDRESS);
-                                        set_sp_copied.set(true);
-                                        leptos::prelude::set_timeout(
-                                            move || set_sp_copied.set(false),
-                                            std::time::Duration::from_secs(2),
-                                        );
-                                    }
-                                }
-                            >
-                                {SILENT_PAYMENT_ADDRESS}
-                            </button>
                         </div>
+
+                        <button
+                            type="button"
+                            class="w-full text-left font-mono text-[10.5px] leading-snug text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-2.5 py-2 break-all cursor-pointer transition-colors"
+                            title="Click to copy Silent Payment address"
+                            on:click=move |_| {
+                                #[cfg(feature = "hydrate")]
+                                {
+                                    let _ = leptos::prelude::window()
+                                        .navigator()
+                                        .clipboard()
+                                        .write_text(SILENT_PAYMENT_ADDRESS);
+                                    set_sp_copied.set(true);
+                                    leptos::prelude::set_timeout(
+                                        move || set_sp_copied.set(false),
+                                        std::time::Duration::from_secs(2),
+                                    );
+                                }
+                            }
+                        >
+                            {SILENT_PAYMENT_ADDRESS}
+                        </button>
+                    </div>
+
+                    // 3. PayNym (BIP-47)
+                    <div class="rounded-xl bg-white/[0.04] border border-white/10 p-4 flex flex-col justify-between gap-3.5">
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="inline-flex items-center gap-2">
+                                    <span class="text-xs font-semibold uppercase tracking-wide text-white/70">
+                                        "PayNym"
+                                    </span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#f7931a]/10 text-[#f7931a] border border-[#f7931a]/30">
+                                        "BIP-47"
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    class=move || if pn_copied.get() {
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
+                                    } else {
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
+                                    }
+                                    on:click=move |_| {
+                                        #[cfg(feature = "hydrate")]
+                                        {
+                                            let _ = leptos::prelude::window()
+                                                .navigator()
+                                                .clipboard()
+                                                .write_text(PAYNYM_CODE);
+                                            set_pn_copied.set(true);
+                                            leptos::prelude::set_timeout(
+                                                move || set_pn_copied.set(false),
+                                                std::time::Duration::from_secs(2),
+                                            );
+                                        }
+                                    }
+                                >
+                                    {move || if pn_copied.get() { "\u{2713} Copied" } else { "Copy code" }}
+                                </button>
+                            </div>
+                            <p class="text-xs text-white/60 leading-relaxed">
+                                "Reusable BIP-47 payment code for Sparrow, Ashigaru, and compatible wallets."
+                            </p>
+                        </div>
+
+                        <div class="flex justify-center py-1">
+                            <div class="bg-white p-2 rounded-lg shadow">
+                                <img
+                                    class="w-32 h-32 block"
+                                    src="/img/paynym_qr.png"
+                                    alt="BIP-47 PayNym payment code QR for +questionablebrother85"
+                                />
+                            </div>
+                        </div>
+
+                        <a
+                            class="block w-full text-center font-mono text-xs text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors"
+                            href="https://paynym.rs/+questionablebrother85"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {format!("{PAYNYM_HANDLE} \u{2197}")}
+                        </a>
                     </div>
                 </div>
             </div>
@@ -263,9 +342,14 @@ pub fn AboutPage() -> impl IntoView {
                     href="/guides"
                     class="group bg-white/5 border border-white/10 hover:bg-white/10 hover:border-white/20 rounded-xl px-5 py-4 transition-all duration-200"
                 >
-                    <div class="text-[#f7931a] text-xs font-semibold uppercase tracking-widest mb-1">"Self-Custody"</div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <span class="text-[#f7931a] text-xs font-semibold uppercase tracking-widest">"Self-Custody"</span>
+                        <span class="text-[10px] font-medium uppercase tracking-wider text-[#ffce6b] bg-[#ffce6b]/10 border border-[#ffce6b]/25 rounded-full px-2 py-0.5">
+                            "Under Maintenance"
+                        </span>
+                    </div>
                     <div class="text-sm font-semibold text-white group-hover:text-[#f4a949] transition-colors">"Wallet Guides \u{2192}"</div>
-                    <p class="text-xs text-white/60 mt-1">"Step-by-step mobile, desktop, and hardware wallet walkthroughs."</p>
+                    <p class="text-xs text-white/60 mt-1">"Mobile and desktop guides are live; hardware & multisig guides are currently under maintenance."</p>
                 </a>
                 <a
                     href="/observatory"
