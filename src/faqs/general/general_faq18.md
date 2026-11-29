@@ -8,3 +8,5 @@ Every Lightning channel is still backed by real on-chain Bitcoin transactions an
 **A practical rule of thumb:**
 - **Use on-chain Bitcoin** for long-term savings, cold storage, and larger transfers where base-layer security and finality matter most.
 - **Use Lightning** for everyday spending, tips, zaps, small recurring buys, and fast peer-to-peer payments where speed and near-zero fees matter most.
+
+If you want to try Lightning without giving up custody of your keys, <a href="https://phoenix.acinq.co/" target="_blank" rel="noopener noreferrer">Phoenix Wallet</a> is a solid self-custodial mobile option that handles channel management automatically in the background.

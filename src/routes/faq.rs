@@ -61,7 +61,10 @@ pub fn FaqPage() -> impl IntoView {
                             class="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 rounded-xl hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 transition-all duration-200"
                             href="/guides"
                         >
-                            "Explore Wallet Guides \u{2192}"
+                            <span>"Explore Wallet Guides \u{2192}"</span>
+                            <span class="text-[10px] font-medium uppercase tracking-wider text-[#ffce6b] bg-[#ffce6b]/10 border border-[#ffce6b]/25 rounded-full px-2 py-0.5">
+                                "Under Maintenance"
+                            </span>
                         </a>
                     </div>
                 </div>

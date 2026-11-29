@@ -299,6 +299,17 @@ pub fn spawn_background_tasks(
                     return None;
                 }
                 tracing::info!("Pre-warming caches for ALL range...");
+                match db::reattribute_unknown_miners(&conn, 800_000) {
+                    Ok(n) if n > 0 => {
+                        tracing::info!(
+                            "Re-attributed {n} previously Unknown block(s) from pools_v2.json"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!("Unknown-miner re-attribution failed: {e}");
+                    }
+                }
                 let extremes =
                     db::query_extremes_with_heights(&conn, 0, to_ts).ok();
                 let summary = db::query_range_summary(&conn, 0, to_ts).ok();

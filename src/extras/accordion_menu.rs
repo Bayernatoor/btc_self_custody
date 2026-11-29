@@ -1,12 +1,12 @@
 //! Accordion menu component for FAQ sections.
 //!
 //! Loads markdown FAQ files from `src/faqs/<faq_name>/` via a server function,
-//! supports optional `<!-- category: ... -->` metadata for topic filtering and
-//! live keyword search, and renders collapsible accordion panels.
+//! supports optional `<!-- category: ... -->` metadata for grouped sections,
+//! topic filtering, and live keyword search, and renders unified single-card
+//! collapsible accordion panels.
 
 use crate::extras::spinner::Spinner;
 use crate::helpers::markdown;
-use leptos::html::Button;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,16 @@ impl FAQ {
             category: String::new(),
         }
     }
+}
+
+/// Extract `#anchor` from a markdown title like `### [Question?](#anchor)`.
+fn extract_anchor(title: &str) -> Option<String> {
+    title
+        .split('(')
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .filter(|a| a.starts_with('#'))
+        .map(ToString::to_string)
 }
 
 /// Extract an optional `<!-- category: Name -->` directive from the body lines.
@@ -101,16 +111,18 @@ pub async fn fetch_faq(faq_name: String) -> Result<Vec<FAQ>, ServerFnError> {
 
 #[component]
 #[allow(non_snake_case)]
+#[allow(unused_variables)] // set_link_copied only used in hydrate
 fn Menu(
     faq_title: String,
     faq_content: String,
+    faq_anchor: Option<String>,
     faq_category: String,
     show_category_badge: Signal<bool>,
     menu_id: u32,
     open_menu: ReadSignal<Option<u32>>,
     set_open_menu: WriteSignal<Option<u32>>,
 ) -> impl IntoView {
-    let title_ref = NodeRef::<Button>::new();
+    let (link_copied, set_link_copied) = signal(false);
 
     let is_open = move || open_menu.get() == Some(menu_id);
 
@@ -119,36 +131,46 @@ fn Menu(
             set_open_menu.set(None);
         } else {
             set_open_menu.set(Some(menu_id));
-            if let Some(element) = title_ref.get() {
-                element.scroll_into_view();
-            }
         }
     };
 
     let has_cat = !faq_category.is_empty();
+    let dom_id = faq_anchor
+        .as_deref()
+        .map(|a| a.trim_start_matches('#').to_string())
+        .unwrap_or_else(|| format!("faq-{menu_id}"));
 
     view! {
-        <div class="mb-2.5">
+        <div
+            id=dom_id
+            class=move || if is_open() {
+                "mb-2.5 rounded-xl bg-white/[0.07] border border-[#f7931a]/40 border-l-2 border-l-[#f7931a] shadow-lg shadow-black/15 overflow-hidden transition-all duration-200 scroll-mt-24"
+            } else {
+                "mb-2.5 rounded-xl bg-white/[0.04] border border-white/10 hover:bg-white/[0.08] hover:border-white/20 overflow-hidden transition-all duration-200 scroll-mt-24"
+            }
+        >
             <h2>
                 <button
                     type="button"
-                    class=move || if is_open() {
-                        "group flex items-center justify-between gap-3 w-full px-5 py-3.5 text-left bg-white/10 border border-[#f7931a]/40 rounded-xl transition-all duration-200 cursor-pointer"
-                    } else {
-                        "group flex items-center justify-between gap-3 w-full px-5 py-3.5 text-left bg-white/5 border border-white/10 rounded-xl hover:bg-white/10 hover:border-white/20 transition-all duration-200 cursor-pointer"
-                    }
+                    class="group flex items-center justify-between gap-4 w-full px-5 py-4 text-left cursor-pointer focus:outline-none"
                     aria-expanded=is_open
                     on:click=handle_menu_click
-                    node_ref=title_ref
                 >
-                    <span class="text-white text-[0.95rem] font-medium pr-2" inner_html=faq_title></span>
+                    <span
+                        class=move || if is_open() {
+                            "faq-title-html text-white text-[0.96rem] sm:text-[1rem] font-semibold pr-2 transition-colors"
+                        } else {
+                            "faq-title-html text-white/90 group-hover:text-white text-[0.95rem] sm:text-[0.98rem] font-medium pr-2 transition-colors"
+                        }
+                        inner_html=faq_title
+                    ></span>
                     <div class="flex items-center gap-2.5 shrink-0">
                         {has_cat.then(|| {
                             let cat_text = faq_category.clone();
                             view! {
                                 <span
                                     class=move || if show_category_badge.get() {
-                                        "hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.06] text-white/60 border border-white/10"
+                                        "hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.06] text-white/55 border border-white/10"
                                     } else {
                                         "hidden"
                                     }
@@ -161,7 +183,7 @@ fn Menu(
                             class=move || if is_open() {
                                 "w-4 h-4 shrink-0 text-[#f7931a] rotate-180 transition-transform duration-200"
                             } else {
-                                "w-4 h-4 shrink-0 text-white/40 group-hover:text-white/70 transition-transform duration-200"
+                                "w-4 h-4 shrink-0 text-white/40 group-hover:text-white/75 transition-transform duration-200"
                             }
                             fill="none"
                             stroke="currentColor"
@@ -172,12 +194,54 @@ fn Menu(
                     </div>
                 </button>
             </h2>
-            <div class=move || if is_open() { "block" } else { "hidden" }>
-                <div class="mt-1.5 px-5 py-4 bg-white/[0.06] border border-white/10 rounded-xl animate-slidedown">
+            <div class=move || if is_open() { "block border-t border-white/10" } else { "hidden" }>
+                <div class="px-5 pt-4 pb-4 animate-slidedown">
                     <div
-                        class="step-content text-[0.9rem] leading-relaxed text-white/80"
+                        class="step-content max-w-3xl text-[0.92rem] leading-[1.75] text-white/80"
                         inner_html=faq_content
                     ></div>
+                    {faq_anchor.map(|anchor| {
+                        let anchor_copy = anchor.clone();
+                        view! {
+                            <div class="mt-3 pt-2.5 border-t border-white/[0.07] flex justify-end">
+                                <button
+                                    type="button"
+                                    class=move || if link_copied.get() {
+                                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-colors"
+                                    } else {
+                                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium text-white/50 hover:text-white/85 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 cursor-pointer transition-colors"
+                                    }
+                                    on:click=move |_| {
+                                        #[cfg(feature = "hydrate")]
+                                        {
+                                            let loc = leptos::prelude::window().location();
+                                            let origin = loc.origin().unwrap_or_else(|_| "https://www.wehodlbtc.com".to_string());
+                                            let path = loc.pathname().unwrap_or_else(|_| "/faq".to_string());
+                                            let full = format!("{origin}{path}{anchor_copy}");
+                                            let _ = leptos::prelude::window()
+                                                .navigator()
+                                                .clipboard()
+                                                .write_text(&full);
+                                            set_link_copied.set(true);
+                                            leptos::prelude::set_timeout(
+                                                move || set_link_copied.set(false),
+                                                std::time::Duration::from_secs(2),
+                                            );
+                                        }
+                                        #[cfg(not(feature = "hydrate"))]
+                                        {
+                                            let _ = &anchor_copy;
+                                        }
+                                    }
+                                >
+                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+                                    </svg>
+                                    {move || if link_copied.get() { "Link copied" } else { "Copy link" }}
+                                </button>
+                            </div>
+                        }
+                    })}
                 </div>
             </div>
         </div>
@@ -193,25 +257,43 @@ pub fn AccordionMenu(#[prop(optional)] faq_name: String) -> impl IntoView {
 
     let faqs = LocalResource::new(move || fetch_faq(faq_name.clone()));
 
-    // Check URL hash on component mount and open the corresponding FAQ
+    // Check URL hash on mount, open the matching FAQ, and scroll it into view
     Effect::new(move |_| {
         if let Some(data) = faqs.get() {
             if let Ok(faq_vec) = data.as_ref() {
                 if let Ok(hash) = window().location().hash() {
                     if !hash.is_empty() {
                         for faq in faq_vec {
-                            if let Some(anchor) = faq
-                                .title
-                                .split('(')
-                                .nth(1)
-                                .and_then(|s| s.split(')').next())
+                            if extract_anchor(&faq.title).as_deref()
+                                == Some(hash.as_str())
                             {
-                                if anchor == hash {
-                                    set_active_category.set("All".to_string());
-                                    set_search_query.set(String::new());
-                                    set_open_menu.set(Some(faq.id));
-                                    break;
+                                set_active_category.set("All".to_string());
+                                set_search_query.set(String::new());
+                                set_open_menu.set(Some(faq.id));
+                                #[cfg(feature = "hydrate")]
+                                {
+                                    let target_id = hash
+                                        .trim_start_matches('#')
+                                        .to_string();
+                                    leptos::prelude::set_timeout(
+                                        move || {
+                                            if let Some(doc) =
+                                                leptos::prelude::window()
+                                                    .document()
+                                            {
+                                                if let Some(el) = doc
+                                                    .get_element_by_id(
+                                                        &target_id,
+                                                    )
+                                                {
+                                                    el.scroll_into_view();
+                                                }
+                                            }
+                                        },
+                                        std::time::Duration::from_millis(80),
+                                    );
                                 }
+                                break;
                             }
                         }
                     }
@@ -220,8 +302,11 @@ pub fn AccordionMenu(#[prop(optional)] faq_name: String) -> impl IntoView {
         }
     });
 
-    let show_category_badge =
-        Signal::derive(move || active_category.get() == "All");
+    // Only show per-row category badges when searching across All (when not
+    // searching, grouped section headers already label every category cleanly).
+    let show_category_badge = Signal::derive(move || {
+        active_category.get() == "All" && !search_query.get().trim().is_empty()
+    });
 
     view! {
         <div>
@@ -249,13 +334,16 @@ pub fn AccordionMenu(#[prop(optional)] faq_name: String) -> impl IntoView {
                                 }
                                 let has_categories = !categories.is_empty();
                                 let total_count = faqs_vec.len();
+                                let cat_order_sv = StoredValue::new(categories.clone());
                                 let all_faqs = StoredValue::new(faqs_vec);
 
-                                let filtered = Signal::derive(move || {
+                                let filtered_rows = Signal::derive(move || {
                                     let cat = active_category.get();
                                     let q = search_query.get().trim().to_lowercase();
+                                    let is_grouped = has_categories && cat == "All" && q.is_empty();
                                     all_faqs.with_value(|list| {
-                                        list.iter()
+                                        let matched: Vec<FAQ> = list
+                                            .iter()
                                             .filter(|f| {
                                                 let cat_ok = cat == "All" || f.category == cat;
                                                 let q_ok = q.is_empty()
@@ -264,14 +352,38 @@ pub fn AccordionMenu(#[prop(optional)] faq_name: String) -> impl IntoView {
                                                 cat_ok && q_ok
                                             })
                                             .cloned()
-                                            .collect::<Vec<_>>()
+                                            .collect();
+
+                                        let mut out: Vec<(Option<(String, usize)>, FAQ)> =
+                                            Vec::with_capacity(matched.len());
+                                        let mut prev_cat = String::new();
+                                        for faq in matched {
+                                            let header = if is_grouped
+                                                && !faq.category.is_empty()
+                                                && faq.category != prev_cat
+                                            {
+                                                let cnt = cat_order_sv.with_value(|counts| {
+                                                    counts
+                                                        .iter()
+                                                        .find(|(c, _)| c == &faq.category)
+                                                        .map(|(_, n)| *n)
+                                                        .unwrap_or(0)
+                                                });
+                                                prev_cat = faq.category.clone();
+                                                Some((faq.category.clone(), cnt))
+                                            } else {
+                                                None
+                                            };
+                                            out.push((header, faq));
+                                        }
+                                        out
                                     })
                                 });
 
                                 view! {
                                     <div>
                                         {has_categories.then(|| view! {
-                                            <div class="mb-6 space-y-3">
+                                            <div class="mb-7 space-y-3.5">
                                                 // Search input
                                                 <div class="relative max-w-xl mx-auto">
                                                     <svg
@@ -338,27 +450,51 @@ pub fn AccordionMenu(#[prop(optional)] faq_name: String) -> impl IntoView {
                                             </div>
                                         })}
 
+                                        // Single deduplicated accordion list (with inline section headers when browsing All)
                                         <div class="flex flex-col">
                                             <For
-                                                each=move || filtered.get()
-                                                key=|faq| faq.id
-                                                children=move |faq| {
+                                                each=move || filtered_rows.get()
+                                                key=|(hdr, faq)| (faq.id, hdr.is_some())
+                                                children=move |(hdr, faq)| {
+                                                    let anchor = extract_anchor(&faq.title);
+                                                    let is_first_group = faq.id == 1;
                                                     view! {
-                                                        <Menu
-                                                            faq_title=markdown::to_html(&faq.title)
-                                                            faq_content=markdown::to_html(&faq.content)
-                                                            faq_category=faq.category.clone()
-                                                            show_category_badge=show_category_badge
-                                                            menu_id=faq.id
-                                                            open_menu=open_menu
-                                                            set_open_menu=set_open_menu
-                                                        />
+                                                        <div>
+                                                            {hdr.map(|(cat_name, count)| {
+                                                                let spacing = if is_first_group {
+                                                                    "flex items-center gap-2.5 mb-3 px-1"
+                                                                } else {
+                                                                    "flex items-center gap-2.5 mt-7 mb-3 px-1"
+                                                                };
+                                                                view! {
+                                                                    <div class=spacing>
+                                                                        <span class="w-1.5 h-4 rounded-full bg-[#f7931a]"></span>
+                                                                        <h3 class="text-xs font-semibold uppercase tracking-widest text-[#f7931a]">
+                                                                            {cat_name}
+                                                                        </h3>
+                                                                        <span class="text-[11px] font-mono text-white/40">
+                                                                            {format!("({count})")}
+                                                                        </span>
+                                                                    </div>
+                                                                }
+                                                            })}
+                                                            <Menu
+                                                                faq_title=markdown::to_html(&faq.title)
+                                                                faq_content=markdown::to_html(&faq.content)
+                                                                faq_anchor=anchor
+                                                                faq_category=faq.category.clone()
+                                                                show_category_badge=show_category_badge
+                                                                menu_id=faq.id
+                                                                open_menu=open_menu
+                                                                set_open_menu=set_open_menu
+                                                            />
+                                                        </div>
                                                     }
                                                 }
                                             />
                                         </div>
 
-                                        <div class=move || if filtered.get().is_empty() {
+                                        <div class=move || if filtered_rows.get().is_empty() {
                                             "text-center py-10 px-4 bg-white/5 border border-white/10 rounded-xl"
                                         } else {
                                             "hidden"

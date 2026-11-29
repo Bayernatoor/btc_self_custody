@@ -5405,6 +5405,63 @@ pub fn query_block_time_histogram(
     Ok(labels.into_iter().zip(result).collect())
 }
 
+/// Re-classify recent blocks still labeled `"Unknown"` using the current
+/// `pools_v2.json` registry and each block's stored `coinbase_text` and
+/// `coinbase_payout_address`. Runs locally against SQLite with zero RPC calls
+/// so newly added pools (like 2Miners) self-heal on startup without a backfill.
+pub fn reattribute_unknown_miners(
+    conn: &Connection,
+    min_height: u64,
+) -> rusqlite::Result<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT height, coinbase_text, coinbase_payout_address
+         FROM blocks
+         WHERE height >= ?1 AND miner = 'Unknown'",
+    )?;
+    let updates: Vec<(String, i64)> = stmt
+        .query_map(params![min_height as i64], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1).unwrap_or_default(),
+                row.get::<_, String>(2).unwrap_or_default(),
+            ))
+        })?
+        .filter_map(|r| r.ok())
+        .filter_map(|(height, text, addr)| {
+            let addrs: Vec<&str> = if addr.is_empty() {
+                Vec::new()
+            } else {
+                vec![addr.as_str()]
+            };
+            let identified = super::classifier::identify_miner_from_bytes(
+                text.as_bytes(),
+                &addrs,
+            );
+            if identified != "Unknown" {
+                Some((identified, height))
+            } else {
+                None
+            }
+        })
+        .collect();
+    drop(stmt);
+
+    if updates.is_empty() {
+        return Ok(0);
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut upd =
+            tx.prepare("UPDATE blocks SET miner = ?1 WHERE height = ?2")?;
+        for (miner, height) in &updates {
+            upd.execute(params![miner, height])?;
+        }
+    }
+    tx.commit()?;
+    Ok(updates.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

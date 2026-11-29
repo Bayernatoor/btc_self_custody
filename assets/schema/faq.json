@@ -40,7 +40,7 @@
    "name": "What is a Bitcoin wallet?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "A Bitcoin wallet is software or hardware that stores your private keys and enables you to build and sign transactions. It does not store actual bitcoins inside the device; your bitcoin lives on the network and your wallet holds the cryptographic keys that authorize spending."
+    "text": "Your bitcoin lives on the Bitcoin network, not inside a device. Self-custody breaks down into three pieces: your 12- or 24-word seed phrase (master private key), a signing device that protects your keys and signs transactions, and wallet coordinator software (such as Sparrow, Cove, or Nunchuk) that tracks UTXOs and builds unsigned transactions."
    }
   },
   {

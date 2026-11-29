@@ -706,6 +706,10 @@ mod tests {
         assert_eq!(identify_miner(&hex_encode("/trustpool/")), "TrustPool");
         assert_eq!(identify_miner(&hex_encode("cloverpool8B")), "CloverPool");
         assert_eq!(identify_miner(&hex_encode("Mined by Secpool")), "SECPOOL");
+        assert_eq!(
+            identify_miner(&hex_encode("2Miners https://2miners.com rB05Qv1")),
+            "2Miners"
+        );
         // Historical Eligius
         assert_eq!(identify_miner(&hex_encode("Eligius")), "Eligius");
         // Payout address fallback for untagged coinbases

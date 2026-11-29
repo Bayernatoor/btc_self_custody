@@ -255,6 +255,38 @@
   border-bottom-color: rgba(247, 147, 26, 0.4);
 }
 
+/* Inline code pills inside markdown answers/steps */
+.step-content code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  color: #fde68a;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 0.08rem 0.38rem;
+  border-radius: 0.35rem;
+}
+
+/* Strip link/heading defaults inside FAQ accordion question titles */
+.faq-title-html h3 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: 1.45;
+}
+.faq-title-html a {
+  color: inherit;
+  text-decoration: none;
+  pointer-events: none;
+}
+.faq-title-html code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  color: #fde68a;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 0.05rem 0.32rem;
+  border-radius: 0.3rem;
+}
+
 /* Tame excessive <br> spacing from markdown */
 .step-content br {
   display: block;
