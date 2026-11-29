@@ -1,18 +1,11 @@
-### [Other Resources](#other-resources)
+### [What is a Bitcoin transaction?](#what-is-a-bitcoin-transaction)
+<!-- category: How It Works -->
 
-<h4>Resources & References</h4>
+Simply put, a Bitcoin transaction represents the transfer of value between one or more participants on the Bitcoin network.
 
-This guide would not have been possible without the prior work of amazing bitcoiners and builders.
+A Bitcoin transaction consists of one or more **inputs** (existing coins being spent) and one or more **outputs** (new coins being created). Every spendable output is called an ***Unspent Transaction Output***, or **UTXO** for short. The collection of all UTXOs is called the UTXO set, which can be independently verified by anyone running a Bitcoin node. This UTXO set represents every spendable bitcoin (or more precisely, satoshi) in circulation.
 
-<ul>
-    <li><a href="https://bitcoiner.guide/" target="_blank" rel="noopener noreferrer">Bitcoiner.Guide</a> - Amazing guides, FAQs, articles and tools by <strong>QnA</strong>.</li>
-    <li><a href="https://www.lopp.net/" target="_blank" rel="noopener noreferrer">Lopp.net</a> - A wealth of information on a variety of topics by <strong>Jameson Lopp</strong>.</li>
-    <li><a href="https://www.werunbtc.com" target="_blank" rel="noopener noreferrer">We Run BTC</a> - Simple and straightforward guides by <strong>Matt Odell</strong>.</li>
-    <li><a href="https://btcguide.github.io/" target="_blank" rel="noopener noreferrer">10x Security Bitcoin Guide</a> - 10x your Bitcoin security by <strong>Michael Flaxman</strong>.</li>
-    <li><a href="https://www.btcsessions.ca/" target="_blank" rel="noopener noreferrer">BTCsessions</a> - Fantastic video guides for all things Bitcoin.</li>
-    <li><a href="https://dergigi.com" target="_blank" rel="noopener noreferrer">dergigi.com</a> - Thought-provoking essays and musings by <strong>Gigi</strong>.</li>
-    <li><a href="https://nakamotoinstitute.org/" target="_blank" rel="noopener noreferrer">Nakamoto Institute</a> - Bitcoin's history, economics and technology by <strong>Michael Goldstein</strong> and <strong>Pierre Rochard</strong>.</li>
-    <li><a href="https://zap.stream/p/npub10uthwp4ddc9w5adfuv69m8la4enkwma07fymuetmt93htcww6wgs55xdlq" target="_blank" rel="noopener noreferrer">Rabbit Hole Recap</a> - One of the longest standing Bitcoin & freedom tech podcasts, hosted by <strong>Marty Bent</strong> and <strong>Matt Odell</strong>.</li>
-    <li><a href="https://stephanlivera.com/" target="_blank" rel="noopener noreferrer">Stephan Livera Podcast</a> - Broad range of technical Bitcoin topics including self-custody. See <a href="https://stephanlivera.com/episode/215/" target="_blank" rel="noopener noreferrer">episode 215</a> with Michael Flaxman.</li>
-    <li><a href="https://bitcoin.review/" target="_blank" rel="noopener noreferrer">Bitcoin.review</a> - Technical details of Bitcoin with the people who build it, hosted by <strong>NVK</strong>.</li>
-</ul>
+UTXOs are indivisible: to spend part of a UTXO, you consume the entire UTXO as an input and create new outputs for the recipient and your leftover change. You can also combine multiple UTXOs into a single output, or split one UTXO into many recipients in one transaction.
+
+**For instance**, imagine your friend wants to send you 0.00158955 BTC (158,955 satoshis), and has a single UTXO of 0.002 BTC (200,000 satoshis) in their wallet.
+The transaction consumes that 1 input (200,000 sats) and creates **2 new outputs**: 158,955 satoshis sent to your address, and 40,545 satoshis sent back to a fresh **change address** your friend controls. The remaining **500 satoshis** (`inputs - outputs`) is not an output of its own; it is left implicit as the **miner fee**, which the winning miner claims in the block's coinbase transaction.

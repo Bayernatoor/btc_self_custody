@@ -8,7 +8,7 @@
    "name": "What is Bitcoin?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Bitcoin is money for the digital age - controlled by no one, accessible to everyone. It's a decentralized store of value and payment network secured by cryptography and proof-of-work mining."
+    "text": "Bitcoin is money for the digital age: controlled by no one, accessible to everyone. It is a decentralized store of value and peer-to-peer payment network secured by cryptography and Proof of Work mining."
    }
   },
   {
@@ -16,7 +16,7 @@
    "name": "Why Bitcoin?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Bitcoin is an exit from government-issued fiat currencies that undergo constant inflation. It is the best savings mechanism ever discovered, preserving wealth as everything priced in bitcoin trends towards zero."
+    "text": "Bitcoin is an exit from government-issued fiat currencies that undergo constant inflation. It preserves long-term purchasing power in a decentralized, scarce bearer asset backed by Proof of Work."
    }
   },
   {
@@ -29,42 +29,10 @@
   },
   {
    "@type": "Question",
-   "name": "What is a Bitcoin transaction?",
+   "name": "How does Bitcoin's 21 million supply cap work?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "A Bitcoin transaction represents the transfer of value between participants on the Bitcoin network. It consists of one or more inputs (funds being spent) and one or more outputs (destinations receiving funds)."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "What is a Bitcoin mempool?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "A Bitcoin mempool (memory pool) is a temporary repository for unconfirmed transactions. Every node on the network maintains its own mempool, storing transactions until they are included in a mined block."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "How does Bitcoin mining work?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "Bitcoin mining uses specialized computers (ASICs) to solve proof-of-work puzzles approximately every 10 minutes. When a miner finds a valid solution, they add a new block to the blockchain and earn the block subsidy plus transaction fees."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "What are Bitcoin transaction fees?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "Transaction fees compensate miners for including transactions in blocks. Each block has limited space (~4 MB weight), creating a fee market. As demand increases, fees rise. Fees are measured in satoshis per virtual byte (sat/vB)."
-   }
-  },
-  {
-   "@type": "Question",
-   "name": "What are Bitcoin private and public keys?",
-   "acceptedAnswer": {
-    "@type": "Answer",
-    "text": "A private key is a secret value (often represented as 12 or 24 words) that grants control over bitcoin. A public key is derived from the private key and used to generate Bitcoin addresses for receiving funds. Never share your private key."
+    "text": "New bitcoin enters circulation only through the miner block subsidy, which halves every 210,000 blocks (roughly every four years), from 50 BTC in 2009 down to 3.125 BTC since block 840,000. Halving 33 times rounds the subsidy to zero just under 21,000,000 BTC, enforced independently by every full node."
    }
   },
   {
@@ -72,7 +40,103 @@
    "name": "What is a Bitcoin wallet?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "A Bitcoin wallet is software that stores your private keys and enables you to send and receive bitcoin. It does not store actual bitcoins - it stores the cryptographic keys that authorize transactions on the network."
+    "text": "A Bitcoin wallet is software or hardware that stores your private keys and enables you to build and sign transactions. It does not store actual bitcoins inside the device; your bitcoin lives on the network and your wallet holds the cryptographic keys that authorize spending."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What are Bitcoin private and public keys?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A private key is a secret value (usually backed up as 12 or 24 words) that signs transactions to prove ownership and must never be shared. A public key is derived one-way from the private key to generate receiving addresses and verify signatures."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is a seed phrase (12/24 words) and how should I back it up?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A seed phrase (BIP-39 mnemonic) is 12 or 24 English words that encode your wallet's master secret key. Back it up strictly offline on paper or stamped stainless steel, never store photos or digital copies in the cloud, and optionally pair it with a separately backed-up BIP-39 passphrase."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What happens if I lose my device or my wallet company shuts down?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Your bitcoin lives on the Bitcoin network, not inside your phone or hardware device. Because modern open-source wallets follow shared standards (BIP-39, BIP-32/84/86, and output descriptors), you can restore full control of your funds on any compatible wallet using your seed phrase backup."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Why are there different Bitcoin address formats?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Bitcoin address formats evolved to reduce fees and improve privacy: Legacy (1...), Script Hash (3...), Native SegWit (bc1q...), Taproot (bc1p...), and BIP-352 Silent Payments (sp1q...), which let senders derive a fresh one-time Taproot address from a static public address without address reuse."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is a UTXO, and why does UTXO management matter?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A UTXO (Unspent Transaction Output) is an individual coin received in a transaction. Because transaction fees depend on data size in virtual bytes rather than dollar value, accumulating many tiny UTXOs makes future spending expensive. Batching withdrawals and consolidating during calm fee periods keeps fees low."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Why should I run my own Bitcoin node?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Running a Bitcoin full node lets you independently verify every transaction and consensus rule without trusting a third party, while keeping your addresses, balances, and IP address private instead of leaking them to public wallet servers."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is a Bitcoin transaction?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A Bitcoin transaction transfers value by consuming one or more existing UTXOs as inputs and creating new UTXOs as outputs (typically payment plus change). The difference between total inputs and total outputs is left implicit as the miner fee."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is a Bitcoin mempool?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A Bitcoin mempool (memory pool) is a temporary waiting area for unconfirmed transactions. Every node maintains its own mempool, and miners prioritize transactions paying the highest fee rate in satoshis per virtual byte (sat/vB)."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What are Bitcoin transaction fees?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Transaction fees compensate miners for limited block space (4,000,000 weight units / 1,000,000 virtual bytes per block). Fees are based on a transaction's size in virtual bytes (sat/vB), not its bitcoin or dollar amount."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What if my transaction is stuck? (RBF and CPFP)",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "An unconfirmed transaction cannot lose your bitcoin. Senders can speed up confirmation using Replace-by-Fee (RBF) to broadcast a higher-fee replacement, and recipients (or senders via change) can use Child-Pays-for-Parent (CPFP) by spending an unconfirmed output with a high-fee child transaction."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How does Bitcoin mining work?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Bitcoin mining uses specialized ASIC hardware and electricity to solve Proof of Work puzzles targeting an average 10-minute block interval. Every 2,016 blocks, the difficulty adjusts automatically so issuance stays predictable regardless of total hashrate."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is the Lightning Network, and when should I use it?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "The Lightning Network is a Layer-2 payment protocol built on Bitcoin that enables instant, sub-penny payments over channels backed by on-chain transactions. Use on-chain Bitcoin for long-term savings and larger settlements, and Lightning for everyday spending and small transfers."
    }
   }
  ]

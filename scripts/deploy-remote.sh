@@ -16,6 +16,7 @@ APP_DIR="/opt/wehodlbtc/app"
 STAGING_DIR="/opt/wehodlbtc/staging"
 BIN_PATH="${APP_DIR}/target/release/we_hodl_btc"
 SITE_PATH="${APP_DIR}/target/site"
+FAQS_PATH="${APP_DIR}/src/faqs"
 TOOLS_PATH="${APP_DIR}/tools"
 
 log() { echo "==> $*"; }
@@ -25,7 +26,7 @@ die() { echo "!! $*" >&2; exit 1; }
 [ -d "${STAGING_DIR}/site" ] || die "staging site dir missing at ${STAGING_DIR}/site"
 
 log "Preparing target directory"
-mkdir -p "${APP_DIR}/target/release"
+mkdir -p "${APP_DIR}/target/release" "${APP_DIR}/src"
 
 log "Backing up current running artifacts"
 if [ -f "${BIN_PATH}" ]; then
@@ -35,10 +36,17 @@ if [ -d "${SITE_PATH}" ]; then
     rm -rf "${SITE_PATH}.prev"
     mv "${SITE_PATH}" "${SITE_PATH}.prev"
 fi
+if [ -d "${STAGING_DIR}/faqs" ] && [ -d "${FAQS_PATH}" ]; then
+    rm -rf "${FAQS_PATH}.prev"
+    mv "${FAQS_PATH}" "${FAQS_PATH}.prev"
+fi
 
 log "Installing new artifacts"
 mv "${STAGING_DIR}/we_hodl_btc" "${BIN_PATH}"
 mv "${STAGING_DIR}/site" "${SITE_PATH}"
+if [ -d "${STAGING_DIR}/faqs" ]; then
+    mv "${STAGING_DIR}/faqs" "${FAQS_PATH}"
+fi
 chmod +x "${BIN_PATH}"
 
 # One-shot maintenance utilities (rebuild_daily_blocks, backfill_missing_heights).
@@ -70,6 +78,10 @@ rollback() {
     rm -rf "${SITE_PATH}"
     [ -f "${BIN_PATH}.prev" ] && mv "${BIN_PATH}.prev" "${BIN_PATH}"
     [ -d "${SITE_PATH}.prev" ] && mv "${SITE_PATH}.prev" "${SITE_PATH}"
+    if [ -d "${FAQS_PATH}.prev" ]; then
+        rm -rf "${FAQS_PATH}"
+        mv "${FAQS_PATH}.prev" "${FAQS_PATH}"
+    fi
     sudo systemctl restart wehodlbtc
     die "rolled back to previous release; check: sudo journalctl -u wehodlbtc -n 50"
 }
@@ -106,6 +118,7 @@ fi
 log "Cleaning up previous release"
 rm -f "${BIN_PATH}.prev"
 rm -rf "${SITE_PATH}.prev"
+rm -rf "${FAQS_PATH}.prev"
 rm -rf "${STAGING_DIR}"
 
 log "Deploy successful"

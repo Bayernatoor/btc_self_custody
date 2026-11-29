@@ -1,0 +1,12 @@
+### [Why are there different Bitcoin address formats (`1...`, `3...`, `bc1q...`, `bc1p...`, `sp1q...`)?](#bitcoin-address-formats)
+<!-- category: Self-Custody -->
+
+Bitcoin's address formats evolved over time to lower transaction fees, improve error detection, and enable stronger privacy and scripting capabilities. All formats can send to and receive from each other (aside from newer opt-in standards like Silent Payments, which require a supporting sender wallet):
+
+- **`1...` (Legacy / P2PKH):** Bitcoin's original address format. Largest on-chain footprint and highest fees; rarely needed today.
+- **`3...` (Script Hash / P2SH):** Used for older multisig setups and wrapped SegWit. Slightly cheaper than `1...` addresses.
+- **`bc1q...` (Native SegWit / P2WPKH & P2WSH):** The modern everyday standard. Lower fees, stronger typo detection (Bech32), and universal wallet support.
+- **`bc1p...` (Taproot / P2TR):** Introduced in 2021. Uses Schnorr signatures so complex spends (like multisig or Lightning channel closes) look identical to simple single-key payments on chain.
+- **`sp1q...` (Silent Payments / BIP-352):** A static, reusable private on-chain address. Whenever someone sends to an `sp1q...` address, their wallet automatically derives a unique, one-time Taproot address on chain so donations or public profiles never suffer from address reuse.
+
+**Best practice:** Use **Native SegWit (`bc1q...`)** or **Taproot (`bc1p...`)** for everyday self-custody, and **never reuse a standard address**. Generating a fresh receiving address for every payment prevents anyone from linking your incoming funds together on the public ledger.

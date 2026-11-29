@@ -1,13 +1,12 @@
-### [How does Bitcoin mining work?](#how-does-bitcoin-mining-work)
+### [What are Bitcoin private/public keys?](#what-are-bitcoin-private-public-keys)
+<!-- category: Self-Custody -->
 
-Bitcoin mining involves individuals or groups using specialized mining computers (ASICs) and electricity to secure the bitcoin network. 
-These "miners" compete by solving a mathematical problem known as Proof of Work, designed to be solved approximately every 10 minutes. 
-When a miner successfully finds a solution that meets a specific pattern, they can add a new block to the bitcoin blockchain. 
-Miners are rewarded with transaction fees from included transactions and a coinbase transaction that provides the current
-<a href="https://en.bitcoin.it/wiki/Controlled_supply" target="_blank" rel="noopener noreferrer">block reward.</a>
+Bitcoin private and public keys are essential cryptographic components in the Bitcoin network.
 
-The protocol aims for an average block discovery time of 10 minutes, though this can vary. Every 2016 blocks (~2 weeks), 
-the protocol adjusts the difficulty of the mathematical problem to accommodate changes in network hashrate caused by new miners 
-joining or leaving the network or existing miners upgrading their equipment. This process, known as the difficulty adjustment, is crucial for maintaining the 
-integrity and stability of the bitcoin network.
+**Private Key:** A secret value (usually backed up as a 12- or 24-word recovery phrase) known only to the owner.
+It grants full authority to spend the associated bitcoin by producing digital signatures. A private key is mathematically linked to its public key and must never be shared.
 
+**Public Key:** Derived one-way from the private key, the public key is used to generate Bitcoin addresses for receiving funds.
+While public keys and addresses can be shared to receive bitcoin, it is mathematically infeasible to reverse-engineer the private key from them.
+
+In short, the private key signs transactions to prove ownership, while the public key allows anyone on the network to verify that signature without ever seeing the secret.

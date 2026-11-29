@@ -79,12 +79,13 @@ jobs:
           cp target/release/we_hodl_btc artifact/we_hodl_btc
           strip artifact/we_hodl_btc
           cp -r target/site artifact/site
+          cp -r src/faqs artifact/faqs
           for tool in backfill_missing_heights rebuild_daily_blocks; do
             cp "target/release/${tool}" "artifact/tools/${tool}"
             strip "artifact/tools/${tool}"
           done
           ls -lah artifact artifact/tools
-          du -sh artifact/site
+          du -sh artifact/site artifact/faqs
 
       - name: Configure SSH
         env:

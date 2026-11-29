@@ -1,13 +1,12 @@
-### [What are Bitcoin private/public keys?](#what-are-bitcoin-private-public-keys)
+### [What happens if I lose my device or my wallet company shuts down?](#lost-device-wallet-company)
+<!-- category: Self-Custody -->
 
-Bitcoin private and public keys are essential cryptographic components in the Bitcoin network.
+Your bitcoin is **not stored inside your phone, computer, or hardware wallet**, and it does not depend on any wallet company staying in business. Your balance lives on the Bitcoin network itself; your device only holds the keys to spend it.
 
-**Private Key:** This is a secret alphanumeric string or a series of 12/24 words known only to the owner.
-It allows the owner to access and control their bitcoin. A private key is mathematically linked to a public key but should never be shared.
+Because modern open-source Bitcoin wallets follow shared open standards (such as **BIP-39** seed phrases, **BIP-32/84/86** derivation paths, and **output descriptors**), recovering from a lost, broken, or discontinued device is straightforward:
 
-**Public Key:** Derived from the private key, the public key is used to generate a Bitcoin address. 
-This address serves as a destination for receiving bitcoins. While the public key can be freely shared to receive funds, 
-it cannot be used to reverse-engineer the private key.
+1. Obtain a new wallet (even from a completely different open-source vendor).
+2. Choose **Restore / Import existing wallet** and enter your 12- or 24-word recovery phrase (plus your passphrase or multisig descriptor backup, if used).
+3. Your wallet re-derives the exact same addresses and recovers full control of your bitcoin.
 
-In essence, the private key acts as a digital signature for transactions, ensuring security and authenticity, 
-while the public key facilitates the verification of ownership and enables the receipt of bitcoins.
+If your device was lost or stolen (rather than destroyed), sweep your funds to a brand-new wallet with a fresh seed phrase right away if there is any chance the PIN could be guessed.

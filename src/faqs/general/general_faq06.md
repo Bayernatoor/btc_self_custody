@@ -1,15 +1,9 @@
-### [What's a Bitcoin mempool?](#what-is-a-bitcoin-mempool)
+### [What's a Bitcoin wallet?](#what-is-a-bitcoin-wallet)
+<!-- category: Self-Custody -->
 
-A <a href="https://mempool.space/" target="_blank" rel="noopener noreferrer">bitcoin mempool</a>,
-or memory pool, is a temporary repository for unconfirmed transactions on the bitcoin network. 
-Every node, or computer, participating in the network maintains its own mempool, which stores these transactions until 
-they are confirmed by a miner and added to a block.
+A **bitcoin wallet** is software (or a dedicated hardware device) that generates and securely stores your private keys.
+Contrary to a common misconception, a wallet does not store actual bitcoins inside it. Your bitcoin lives as entries on the public Bitcoin ledger; your wallet holds the cryptographic keys that authorize spending those funds.
 
-You can visualize a mempool as follows. Imagine going to the dentist, you'll check-in at reception (broadcast a transaction) then wait in the waiting room. However,
-this dentist is somewhat of a capitalist and will see patients based on the fee that they are willing to pay. The higher the fee, the quicker
-you get to see the dentist. The lower the fee the longer you wait. Although simplified, the mempool works in a similar fashion. As transactions
-get broadcasted they sit unconfirmed in the mempool waiting for a bitcoin miner to include them in their block template. Miners are incentivized to include
-transactions based on their fee rate, the higher the fee, the sooner your transaction gets confirmed.
+A more accurate term is a **bitcoin signing device**: it holds your keys, tracks your UTXOs and balance, builds transactions, and signs them so the network can verify your authorization. As long as you safeguard your recovery phrase, you can access your funds using any standards-compliant wallet software.
 
-This fee market mechanism helps to ensure that transactions are processed efficiently and fairly, 
-while also providing an incentive for miners to include transactions in their blocks.
+See the <a href="/guides">wallet guides</a> for step-by-step recommendations across mobile, desktop, and hardware setups.

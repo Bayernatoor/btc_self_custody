@@ -1,17 +1,14 @@
-### [What is a Bitcoin transaction?](#what-is-a-bitcoin-transaction)
+### [How does Bitcoin's 21 million supply cap work?](#21-million-supply-cap)
+<!-- category: Basics -->
 
-Simply put, a bitcoin transaction represents the transfer of value between 1 or more participants of the bitcoin network.
+New bitcoin enters circulation only through the **block subsidy** paid to miners who find a valid block. Every **210,000 blocks** (roughly every four years), that subsidy is cut in half in an event called the **halving**:
 
-A bitcoin transaction consists of 1 or more inputs and 1 or more outputs. Ultimately, all inputs/outputs are
-called ***unspent transaction outputs*** or UTXO for short. The collection of all UTXOs is called the UTXO set, which 
-can be calculated & verified by anyone running a bitcoin node. This UTXO set is equal to all "bitcoins" or more accurately "satoshis" in circulation.  
+- **2009 (Block 0):** 50 BTC per block
+- **2012 (Block 210,000):** 25 BTC per block
+- **2016 (Block 420,000):** 12.5 BTC per block
+- **2020 (Block 630,000):** 6.25 BTC per block
+- **2024 (Block 840,000):** 3.125 BTC per block
 
-The UTXO set is constantly growing and shrinking depending on the transactions being broadcasted to the network. 
-UTXOs themselves are indivisible so in order to divide them, new UTXOs must be created. 
-You can consolidate multiple UTXOs into a single one or you can divide 1 UTXO into multiple. All of this 
-is done via bitcoin transactions.
+Because Bitcoin uses integer arithmetic denominated in satoshis (1 BTC = 100,000,000 sats), halving the subsidy 33 times eventually rounds the block subsidy down to zero around the year 2140. Summing every halving era produces a hard ceiling just under **21,000,000 BTC** (more than 95% has already been issued).
 
-**For instance**, imagine your friend wants to send you 0.00158955 BTC or 158,955 satoshis. However, he only has one UTXO of 0.002 BTC (200,000 satoshis) in his wallet.
-The transaction he creates will include one input using his UTXO of 200,000 satoshis. The output will likely consist of three UTXOs: 
-158,955 satoshis sent to your address, a miner fee, and any remaining amount (change) sent to a new address he controls.
-In this simple example, one UTXO of 200,000 satoshis was spent, resulting in the creation of three new UTXOs.
+No central committee enforces this limit. Every independent Bitcoin full node verifies the coinbase reward of every block against the consensus schedule and automatically rejects any block that creates even a single extra satoshi. You can track the live issuance and next halving countdown on <a href="/observatory">The Observatory</a>.

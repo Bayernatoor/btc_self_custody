@@ -1,30 +1,12 @@
-### [Bitcoin Financial Tools](#buying-bitcoin)
+### [What are transaction fees?](#what-are-transaction-fees)
+<!-- category: How It Works -->
 
-<h4>How can I get some bitcoin?</h4>
+The Bitcoin network is secured by miners, who are compensated with transaction fees (alongside the block subsidy) to include
+transactions in blocks. Each Bitcoin block has a strict weight limit (**4,000,000 weight units**, or **1,000,000 virtual bytes**), creating an open fee market based
+on demand for block space. When demand spikes, the fee rate needed for fast confirmation rises; when demand is quiet, fees can fall to 1 sat/vB or less.
 
-Bitcoin can be acquired in several ways. Ideally, you can provide a service and accept payment in Bitcoin. If earning Bitcoin isn't an option, you can purchase it through an exchange. Not all exchanges are the same - some require more personal information than others. Below are my recommendations, but availability may vary by location.
+Most modern wallets estimate an appropriate fee rate based on how quickly you want confirmation. You can also check current fee rates directly on <a href="/observatory">The Observatory</a> or a <a href="https://mempool.space" target="_blank" rel="noopener noreferrer">block explorer</a> before sending.
 
-*Some links may be referral links. Using them helps support the site.*
+Crucially, **fees are determined by a transaction's data size in virtual bytes (`vB`), not its bitcoin or dollar value**. Sending $1,000,000 from a single UTXO costs the exact same fee as sending $10 from a single UTXO, while spending dozens of tiny UTXOs costs much more because each input adds bytes to the transaction.
 
-<h5>Peer-to-Peer Exchanges</h5>
-
-Keep your identity and personal information safe by buying bitcoin the way it was meant to be - peer-to-peer.
-
-<ul>
-    <li><a href="https://hodlhodl.com/join/VXFW" target="_blank" rel="noopener noreferrer">Hodl Hodl</a> - Buy and sell Bitcoin worldwide peer-to-peer, no KYC required.</li>
-    <li><a href="https://peachbitcoin.com/referral?code=PR36DE" target="_blank" rel="noopener noreferrer">Peach Bitcoin</a> - Buy Bitcoin KYC-free, up to 1,000 CHF/day. Available in Europe, Latin America and parts of Africa.</li>
-    <li><a href="https://learn.robosats.com/" target="_blank" rel="noopener noreferrer">RoboSats</a> - Buy and sell Bitcoin worldwide peer-to-peer using the Lightning Network.</li>
-    <li><a href="https://bisq.network/" target="_blank" rel="noopener noreferrer">Bisq</a> - Buy and sell Bitcoin privately and securely using Bisq's peer-to-peer network and open-source desktop software.</li>
-    <li><a href="https://www.b2p-central.com/" target="_blank" rel="noopener noreferrer">B2P Central</a> - Find the best prices with this peer-to-peer Bitcoin pricing aggregator.</li>
-</ul>
-
-<h5>KYC Exchanges</h5>
-
-Regulated exchanges that require identity verification.
-
-<ul>
-    <li><a href="https://invite.strike.me/OKENOF" target="_blank" rel="noopener noreferrer">Strike</a> - Buy, sell and send bitcoin with low fees and high limits. Available in 95+ countries.</li>
-    <li><a href="https://mission.bullbitcoin.com/bayer" target="_blank" rel="noopener noreferrer">Bull Bitcoin (Canada)</a> / <a href="https://accounts.bullbitcoin.com/en/registration?referral_code=0cba9fbbb5f4e0a44418577eaac09f0f82f429fad6" target="_blank" rel="noopener noreferrer">Bull Bitcoin (Europe)</a> - Non-custodial Bitcoin exchange and OTC desk.</li>
-    <li><a href="https://river.com/" target="_blank" rel="noopener noreferrer">River</a> - Invest in Bitcoin with confidence. US only.</li>
-    <li><a href="https://unchained.com/" target="_blank" rel="noopener noreferrer">Unchained</a> - Cold storage you control, plus trading, inheritance, loans, and IRAs. US only.</li>
-</ul>
+For a deeper technical dive into Bitcoin fees and transactions, see <a href="https://www.amazon.com/Mastering-Bitcoin-Programming-Open-Blockchain/dp/1098150090/ref=sr_1_1?keywords=mastering+bitcoin+3rd+edition&sr=8-1" target="_blank" rel="noopener noreferrer">Mastering Bitcoin</a> by Andreas Antonopoulos & David Harding.
