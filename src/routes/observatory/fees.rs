@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 use super::components::*;
-use super::helpers::chart_desc;
+use super::helpers::{chart_desc, extended_chart_option, use_extended_series};
 use super::shared::*;
 use crate::chart_memo;
 
@@ -19,6 +19,17 @@ pub fn FeeChartsPage() -> impl IntoView {
     let range = state.range;
     let overlay_flags = state.overlay_flags;
     let dashboard_data = state.dashboard_data;
+    let extended_res = use_extended_series(&state, true);
+    let sub1_zerofee_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::sub1_zerofee_txs_chart,
+    );
+    let unclaimed_rewards_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::unclaimed_rewards_chart,
+    );
 
     // Fee unit toggle: created OUTSIDE the reactive closure
     let fee_unit = Signal::derive(|| "btc".to_string());
@@ -237,6 +248,18 @@ pub fn FeeChartsPage() -> impl IntoView {
                                 chart_id="chart-protocol-fees"
                                 option=protocol_fees_option
 
+                            />
+                            <ChartCard
+                                title="Sub-1 sat/vB & Zero-Fee Transactions"
+                                description=chart_desc(range, "Non-coinbase transactions paying strictly under 1 sat/vB and transactions paying exactly 0 sats per block", "Daily totals of sub-1 sat/vB and zero-fee non-coinbase transactions")
+                                chart_id="chart-sub1-zerofee-txs"
+                                option=sub1_zerofee_option
+                            />
+                            <ChartCard
+                                title="Cumulative Unclaimed Block Rewards"
+                                description=chart_desc(range, "Running total of BTC permanently left unclaimed when miners under-paid their own coinbase outputs", "Cumulative BTC permanently left unclaimed in block coinbase outputs at the end of each UTC day")
+                                chart_id="chart-unclaimed-rewards"
+                                option=unclaimed_rewards_option
                             />
             </div>
         </ChartPageLayout>

@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 use super::components::*;
-use super::helpers::chart_desc;
+use super::helpers::{chart_desc, extended_chart_option, use_extended_series};
 use super::shared::*;
 use crate::chart_memo;
 use crate::stats::types::uses_daily_aggregates;
@@ -21,6 +21,22 @@ pub fn NetworkChartsPage() -> impl IntoView {
     let custom_to = state.custom_to;
     let overlay_flags = state.overlay_flags;
     let dashboard_data = state.dashboard_data;
+    let extended_res = use_extended_series(&state, true);
+    let coinjoin_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::coinjoin_activity_chart,
+    );
+    let timelocks_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::timelocks_spending_chart,
+    );
+    let witness_split_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::witness_split_chart,
+    );
 
     // All chart signals created at component level so they persist across data refetches.
     // chart_memo! returns empty string when data is None (loading), individual charts
@@ -591,6 +607,9 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 <ChartCard title="Transaction Density" description=chart_desc(range, "Transactions per 1,000 serialized bytes of block space", "Daily transaction density (total transactions over total serialized kilobytes)") chart_id="chart-tx-density" option=tx_density_option/>
                 <ChartCard title="UTXO Growth Rate" description=chart_desc(range, "Net change in the spendable output set per block: every output created, less unspendable outputs, less inputs consumed (coinbase included)", "Net change in the spendable output set per day: every output created, less unspendable outputs, less inputs consumed (coinbase included)") chart_id="chart-utxo-growth" option=utxo_growth_option/>
                 <ChartCard title="Transaction Type Share" description="Breakdown of transactions by input type: Legacy (non-witness), SegWit v0, and Taproot" chart_id="chart-tx-type-evolution" option=tx_type_evolution_option/>
+                <ChartCard title="CoinJoin Activity" description=chart_desc(range, "Detected equal-output collaborative transactions per block with a 144-block moving average", "Daily totals of detected equal-output collaborative transactions with a 7-day moving average") chart_id="chart-coinjoin-activity" option=coinjoin_option/>
+                <ChartCard title="Timelocks & Spending Features" description=chart_desc(range, "Block-height nLockTime, timestamp nLockTime, CSV relative timelock inputs, and non-SIGHASH_ALL inputs per block", "Daily totals of nLockTime transactions, CSV relative timelock inputs, and non-SIGHASH_ALL inputs") chart_id="chart-timelocks-spending" option=timelocks_option/>
+                <ChartCard title="SegWit v0 vs Taproot Witness Data" description=chart_desc(range, "Per-input witness stack bytes split between SegWit v0 and Taproot (P2TR), in decimal megabytes", "Daily per-input witness stack bytes split between SegWit v0 and Taproot, in decimal megabytes") chart_id="chart-witness-split" option=witness_split_option/>
             </div>
         </ChartPageLayout>
     }

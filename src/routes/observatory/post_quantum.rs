@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 use super::components::*;
-use super::helpers::chart_desc;
+use super::helpers::{chart_desc, extended_chart_option, use_extended_series};
 use super::shared::*;
 use crate::chart_memo;
 use crate::extras::schema::{static_docs, StaticJsonLd};
@@ -34,6 +34,22 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
     let range = state.range;
     let overlay_flags = state.overlay_flags;
     let dashboard_data = state.dashboard_data;
+    let extended_res = use_extended_series(&state, true);
+    let pq_stock_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::pq_exposed_stock_chart,
+    );
+    let utxo_value_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::utxo_value_by_type_chart,
+    );
+    let reuse_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::same_tx_reuse_chart,
+    );
 
     // This section defaults to ALL, not to the observatory's 1Y.
     //
@@ -98,7 +114,9 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                             <strong class="text-white/90">"by construction"</strong>
                             " means outputs that publish a key the moment they exist. An address that
                              publishes only a hash reveals its key when it is spent, so a reused address
-                             holding a balance is exposed too. That is not counted anywhere here."
+                             holding a balance is exposed too. Cross-transaction reuse is not counted in
+                             the construction charts below, while same-transaction reuse is tracked
+                             separately in its own chart."
                         </p>
                         <p>
                             "The two limits pull in opposite directions, so this page does not claim a net
@@ -145,13 +163,28 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                             <ChartCard title="Exposure by Construction" description=chart_desc(range, "Share of outputs created whose public key is on chain from the moment they exist", "Share of outputs created whose public key is on chain, totaled over each day") chart_id="chart-pq-exposure" option=exposure_option/>
                             <ChartCard title="P2PK Outputs Created" description=chart_desc(range, "Outputs paying a raw public key, the oldest exposed form, still created today", "Outputs paying a raw public key, averaged per block over each day") chart_id="chart-pq-p2pk-creation" option=p2pk_option/>
 
+                            <SectionHeading
+                                id="section-reuse"
+                                title="Address reuse & legacy keys"
+                                lede="Same-transaction address reuse (exposure through spending, not by construction) alongside legacy 65-byte uncompressed public keys appearing in P2PK outputs and P2PKH inputs."
+                            />
+                            <ChartCard title="Same-TX Address Reuse & Uncompressed Keys" description=chart_desc(range, "Transactions paying back to one of their own input scripts, alongside legacy uncompressed 65-byte public keys in P2PK outputs and P2PKH inputs", "Daily totals of same-transaction address reuse and legacy uncompressed 65-byte public keys") chart_id="chart-same-tx-reuse" option=reuse_option/>
+
                             // The rule is the boundary, the pivot explains
-                            // it, and the heading starts the new section.
+                            // it, and the heading starts the stock sections.
                             <div class="border-t border-white/10 pt-6">
                                 <FlowStockPivot/>
                             </div>
                             <SectionHeading
                                 flush=true
+                                id="section-stock-history"
+                                title="Unspent supply over time"
+                                lede="Continuous live UTXO balances reconstructed block by block from genesis using signed per-block net value deltas, reconciled to the satoshi against Bitcoin Core."
+                            />
+                            <ChartCard title="Quantum-Exposed BTC Over Time" description=chart_desc(range, "Unspent BTC held in output types that publish a public key at creation (P2PK, Taproot, bare multisig), tracked block by block", "Unspent BTC held in key-exposed output types (P2PK, Taproot, bare multisig) at the close of each UTC day") chart_id="chart-pq-exposed-stock" option=pq_stock_option/>
+                            <ChartCard title="UTXO Set Value by Script Type" description=chart_desc(range, "Total unspent BTC held across every Bitcoin script type, tracked block by block from cumulative UTXO deltas", "Total unspent BTC held across every Bitcoin script type at the end of each UTC day") chart_id="chart-utxo-value-by-type" option=utxo_value_option/>
+
+                            <SectionHeading
                                 id="section-snapshot"
                                 title="Exposure in the coins that exist today"
                                 stamp=format!(

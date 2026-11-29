@@ -1,20 +1,19 @@
-//! BIP signaling tracker: version bit signaling and coinbase compliance monitoring.
+//! Horizon (`/observatory/horizon`): live on-chain signaling telemetry,
+//! historical soft-fork activation curves, and neutral consensus proposals.
 //!
-//! Tracks BIP readiness across 2,016-block retarget periods.
-//!
-//! **BIP-54 (coinbase compatibility checking)**: there is no formal signaling
-//! mechanism for BIP-54. This tracker checks compatibility by verifying that
-//! coinbase nLockTime equals height-1 and nSequence is not 0xFFFFFFFF (timelock
-//! not disabled). Uses a 95% threshold.
-//!
-//! BIP-54 is currently the only entry, but the selector and the
-//! `method` -> bit-number plumbing are kept: `fetch_signaling` takes a bit number
-//! and the server switches on `method`, so a version-bit BIP is added by giving it
-//! an `<option>`, a bit, a threshold, a description and a chart start height.
-//!
-//! The page shows: a status card with progress bars, per-pool signaling breakdown,
-//! a block grid where each cell is a block (green = signaled, red = not), and a
-//! period history bar chart. Users can navigate between retarget periods.
+//! Organized into three tabs so visitors land immediately on live visual chain
+//! telemetry while keeping deep historical curves and proposal briefs one click
+//! away (all three panels remain in SSR HTML for full crawlability):
+//! 1. **Live Chain Telemetry** (default): automatic current-window BIP-9
+//!    version-bit scanner (bits 0..=12, excluding BIP-320 Overt ASICBoost
+//!    rolling bits) plus the BIP-54 coinbase locktime/sequence compatibility
+//!    tracker.
+//! 2. **Activation History**: real node-verified curves reconstructed from
+//!    `blocks` for BIP-34, BIP-66, BIP-65, CSV, SegWit, SegWit2x (NYA),
+//!    Taproot, and BIP-110.
+//! 3. **Consensus Proposals** (`horizon_data::PROPOSALS`): curated neutral
+//!    plain-English / enables / trade-offs / technical briefs with an explicit
+//!    editorial last-reviewed date visually separated from chain data.
 
 use leptos::prelude::*;
 use leptos_meta::*;
@@ -22,79 +21,208 @@ use leptos_meta::*;
 use super::components::*;
 use super::helpers::*;
 use crate::extras::schema::{static_docs, StaticJsonLd};
+use crate::stats::horizon_data::{ConsensusProposal, LAST_REVIEWED, PROPOSALS};
 use crate::stats::server_fns::*;
 
-/// Skeleton placeholder for the signaling page main content. Used both as the
-/// Suspense fallback on initial load and when the resource is refetching after
-/// a BIP switch (stale data shouldn't render against the new BIP's chrome).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HorizonTab {
+    Live,
+    History,
+    Proposals,
+}
+
+impl HorizonTab {
+    fn from_query_and_hash(search: &str, hash: &str) -> Self {
+        let h = hash.trim_start_matches('#');
+        if h == "section-activation-history" {
+            return Self::History;
+        }
+        if h == "section-proposals" || PROPOSALS.iter().any(|p| p.slug == h) {
+            return Self::Proposals;
+        }
+        let query = search.trim_start_matches('?');
+        for pair in query.split('&') {
+            if let Some(val) = pair.strip_prefix("tab=") {
+                match val {
+                    "history" => return Self::History,
+                    "proposals" => return Self::Proposals,
+                    "live" => return Self::Live,
+                    _ => {}
+                }
+            }
+        }
+        Self::Live
+    }
+
+    #[cfg(feature = "hydrate")]
+    fn sync_url(self) {
+        if let Some(win) = leptos::web_sys::window() {
+            if let Ok(hist) = win.history() {
+                let url = match self {
+                    Self::Live => "/observatory/horizon",
+                    Self::History => "/observatory/horizon?tab=history",
+                    Self::Proposals => "/observatory/horizon?tab=proposals",
+                };
+                let _ = hist.replace_state_with_url(
+                    &wasm_bindgen::JsValue::NULL,
+                    "",
+                    Some(url),
+                );
+            }
+        }
+    }
+}
+
+/// Skeleton placeholder for the live BIP-54 telemetry block.
 #[component]
 fn SignalingSkeleton() -> impl IntoView {
     view! {
         <div class="space-y-6">
-            // Status card skeleton (~280px: pct number, progress bars, BIP description)
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                 <div class="flex flex-col lg:flex-row lg:items-start lg:gap-8">
                     <div class="flex-1 space-y-3 mb-4 lg:mb-0">
-                        <div class="h-8 w-32 bg-white/5 rounded"></div>
-                        <div class="h-2.5 bg-white/5 rounded-full"></div>
-                        <div class="h-1.5 w-3/4 bg-white/5 rounded-full"></div>
-                        <div class="h-3 w-1/2 bg-white/5 rounded"></div>
-                        <div class="h-3 w-1/3 bg-white/5 rounded"></div>
+                        <div class="h-8 w-32 bg-white/10 rounded animate-pulse"></div>
+                        <div class="h-2.5 bg-white/10 rounded-full animate-pulse"></div>
+                        <div class="h-1.5 w-3/4 bg-white/10 rounded-full animate-pulse"></div>
+                        <div class="h-3 w-1/2 bg-white/10 rounded animate-pulse"></div>
                     </div>
                     <div class="lg:max-w-sm lg:border-l lg:border-white/10 lg:pl-8 space-y-2">
-                        <div class="h-4 w-40 bg-white/5 rounded"></div>
-                        <div class="h-3 bg-white/5 rounded"></div>
-                        <div class="h-3 bg-white/5 rounded"></div>
-                        <div class="h-3 w-4/5 bg-white/5 rounded"></div>
-                        <div class="h-3 bg-white/5 rounded"></div>
-                        <div class="h-3 w-3/4 bg-white/5 rounded"></div>
+                        <div class="h-4 w-40 bg-white/10 rounded animate-pulse"></div>
+                        <div class="h-3 bg-white/10 rounded animate-pulse"></div>
+                        <div class="h-3 w-4/5 bg-white/10 rounded animate-pulse"></div>
                     </div>
                 </div>
             </div>
-            // Miner breakdown skeleton (~260px: list of 6 pool rows)
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                <div class="h-4 w-40 bg-white/5 rounded mb-4"></div>
-                <div class="space-y-2.5">
-                    <div class="h-4 bg-white/5 rounded"></div>
-                    <div class="h-4 bg-white/5 rounded"></div>
-                    <div class="h-4 bg-white/5 rounded"></div>
-                    <div class="h-4 bg-white/5 rounded"></div>
-                    <div class="h-4 bg-white/5 rounded"></div>
-                    <div class="h-4 bg-white/5 rounded"></div>
-                </div>
-            </div>
-            // Block grid skeleton (~260px: the 2016-cell grid)
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                <div class="h-4 w-32 bg-white/5 rounded mb-4"></div>
-                <div class="h-[200px] bg-white/5 rounded"></div>
-            </div>
-            // Period history chart skeleton: block icon plus the shared loading label.
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                <div class="h-4 w-48 bg-white/5 rounded mb-4"></div>
-                <div class="h-[450px] flex items-center justify-center">
-                    <div class="flex flex-col items-center gap-3">
-                        <div class="animate-pulse">
-                            <div class="w-12 h-12 rounded-lg bg-[#f7931a]/10 border border-[#f7931a]/20 flex items-center justify-center">
-                                <svg class="w-6 h-6 text-[#f7931a]/40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                                    <rect x="3" y="3" width="18" height="18" rx="2"/>
-                                    <path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>
-                                </svg>
-                            </div>
-                        </div>
-                        <span class="text-xs text-white/30">"Loading chart data..."</span>
-                    </div>
-                </div>
+                <div class="h-4 w-40 bg-white/10 rounded mb-4 animate-pulse"></div>
+                <div class="h-[180px] bg-white/5 rounded animate-pulse"></div>
             </div>
         </div>
     }
 }
 
-/// BIP signaling tracker page. Fetches per-block signaling data and period-level
-/// aggregates, then renders status card, miner breakdown, block grid, and history chart.
+/// Curated neutral consensus proposal reference card (Proposals tab).
+#[component]
+fn ProposalCard(
+    proposal: &'static ConsensusProposal,
+    default_open: bool,
+    on_jump_live: Callback<()>,
+) -> impl IntoView {
+    let (expanded, set_expanded) = signal(default_open);
+    view! {
+        <article
+            id=proposal.slug
+            class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6 transition-colors hover:border-white/25"
+        >
+            <div class="flex flex-wrap items-center gap-2 mb-2.5">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/40">
+                    {proposal.bip}
+                </span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-white/10 text-white/80">
+                    {proposal.category}
+                </span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                    {format!("BIP status: {}", proposal.status)}
+                </span>
+                {proposal.has_live_tracker.then(|| view! {
+                    <button
+                        type="button"
+                        on:click=move |_| on_jump_live.run(())
+                        class="ml-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                    >
+                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                        "View live tracker \u{2192}"
+                    </button>
+                })}
+            </div>
+
+            <h3 class="text-base sm:text-lg font-bold text-white mb-2">
+                {proposal.title}
+            </h3>
+
+            // Plain-English intro always visible
+            <p class="text-xs sm:text-sm text-white/85 leading-relaxed mb-3">
+                {proposal.eli5}
+            </p>
+
+            // Expandable deeper 3-part breakdown
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 text-xs font-medium text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                    on:click=move |_| set_expanded.update(|v| *v = !*v)
+                >
+                    <span>{move || if expanded.get() { "Hide technical breakdown" } else { "Read what it enables, trade-offs & technical spec" }}</span>
+                    <span class="text-[10px]">{move || if expanded.get() { "\u{25B4}" } else { "\u{25BE}" }}</span>
+                </button>
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                    {proposal.related_link.map(|(lbl, href)| view! {
+                        <a href=href class="text-white/75 hover:text-[#f7931a] underline decoration-white/25 hover:decoration-[#f7931a] underline-offset-2 transition-colors">
+                            {lbl}
+                        </a>
+                    })}
+                    <a
+                        href=proposal.spec_link.1
+                        target="_blank"
+                        rel="noopener"
+                        class="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 transition-colors"
+                    >
+                        {proposal.spec_link.0}
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                        </svg>
+                    </a>
+                </div>
+            </div>
+
+            <div class=move || if expanded.get() { "mt-4 pt-4 border-t border-white/10 grid grid-cols-1 lg:grid-cols-3 gap-4" } else { "hidden" }>
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                    <div class="text-[10px] font-bold uppercase tracking-widest text-emerald-300 mb-1.5">"What it enables"</div>
+                    <p class="text-xs text-white/80 leading-relaxed">{proposal.enables}</p>
+                </div>
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                    <div class="text-[10px] font-bold uppercase tracking-widest text-amber-300 mb-1.5">"Trade-offs & debate"</div>
+                    <p class="text-xs text-white/80 leading-relaxed">{proposal.tradeoffs}</p>
+                </div>
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                    <div class="text-[10px] font-bold uppercase tracking-widest text-sky-300 mb-1.5">"Technical & measurement"</div>
+                    <p class="text-xs text-white/80 leading-relaxed">{proposal.technical}</p>
+                </div>
+            </div>
+        </article>
+    }
+}
+
+/// Horizon page (exported as `SignalingPage` to keep route imports clean while
+/// serving `/observatory/horizon` with a 301 redirect from `/observatory/signaling`).
 #[component]
 pub fn SignalingPage() -> impl IntoView {
+    let location = leptos_router::hooks::use_location();
+    let initial_tab = HorizonTab::from_query_and_hash(
+        &location.search.get_untracked(),
+        &location.hash.get_untracked(),
+    );
+    let (active_tab, set_active_tab) = signal(initial_tab);
+    let select_tab = move |tab: HorizonTab| {
+        set_active_tab.set(tab);
+        #[cfg(feature = "hydrate")]
+        tab.sync_url();
+    };
+
     let (bip_method, set_bip_method) = signal("locktime".to_string());
     let (period_offset, set_period_offset) = signal(0u64);
+    let (selected_history_id, set_selected_history_id) =
+        signal("taproot".to_string());
+
+    let bit_scan_res = LocalResource::new(move || async move {
+        fetch_horizon_bit_scan().await.map_err(|e| e.to_string())
+    });
+
+    let history_res = LocalResource::new(move || async move {
+        fetch_horizon_activation_curves()
+            .await
+            .map_err(|e| e.to_string())
+    });
 
     let signaling_data = LocalResource::new(move || {
         let method = bip_method.get();
@@ -102,8 +230,6 @@ pub fn SignalingPage() -> impl IntoView {
         async move {
             let stats =
                 fetch_stats_summary().await.map_err(|e| e.to_string())?;
-            // BIP-54 has no version bit, so the server switches on `method` and
-            // ignores this. A version-bit BIP maps its method string to its bit here.
             let bit = 0u32;
 
             let current_period = stats.max_height / 2016;
@@ -132,316 +258,650 @@ pub fn SignalingPage() -> impl IntoView {
         }
     });
 
+    let selected_history_option = Signal::derive(move || {
+        let id = selected_history_id.get();
+        history_res
+            .get()
+            .and_then(|r| r.ok())
+            .and_then(|curves| curves.into_iter().find(|c| c.id == id))
+            .map(|curve| {
+                let v = crate::stats::charts::horizon_activation_curve_chart(
+                    &curve,
+                );
+                serde_json::to_string(&v).unwrap_or_default()
+            })
+            .unwrap_or_default()
+    });
+
     view! {
-        <Title text="BIP Signaling Tracker | We Hodl BTC"/>
-        <Meta name="description" content="Track Bitcoin Improvement Proposal signaling in real time. Monitor miner readiness for proposed protocol upgrades via version bit signaling and coinbase compliance across 2,016-block retarget periods."/>
-        <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/signaling"/>
+        <Title text="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"/>
+        <Meta name="description" content="Where Bitcoin is going: neutral guides to active consensus proposals (BIP-54, CTV, OP_CAT, TXHASH/CSFS, BIP-360), live BIP-9 version-bit and BIP-54 signaling telemetry, and node-verified soft-fork activation history from BIP-34 to Taproot and BIP-110."/>
+        <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/horizon"/>
         <StaticJsonLd doc=static_docs::DATASET_SIGNALING/>
 
-        // Slim hero banner
-        <div class="relative rounded-2xl overflow-hidden mb-6">
+        // Hero banner
+        <div class="relative rounded-2xl overflow-hidden mb-5">
             <img
                 src="/img/observatory_hero.png"
-                alt="BIP Signaling Tracker"
+                alt="Horizon"
                 class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
             />
             <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
             <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"Signaling"</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">"Track miner readiness for proposed Bitcoin protocol upgrades"</p>
+                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"Horizon"</h1>
+                <p class="text-xs sm:text-sm text-white/80 max-w-2xl mx-auto px-4 text-center drop-shadow">
+                    "Live on-chain signaling telemetry, soft-fork activation history, and consensus proposals"
+                </p>
             </div>
         </div>
 
-        // SEO: crawlable description for search engines (visually hidden, accessible)
-        <p class="sr-only">
-            "Track miner readiness for proposed Bitcoin protocol upgrades. The block grid shows per-block signaling, while the period chart tracks progress toward activation thresholds across 2,016-block retarget windows."
-        </p>
-
-        // BIP selector + Period navigator in one row
-        <div class="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
-            // BIP selector
-            <div class="relative inline-block">
-                <select
-                    aria-label="BIP proposal"
-                    class="appearance-none bg-[#0a1a2e] text-white/80 text-sm border border-white/10 rounded-xl pl-3 pr-8 py-2 cursor-pointer focus:outline-none focus:border-[#f7931a]/40 transition-colors"
-                    prop:value=move || bip_method.get()
-                    on:change=move |ev| {
-                        use wasm_bindgen::JsCast;
-                        if let Some(t) = ev.target() {
-                            if let Ok(s) = t.dyn_into::<leptos::web_sys::HtmlSelectElement>() {
-                                set_bip_method.set(s.value());
-                                set_period_offset.set(0);
-                            }
-                        }
-                    }
-                >
-                    <option value="locktime">"BIP-54: Consensus Cleanup (Locktime)"</option>
-                </select>
-                <svg class="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
-                </svg>
-            </div>
-
-            // Period navigator
-            <div class="flex items-center gap-3">
+        // Segmented tab bar + provenance badge
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+            <div
+                role="tablist"
+                aria-label="Horizon sections"
+                class="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#0d2137] border border-white/15 self-start"
+            >
                 <button
-                    class=move || {
-                        if period_offset.get() >= 11 {
-                            "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/20 border border-white/5 cursor-not-allowed"
-                        } else {
-                            "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/60 border border-white/10 hover:text-white hover:border-white/25 hover:bg-white/5 transition-all cursor-pointer"
-                        }
-                    }
-                    on:click=move |_| {
-                        if period_offset.get_untracked() < 11 {
-                            set_period_offset.update(|o| *o += 1);
-                        }
+                    type="button"
+                    role="tab"
+                    aria-selected=move || if active_tab.get() == HorizonTab::Live { "true" } else { "false" }
+                    on:click=move |_| select_tab(HorizonTab::Live)
+                    class=move || if active_tab.get() == HorizonTab::Live {
+                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#f7931a] text-black shadow-sm cursor-pointer transition-all"
+                    } else {
+                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-white/75 hover:text-white hover:bg-white/10 cursor-pointer transition-all"
                     }
                 >
-                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
-                    </svg>
-                    "Older"
+                    <span class=move || if active_tab.get() == HorizonTab::Live {
+                        "w-2 h-2 rounded-full bg-black/70"
+                    } else {
+                        "w-2 h-2 rounded-full bg-emerald-400"
+                    }></span>
+                    "Live Chain Telemetry"
                 </button>
-                <span class="text-xs text-white/50 font-medium min-w-[100px] text-center">
-                    {move || {
-                        let o = period_offset.get();
-                        if o == 0 { "Current Period".to_string() } else { format!("{} periods ago", o) }
-                    }}
-                </span>
                 <button
-                    class=move || {
-                        if period_offset.get() == 0 {
-                            "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/20 border border-white/5 cursor-not-allowed"
-                        } else {
-                            "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/60 border border-white/10 hover:text-white hover:border-white/25 hover:bg-white/5 transition-all cursor-pointer"
-                        }
+                    type="button"
+                    role="tab"
+                    aria-selected=move || if active_tab.get() == HorizonTab::History { "true" } else { "false" }
+                    on:click=move |_| select_tab(HorizonTab::History)
+                    class=move || if active_tab.get() == HorizonTab::History {
+                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#f7931a] text-black shadow-sm cursor-pointer transition-all"
+                    } else {
+                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-white/75 hover:text-white hover:bg-white/10 cursor-pointer transition-all"
                     }
-                    disabled=move || period_offset.get() == 0
-                    on:click=move |_| set_period_offset.update(|o| *o = o.saturating_sub(1))
                 >
-                    "Newer"
-                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-                    </svg>
+                    "Activation History"
+                    <span class=move || if active_tab.get() == HorizonTab::History {
+                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-black/15 text-black/80"
+                    } else {
+                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-white/10 text-white/70"
+                    }>"8"</span>
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected=move || if active_tab.get() == HorizonTab::Proposals { "true" } else { "false" }
+                    on:click=move |_| select_tab(HorizonTab::Proposals)
+                    class=move || if active_tab.get() == HorizonTab::Proposals {
+                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#f7931a] text-black shadow-sm cursor-pointer transition-all"
+                    } else {
+                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-white/75 hover:text-white hover:bg-white/10 cursor-pointer transition-all"
+                    }
+                >
+                    "Consensus Proposals"
+                    <span class=move || if active_tab.get() == HorizonTab::Proposals {
+                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-black/15 text-black/80"
+                    } else {
+                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-white/10 text-white/70"
+                    }>{PROPOSALS.len()}</span>
                 </button>
             </div>
+            <span class="text-[11px] font-mono text-white/65">
+                {format!("Signaling live from node \u{b7} Editorial BIP status reviewed {LAST_REVIEWED}")}
+            </span>
         </div>
 
-        // Skeleton heights are sized to roughly match each loaded section
-        // so the page doesn't shrink → grow on navigation (CLS jank).
-        // Structure mirrors the loaded view: status card, miner breakdown,
-        // block grid, period history chart.
-        <Suspense fallback=move || view! { <SignalingSkeleton/> }>
-            {move || {
-                signaling_data.get().map(|result| {
-                    match result {
-                        Ok(((ref blocks, ref period_stats), ref periods, p_start, p_end, _current_p, _target_p, ref data_method)) => {
-                            // If the user has switched BIP but the resource hasn't caught up yet,
-                            // show the same loading skeleton the rest of the page uses. Otherwise
-                            // we'd render new BIP chrome (threshold, labels) against the previous
-                            // BIP's data, which is misleading.
-                            if bip_method.get() != *data_method {
-                                return view! { <SignalingSkeleton/> }.into_any();
-                            }
-                            let is_locktime = data_method == "locktime";
-                            let threshold = 95.0;
-                            let mined = period_stats.total_blocks;
-                            let is_current = period_offset.get() == 0;
-                            let remaining = if is_current { 2016u64.saturating_sub(mined) } else { 0 };
-                            let pct = period_stats.signaled_pct;
-                            let bar_width = format!("{}%", (mined as f64 / 2016.0 * 100.0).min(100.0));
-                            let activated = pct >= threshold;
-                            let bar_color = if activated { "#22c55e" } else if pct >= threshold * 0.7 { "#f7931a" } else { "#ef4444" };
-                            let status_text = if activated { "Threshold reached" } else if is_current { "In progress" } else { "Did not activate" };
-                            let status_color = if activated { "text-green-400" } else if pct >= threshold * 0.7 { "text-[#f7931a]" } else { "text-red-400/70" };
+        // ===================================================================
+        // TAB 1: LIVE CHAIN TELEMETRY (VERSION-BIT SCANNER + BIP-54)
+        // ===================================================================
+        <section
+            id="section-live-telemetry"
+            role="tabpanel"
+            class=move || if active_tab.get() == HorizonTab::Live { "mb-8" } else { "hidden" }
+        >
+            <div class="mb-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 class="text-lg sm:text-xl font-bold text-white">"Live On-Chain Telemetry"</h2>
+                    <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                        "Measured directly from node blocks"
+                    </span>
+                </div>
+                <p class="text-xs sm:text-sm text-white/70 mt-1">
+                    "Live scan of BIP-9 version bits across the current 2,016-block retarget window, followed by per-block BIP-54 coinbase compatibility tracking."
+                </p>
+            </div>
 
-                            // BIP description (compact). Becomes a branch on `data_method`
-                            // again once a second BIP is tracked.
-                            let bip_desc: (&str, &str, &str, &str) =
-                                ("BIP-54: Consensus Cleanup", "Addresses four protocol vulnerabilities: timewarp attack, worst-case block validation time, 64-byte transaction exploits, and a theoretical edge case in BIP-34's duplicate coinbase txid prevention. There is no formal signaling mechanism for BIP-54. This tracker checks compatibility: coinbase nLockTime = height\u{2009}\u{2212}\u{2009}1 and nSequence != 0xFFFFFFFF (timelock not disabled).", "95%", "https://github.com/bitcoin/bips/blob/master/bip-0054.md");
-
-                            // Aggregate miner signaling data
-                            let mut miner_map: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
-                            for b in blocks.iter() {
-                                let name = if b.miner.is_empty() { "Unknown".to_string() } else { b.miner.clone() };
-                                let entry = miner_map.entry(name).or_insert((0, 0));
-                                entry.1 += 1; // total
-                                if b.signaled {
-                                    entry.0 += 1; // signaled
-                                }
-                            }
-                            // Sort by signaled count descending
-                            let mut miner_list: Vec<(String, u64, u64)> = miner_map
-                                .into_iter()
-                                .map(|(name, (signaled, total))| (name, signaled, total))
-                                .collect();
-                            miner_list.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-
-                            let grid_cells = blocks.iter().map(|b| {
-                                let signaled = b.signaled;
-                                let color = if signaled { "bg-green-500/70" } else { "bg-red-500/30" };
-                                let marker = if signaled { "\u{2713}" } else { "\u{2717}" };
-                                let sig_label = if is_locktime { if signaled { "compatible" } else { "not compatible" } } else if signaled { "signaled" } else { "not signaled" };
-                                let label = format!("Block {} by {}, {}", b.height, b.miner, sig_label);
-                                let title = format!("#{} | {}{}", b.height, b.miner, if signaled { " \u{2713}" } else { "" });
-                                let h = b.height;
-                                view! {
-                                    <div
-                                        role="button"
-                                        tabindex="0"
-                                        aria-label=label
-                                        class=format!("w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-sm cursor-pointer hover:ring-1 hover:ring-white/50 flex items-center justify-center text-[6px] lg:text-[7px] text-white/40 {color}")
-                                        title=title
-                                        on:click=move |_| { show_block_detail(h); }
-                                        on:keydown=move |ev: leptos::ev::KeyboardEvent| {
-                                            if ev.key() == "Enter" || ev.key() == " " {
-                                                ev.prevent_default();
-                                                show_block_detail(h);
-                                            }
-                                        }
-                                    >{marker}</div>
-                                }
-                            }).collect::<Vec<_>>();
-
-                            let start_height = 940_000u64;
-                            let filtered: Vec<_> = periods.iter()
-                                .filter(|p| p.end_height >= start_height)
-                                .cloned()
-                                .collect();
-                            let periods_chart = serde_json::to_string(&crate::stats::charts::signaling_periods_chart(&filtered, threshold)).unwrap_or_default();
-
+            // Automatic BIP-9 Version-Bit Scanner
+            <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6 mb-6">
+                <Suspense fallback=move || view! {
+                    <div class="h-24 bg-white/5 rounded-xl animate-pulse"></div>
+                }>
+                    {move || match bit_scan_res.get() {
+                        Some(Ok(scan)) => {
+                            let none_active = scan.active_bits.is_empty();
                             view! {
-                                <div class="space-y-6">
-                                    // Status card: progress + BIP info combined
-                                    <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                                        <div class="flex flex-col lg:flex-row lg:items-start lg:gap-8">
-                                            // Left: Signaling stats
-                                            <div class="flex-1 mb-4 lg:mb-0">
-                                                <div class="flex items-baseline gap-3 mb-3">
-                                                    <span class="text-3xl font-bold text-white font-mono">{format!("{:.1}%", pct)}</span>
-                                                    <span class=format!("text-sm font-medium {status_color}")>{status_text}</span>
-                                                </div>
-                                                // Signaling bar (percentage of blocks that signaled)
-                                                <div class="mb-1">
-                                                    <div class="flex items-center justify-between mb-1">
-                                                        <span class="text-[10px] text-white/40">{if is_locktime { "Compatibility" } else { "Signaling" }}</span>
-                                                        <span class="text-[10px] text-white/40 font-mono">{format!("{} / {} blocks", format_number(period_stats.signaled_count), format_number(mined))}</span>
-                                                    </div>
-                                                    <div class="h-2.5 bg-white/5 rounded-full overflow-hidden">
-                                                        <div
-                                                            class="h-full rounded-full transition-all duration-500"
-                                                            style=format!("width: {}%; background: {bar_color}", pct.min(100.0))
-                                                        ></div>
-                                                    </div>
-                                                </div>
-                                                // Period progress bar (how far through the 2016-block window)
-                                                <div class="mb-3">
-                                                    <div class="flex items-center justify-between mb-1">
-                                                        <span class="text-[10px] text-white/40">"Period progress"</span>
-                                                        <span class="text-[10px] text-white/40 font-mono">{format!("{} / 2,016", format_number(mined))}</span>
-                                                    </div>
-                                                    <div class="h-1.5 bg-white/5 rounded-full overflow-hidden">
-                                                        <div
-                                                            class="h-full rounded-full bg-white/20 transition-all duration-500"
-                                                            style=format!("width: {bar_width}")
-                                                        ></div>
-                                                    </div>
-                                                </div>
-                                                <div class="flex flex-wrap gap-x-6 gap-y-1 text-xs text-white/50">
-                                                    {if is_current {
-                                                        Some(view! { <span>{format!("{} remaining", format_number(remaining))}</span> })
-                                                    } else {
-                                                        None
-                                                    }}
-                                                    <span>{format!("threshold: {}%", threshold as u32)}</span>
-                                                </div>
-                                                <p class="text-xs text-white/30 mt-2 font-mono">
-                                                    {format!("Blocks {} \u{2013} {}", format_number(p_start), format_number(p_end))}
-                                                </p>
-                                            </div>
-                                            // Right: BIP description
-                                            <div class="lg:max-w-sm lg:border-l lg:border-white/10 lg:pl-8">
-                                                <h3 class="text-sm text-white font-semibold mb-1.5">{bip_desc.0}</h3>
-                                                <p class="text-xs text-white/50 leading-relaxed mb-2">{bip_desc.1}</p>
-                                                <a
-                                                    href=bip_desc.3
-                                                    target="_blank"
-                                                    rel="noopener"
-                                                    class="inline-flex items-center gap-1 text-[11px] text-[#f7931a]/70 hover:text-[#f7931a] transition-colors"
-                                                >
-                                                    "Read BIP specification"
-                                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                                        <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
-                                                    </svg>
-                                                </a>
-                                            </div>
+                                <div>
+                                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                                        <div>
+                                            <h3 class="text-sm sm:text-base font-semibold text-white">
+                                                {if none_active {
+                                                    "No BIP-9 Soft Fork Is Actively Signaling"
+                                                } else {
+                                                    "Active BIP-9 Version-Bit Signaling Detected"
+                                                }}
+                                            </h3>
+                                            <p class="text-xs text-white/70 mt-0.5 font-mono">
+                                                {format!(
+                                                    "Retarget period #{} \u{b7} Blocks #{}\u{2013}#{} ({} / 2,016 mined)",
+                                                    format_number(scan.period),
+                                                    format_number(scan.start_height),
+                                                    format_number(scan.end_height),
+                                                    format_number(scan.blocks_mined),
+                                                )}
+                                            </p>
                                         </div>
+                                        <span class=if none_active {
+                                            "px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-white/10 text-white/80 self-start"
+                                        } else {
+                                            "px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/40 self-start"
+                                        }>
+                                            {if none_active {
+                                                "0 active bits (>= 1%)".to_string()
+                                            } else {
+                                                format!("{} active bit(s)", scan.active_bits.len())
+                                            }}
+                                        </span>
                                     </div>
 
-                                    // Miner signaling breakdown
-                                    <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                                        <h3 class="text-sm text-white/70 font-semibold mb-4">"Mining Pool Signaling"</h3>
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                                            {miner_list.iter().map(|(name, signaled, total)| {
-                                                let pct = if *total > 0 { *signaled as f64 / *total as f64 * 100.0 } else { 0.0 };
-                                                let bar_w = format!("{}%", pct.min(100.0));
-                                                let color = if pct >= 90.0 { "#22c55e" } else if pct >= 50.0 { "#f7931a" } else if *signaled > 0 { "#ef4444" } else { "#334155" };
-                                                let name_display = if name.len() > 20 { format!("{}...", &name[..18]) } else { name.clone() };
-                                                view! {
-                                                    <div class="bg-white/[0.03] rounded-lg px-3 py-2.5">
-                                                        <div class="flex items-center justify-between mb-1.5">
-                                                            <span class="text-xs text-white/80 font-medium truncate mr-2">{name_display}</span>
-                                                            <span class="text-xs text-white/50 font-mono whitespace-nowrap">{format!("{}/{}", signaled, total)}</span>
+                                    // Compact 13-bit matrix (bits 0..=12; bits 13..=28 are BIP-320 Overt ASICBoost)
+                                    <div class="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-13 gap-2 mb-3">
+                                        {scan.signaling_bits.iter().map(|b| {
+                                            let hot = b.signaled_pct >= 1.0;
+                                            let cls = if hot {
+                                                "bg-[#f7931a]/15 border border-[#f7931a]/50 rounded-lg p-2 text-center"
+                                            } else {
+                                                "bg-[#0a1a2e] border border-white/10 rounded-lg p-2 text-center"
+                                            };
+                                            view! {
+                                                <div class=cls title=format!("Bit {}: {} of {} blocks ({:.2}%)", b.bit, b.signaled_count, scan.blocks_mined, b.signaled_pct)>
+                                                    <div class="text-[10px] font-mono text-white/65">{format!("Bit {}", b.bit)}</div>
+                                                    <div class=if hot { "text-xs font-mono font-bold text-[#f7931a]" } else { "text-xs font-mono text-white/80" }>
+                                                        {format!("{:.1}%", b.signaled_pct)}
+                                                    </div>
+                                                </div>
+                                            }
+                                        }).collect::<Vec<_>>()}
+                                    </div>
+                                    <p class="text-[11px] text-white/60 leading-relaxed">
+                                        "Scans BIP-9 signaling bits 0 through 12 on blocks with top-three version bits 001. Bits 13 through 28 are excluded because mining hardware flips them continuously as extra nonce space under BIP-320 (Overt ASICBoost)."
+                                    </p>
+                                </div>
+                            }.into_any()
+                        }
+                        Some(Err(_)) => view! {
+                            <p class="text-xs text-white/65">"Unable to scan current window version bits."</p>
+                        }.into_any(),
+                        None => view! {
+                            <div class="h-24 bg-white/5 rounded-xl animate-pulse"></div>
+                        }.into_any(),
+                    }}
+                </Suspense>
+            </div>
+
+            // BIP-54 selector + Period navigator
+            <div class="flex flex-col sm:flex-row items-center justify-between gap-4 mb-5">
+                <div class="relative inline-block">
+                    <select
+                        aria-label="Live compatibility tracker"
+                        class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-sm border border-white/15 rounded-xl pl-3 pr-8 py-2 cursor-pointer focus:outline-none focus:border-[#f7931a]/50 transition-colors"
+                        prop:value=move || bip_method.get()
+                        on:change=move |ev| {
+                            use wasm_bindgen::JsCast;
+                            if let Some(t) = ev.target() {
+                                if let Ok(s) = t.dyn_into::<leptos::web_sys::HtmlSelectElement>() {
+                                    set_bip_method.set(s.value());
+                                    set_period_offset.set(0);
+                                }
+                            }
+                        }
+                    >
+                        <option class="bg-[#0a1a2e] text-white" value="locktime" selected>"BIP-54: Consensus Cleanup (Coinbase Locktime)"</option>
+                    </select>
+                    <svg class="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                    </svg>
+                </div>
+
+                <div class="flex items-center gap-3">
+                    <button
+                        class=move || {
+                            if period_offset.get() >= 11 {
+                                "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/30 border border-white/10 cursor-not-allowed"
+                            } else {
+                                "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/80 border border-white/15 hover:text-white hover:border-white/35 hover:bg-white/10 transition-all cursor-pointer"
+                            }
+                        }
+                        on:click=move |_| {
+                            if period_offset.get_untracked() < 11 {
+                                set_period_offset.update(|o| *o += 1);
+                            }
+                        }
+                    >
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+                        </svg>
+                        "Older"
+                    </button>
+                    <span class="text-xs text-white/80 font-medium min-w-[100px] text-center">
+                        {move || {
+                            let o = period_offset.get();
+                            if o == 0 { "Current Period".to_string() } else { format!("{} periods ago", o) }
+                        }}
+                    </span>
+                    <button
+                        class=move || {
+                            if period_offset.get() == 0 {
+                                "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/30 border border-white/10 cursor-not-allowed"
+                            } else {
+                                "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/80 border border-white/15 hover:text-white hover:border-white/35 hover:bg-white/10 transition-all cursor-pointer"
+                            }
+                        }
+                        disabled=move || period_offset.get() == 0
+                        on:click=move |_| set_period_offset.update(|o| *o = o.saturating_sub(1))
+                    >
+                        "Newer"
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <Suspense fallback=move || view! { <SignalingSkeleton/> }>
+                {move || {
+                    signaling_data.get().map(|result| {
+                        match result {
+                            Ok(((ref blocks, ref period_stats), ref periods, p_start, p_end, _current_p, _target_p, ref data_method)) => {
+                                if bip_method.get() != *data_method {
+                                    return view! { <SignalingSkeleton/> }.into_any();
+                                }
+                                let is_locktime = data_method == "locktime";
+                                let threshold = 95.0;
+                                let mined = period_stats.total_blocks;
+                                let is_current = period_offset.get() == 0;
+                                let remaining = if is_current { 2016u64.saturating_sub(mined) } else { 0 };
+                                let pct = period_stats.signaled_pct;
+                                let bar_width = format!("{}%", (mined as f64 / 2016.0 * 100.0).min(100.0));
+                                let activated = pct >= threshold;
+                                let bar_color = if activated { "#22c55e" } else if pct >= threshold * 0.7 { "#f7931a" } else { "#ef4444" };
+                                let status_text = if activated { "Threshold reached" } else if is_current { "In progress" } else { "Below 95% compatibility" };
+                                let status_color = if activated { "text-green-400" } else if pct >= threshold * 0.7 { "text-[#f7931a]" } else { "text-red-400" };
+
+                                let bip_desc: (&str, &str, &str) = (
+                                    "BIP-54 Coinbase Compatibility",
+                                    "There is no formal activation bit for BIP-54 yet. This tracker measures pool readiness by checking whether each block's coinbase sets nLockTime = height - 1 with a non-final nSequence (anything other than 0xFFFFFFFF).",
+                                    "https://github.com/bitcoin/bips/blob/master/bip-0054.md",
+                                );
+
+                                let mut miner_map: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
+                                for b in blocks.iter() {
+                                    let name = if b.miner.is_empty() { "Unknown".to_string() } else { b.miner.clone() };
+                                    let entry = miner_map.entry(name).or_insert((0, 0));
+                                    entry.1 += 1;
+                                    if b.signaled {
+                                        entry.0 += 1;
+                                    }
+                                }
+                                let mut miner_list: Vec<(String, u64, u64)> = miner_map
+                                    .into_iter()
+                                    .map(|(name, (signaled, total))| (name, signaled, total))
+                                    .collect();
+                                miner_list.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+
+                                let grid_cells = blocks.iter().map(|b| {
+                                    let signaled = b.signaled;
+                                    let color = if signaled { "bg-green-500/75" } else { "bg-red-500/35" };
+                                    let marker = if signaled { "\u{2713}" } else { "\u{2717}" };
+                                    let sig_label = if is_locktime { if signaled { "compatible" } else { "not compatible" } } else if signaled { "signaled" } else { "not signaled" };
+                                    let label = format!("Block {} by {}, {}", b.height, b.miner, sig_label);
+                                    let title = format!("#{} | {}{}", b.height, b.miner, if signaled { " \u{2713}" } else { "" });
+                                    let h = b.height;
+                                    view! {
+                                        <div
+                                            role="button"
+                                            tabindex="0"
+                                            aria-label=label
+                                            class=format!("w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-sm cursor-pointer hover:ring-1 hover:ring-white/70 flex items-center justify-center text-[6px] lg:text-[7px] text-white/70 {color}")
+                                            title=title
+                                            on:click=move |_| { show_block_detail(h); }
+                                            on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                                                if ev.key() == "Enter" || ev.key() == " " {
+                                                    ev.prevent_default();
+                                                    show_block_detail(h);
+                                                }
+                                            }
+                                        >{marker}</div>
+                                    }
+                                }).collect::<Vec<_>>();
+
+                                let start_height = 940_000u64;
+                                let filtered: Vec<_> = periods.iter()
+                                    .filter(|p| p.end_height >= start_height)
+                                    .cloned()
+                                    .collect();
+                                let periods_chart = serde_json::to_string(&crate::stats::charts::signaling_periods_chart(&filtered, threshold)).unwrap_or_default();
+
+                                view! {
+                                    <div class="space-y-6">
+                                        // Status card
+                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                            <div class="flex flex-col lg:flex-row lg:items-start lg:gap-8">
+                                                <div class="flex-1 mb-4 lg:mb-0">
+                                                    <div class="flex items-baseline gap-3 mb-3">
+                                                        <span class="text-3xl font-bold text-white font-mono">{format!("{:.1}%", pct)}</span>
+                                                        <span class=format!("text-sm font-medium {status_color}")>{status_text}</span>
+                                                    </div>
+                                                    <div class="mb-2">
+                                                        <div class="flex items-center justify-between mb-1">
+                                                            <span class="text-[11px] text-white/70">{if is_locktime { "Compatibility" } else { "Signaling" }}</span>
+                                                            <span class="text-[11px] text-white/75 font-mono">{format!("{} / {} blocks", format_number(period_stats.signaled_count), format_number(mined))}</span>
                                                         </div>
-                                                        <div class="h-1.5 bg-white/5 rounded-full overflow-hidden">
+                                                        <div class="h-2.5 bg-white/10 rounded-full overflow-hidden">
                                                             <div
-                                                                class="h-full rounded-full"
-                                                                style=format!("width: {bar_w}; background: {color}")
+                                                                class="h-full rounded-full transition-all duration-500"
+                                                                style=format!("width: {}%; background: {bar_color}", pct.min(100.0))
                                                             ></div>
                                                         </div>
                                                     </div>
-                                                }
-                                            }).collect::<Vec<_>>()}
-                                        </div>
-                                    </div>
-
-                                    // Block grid
-                                    <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                                        <div class="flex items-center justify-between mb-3">
-                                            <h3 class="text-sm text-white/70 font-semibold">"Block Grid"</h3>
-                                            <div class="flex items-center gap-3 text-[10px] text-white/40">
-                                                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-green-500/70"></span>{if is_locktime { "Compatible" } else { "Signaled" }}</span>
-                                                <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-red-500/30"></span>{if is_locktime { "Not compatible" } else { "Not signaled" }}</span>
+                                                    <div class="mb-3">
+                                                        <div class="flex items-center justify-between mb-1">
+                                                            <span class="text-[11px] text-white/65">"Period progress"</span>
+                                                            <span class="text-[11px] text-white/70 font-mono">{format!("{} / 2,016", format_number(mined))}</span>
+                                                        </div>
+                                                        <div class="h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                                            <div
+                                                                class="h-full rounded-full bg-white/35 transition-all duration-500"
+                                                                style=format!("width: {bar_width}")
+                                                            ></div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="flex flex-wrap gap-x-6 gap-y-1 text-xs text-white/75">
+                                                        {if is_current {
+                                                            Some(view! { <span>{format!("{} remaining", format_number(remaining))}</span> })
+                                                        } else {
+                                                            None
+                                                        }}
+                                                        <span>{format!("reference threshold: {}%", threshold as u32)}</span>
+                                                    </div>
+                                                    <p class="text-xs text-white/65 mt-2 font-mono">
+                                                        {format!("Blocks #{} \u{2013} #{}", format_number(p_start), format_number(p_end))}
+                                                    </p>
+                                                </div>
+                                                <div class="lg:max-w-sm lg:border-l lg:border-white/15 lg:pl-8">
+                                                    <h3 class="text-sm text-white font-semibold mb-1.5">{bip_desc.0}</h3>
+                                                    <p class="text-xs text-white/75 leading-relaxed mb-2.5">{bip_desc.1}</p>
+                                                    <div class="flex flex-wrap items-center gap-4">
+                                                        <button
+                                                            type="button"
+                                                            on:click=move |_| select_tab(HorizonTab::Proposals)
+                                                            class="inline-flex items-center gap-1 text-xs font-medium text-sky-300 hover:text-sky-200 cursor-pointer transition-colors"
+                                                        >
+                                                            "Read BIP-54 brief \u{2192}"
+                                                        </button>
+                                                        <a
+                                                            href=bip_desc.2
+                                                            target="_blank"
+                                                            rel="noopener"
+                                                            class="inline-flex items-center gap-1 text-xs text-[#f7931a] hover:text-[#fbbf24] transition-colors"
+                                                        >
+                                                            "BIP-54 spec"
+                                                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                                                            </svg>
+                                                        </a>
+                                                    </div>
+                                                </div>
                                             </div>
                                         </div>
-                                        <div class="flex flex-wrap gap-1">
-                                            {grid_cells}
+
+                                        // Miner breakdown
+                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                            <h3 class="text-sm text-white font-semibold mb-4">"Mining Pool Compatibility"</h3>
+                                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                                {miner_list.iter().map(|(name, signaled, total)| {
+                                                    let pct = if *total > 0 { *signaled as f64 / *total as f64 * 100.0 } else { 0.0 };
+                                                    let bar_w = format!("{}%", pct.min(100.0));
+                                                    let color = if pct >= 90.0 { "#22c55e" } else if pct >= 50.0 { "#f7931a" } else if *signaled > 0 { "#ef4444" } else { "#475569" };
+                                                    let name_display = if name.len() > 22 { format!("{}...", &name[..20]) } else { name.clone() };
+                                                    view! {
+                                                        <div class="bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2.5">
+                                                            <div class="flex items-center justify-between mb-1.5">
+                                                                <span class="text-xs text-white/90 font-medium truncate mr-2">{name_display}</span>
+                                                                <span class="text-xs text-white/70 font-mono whitespace-nowrap">{format!("{}/{}", signaled, total)}</span>
+                                                            </div>
+                                                            <div class="h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                                                <div
+                                                                    class="h-full rounded-full"
+                                                                    style=format!("width: {bar_w}; background: {color}")
+                                                                ></div>
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                }).collect::<Vec<_>>()}
+                                            </div>
+                                        </div>
+
+                                        // Block grid
+                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                            <div class="flex items-center justify-between mb-3">
+                                                <h3 class="text-sm text-white font-semibold">"Block Grid (click any block to inspect)"</h3>
+                                                <div class="flex items-center gap-3 text-[11px] text-white/75">
+                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-green-500/75"></span>{if is_locktime { "Compatible" } else { "Signaled" }}</span>
+                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-red-500/35"></span>{if is_locktime { "Not compatible" } else { "Not signaled" }}</span>
+                                                </div>
+                                            </div>
+                                            <div class="flex flex-wrap gap-1">
+                                                {grid_cells}
+                                            </div>
+                                        </div>
+
+                                        // Period History chart
+                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                            <h3 class="text-sm text-white font-semibold mb-4">"BIP-54 Period History"</h3>
+                                            <Chart id="chart-signaling-periods" option=Signal::derive(move || periods_chart.clone())/>
                                         </div>
                                     </div>
+                                }.into_any()
+                            }
+                            Err(ref _e) => {
+                                view! {
+                                    <DataLoadError on_retry=Callback::new(move |_| signaling_data.refetch())/>
+                                }.into_any()
+                            }
+                        }
+                    })
+                }}
+            </Suspense>
+        </section>
 
-                                    // History chart
-                                    <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                                        <h3 class="text-sm text-white/70 font-semibold mb-4">"Period History"</h3>
-                                        <Chart id="chart-signaling-periods" option=Signal::derive(move || periods_chart.clone())/>
+        // ===================================================================
+        // TAB 2: HISTORICAL SOFT-FORK ACTIVATION CURVES
+        // ===================================================================
+        <section
+            id="section-activation-history"
+            role="tabpanel"
+            class=move || if active_tab.get() == HorizonTab::History { "mb-8" } else { "hidden" }
+        >
+            <div class="mb-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 class="text-lg sm:text-xl font-bold text-white">"Soft-Fork Activation History"</h2>
+                    <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                        "Reconstructed from stored block headers & coinbases"
+                    </span>
+                </div>
+                <p class="text-xs sm:text-sm text-white/70 mt-1">
+                    "Consensus change in Bitcoin is rare by design. Compare how past soft forks locked in alongside contested proposals that failed or were called off."
+                </p>
+            </div>
+
+            <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                <Suspense fallback=move || view! {
+                    <div class="h-36 bg-white/5 rounded-xl animate-pulse"></div>
+                }>
+                    {move || match history_res.get() {
+                        Some(Ok(curves)) if !curves.is_empty() => {
+                            let active_id = selected_history_id.get();
+                            let active = curves
+                                .iter()
+                                .find(|c| c.id == active_id)
+                                .or_else(|| curves.first())
+                                .cloned()
+                                .unwrap();
+                            let outcome_cls = if active.outcome == "Activated" {
+                                "px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35"
+                            } else {
+                                "px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-red-500/15 text-red-300 border border-red-400/35"
+                            };
+                            let act_height = active.activation_height;
+                            let periods_label = active
+                                .periods_to_lockin
+                                .map(|p| format!("{p} retarget period{}", if p == 1 { "" } else { "s" }))
+                                .unwrap_or_else(|| "Never locked in".to_string());
+
+                            view! {
+                                <div>
+                                    // Proposal selector pills
+                                    <div class="flex flex-wrap items-center gap-2 mb-5">
+                                        {curves.iter().map(|c| {
+                                            let cid = c.id.clone();
+                                            let cid_click = c.id.clone();
+                                            let is_sel = cid == active.id;
+                                            let is_failed = c.outcome != "Activated";
+                                            let label = format!("{} \u{b7} {}", c.bip, c.name);
+                                            let cls = if is_sel {
+                                                "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black cursor-pointer transition-colors"
+                                            } else if is_failed {
+                                                "px-3 py-1.5 rounded-full text-xs font-medium bg-red-500/10 text-red-200 hover:bg-red-500/20 border border-red-400/25 cursor-pointer transition-colors"
+                                            } else {
+                                                "px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] text-white/80 hover:bg-white/15 hover:text-white border border-white/10 cursor-pointer transition-colors"
+                                            };
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class=cls
+                                                    on:click=move |_| set_selected_history_id.set(cid_click.clone())
+                                                >{label}</button>
+                                            }
+                                        }).collect::<Vec<_>>()}
+                                    </div>
+
+                                    // Selected proposal summary header
+                                    <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-4 mb-5 pb-4 border-b border-white/10">
+                                        <div class="max-w-2xl">
+                                            <div class="flex flex-wrap items-center gap-2 mb-1.5">
+                                                <h3 class="text-base sm:text-lg font-bold text-white">
+                                                    {format!("{}: {}", active.bip, active.name)}
+                                                </h3>
+                                                <span class=outcome_cls>{active.outcome.clone()}</span>
+                                            </div>
+                                            <p class="text-xs sm:text-sm text-white/80 leading-relaxed">
+                                                {active.summary.clone()}
+                                            </p>
+                                        </div>
+                                        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3 shrink-0 min-w-[260px]">
+                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
+                                                <div class="text-[10px] uppercase tracking-wider text-white/60">"Mechanism"</div>
+                                                <div class="text-xs font-mono text-white font-semibold mt-0.5">{active.mechanism.clone()}</div>
+                                            </div>
+                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
+                                                <div class="text-[10px] uppercase tracking-wider text-white/60">"Lock-in Pace"</div>
+                                                <div class="text-xs font-mono text-[#f7931a] font-semibold mt-0.5">{periods_label}</div>
+                                            </div>
+                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
+                                                <div class="text-[10px] uppercase tracking-wider text-white/60">
+                                                    {if act_height.is_some() { "Activation" } else { "Outcome Date" }}
+                                                </div>
+                                                <div class="text-xs font-mono text-white font-semibold mt-0.5">
+                                                    {match act_height {
+                                                        Some(h) => view! {
+                                                            <button
+                                                                type="button"
+                                                                class="text-[#f7931a] hover:underline cursor-pointer"
+                                                                on:click=move |_| show_block_detail(h)
+                                                            >{format!("#{} ({})", format_number(h), active.activation_date)}</button>
+                                                        }.into_any(),
+                                                        None => view! { <span>{active.activation_date.clone()}</span> }.into_any(),
+                                                    }}
+                                                </div>
+                                            </div>
+                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
+                                                <div class="text-[10px] uppercase tracking-wider text-white/60">"Signaled Blocks"</div>
+                                                <div class="text-xs font-mono text-white font-semibold mt-0.5">{format_number(active.total_signaling_blocks)}</div>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             }.into_any()
                         }
-                        Err(ref _e) => {
-                            view! {
-                                <div class="flex flex-col items-center justify-center py-12 gap-3">
-                                    <svg class="w-10 h-10 text-[#f7931a]/40" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
-                                    </svg>
-                                    <p class="text-sm text-white/50">"Unable to load signaling data"</p>
-                                    <p class="text-xs text-white/30">"The Bitcoin node may be temporarily unavailable. Try refreshing in a moment."</p>
-                                </div>
-                            }.into_any()
-                        }
-                    }
-                })
-            }}
-        </Suspense>
+                        Some(Ok(_)) => view! {
+                            <p class="text-xs text-white/65">"No activation history available yet."</p>
+                        }.into_any(),
+                        Some(Err(_)) => view! {
+                            <DataLoadError on_retry=Callback::new(move |_| history_res.refetch())/>
+                        }.into_any(),
+                        None => view! {
+                            <div class="h-36 bg-white/5 rounded-xl animate-pulse"></div>
+                        }.into_any(),
+                    }}
+                </Suspense>
+
+                // Mounted once outside the reactive pill closure so switching
+                // soft-fork pills updates the existing ECharts instance in place
+                // without leaking DOM/observers or flashing blank.
+                <Chart id="chart-horizon-history" option=selected_history_option/>
+            </div>
+        </section>
+
+        // ===================================================================
+        // TAB 3: CONSENSUS PROPOSALS REFERENCE
+        // ===================================================================
+        <section
+            id="section-proposals"
+            role="tabpanel"
+            class=move || if active_tab.get() == HorizonTab::Proposals { "mb-8" } else { "hidden" }
+        >
+            <div class="mb-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 class="text-lg sm:text-xl font-bold text-white">"Active Consensus Proposals"</h2>
+                    <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                        "Editorial reference (off-chain BIPs repo)"
+                    </span>
+                </div>
+                <p class="text-xs sm:text-sm text-white/70 mt-1">
+                    "Most Bitcoin protocol proposals spend years in review and never reach the chain. Each brief states what the proposal changes, what it enables, and what both sides argue without taking a position."
+                </p>
+            </div>
+
+            <div class="space-y-4">
+                {PROPOSALS.iter().enumerate().map(|(i, p)| view! {
+                    <ProposalCard
+                        proposal=p
+                        default_open=i == 0
+                        on_jump_live=Callback::new(move |_| select_tab(HorizonTab::Live))
+                    />
+                }).collect::<Vec<_>>()}
+            </div>
+        </section>
     }
 }

@@ -27,9 +27,9 @@ use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::heartbeat_client::{
     fee_band_for_rate, format_fee_rate, hb_v2_exit_history_mode,
     hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
-    hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_tx,
-    hb_v2_set_spotlight_filter, primary_notable_label, HistoryModeInfo,
-    PendingBlockBanner, PinnedTxStatus, PinnedTxView,
+    hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage,
+    hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, primary_notable_label,
+    HistoryModeInfo, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
@@ -165,6 +165,38 @@ pub fn HeartbeatPage() -> impl IntoView {
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (coverage_note, set_coverage_note) = signal(Option::<String>::None);
     let (pinned_tx, set_pinned_tx) = signal(Option::<PinnedTxView>::None);
+    let (lineage_direct_only, set_lineage_direct_only) = signal(false);
+    let (show_lineage_info, set_show_lineage_info) = signal(false);
+    // Sync pinned transaction's unconfirmed parent/child lineage onto the canvas
+    // spotlight overlay (clears automatically when unpinned or confirmed).
+    Effect::new(move |_| {
+        let direct_only = lineage_direct_only.get();
+        match pinned_tx.get() {
+            Some(ref p) if matches!(p.status, PinnedTxStatus::Unconfirmed) => {
+                if let Some(lin) =
+                    p.deep.as_ref().and_then(|d| d.lineage.as_ref())
+                {
+                    let payload = serde_json::json!({
+                        "pinned": p.txid,
+                        "parents": lin.parents,
+                        "children": lin.children,
+                        "ancestors": lin.ancestors,
+                        "descendants": lin.descendants,
+                        "edges": lin.edges,
+                        "directOnly": direct_only,
+                    });
+                    if let Ok(s) = serde_json::to_string(&payload) {
+                        hb_v2_set_pinned_lineage(Some(&s));
+                    } else {
+                        hb_v2_set_pinned_lineage(None);
+                    }
+                } else {
+                    hb_v2_set_pinned_lineage(None);
+                }
+            }
+            _ => hb_v2_set_pinned_lineage(None),
+        }
+    });
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (pinned_queue, set_pinned_queue) =
         signal(Option::<QueuePosition>::None);
@@ -1528,6 +1560,160 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     <div class="text-[10px] lg:text-[11px] text-[#ffa500] uppercase font-semibold">"OP_RETURN Message"</div>
                                                     <p class="text-[11px] lg:text-xs text-white/90 break-words whitespace-pre-wrap">{msg}</p>
                                                 </div>
+                                            })}
+
+                                            // Mempool Package & Parent/Child Lineage card (unconfirmed chains / CPFP)
+                                            {deep.as_ref().and_then(|d| d.lineage.clone()).map(|lin| {
+                                                let pkg_vb = lin.ancestor_vsize.max(lin.descendant_vsize);
+                                                let pkg_summary = format!(
+                                                    "{} anc \u{b7} {} desc \u{b7} {} vB",
+                                                    lin.ancestor_count,
+                                                    lin.descendant_count,
+                                                    super::helpers::format_number(pkg_vb),
+                                                );
+                                                let parents_list = lin.parents.clone();
+                                                let children_list = lin.children.clone();
+                                                let cpfp_boosted = lin.cpfp_boosted;
+                                                let paying_for_parent = lin.paying_for_parent;
+                                                let has_deep_tree = (lin.ancestor_count as usize) > parents_list.len()
+                                                    || (lin.descendant_count as usize) > children_list.len();
+                                                let eff_rate_str = if lin.effective_fee_rate < 1.0 {
+                                                    format!("{:.2} sat/vB", lin.effective_fee_rate)
+                                                } else {
+                                                    format!("{:.1} sat/vB", lin.effective_fee_rate)
+                                                };
+                                                view! {
+                                                    <div class="rounded-lg bg-sky-500/[0.06] border border-sky-400/25 p-2.5 space-y-2 text-[10px] lg:text-[11px] font-mono">
+                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class="text-sky-300 font-semibold uppercase tracking-wider text-[10px]">
+                                                                    "Mempool Package & Lineage"
+                                                                </span>
+                                                                <button
+                                                                    type="button"
+                                                                    aria-label="How mempool package and lineage work"
+                                                                    aria-expanded=move || if show_lineage_info.get() { "true" } else { "false" }
+                                                                    title="How mempool packages, CPFP, and parent/child arcs work"
+                                                                    on:click=move |_| set_show_lineage_info.update(|v| *v = !*v)
+                                                                    class=move || if show_lineage_info.get() {
+                                                                        "inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-sans font-bold bg-sky-400/25 text-sky-200 border border-sky-400/50 cursor-pointer transition-colors"
+                                                                    } else {
+                                                                        "inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-sans font-bold bg-white/10 hover:bg-sky-400/20 text-white/70 hover:text-sky-200 border border-white/15 cursor-pointer transition-colors"
+                                                                    }
+                                                                >"i"</button>
+                                                            </div>
+                                                            <div class="flex items-center gap-2">
+                                                                <span class="text-white/75">{pkg_summary}</span>
+                                                                {has_deep_tree.then(|| view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
+                                                                        class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-white/10 hover:bg-white/20 text-white/85 border border-white/15 cursor-pointer transition-colors"
+                                                                        title="Toggle between direct parents/children only and full ancestor/descendant tree"
+                                                                    >
+                                                                        {move || if lineage_direct_only.get() { "Direct only" } else { "Full tree" }}
+                                                                    </button>
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                        <div class=move || if show_lineage_info.get() {
+                                                            "font-sans text-[11px] leading-relaxed text-white/80 bg-[#0a1a2e]/90 border border-sky-400/25 rounded-md p-2.5 space-y-1.5"
+                                                        } else {
+                                                            "hidden"
+                                                        }>
+                                                            <p>
+                                                                "Unconfirmed transactions can spend outputs from other unconfirmed transactions, forming a parent-to-child chain waiting in the mempool."
+                                                            </p>
+                                                            <p>
+                                                                <strong class="text-white/95">"CPFP & Effective Mining Rate: "</strong>
+                                                                "Miners must include all unconfirmed parents before a child can confirm. A higher-fee child can boost a low-fee parent at their combined package rate (CPFP), while a child spending an unconfirmed parent is scored at its combined ancestor rate."
+                                                            </p>
+                                                            <p class="text-white/70">
+                                                                "On the canvas, cyan flows in from parents (-1) and emerald flows out to children (+1). Click any highlighted brick or tx pill to walk the chain."
+                                                            </p>
+                                                        </div>
+                                                        <div class="flex flex-wrap items-center justify-between gap-2 bg-[#0a1a2e]/70 rounded px-2 py-1 border border-white/10">
+                                                            <span class="text-white/75">"Effective Mining Rate"</span>
+                                                            <span class="inline-flex items-center gap-1.5">
+                                                                <span class="text-white font-bold">{eff_rate_str}</span>
+                                                                {cpfp_boosted.then(|| view! {
+                                                                    <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-semibold text-emerald-300">"CPFP boosted"</span>
+                                                                })}
+                                                                {(!cpfp_boosted && paying_for_parent).then(|| view! {
+                                                                    <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-semibold text-amber-300">"Paying for parent"</span>
+                                                                })}
+                                                            </span>
+                                                        </div>
+                                                        {(!parents_list.is_empty()).then(|| view! {
+                                                            <div class="space-y-1">
+                                                                <div class="text-[10px] text-sky-300/90 font-semibold uppercase tracking-wider">
+                                                                    {format!("Unconfirmed Parents ({})", parents_list.len())}
+                                                                </div>
+                                                                <div class="flex flex-wrap gap-1.5">
+                                                                    {parents_list.into_iter().map(|ptx| {
+                                                                        let short = short_io_label(&ptx);
+                                                                        let target = ptx.clone();
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                title=format!("Pin parent transaction {ptx}")
+                                                                                class="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 hover:text-white cursor-pointer transition-colors"
+                                                                                on:click=move |_| {
+                                                                                    #[cfg(feature = "hydrate")]
+                                                                                    {
+                                                                                        if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
+                                                                                            c.search(&target);
+                                                                                        }
+                                                                                    }
+                                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                                    {
+                                                                                        let _ = &target;
+                                                                                    }
+                                                                                }
+                                                                            >
+                                                                                "\u{2191} "{short}
+                                                                            </button>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            </div>
+                                                        })}
+                                                        {(!children_list.is_empty()).then(|| view! {
+                                                            <div class="space-y-1">
+                                                                <div class="text-[10px] text-emerald-300/90 font-semibold uppercase tracking-wider">
+                                                                    {format!("Unconfirmed Children ({})", children_list.len())}
+                                                                </div>
+                                                                <div class="flex flex-wrap gap-1.5">
+                                                                    {children_list.into_iter().map(|ctx| {
+                                                                        let short = short_io_label(&ctx);
+                                                                        let target = ctx.clone();
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                title=format!("Pin child transaction {ctx}")
+                                                                                class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 hover:text-white cursor-pointer transition-colors"
+                                                                                on:click=move |_| {
+                                                                                    #[cfg(feature = "hydrate")]
+                                                                                    {
+                                                                                        if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
+                                                                                            c.search(&target);
+                                                                                        }
+                                                                                    }
+                                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                                    {
+                                                                                        let _ = &target;
+                                                                                    }
+                                                                                }
+                                                                            >
+                                                                                "\u{2193} "{short}
+                                                                            </button>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            </div>
+                                                        })}
+                                                    </div>
+                                                }
                                             })}
 
                                             // Collapsible Inputs & Outputs disclosure (replaces redundant counts row)

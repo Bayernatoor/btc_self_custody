@@ -425,9 +425,170 @@ fn built_charts() -> Vec<(&'static ChartMeta, bool, serde_json::Value)> {
                 false,
                 super::block_time_distribution_chart(&blocks),
             )),
+            Source::Extended(which) => {
+                for is_daily in [false, true] {
+                    let ext = synthetic_extended(is_daily);
+                    let v = match which {
+                        registry::ExtendedChart::PqExposedStock => {
+                            super::pq_exposed_stock_chart(&ext)
+                        }
+                        registry::ExtendedChart::UtxoValueByType => {
+                            super::utxo_value_by_type_chart(&ext)
+                        }
+                        registry::ExtendedChart::SameTxReuse => {
+                            super::same_tx_reuse_chart(&ext)
+                        }
+                        registry::ExtendedChart::CoinjoinActivity => {
+                            super::coinjoin_activity_chart(&ext)
+                        }
+                        registry::ExtendedChart::TimelocksSpending => {
+                            super::timelocks_spending_chart(&ext)
+                        }
+                        registry::ExtendedChart::WitnessSplit => {
+                            super::witness_split_chart(&ext)
+                        }
+                        registry::ExtendedChart::Sub1ZeroFeeTxs => {
+                            super::sub1_zerofee_txs_chart(&ext)
+                        }
+                        registry::ExtendedChart::UnclaimedRewards => {
+                            super::unclaimed_rewards_chart(&ext)
+                        }
+                    };
+                    out.push((meta, is_daily, v));
+                }
+            }
+            Source::MergedMining => {
+                for is_daily in [false, true] {
+                    let mm = synthetic_merged_mining(is_daily);
+                    out.push((
+                        meta,
+                        is_daily,
+                        super::merged_mining_tags_chart(&mm),
+                    ));
+                }
+            }
         }
     }
     out
+}
+
+fn synthetic_extended(
+    is_daily: bool,
+) -> crate::stats::types::ExtendedSeriesData {
+    use crate::stats::types::{
+        ExtendedPoint, ExtendedSeriesData, ExtendedStock,
+    };
+    let n: usize = if is_daily { 900 } else { 600 };
+    let base_date = chrono::NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+    let points = (0..n)
+        .map(|i| {
+            let iu = i as u64;
+            let ii = i as i64;
+            let date = if is_daily {
+                (base_date + chrono::Duration::days(ii))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            } else {
+                String::new()
+            };
+            ExtendedPoint {
+                date,
+                height: 800_000 + iu * 10,
+                timestamp: 1_700_000_000
+                    + iu * if is_daily { 86_400 } else { 600 },
+                block_count: if is_daily { 144 } else { 1 },
+                same_tx_reuse_tx_count: 100 + iu * 2,
+                same_tx_reuse_value: 10_000_000_000 + iu * 100_000,
+                uncompressed_pubkey_count: 20 + iu,
+                net_p2pk_value: -1_000_000 + ii * 5_000,
+                net_multisig_value: 500_000 + ii * 1_000,
+                net_p2tr_value: 20_000_000 + ii * 50_000,
+                net_p2pkh_value: 10_000_000 + ii * 20_000,
+                net_p2sh_value: 15_000_000 + ii * 10_000,
+                net_p2wpkh_value: 50_000_000 + ii * 40_000,
+                net_p2wsh_value: 12_000_000 + ii * 15_000,
+                net_p2a_value: 0,
+                net_other_value: 100_000,
+                timelock_height_count: 500 + iu * 3,
+                timelock_time_count: 10 + iu,
+                csv_input_count: 80 + iu * 2,
+                sighash_non_all_count: 40 + iu,
+                coinjoin_tx_count: 5 + (iu % 12),
+                coinjoin_value: 500_000_000 + iu * 1_000_000,
+                dust_output_count: 200 + iu * 2,
+                sub1_satvb_tx_count: 300 + iu * 4,
+                zero_fee_tx_count: 2 + (iu % 5),
+                unclaimed_reward_sats: if i % 20 == 0 { 10_000_000 } else { 0 },
+                segwit_v0_witness_bytes: 50_000_000 + iu * 100_000,
+                taproot_witness_bytes: 20_000_000 + iu * 80_000,
+            }
+        })
+        .collect();
+    ExtendedSeriesData {
+        is_daily,
+        stock_before: ExtendedStock {
+            p2pk_value: 170_000_000_000_000,
+            multisig_value: 6_000_000_000,
+            p2tr_value: 20_000_000_000_000,
+            p2pkh_value: 450_000_000_000_000,
+            p2sh_value: 360_000_000_000_000,
+            p2wpkh_value: 800_000_000_000_000,
+            p2wsh_value: 170_000_000_000_000,
+            p2a_value: 0,
+            other_value: 200_000_000_000,
+            unclaimed_reward_sats: 2_800_000_000,
+        },
+        points,
+    }
+}
+
+fn synthetic_merged_mining(
+    is_daily: bool,
+) -> crate::stats::types::MergedMiningSeriesData {
+    use crate::stats::types::{MergedMiningPoint, MergedMiningSeriesData};
+    let n: usize = if is_daily { 900 } else { 600 };
+    let base_date = chrono::NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+    let points = (0..n)
+        .map(|i| {
+            let iu = i as u64;
+            let date = if is_daily {
+                (base_date + chrono::Duration::days(i as i64))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            } else {
+                String::new()
+            };
+            MergedMiningPoint {
+                date,
+                height: 800_000 + iu * 10,
+                timestamp: 1_700_000_000
+                    + iu * if is_daily { 86_400 } else { 600 },
+                block_count: if is_daily { 144 } else { 1 },
+                rsk: if is_daily { 60 + (iu % 20) } else { iu % 2 },
+                core_dao: if is_daily {
+                    40 + (iu % 15)
+                } else {
+                    (iu + 1) % 2
+                },
+                exsat: if is_daily {
+                    25 + (iu % 10)
+                } else {
+                    u64::from(iu.is_multiple_of(3))
+                },
+                hathor: if is_daily {
+                    20 + (iu % 8)
+                } else {
+                    u64::from(iu.is_multiple_of(4))
+                },
+                syscoin: if is_daily {
+                    15 + (iu % 6)
+                } else {
+                    u64::from(iu.is_multiple_of(5))
+                },
+            }
+        })
+        .collect();
+    MergedMiningSeriesData { is_daily, points }
 }
 
 /// Series types present in a built option, deduplicated.
@@ -3261,6 +3422,8 @@ mod tests {
             "fee-heatmap (per block)",
             "halving-era (daily)",
             "halving-era (per block)",
+            "merged-mining-tags (daily)",
+            "merged-mining-tags (per block)",
             "multi-velocity (daily)",
             "multi-velocity (per block)",
             // Joined when the protocol fee bands were unstacked. Stacked,
@@ -3272,6 +3435,14 @@ mod tests {
             "protocol-fee-competition (per block)",
             "protocol-fees (daily)",
             "protocol-fees (per block)",
+            "same-tx-reuse (daily)",
+            "same-tx-reuse (per block)",
+            "stamps-counterparty (daily)",
+            "stamps-counterparty (per block)",
+            "sub1-zerofee-txs (daily)",
+            "sub1-zerofee-txs (per block)",
+            "timelocks-spending (daily)",
+            "timelocks-spending (per block)",
             "utxo-flow (daily)",
             "utxo-flow (per block)",
         ];

@@ -125,8 +125,8 @@ pub fn ObservatoryPage() -> impl IntoView {
                     <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/50 to-transparent"></div>
                     <div class="absolute inset-0 flex flex-col items-center justify-end pb-4 sm:pb-5">
                         <h1 class="text-2xl sm:text-3xl lg:text-4xl font-title text-white mb-1.5 drop-shadow-lg">"The Bitcoin Observatory"</h1>
-                        <p class="text-sm sm:text-base text-white/60 max-w-lg mx-auto px-4 text-center drop-shadow">
-                            "Real-time readings, historical records, and 50+ charts of the Bitcoin network."
+                        <p class="text-sm sm:text-base text-white/75 max-w-lg mx-auto px-4 text-center drop-shadow">
+                            "Real-time readings, historical records, and 77 interactive charts of the Bitcoin network."
                         </p>
                     </div>
                 </div>

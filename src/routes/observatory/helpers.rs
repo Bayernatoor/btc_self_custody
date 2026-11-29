@@ -287,6 +287,168 @@ pub async fn resolve_window(
     }
 }
 
+/// Stamped key identifying the currently selected chart window.
+pub type WindowStamp = (String, Option<String>, Option<String>);
+
+/// Stamped `LocalResource` fetching `ExtendedSeriesData` (per-block or daily)
+/// through `resolve_window` so every chart page and `single_chart` agree.
+pub fn use_extended_series(
+    state: &super::shared::ObservatoryState,
+    enabled: bool,
+) -> LocalResource<(
+    WindowStamp,
+    Result<crate::stats::types::ExtendedSeriesData, String>,
+)> {
+    let range = state.range;
+    let custom_from = state.custom_from;
+    let custom_to = state.custom_to;
+    LocalResource::new(move || {
+        let r = range.get();
+        let cf = custom_from.get();
+        let ct = custom_to.get();
+        let stamp = (r.clone(), cf.clone(), ct.clone());
+        async move {
+            if !enabled {
+                return (stamp, Err(String::new()));
+            }
+            let out = async move {
+                let stats = crate::stats::server_fns::fetch_stats_summary()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let (from, to, from_ts, to_ts) =
+                    resolve_window(&r, cf.clone(), ct.clone(), &stats).await?;
+                if from > to {
+                    return Ok(
+                        crate::stats::types::ExtendedSeriesData::default(),
+                    );
+                }
+                let span = to.saturating_sub(from);
+                let daily = crate::stats::types::uses_daily_aggregates(span);
+                let (lo, hi) =
+                    if daily { (from_ts, to_ts) } else { (from, to) };
+                crate::stats::server_fns::fetch_extended_series(lo, hi, daily)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            .await;
+            (stamp, out)
+        }
+    })
+}
+
+/// Stamped `LocalResource` fetching `MergedMiningSeriesData` through `resolve_window`.
+pub fn use_merged_mining_series(
+    state: &super::shared::ObservatoryState,
+    enabled: bool,
+) -> LocalResource<(
+    WindowStamp,
+    Result<crate::stats::types::MergedMiningSeriesData, String>,
+)> {
+    let range = state.range;
+    let custom_from = state.custom_from;
+    let custom_to = state.custom_to;
+    LocalResource::new(move || {
+        let r = range.get();
+        let cf = custom_from.get();
+        let ct = custom_to.get();
+        let stamp = (r.clone(), cf.clone(), ct.clone());
+        async move {
+            if !enabled {
+                return (stamp, Err(String::new()));
+            }
+            let out = async move {
+                let stats = crate::stats::server_fns::fetch_stats_summary()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let (from, to, from_ts, to_ts) =
+                    resolve_window(&r, cf.clone(), ct.clone(), &stats).await?;
+                if from > to {
+                    return Ok(
+                        crate::stats::types::MergedMiningSeriesData::default(),
+                    );
+                }
+                let span = to.saturating_sub(from);
+                let daily = crate::stats::types::uses_daily_aggregates(span);
+                let (lo, hi) =
+                    if daily { (from_ts, to_ts) } else { (from, to) };
+                crate::stats::server_fns::fetch_merged_mining_series(
+                    lo, hi, daily,
+                )
+                .await
+                .map_err(|e| e.to_string())
+            }
+            .await;
+            (stamp, out)
+        }
+    })
+}
+
+/// Build an ECharts option JSON signal from a stamped `ExtendedSeriesData` resource.
+pub fn extended_chart_option(
+    res: LocalResource<(
+        WindowStamp,
+        Result<crate::stats::types::ExtendedSeriesData, String>,
+    )>,
+    state: &super::shared::ObservatoryState,
+    builder: fn(&crate::stats::types::ExtendedSeriesData) -> serde_json::Value,
+) -> Signal<String> {
+    let range = state.range;
+    let custom_from = state.custom_from;
+    let custom_to = state.custom_to;
+    let overlay_flags = state.overlay_flags;
+    Signal::derive(move || {
+        let want = (range.get(), custom_from.get(), custom_to.get());
+        let flags = overlay_flags.get();
+        let Some((stamp, Ok(data))) = res.get() else {
+            return String::new();
+        };
+        if stamp != want {
+            return String::new();
+        }
+        let mut v = builder(&data);
+        if v.is_null() {
+            return String::new();
+        }
+        crate::stats::charts::apply_overlays(&mut v, &flags, data.is_daily);
+        crate::stats::charts::apply_scales(&mut v, &flags);
+        serde_json::to_string(&v).unwrap_or_default()
+    })
+}
+
+/// Build an ECharts option JSON signal from a stamped `MergedMiningSeriesData` resource.
+pub fn merged_mining_chart_option(
+    res: LocalResource<(
+        WindowStamp,
+        Result<crate::stats::types::MergedMiningSeriesData, String>,
+    )>,
+    state: &super::shared::ObservatoryState,
+    builder: fn(
+        &crate::stats::types::MergedMiningSeriesData,
+    ) -> serde_json::Value,
+) -> Signal<String> {
+    let range = state.range;
+    let custom_from = state.custom_from;
+    let custom_to = state.custom_to;
+    let overlay_flags = state.overlay_flags;
+    Signal::derive(move || {
+        let want = (range.get(), custom_from.get(), custom_to.get());
+        let flags = overlay_flags.get();
+        let Some((stamp, Ok(data))) = res.get() else {
+            return String::new();
+        };
+        if stamp != want {
+            return String::new();
+        }
+        let mut v = builder(&data);
+        if v.is_null() {
+            return String::new();
+        }
+        crate::stats::charts::apply_overlays(&mut v, &flags, data.is_daily);
+        crate::stats::charts::apply_scales(&mut v, &flags);
+        serde_json::to_string(&v).unwrap_or_default()
+    })
+}
+
 #[cfg(test)]
 mod window_tests {
     /// Every resource that takes a window must resolve it through
@@ -464,10 +626,11 @@ mod window_tests {
         let chart = include_str!("single_chart.rs");
         assert_eq!(
             chart.matches("if stamp != want {").count(),
-            3,
-            "the single-chart page has {} stamp checks; it needs one for the \
-             mining arm and one for each of the two bucket arms. A resource \
-             read without comparing its stamp paints the previous window.",
+            5,
+            "the single-chart page has {} stamp checks; it needs one for mining, \
+             one for extended, one for merged mining, and one for each of the \
+             two bucket arms. A resource read without comparing its stamp paints \
+             the previous window.",
             chart.matches("if stamp != want {").count()
         );
         // And the resources really are stamped, so the checks above cannot

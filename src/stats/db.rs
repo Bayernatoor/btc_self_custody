@@ -1074,6 +1074,7 @@ pub fn insert_blocks(
     // re-aggregated it. Same reasoning as the cache registry's "cannot ship
     // without an invalidation contract".
     refresh_daily_blocks_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
+    refresh_daily_extended_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
     tx.commit()?;
     Ok(())
 }
@@ -1248,6 +1249,7 @@ pub fn update_block_extras_raw(
         }
     }
     refresh_daily_blocks_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
+    refresh_daily_extended_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
     tx.commit()?;
     Ok(updated)
 }
@@ -1351,6 +1353,7 @@ pub fn update_block_extras(
     // columns added by a later ALTER TABLE, and without this every day it
     // touches keeps the DEFAULT 0 that the ALTER wrote into daily_blocks.
     refresh_daily_blocks_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
+    refresh_daily_extended_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
     tx.commit()?;
     Ok(())
 }
@@ -4863,15 +4866,28 @@ pub fn query_heartbeat_block_window(
 }
 
 /// Delete a block (and its 1:1 `block_extended_stats` row) atomically at a
-/// specific height (for reorg correction).
+/// specific height (for reorg correction), refreshing both daily rollups.
 pub fn delete_block(conn: &Connection, height: u64) -> rusqlite::Result<usize> {
     let tx = conn.unchecked_transaction()?;
+    let ts: Option<u64> = tx
+        .query_row(
+            "SELECT timestamp FROM blocks WHERE height = ?1",
+            params![height as i64],
+            |r| r.get::<_, i64>(0).map(|v| v as u64),
+        )
+        .optional()?;
     tx.execute(
         "DELETE FROM block_extended_stats WHERE height = ?1",
-        params![height],
+        params![height as i64],
     )?;
-    let deleted =
-        tx.execute("DELETE FROM blocks WHERE height = ?1", params![height])?;
+    let deleted = tx.execute(
+        "DELETE FROM blocks WHERE height = ?1",
+        params![height as i64],
+    )?;
+    if let Some(t) = ts {
+        refresh_daily_blocks_for_timestamps(&tx, std::iter::once(t))?;
+        refresh_daily_extended_day(&tx, &timestamp_to_date(t))?;
+    }
     tx.commit()?;
     Ok(deleted)
 }
@@ -5003,6 +5019,42 @@ pub fn init_block_extended_stats_table(
             unclaimed_reward_sats     INTEGER NOT NULL DEFAULT 0,
             taproot_witness_bytes     INTEGER NOT NULL DEFAULT 0,
             segwit_v0_witness_bytes   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS daily_extended_stats (
+            date                        TEXT PRIMARY KEY,
+            block_count                 INTEGER NOT NULL DEFAULT 0,
+            min_height                  INTEGER NOT NULL DEFAULT 0,
+            max_height                  INTEGER NOT NULL DEFAULT 0,
+            timestamp                   INTEGER NOT NULL DEFAULT 0,
+            same_tx_reuse_tx_count      INTEGER NOT NULL DEFAULT 0,
+            same_tx_reuse_value         INTEGER NOT NULL DEFAULT 0,
+            uncompressed_pubkey_count   INTEGER NOT NULL DEFAULT 0,
+            net_p2pk_value              INTEGER NOT NULL DEFAULT 0,
+            net_multisig_value          INTEGER NOT NULL DEFAULT 0,
+            net_p2tr_value              INTEGER NOT NULL DEFAULT 0,
+            net_p2pkh_value             INTEGER NOT NULL DEFAULT 0,
+            net_p2sh_value              INTEGER NOT NULL DEFAULT 0,
+            net_p2wpkh_value            INTEGER NOT NULL DEFAULT 0,
+            net_p2wsh_value             INTEGER NOT NULL DEFAULT 0,
+            net_p2a_value               INTEGER NOT NULL DEFAULT 0,
+            net_other_value             INTEGER NOT NULL DEFAULT 0,
+            timelock_height_count       INTEGER NOT NULL DEFAULT 0,
+            timelock_time_count         INTEGER NOT NULL DEFAULT 0,
+            csv_input_count             INTEGER NOT NULL DEFAULT 0,
+            sighash_non_all_count       INTEGER NOT NULL DEFAULT 0,
+            coinjoin_tx_count           INTEGER NOT NULL DEFAULT 0,
+            coinjoin_value              INTEGER NOT NULL DEFAULT 0,
+            dust_output_count           INTEGER NOT NULL DEFAULT 0,
+            sub1_satvb_tx_count         INTEGER NOT NULL DEFAULT 0,
+            zero_fee_tx_count           INTEGER NOT NULL DEFAULT 0,
+            unclaimed_reward_sats       INTEGER NOT NULL DEFAULT 0,
+            segwit_v0_witness_bytes     INTEGER NOT NULL DEFAULT 0,
+            taproot_witness_bytes       INTEGER NOT NULL DEFAULT 0,
+            rsk_blocks                  INTEGER NOT NULL DEFAULT 0,
+            core_dao_blocks             INTEGER NOT NULL DEFAULT 0,
+            exsat_blocks                INTEGER NOT NULL DEFAULT 0,
+            hathor_blocks               INTEGER NOT NULL DEFAULT 0,
+            syscoin_blocks              INTEGER NOT NULL DEFAULT 0
         );",
     )
 }
@@ -5093,7 +5145,8 @@ pub fn upsert_block_extended_stats_in_conn(
     Ok(written)
 }
 
-/// Insert or replace a batch of `block_extended_stats` rows in one transaction.
+/// Insert or replace a batch of `block_extended_stats` rows in one transaction,
+/// and incrementally refresh any affected UTC days in `daily_extended_stats`.
 pub fn upsert_block_extended_stats(
     conn: &Connection,
     rows: &[BlockExtendedStats],
@@ -5103,6 +5156,20 @@ pub fn upsert_block_extended_stats(
     }
     let tx = conn.unchecked_transaction()?;
     let written = upsert_block_extended_stats_in_conn(&tx, rows)?;
+    let mut dates: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    for r in rows {
+        if let Ok(d) = tx.query_row(
+            "SELECT date(timestamp, 'unixepoch') FROM blocks WHERE height = ?1",
+            params![r.height as i64],
+            |row| row.get::<_, String>(0),
+        ) {
+            dates.insert(d);
+        }
+    }
+    for d in &dates {
+        refresh_daily_extended_day(&tx, d)?;
+    }
     tx.commit()?;
     Ok(written)
 }
@@ -5203,6 +5270,836 @@ pub fn query_pq_live_stock(
         Some(h) => conn.query_row(sql, params![h as i64], map_row),
         None => conn.query_row(sql, [], map_row),
     }
+}
+
+/// Rebuild the entire `daily_extended_stats` rollup from `blocks` joined with
+/// `block_extended_stats`. Takes ~1.2s across 978k blocks on NVMe.
+pub fn rebuild_daily_extended_stats(
+    conn: &Connection,
+) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM daily_extended_stats", [])?;
+    let written = tx.execute(
+        "INSERT INTO daily_extended_stats (
+            date, block_count, min_height, max_height, timestamp,
+            same_tx_reuse_tx_count, same_tx_reuse_value, uncompressed_pubkey_count,
+            net_p2pk_value, net_multisig_value, net_p2tr_value,
+            net_p2pkh_value, net_p2sh_value, net_p2wpkh_value,
+            net_p2wsh_value, net_p2a_value, net_other_value,
+            timelock_height_count, timelock_time_count, csv_input_count, sighash_non_all_count,
+            coinjoin_tx_count, coinjoin_value, dust_output_count,
+            sub1_satvb_tx_count, zero_fee_tx_count, unclaimed_reward_sats,
+            segwit_v0_witness_bytes, taproot_witness_bytes,
+            rsk_blocks, core_dao_blocks, exsat_blocks, hathor_blocks, syscoin_blocks
+        )
+        SELECT
+            date(b.timestamp, 'unixepoch') AS d,
+            COUNT(*),
+            MIN(b.height),
+            MAX(b.height),
+            MAX(b.timestamp),
+            SUM(COALESCE(e.same_tx_reuse_tx_count, 0)),
+            SUM(COALESCE(e.same_tx_reuse_value, 0)),
+            SUM(COALESCE(e.uncompressed_pubkey_count, 0)),
+            SUM(COALESCE(e.net_p2pk_value, 0)),
+            SUM(COALESCE(e.net_multisig_value, 0)),
+            SUM(COALESCE(e.net_p2tr_value, 0)),
+            SUM(COALESCE(e.net_p2pkh_value, 0)),
+            SUM(COALESCE(e.net_p2sh_value, 0)),
+            SUM(COALESCE(e.net_p2wpkh_value, 0)),
+            SUM(COALESCE(e.net_p2wsh_value, 0)),
+            SUM(COALESCE(e.net_p2a_value, 0)),
+            SUM(COALESCE(e.net_other_value, 0)),
+            SUM(COALESCE(e.timelock_height_count, 0)),
+            SUM(COALESCE(e.timelock_time_count, 0)),
+            SUM(COALESCE(e.csv_input_count, 0)),
+            SUM(COALESCE(e.sighash_non_all_count, 0)),
+            SUM(COALESCE(e.coinjoin_tx_count, 0)),
+            SUM(COALESCE(e.coinjoin_value, 0)),
+            SUM(COALESCE(e.dust_output_count, 0)),
+            SUM(COALESCE(e.sub1_satvb_tx_count, 0)),
+            SUM(COALESCE(e.zero_fee_tx_count, 0)),
+            SUM(COALESCE(e.unclaimed_reward_sats, 0)),
+            SUM(COALESCE(e.segwit_v0_witness_bytes, 0)),
+            SUM(COALESCE(e.taproot_witness_bytes, 0)),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,RSKBLOCK,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,CORE,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,EXSAT,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,Hathor,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,Syscoin,*' THEN 1 ELSE 0 END)
+        FROM blocks b
+        LEFT JOIN block_extended_stats e ON e.height = b.height
+        GROUP BY d",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(written)
+}
+
+/// Refresh `daily_extended_stats` for every distinct UTC date covered by `timestamps`.
+fn refresh_daily_extended_for_timestamps<I: IntoIterator<Item = u64>>(
+    conn: &Connection,
+    timestamps: I,
+) -> rusqlite::Result<()> {
+    let mut dates: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    for ts in timestamps {
+        dates.insert(timestamp_to_date(ts));
+    }
+    for d in &dates {
+        refresh_daily_extended_day(conn, d)?;
+    }
+    Ok(())
+}
+
+/// Refresh a single UTC day (`YYYY-MM-DD`) in `daily_extended_stats`.
+pub fn refresh_daily_extended_day(
+    conn: &Connection,
+    date_str: &str,
+) -> rusqlite::Result<()> {
+    let Some(day_start) =
+        chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .map(|dt| dt.and_utc().timestamp())
+    else {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "invalid UTC date: {date_str}"
+        )));
+    };
+    let day_end = day_start + 86_399;
+    conn.execute(
+        "DELETE FROM daily_extended_stats WHERE date = ?1",
+        params![date_str],
+    )?;
+    conn.execute(
+        "INSERT INTO daily_extended_stats (
+            date, block_count, min_height, max_height, timestamp,
+            same_tx_reuse_tx_count, same_tx_reuse_value, uncompressed_pubkey_count,
+            net_p2pk_value, net_multisig_value, net_p2tr_value,
+            net_p2pkh_value, net_p2sh_value, net_p2wpkh_value,
+            net_p2wsh_value, net_p2a_value, net_other_value,
+            timelock_height_count, timelock_time_count, csv_input_count, sighash_non_all_count,
+            coinjoin_tx_count, coinjoin_value, dust_output_count,
+            sub1_satvb_tx_count, zero_fee_tx_count, unclaimed_reward_sats,
+            segwit_v0_witness_bytes, taproot_witness_bytes,
+            rsk_blocks, core_dao_blocks, exsat_blocks, hathor_blocks, syscoin_blocks
+        )
+        SELECT
+            ?1,
+            COUNT(*),
+            MIN(b.height),
+            MAX(b.height),
+            MAX(b.timestamp),
+            SUM(COALESCE(e.same_tx_reuse_tx_count, 0)),
+            SUM(COALESCE(e.same_tx_reuse_value, 0)),
+            SUM(COALESCE(e.uncompressed_pubkey_count, 0)),
+            SUM(COALESCE(e.net_p2pk_value, 0)),
+            SUM(COALESCE(e.net_multisig_value, 0)),
+            SUM(COALESCE(e.net_p2tr_value, 0)),
+            SUM(COALESCE(e.net_p2pkh_value, 0)),
+            SUM(COALESCE(e.net_p2sh_value, 0)),
+            SUM(COALESCE(e.net_p2wpkh_value, 0)),
+            SUM(COALESCE(e.net_p2wsh_value, 0)),
+            SUM(COALESCE(e.net_p2a_value, 0)),
+            SUM(COALESCE(e.net_other_value, 0)),
+            SUM(COALESCE(e.timelock_height_count, 0)),
+            SUM(COALESCE(e.timelock_time_count, 0)),
+            SUM(COALESCE(e.csv_input_count, 0)),
+            SUM(COALESCE(e.sighash_non_all_count, 0)),
+            SUM(COALESCE(e.coinjoin_tx_count, 0)),
+            SUM(COALESCE(e.coinjoin_value, 0)),
+            SUM(COALESCE(e.dust_output_count, 0)),
+            SUM(COALESCE(e.sub1_satvb_tx_count, 0)),
+            SUM(COALESCE(e.zero_fee_tx_count, 0)),
+            SUM(COALESCE(e.unclaimed_reward_sats, 0)),
+            SUM(COALESCE(e.segwit_v0_witness_bytes, 0)),
+            SUM(COALESCE(e.taproot_witness_bytes, 0)),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,RSKBLOCK,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,CORE,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,EXSAT,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,Hathor,*' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN (',' || b.coinbase_op_return_tags || ',') GLOB '*,Syscoin,*' THEN 1 ELSE 0 END)
+        FROM blocks b
+        LEFT JOIN block_extended_stats e ON e.height = b.height
+        WHERE b.timestamp >= ?2 AND b.timestamp <= ?3
+          AND date(b.timestamp, 'unixepoch') = ?1
+        HAVING COUNT(*) > 0",
+        params![date_str, day_start, day_end],
+    )?;
+    Ok(())
+}
+
+/// Process-wide serializer for `ensure_daily_extended_stats_populated` so
+/// concurrent cold-start requests wait cleanly instead of colliding on
+/// `SQLITE_BUSY` with back-to-back 978k-row table rebuilds.
+static DAILY_EXT_REBUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Populate `daily_extended_stats` if empty or missing historical coverage,
+/// or incrementally refresh only lagging UTC days when behind `block_extended_stats`.
+pub fn ensure_daily_extended_stats_populated(
+    conn: &Connection,
+) -> rusqlite::Result<bool> {
+    let _guard = DAILY_EXT_REBUILD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // Separate MIN and MAX queries so SQLite uses O(log N) B-tree endpoint
+    // lookups (~0.5 ms) instead of scanning all 978k rows (~120 ms).
+    let ext_max: Option<i64> = conn
+        .query_row("SELECT MAX(height) FROM block_extended_stats", [], |r| {
+            r.get(0)
+        })
+        .ok()
+        .flatten();
+    let Some(ext_tip) = ext_max else {
+        return Ok(false);
+    };
+    let ext_min: i64 = conn
+        .query_row("SELECT MIN(height) FROM block_extended_stats", [], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    let (daily_count, daily_min, daily_max, daily_block_sum): (
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT COUNT(*),
+                    COALESCE(MIN(min_height), -1),
+                    COALESCE(MAX(max_height), -1),
+                    COALESCE(SUM(block_count), 0)
+             FROM daily_extended_stats",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap_or((0, -1, -1, 0));
+
+    // A live block arriving before the initial rollup can insert only today's
+    // UTC row (`daily_count > 0` and `daily_max == ext_tip`) while leaving all
+    // historical days missing (`daily_min > ext_min`). Rebuild whenever the
+    // table is empty, starts after `ext_min`, or has a severe interior gap.
+    let needs_full_rebuild = daily_count == 0
+        || daily_min > ext_min
+        || (daily_max - daily_min >= 2_000
+            && daily_block_sum < (daily_max - daily_min) / 2
+            && conn
+                .query_row(
+                    "SELECT COUNT(*) FROM block_extended_stats",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                != daily_block_sum);
+
+    if needs_full_rebuild {
+        rebuild_daily_extended_stats(conn)?;
+        return Ok(true);
+    }
+    if daily_max < ext_tip {
+        // Refresh only the UTC days spanning `(daily_max..=ext_tip)` inside one
+        // transaction instead of rewriting all 6,500+ historical days.
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT date(timestamp, 'unixepoch')
+             FROM blocks WHERE height >= ?1 AND height <= ?2",
+        )?;
+        let dates: Vec<String> = stmt
+            .query_map(params![daily_max.max(0), ext_tip], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let tx = conn.unchecked_transaction()?;
+        for d in &dates {
+            refresh_daily_extended_day(&tx, d)?;
+        }
+        tx.commit()?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn sum_stock_from_daily_before(
+    conn: &Connection,
+    before_date: &str,
+) -> rusqlite::Result<super::types::ExtendedStock> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(net_p2pk_value), 0),
+                COALESCE(SUM(net_multisig_value), 0),
+                COALESCE(SUM(net_p2tr_value), 0),
+                COALESCE(SUM(net_p2pkh_value), 0),
+                COALESCE(SUM(net_p2sh_value), 0),
+                COALESCE(SUM(net_p2wpkh_value), 0),
+                COALESCE(SUM(net_p2wsh_value), 0),
+                COALESCE(SUM(net_p2a_value), 0),
+                COALESCE(SUM(net_other_value), 0),
+                COALESCE(SUM(unclaimed_reward_sats), 0)
+         FROM daily_extended_stats
+         WHERE date < ?1",
+        params![before_date],
+        |r| {
+            Ok(super::types::ExtendedStock {
+                p2pk_value: r.get(0)?,
+                multisig_value: r.get(1)?,
+                p2tr_value: r.get(2)?,
+                p2pkh_value: r.get(3)?,
+                p2sh_value: r.get(4)?,
+                p2wpkh_value: r.get(5)?,
+                p2wsh_value: r.get(6)?,
+                p2a_value: r.get(7)?,
+                other_value: r.get(8)?,
+                unclaimed_reward_sats: r.get::<_, i64>(9)? as u64,
+            })
+        },
+    )
+}
+
+/// Query daily extended statistics over `[from_ts, to_ts]` along with exact
+/// cumulative UTXO stock strictly before the first returned UTC date.
+pub fn query_extended_series_daily(
+    conn: &Connection,
+    from_ts: u64,
+    to_ts: u64,
+) -> rusqlite::Result<super::types::ExtendedSeriesData> {
+    let from_date = timestamp_to_date(from_ts);
+    let to_date = timestamp_to_date(to_ts);
+    let mut stmt = conn.prepare(
+        "SELECT date, max_height, timestamp, block_count,
+                same_tx_reuse_tx_count, same_tx_reuse_value, uncompressed_pubkey_count,
+                net_p2pk_value, net_multisig_value, net_p2tr_value,
+                net_p2pkh_value, net_p2sh_value, net_p2wpkh_value,
+                net_p2wsh_value, net_p2a_value, net_other_value,
+                timelock_height_count, timelock_time_count, csv_input_count, sighash_non_all_count,
+                coinjoin_tx_count, coinjoin_value, dust_output_count,
+                sub1_satvb_tx_count, zero_fee_tx_count, unclaimed_reward_sats,
+                segwit_v0_witness_bytes, taproot_witness_bytes
+         FROM daily_extended_stats
+         WHERE date >= ?1 AND date <= ?2
+         ORDER BY date ASC",
+    )?;
+    let points: Vec<super::types::ExtendedPoint> = stmt
+        .query_map(params![from_date, to_date], |r| {
+            Ok(super::types::ExtendedPoint {
+                date: r.get(0)?,
+                height: r.get::<_, i64>(1)? as u64,
+                timestamp: r.get::<_, i64>(2)? as u64,
+                block_count: r.get::<_, i64>(3)? as u64,
+                same_tx_reuse_tx_count: r.get::<_, i64>(4)? as u64,
+                same_tx_reuse_value: r.get::<_, i64>(5)? as u64,
+                uncompressed_pubkey_count: r.get::<_, i64>(6)? as u64,
+                net_p2pk_value: r.get(7)?,
+                net_multisig_value: r.get(8)?,
+                net_p2tr_value: r.get(9)?,
+                net_p2pkh_value: r.get(10)?,
+                net_p2sh_value: r.get(11)?,
+                net_p2wpkh_value: r.get(12)?,
+                net_p2wsh_value: r.get(13)?,
+                net_p2a_value: r.get(14)?,
+                net_other_value: r.get(15)?,
+                timelock_height_count: r.get::<_, i64>(16)? as u64,
+                timelock_time_count: r.get::<_, i64>(17)? as u64,
+                csv_input_count: r.get::<_, i64>(18)? as u64,
+                sighash_non_all_count: r.get::<_, i64>(19)? as u64,
+                coinjoin_tx_count: r.get::<_, i64>(20)? as u64,
+                coinjoin_value: r.get::<_, i64>(21)? as u64,
+                dust_output_count: r.get::<_, i64>(22)? as u64,
+                sub1_satvb_tx_count: r.get::<_, i64>(23)? as u64,
+                zero_fee_tx_count: r.get::<_, i64>(24)? as u64,
+                unclaimed_reward_sats: r.get::<_, i64>(25)? as u64,
+                segwit_v0_witness_bytes: r.get::<_, i64>(26)? as u64,
+                taproot_witness_bytes: r.get::<_, i64>(27)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let stock_before = match points.first() {
+        Some(first) => sum_stock_from_daily_before(conn, &first.date)?,
+        None => super::types::ExtendedStock::default(),
+    };
+
+    Ok(super::types::ExtendedSeriesData {
+        is_daily: true,
+        stock_before,
+        points,
+    })
+}
+
+/// Query per-block extended statistics over a contiguous height range
+/// `[from_h, to_h]` (capped at `MAX_PER_BLOCK_RANGE` blocks) along with exact
+/// cumulative UTXO stock strictly before `from_h`.
+///
+/// Queries by contiguous height rather than timestamp so out-of-order block
+/// timestamps around UTC midnight never leave holes in cumulative UTXO curves.
+pub fn query_extended_series_blocks(
+    conn: &Connection,
+    from_h: u64,
+    to_h: u64,
+) -> rusqlite::Result<super::types::ExtendedSeriesData> {
+    let limit = (super::types::MAX_PER_BLOCK_RANGE + 1) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT b.height, b.timestamp,
+                e.same_tx_reuse_tx_count, e.same_tx_reuse_value, e.uncompressed_pubkey_count,
+                e.net_p2pk_value, e.net_multisig_value, e.net_p2tr_value,
+                e.net_p2pkh_value, e.net_p2sh_value, e.net_p2wpkh_value,
+                e.net_p2wsh_value, e.net_p2a_value, e.net_other_value,
+                e.timelock_height_count, e.timelock_time_count, e.csv_input_count, e.sighash_non_all_count,
+                e.coinjoin_tx_count, e.coinjoin_value, e.dust_output_count,
+                e.sub1_satvb_tx_count, e.zero_fee_tx_count, e.unclaimed_reward_sats,
+                e.segwit_v0_witness_bytes, e.taproot_witness_bytes
+         FROM blocks b
+         JOIN block_extended_stats e ON e.height = b.height
+         WHERE b.height >= ?1 AND b.height <= ?2
+         ORDER BY b.height ASC
+         LIMIT ?3",
+    )?;
+    let points: Vec<super::types::ExtendedPoint> = stmt
+        .query_map(params![from_h as i64, to_h as i64, limit], |r| {
+            Ok(super::types::ExtendedPoint {
+                date: String::new(),
+                height: r.get::<_, i64>(0)? as u64,
+                timestamp: r.get::<_, i64>(1)? as u64,
+                block_count: 1,
+                same_tx_reuse_tx_count: r.get::<_, i64>(2)? as u64,
+                same_tx_reuse_value: r.get::<_, i64>(3)? as u64,
+                uncompressed_pubkey_count: r.get::<_, i64>(4)? as u64,
+                net_p2pk_value: r.get(5)?,
+                net_multisig_value: r.get(6)?,
+                net_p2tr_value: r.get(7)?,
+                net_p2pkh_value: r.get(8)?,
+                net_p2sh_value: r.get(9)?,
+                net_p2wpkh_value: r.get(10)?,
+                net_p2wsh_value: r.get(11)?,
+                net_p2a_value: r.get(12)?,
+                net_other_value: r.get(13)?,
+                timelock_height_count: r.get::<_, i64>(14)? as u64,
+                timelock_time_count: r.get::<_, i64>(15)? as u64,
+                csv_input_count: r.get::<_, i64>(16)? as u64,
+                sighash_non_all_count: r.get::<_, i64>(17)? as u64,
+                coinjoin_tx_count: r.get::<_, i64>(18)? as u64,
+                coinjoin_value: r.get::<_, i64>(19)? as u64,
+                dust_output_count: r.get::<_, i64>(20)? as u64,
+                sub1_satvb_tx_count: r.get::<_, i64>(21)? as u64,
+                zero_fee_tx_count: r.get::<_, i64>(22)? as u64,
+                unclaimed_reward_sats: r.get::<_, i64>(23)? as u64,
+                segwit_v0_witness_bytes: r.get::<_, i64>(24)? as u64,
+                taproot_witness_bytes: r.get::<_, i64>(25)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    // Disjoint exact partition of `{height < first_height}`:
+    //   Set A: daily_extended_stats strictly before `safe_date` (guaranteed height < first_height)
+    //   Set B: blocks with `date >= safe_date AND height < first_height` (~1-300 rows)
+    let stock_before = match points.first() {
+        Some(first) if first.height > 0 => {
+            // Find the earliest UTC day touched by any block >= first.height (stepping back 1 day
+            // guarantees out-of-order midnight timestamps can never land in Set A).
+            let safe_date =
+                timestamp_to_date(first.timestamp.saturating_sub(86_400));
+            let safe_ts_floor =
+                chrono::NaiveDate::parse_from_str(&safe_date, "%Y-%m-%d")
+                    .ok()
+                    .and_then(|d| d.and_hms_opt(0, 0, 0))
+                    .map(|dt| dt.and_utc().timestamp())
+                    .unwrap_or(0);
+            let mut stock = sum_stock_from_daily_before(conn, &safe_date)?;
+            let tail = conn.query_row(
+                "SELECT COALESCE(SUM(e.net_p2pk_value), 0),
+                        COALESCE(SUM(e.net_multisig_value), 0),
+                        COALESCE(SUM(e.net_p2tr_value), 0),
+                        COALESCE(SUM(e.net_p2pkh_value), 0),
+                        COALESCE(SUM(e.net_p2sh_value), 0),
+                        COALESCE(SUM(e.net_p2wpkh_value), 0),
+                        COALESCE(SUM(e.net_p2wsh_value), 0),
+                        COALESCE(SUM(e.net_p2a_value), 0),
+                        COALESCE(SUM(e.net_other_value), 0),
+                        COALESCE(SUM(e.unclaimed_reward_sats), 0)
+                 FROM blocks b
+                 JOIN block_extended_stats e ON e.height = b.height
+                 WHERE b.timestamp >= ?1 AND date(b.timestamp, 'unixepoch') >= ?2 AND b.height < ?3",
+                params![safe_ts_floor, safe_date, first.height as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, i64>(9)? as u64,
+                    ))
+                },
+            )?;
+            stock.p2pk_value += tail.0;
+            stock.multisig_value += tail.1;
+            stock.p2tr_value += tail.2;
+            stock.p2pkh_value += tail.3;
+            stock.p2sh_value += tail.4;
+            stock.p2wpkh_value += tail.5;
+            stock.p2wsh_value += tail.6;
+            stock.p2a_value += tail.7;
+            stock.other_value += tail.8;
+            stock.unclaimed_reward_sats += tail.9;
+            stock
+        }
+        _ => super::types::ExtendedStock::default(),
+    };
+
+    Ok(super::types::ExtendedSeriesData {
+        is_daily: false,
+        stock_before,
+        points,
+    })
+}
+
+/// Query daily merged-mining commitment counts from `daily_extended_stats`.
+pub fn query_merged_mining_series_daily(
+    conn: &Connection,
+    from_ts: u64,
+    to_ts: u64,
+) -> rusqlite::Result<super::types::MergedMiningSeriesData> {
+    let from_date = timestamp_to_date(from_ts);
+    let to_date = timestamp_to_date(to_ts);
+    let mut stmt = conn.prepare(
+        "SELECT date, max_height, timestamp, block_count,
+                rsk_blocks, core_dao_blocks, exsat_blocks, hathor_blocks, syscoin_blocks
+         FROM daily_extended_stats
+         WHERE date >= ?1 AND date <= ?2
+         ORDER BY date ASC",
+    )?;
+    let points = stmt
+        .query_map(params![from_date, to_date], |r| {
+            Ok(super::types::MergedMiningPoint {
+                date: r.get(0)?,
+                height: r.get::<_, i64>(1)? as u64,
+                timestamp: r.get::<_, i64>(2)? as u64,
+                block_count: r.get::<_, i64>(3)? as u64,
+                rsk: r.get::<_, i64>(4)? as u64,
+                core_dao: r.get::<_, i64>(5)? as u64,
+                exsat: r.get::<_, i64>(6)? as u64,
+                hathor: r.get::<_, i64>(7)? as u64,
+                syscoin: r.get::<_, i64>(8)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(super::types::MergedMiningSeriesData {
+        is_daily: true,
+        points,
+    })
+}
+
+/// Query per-block merged-mining commitment flags over a contiguous height
+/// range `[from_h, to_h]` from `blocks.coinbase_op_return_tags`.
+pub fn query_merged_mining_series_blocks(
+    conn: &Connection,
+    from_h: u64,
+    to_h: u64,
+) -> rusqlite::Result<super::types::MergedMiningSeriesData> {
+    let limit = (super::types::MAX_PER_BLOCK_RANGE + 1) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT height, timestamp, coinbase_op_return_tags
+         FROM blocks
+         WHERE height >= ?1 AND height <= ?2
+         ORDER BY height ASC
+         LIMIT ?3",
+    )?;
+    let points = stmt
+        .query_map(params![from_h as i64, to_h as i64, limit], |r| {
+            let tags: String =
+                r.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let has = |tok: &str| tags.split(',').any(|t| t == tok);
+            Ok(super::types::MergedMiningPoint {
+                date: String::new(),
+                height: r.get::<_, i64>(0)? as u64,
+                timestamp: r.get::<_, i64>(1)? as u64,
+                block_count: 1,
+                rsk: u64::from(has("RSKBLOCK")),
+                core_dao: u64::from(has("CORE")),
+                exsat: u64::from(has("EXSAT")),
+                hathor: u64::from(has("Hathor")),
+                syscoin: u64::from(has("Syscoin")),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(super::types::MergedMiningSeriesData {
+        is_daily: false,
+        points,
+    })
+}
+
+/// Scan all 29 BIP-9 version bits across the current 2,016-block retarget window.
+/// Distinguishes BIP-320 Overt ASICBoost rolling bits (13..=28) from signaling
+/// bits (0..=12) so Horizon can honestly report when nothing is actively signaling.
+pub fn query_horizon_bit_scan(
+    conn: &Connection,
+) -> rusqlite::Result<super::types::HorizonBitScan> {
+    let latest_height = max_height(conn)?.unwrap_or(0);
+    let period = latest_height / 2016;
+    let start_height = period * 2016;
+    let end_height = start_height + 2015;
+
+    let mut stmt = conn.prepare(
+        "SELECT version FROM blocks WHERE height >= ?1 AND height <= ?2",
+    )?;
+    let versions: Vec<i64> = stmt
+        .query_map(params![start_height as i64, end_height as i64], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let blocks_mined = versions.len() as u64;
+    let mut bit_counts = [0u64; 29];
+    for v in &versions {
+        // BIP-9 requires top three bits == 001 (0x2000_0000).
+        let vu = *v as u32;
+        if (vu & 0xE000_0000) == 0x2000_0000 {
+            for (bit, slot) in bit_counts.iter_mut().enumerate() {
+                if (vu & (1u32 << bit)) != 0 {
+                    *slot += 1;
+                }
+            }
+        }
+    }
+
+    let mut signaling_bits = Vec::with_capacity(13);
+    let mut active_bits = Vec::new();
+    for (bit_idx, &cnt) in bit_counts.iter().enumerate().take(13) {
+        let pct = if blocks_mined > 0 {
+            (cnt as f64 / blocks_mined as f64 * 10_000.0).round() / 100.0
+        } else {
+            0.0
+        };
+        let entry = super::types::HorizonBitEntry {
+            bit: bit_idx as u32,
+            signaled_count: cnt,
+            signaled_pct: pct,
+            is_asicboost_bit: false,
+            known_proposal: None,
+        };
+        if pct >= 1.0 {
+            active_bits.push(entry.clone());
+        }
+        signaling_bits.push(entry);
+    }
+
+    Ok(super::types::HorizonBitScan {
+        period,
+        start_height,
+        end_height,
+        blocks_mined,
+        latest_height,
+        active_bits,
+        signaling_bits,
+    })
+}
+
+/// Reconstruct historical soft-fork and failed-proposal activation curves
+/// directly from stored `blocks` rows (grouped by 2,016-block retarget periods).
+pub fn query_horizon_activation_curves(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<super::types::HorizonActivationCurve>> {
+    struct Spec {
+        id: &'static str,
+        name: &'static str,
+        bip: &'static str,
+        mechanism: &'static str,
+        outcome: &'static str,
+        threshold_pct: f64,
+        activation_height: Option<u64>,
+        activation_date: &'static str,
+        start_h: u64,
+        end_h: u64,
+        cond_sql: &'static str,
+        summary: &'static str,
+    }
+
+    const SPECS: &[Spec] = &[
+        Spec {
+            id: "bip34",
+            name: "Block Height in Coinbase",
+            bip: "BIP-34",
+            mechanism: "ISM v2 (rolling 1,000-block)",
+            outcome: "Activated",
+            threshold_pct: 95.0,
+            activation_height: Some(227_931),
+            activation_date: "2013-03-25",
+            start_h: 189_504,
+            end_h: 231_839,
+            cond_sql: "version >= 2",
+            summary: "Required every coinbase scriptSig to push its block height, closing the duplicate-TXID bug exposed by blocks 91,842 and 91,880. Activated via IsSuperMajority (950 of 1,000 rolling blocks; grouped here by 2,016-block epochs for comparison).",
+        },
+        Spec {
+            id: "bip66",
+            name: "Strict DER Signatures",
+            bip: "BIP-66",
+            mechanism: "ISM v3 (rolling 1,000-block)",
+            outcome: "Activated",
+            threshold_pct: 95.0,
+            activation_height: Some(363_725),
+            activation_date: "2015-07-04",
+            start_h: 340_704,
+            end_h: 366_911,
+            cond_sql: "version >= 3",
+            summary: "Removed OpenSSL signature-parsing quirks by requiring strict DER encoding (IsSuperMajority 950/1,000 rolling window). A brief post-activation fork caused by non-validating miners prompted BIP-9 version bits.",
+        },
+        Spec {
+            id: "bip65",
+            name: "OP_CHECKLOCKTIMEVERIFY",
+            bip: "BIP-65",
+            mechanism: "ISM v4 (rolling 1,000-block)",
+            outcome: "Activated",
+            threshold_pct: 95.0,
+            activation_height: Some(388_381),
+            activation_date: "2015-12-14",
+            start_h: 368_928,
+            end_h: 393_119,
+            cond_sql: "version >= 4",
+            summary: "Added script-level absolute timelocks via IsSuperMajority (950/1,000 rolling window), preventing outputs from being spent until a chosen block height or Unix timestamp.",
+        },
+        Spec {
+            id: "csv",
+            name: "Relative Timelocks (CSV)",
+            bip: "BIP-68 / 112 / 113",
+            mechanism: "BIP-9 (bit 0)",
+            outcome: "Activated",
+            threshold_pct: 95.0,
+            activation_height: Some(419_328),
+            activation_date: "2016-07-04",
+            start_h: 409_248,
+            end_h: 423_359,
+            cond_sql: "(version & -536870912) = 536870912 AND (version & 1) != 0",
+            summary: "First soft fork deployed with BIP-9 version bits. Added relative locktimes and Median Time Past, locking in across three retarget periods after its May 2016 start.",
+        },
+        Spec {
+            id: "segwit",
+            name: "Segregated Witness",
+            bip: "BIP-141",
+            mechanism: "BIP-9 (bit 1)",
+            outcome: "Activated",
+            threshold_pct: 95.0,
+            activation_height: Some(481_824),
+            activation_date: "2017-08-24",
+            start_h: 439_488,
+            end_h: 485_855,
+            cond_sql: "(version & -536870912) = 536870912 AND (version & 2) != 0",
+            summary: "Moved witness data out of the TXID hash, fixing third-party malleability and raising the block limit to 4 million weight units after 20 retarget periods of signaling.",
+        },
+        Spec {
+            id: "segwit2x",
+            name: "SegWit2x (NYA)",
+            bip: "New York Agreement",
+            mechanism: "Coinbase text ('NYA')",
+            outcome: "Cancelled",
+            threshold_pct: 80.0,
+            activation_height: None,
+            activation_date: "2017-11-08",
+            start_h: 467_712,
+            end_h: 501_983,
+            cond_sql: "coinbase_text GLOB '*NYA*'",
+            summary: "Miner-signaled 2 MB base-block hard fork proposal that exceeded 80% hashpower signaling in coinbase strings but was called off before activation due to lack of user and node consensus.",
+        },
+        Spec {
+            id: "taproot",
+            name: "Taproot (Schnorr & MAST)",
+            bip: "BIP-341 / 342",
+            mechanism: "Speedy Trial (bit 2)",
+            outcome: "Activated",
+            threshold_pct: 90.0,
+            activation_height: Some(709_632),
+            activation_date: "2021-11-14",
+            start_h: 681_408,
+            end_h: 711_647,
+            cond_sql: "(version & -536870912) = 536870912 AND (version & 4) != 0",
+            summary: "Introduced Schnorr signatures, key-path/script-path spending (P2TR), and Tapscript. Locked in on its third retarget window (#685,440) at 98.4% against a 90% threshold.",
+        },
+        Spec {
+            id: "bip110",
+            name: "Reduced Data Softfork",
+            bip: "BIP-110",
+            mechanism: "Modified BIP-9 (bit 4)",
+            outcome: "Failed",
+            threshold_pct: 55.0,
+            activation_height: None,
+            activation_date: "2026-08-08",
+            start_h: 947_520,
+            end_h: 965_663,
+            cond_sql: "(version & -536870912) = 536870912 AND (version & 16) != 0",
+            summary: "Proposed capping transaction outputs at 34 bytes via mandatory bit-4 signaling at block 961,632. Support peaked near 2.5% and enforcing nodes split onto a minority chain.",
+        },
+    ];
+
+    let mut curves = Vec::with_capacity(SPECS.len());
+    for spec in SPECS {
+        let sql = format!(
+            "SELECT (height / 2016) AS period,
+                    (height / 2016) * 2016 AS start_h,
+                    (height / 2016) * 2016 + 2015 AS end_h,
+                    SUM(CASE WHEN {} THEN 1 ELSE 0 END) AS sig,
+                    COUNT(*) AS total,
+                    MAX(timestamp) AS end_ts
+             FROM blocks
+             WHERE height >= ?1 AND height <= ?2
+             GROUP BY period
+             ORDER BY period ASC",
+            spec.cond_sql
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let periods: Vec<super::types::HorizonHistoryPeriod> = stmt
+            .query_map(params![spec.start_h as i64, spec.end_h as i64], |r| {
+                let sig = r.get::<_, i64>(3)? as u64;
+                let total = r.get::<_, i64>(4)? as u64;
+                let pct = if total > 0 {
+                    (sig as f64 / total as f64 * 10_000.0).round() / 100.0
+                } else {
+                    0.0
+                };
+                Ok(super::types::HorizonHistoryPeriod {
+                    period: r.get::<_, i64>(0)? as u64,
+                    start_height: r.get::<_, i64>(1)? as u64,
+                    end_height: r.get::<_, i64>(2)? as u64,
+                    signaled_count: sig,
+                    total_blocks: total,
+                    signaled_pct: pct,
+                    end_timestamp: r.get::<_, i64>(5)? as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let total_signaling_blocks: u64 =
+            periods.iter().map(|p| p.signaled_count).sum();
+        let first_sig_idx = periods.iter().position(|p| p.signaled_count > 0);
+        let lockin_idx = periods
+            .iter()
+            .position(|p| p.signaled_pct >= spec.threshold_pct);
+        let periods_to_lockin =
+            match (first_sig_idx, lockin_idx, spec.activation_height) {
+                (Some(f), Some(l), Some(_)) if l >= f => {
+                    Some((l - f + 1) as u64)
+                }
+                _ => None,
+            };
+
+        curves.push(super::types::HorizonActivationCurve {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            bip: spec.bip.to_string(),
+            mechanism: spec.mechanism.to_string(),
+            outcome: spec.outcome.to_string(),
+            threshold_pct: spec.threshold_pct,
+            activation_height: spec.activation_height,
+            activation_date: spec.activation_date.to_string(),
+            total_signaling_blocks,
+            periods_to_lockin,
+            summary: spec.summary.to_string(),
+            periods,
+        });
+    }
+
+    Ok(curves)
 }
 
 /// Blocks that were mined, propagated and then lost a race.
@@ -7791,5 +8688,54 @@ mod tests {
         assert!(query_heartbeat_block_range(&conn, 5, 2).unwrap().is_empty());
         let exact_range = query_heartbeat_block_range(&conn, 2, 4).unwrap();
         assert_eq!(exact_range, mid_win);
+    }
+
+    #[test]
+    fn ensure_daily_extended_stats_rebuilds_when_only_recent_days_exist() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        // Seed 3 blocks across 3 distinct UTC days in both blocks and block_extended_stats.
+        let days = [
+            (0u64, 1_700_000_000u64, "2023-11-14"),
+            (1u64, 1_700_086_400u64, "2023-11-15"),
+            (2u64, 1_700_172_800u64, "2023-11-16"),
+        ];
+        for (h, ts, _) in days {
+            insert_test_block(&conn, h, ts, 4_000, 10, 1_000);
+            let ext = BlockExtendedStats {
+                height: h,
+                timelock_height_count: (h + 1) * 5,
+                ..Default::default()
+            };
+            conn.execute(
+                "INSERT INTO block_extended_stats (height, timelock_height_count) VALUES (?1, ?2)",
+                params![ext.height as i64, ext.timelock_height_count as i64],
+            )
+            .unwrap();
+        }
+
+        // Simulate the startup ingestion race: live ingest populated ONLY the
+        // latest day (`daily_count == 1`, `daily_max == ext_tip == 2`), leaving
+        // earlier days missing (`daily_min == 2 > ext_min == 0`).
+        refresh_daily_extended_day(&conn, "2023-11-16").unwrap();
+        let before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM daily_extended_stats", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(before, 1);
+
+        // Must detect the missing historical span and rebuild all 3 days.
+        assert!(ensure_daily_extended_stats_populated(&conn).unwrap());
+        let after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM daily_extended_stats", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(after, 3);
+
+        // Second call is a fast no-op once fully populated.
+        assert!(!ensure_daily_extended_stats_populated(&conn).unwrap());
     }
 }

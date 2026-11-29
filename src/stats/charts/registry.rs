@@ -438,6 +438,19 @@ pub enum MiningChart {
     EmptyByPool,
 }
 
+/// The eight charts fed by `block_extended_stats` / `daily_extended_stats`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExtendedChart {
+    PqExposedStock,
+    UtxoValueByType,
+    SameTxReuse,
+    CoinjoinActivity,
+    TimelocksSpending,
+    WitnessSplit,
+    Sub1ZeroFeeTxs,
+    UnclaimedRewards,
+}
+
 /// Where a chart's option JSON comes from. See the module note on why this is
 /// an enum rather than one function pointer.
 #[derive(Clone, Copy)]
@@ -464,6 +477,10 @@ pub enum Source {
     /// Same four combinations as `FullnessDist`.
     TimeDist,
     Mining(MiningChart),
+    /// Fed by `block_extended_stats` (per-block) or `daily_extended_stats` (daily).
+    Extended(ExtendedChart),
+    /// Fed by merged-mining tag counts parsed from coinbase `OP_RETURN` outputs.
+    MergedMining,
 }
 
 /// Long-form copy for a chart, in the two parts a reader asks for in order.
@@ -636,7 +653,22 @@ impl ChartMeta {
     /// A mean of daily per-block means is still a per-block mean: over the
     /// same window it read 6,179.7 against a true 6,176.8, so the two
     /// questions need two predicates.
+    /// True when every measurement plots a cumulative stock level (such as
+    /// unspent BTC held in the UTXO set) rather than an interval flow. Adding
+    /// stock snapshots across consecutive blocks or days is meaningless at any
+    /// resolution.
+    pub fn is_cumulative_stock(&self) -> bool {
+        !self.measurements.is_empty()
+            && self.measurements.iter().all(|m| {
+                matches!(m.per_block, Aggregation::CumulativeInWindow)
+                    && matches!(m.daily, Aggregation::CumulativeInWindow)
+            })
+    }
+
     pub fn plots_interval_totals(&self, is_daily: bool) -> bool {
+        if self.is_cumulative_stock() {
+            return false;
+        }
         !is_daily
             || self
                 .measurements
@@ -2907,6 +2939,459 @@ pub const CHARTS: &[ChartMeta] = &[
             technical: "Counts outputs by witness version directly from stored script classification (coinbase outputs included). Future unrecognized witness versions are excluded.\n\nNo v0 output exists anywhere before block 481,824. In contrast, 20 Taproot (P2TR) outputs were created in 19 blocks before activation at 709,632 (starting on 2019-12-17, with 14 in 2021 and 13 in the last two months before activation). Creating an unknown witness program was already consensus-valid (and anyone-can-spend under consensus until Taproot activated, though non-standard to relay). Enable the BIP activations overlay to compare activation height against creation volume.",
         }),
     },
+    ChartMeta {
+        slug: "pq-exposed-stock",
+        title: "Quantum-Exposed BTC Over Time",
+        desc_per_block: "Unspent BTC held in output types that publish a public key at creation (P2PK, Taproot, bare multisig), tracked block by block",
+        desc_daily: "Unspent BTC held in key-exposed output types (P2PK, Taproot, bare multisig) at the close of each UTC day",
+        category: Category::PostQuantum,
+        unit: Unit::Btc,
+        shape: Shape::StackedAbsolute,
+        source: Source::Extended(ExtendedChart::PqExposedStock),
+        measurements: &[
+            Measurement {
+                series: "P2PK",
+                series_daily: "",
+                quantity: "Unspent BTC locked in Pay-to-Public-Key outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Every spendable P2PK output created minus every P2PK output spent up to that point. Genesis coinbase and duplicate BIP-30 coinbases are excluded to match Bitcoin Core's UTXO set.",
+            },
+            Measurement {
+                series: "Taproot (P2TR)",
+                series_daily: "",
+                quantity: "Unspent BTC locked in Taproot (P2TR) outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Every spendable P2TR output created minus every P2TR output spent up to that point.",
+            },
+            Measurement {
+                series: "Bare multisig",
+                series_daily: "",
+                quantity: "Unspent BTC locked in bare multisig outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Every spendable bare multisig output created minus every bare multisig output spent up to that point.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Tracks how much unspent bitcoin currently sits in output types whose public key is already published on chain. Unlike flow charts that count newly created outputs, this chart follows the actual live UTXO balance over time by adding newly created outputs and subtracting spent ones in every block.\n\nThree script types expose a public key the moment an output is created: early P2PK outputs, bare multisig outputs, and Taproot (P2TR) outputs, whose witness program is itself a tweaked public key. Hash-based outputs (P2PKH, P2SH, P2WPKH, P2WSH) only reveal a public key when spent, so unspent coins on never-reused hash addresses stay out of these bands."),
+            technical: "Computed from signed per-block UTXO value deltas stored in block_extended_stats, initialized from the exact cumulative balance prior to the selected window so short ranges still show true chain-wide holdings rather than starting at zero.\n\nEach block adds created spendable outputs (excluding provably unspendable scripts, the unspendable genesis coinbase, and the overwritten BIP-30 duplicate coinbases) and subtracts the exact prevout values spent by that block's inputs. P2PK outputs are validated with secp256k1 key parsing to match Bitcoin Core's script classification. Exposure from address reuse on hash-based types is not included here, so these curves represent exposure by construction only.",
+        }),
+    },
+    ChartMeta {
+        slug: "utxo-value-by-type",
+        title: "UTXO Set Value by Script Type",
+        desc_per_block: "Total unspent BTC held across every Bitcoin script type, tracked block by block from cumulative UTXO deltas",
+        desc_daily: "Total unspent BTC held across every Bitcoin script type at the end of each UTC day",
+        category: Category::PostQuantum,
+        unit: Unit::Btc,
+        shape: Shape::StackedAbsolute,
+        source: Source::Extended(ExtendedChart::UtxoValueByType),
+        measurements: &[
+            Measurement {
+                series: "P2WPKH",
+                series_daily: "",
+                quantity: "Unspent BTC held in native SegWit v0 single-key outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent P2WPKH output value across all blocks up to each point.",
+            },
+            Measurement {
+                series: "P2PKH",
+                series_daily: "",
+                quantity: "Unspent BTC held in legacy Pay-to-Public-Key-Hash outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent P2PKH output value across all blocks up to each point.",
+            },
+            Measurement {
+                series: "P2SH",
+                series_daily: "",
+                quantity: "Unspent BTC held in Pay-to-Script-Hash outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent P2SH output value (including wrapped SegWit and script-hash multisig).",
+            },
+            Measurement {
+                series: "P2WSH",
+                series_daily: "",
+                quantity: "Unspent BTC held in native SegWit v0 script-hash outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent P2WSH output value across all blocks up to each point.",
+            },
+            Measurement {
+                series: "P2PK",
+                series_daily: "",
+                quantity: "Unspent BTC held in early Pay-to-Public-Key outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent P2PK output value (excluding the unspendable genesis coinbase and overwritten BIP-30 duplicates).",
+            },
+            Measurement {
+                series: "P2TR",
+                series_daily: "",
+                quantity: "Unspent BTC held in Taproot outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent P2TR output value across all blocks up to each point.",
+            },
+            Measurement {
+                series: "Multisig & Other",
+                series_daily: "",
+                quantity: "Unspent BTC held in bare multisig, anchor, and nonstandard outputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Cumulative created minus spent value across bare multisig, pay-to-anchor, and unclassified spendable scripts.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Shows where the entire circulating supply of spendable bitcoin is stored at any point in history, broken down by output script type. Reading from bottom to top traces how custody has migrated from early P2PK and legacy P2PKH addresses into P2SH multisig, native SegWit (P2WPKH and P2WSH), and Taproot (P2TR).\n\nBecause every coin spent from one script type is deducted from its old band and added to its new band, the top edge of the stack tracks the total spendable UTXO supply over time."),
+            technical: "Reconstructed by accumulating signed per-block net value deltas from block_extended_stats starting from genesis and seeding any narrowed window with the exact cumulative balance prior to the window start.\n\nTotal spendable UTXO count and satoshi balance are verified against Bitcoin Core's dumptxoutset accounting (excluding provably unspendable scripts, the genesis coinbase, and overwritten BIP-30 duplicate coinbases). Daily points reflect the end-of-day UTC balance rather than a mean.",
+        }),
+    },
+    ChartMeta {
+        slug: "same-tx-reuse",
+        title: "Same-TX Address Reuse & Uncompressed Keys",
+        desc_per_block: "Transactions paying back to one of their own input scripts, alongside legacy uncompressed 65-byte public keys in P2PK outputs and P2PKH inputs",
+        desc_daily: "Daily totals of same-transaction address reuse and legacy uncompressed 65-byte public keys",
+        category: Category::PostQuantum,
+        unit: Unit::Count,
+        shape: Shape::Line,
+        source: Source::Extended(ExtendedChart::SameTxReuse),
+        measurements: &[
+            Measurement {
+                series: "Same-tx address reuse (txs)",
+                series_daily: "",
+                quantity: "Transactions creating an output with the same scriptPubKey as one of their own inputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase transactions where at least one output scriptPubKey matches a spent input's prevout scriptPubKey.",
+            },
+            Measurement {
+                series: "Uncompressed pubkeys (P2PK + P2PKH)",
+                series_daily: "",
+                quantity: "Legacy 65-byte uncompressed public keys appearing in P2PK outputs (coinbase included) and P2PKH scriptSig inputs",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Sum of 67-byte uncompressed P2PK output scripts (0x41 0x04 ... OP_CHECKSIG, including coinbase) and 2-push P2PKH scriptSig inputs pushing a 65-byte 0x04-prefixed key. Witness stacks are not inspected.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Measures two distinct key-hygiene behaviors visible directly inside blocks: same-transaction address reuse and legacy 65-byte uncompressed public keys.\n\nSame-transaction address reuse happens when a wallet sends change right back to the address it just spent from, immediately re-funding a hash-based address whose public key was just exposed in the spending input. Uncompressed public keys are the older 65-byte key format used by early Bitcoin wallets before compressed 33-byte keys became standard; seeing them appear today usually marks older wallets or legacy tooling moving coins."),
+            technical: "For each non-coinbase transaction, same-tx reuse checks whether any output's scriptPubKey byte-matches any of that transaction's spent input prevout scriptPubKeys. This is a strict lower bound on total address reuse because cross-transaction reuse (receiving to an already spent address in a separate later transaction) is not counted here.\n\nUncompressed public keys count both 67-byte uncompressed P2PK outputs (0x41 followed by a 65-byte 0x04-prefixed key and OP_CHECKSIG, including early coinbase outputs) and standard two-push P2PKH scriptSig inputs pushing a 65-byte 0x04-prefixed item. Curve point validation is not run on those pushes, and SegWit witness stacks (where uncompressed keys are non-standard under SCRIPT_VERIFY_WITNESS_PUBKEYTYPE) are not inspected. Daily resolution sums per-block counts across each UTC day.",
+        }),
+    },
+    ChartMeta {
+        slug: "coinjoin-activity",
+        title: "CoinJoin Activity",
+        desc_per_block: "Detected equal-output collaborative transactions per block with a 144-block moving average",
+        desc_daily: "Daily totals of detected equal-output collaborative transactions with a 7-day moving average",
+        category: Category::Network,
+        unit: Unit::Count,
+        shape: Shape::BarWithLine,
+        source: Source::Extended(ExtendedChart::CoinjoinActivity),
+        measurements: &[
+            Measurement {
+                series: "CoinJoin txs",
+                series_daily: "",
+                quantity: "Transactions matching the five-input, five-equal-output collaborative spending heuristic",
+                method_per_block: Method::HeuristicallyDetected,
+                method_daily: Method::HeuristicallyDetected,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase transactions with at least 5 inputs and at least 5 spendable outputs sharing an identical value of 10,000 sats or more.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Tracks collaborative transactions (commonly called CoinJoins) where multiple participants combine inputs into a single transaction that produces several outputs of identical value. Equal-denomination outputs break the straightforward link between which input funded which output.\n\nBecause Bitcoin has no dedicated CoinJoin opcode, these transactions look like ordinary spends at the consensus layer and are identified structurally from their input count and repeated equal-value outputs."),
+            technical: "Detected heuristically per non-coinbase transaction by requiring at least five inputs and at least five spendable outputs carrying the exact same value of at least 10,000 sats. This captures Whirlpool, WabiSabi, larger JoinMarket rounds, and classic equal-output CoinJoins.\n\nBecause detection checks input count and equal outputs without verifying distinct input ownership, uniform multi-input batch payouts from exchanges can false-positive, while smaller two-to-four participant CoinJoins and two-party PayJoins are not counted. Daily resolution plots total matching transactions per UTC day alongside a 7-day moving average.",
+        }),
+    },
+    ChartMeta {
+        slug: "timelocks-spending",
+        title: "Timelocks & Spending Features",
+        desc_per_block: "Block-height nLockTime, timestamp nLockTime, CSV relative timelock inputs, and non-SIGHASH_ALL inputs per block",
+        desc_daily: "Daily totals of nLockTime transactions, CSV relative timelock inputs, and non-SIGHASH_ALL inputs",
+        category: Category::Network,
+        unit: Unit::Count,
+        shape: Shape::Line,
+        source: Source::Extended(ExtendedChart::TimelocksSpending),
+        measurements: &[
+            Measurement {
+                series: "nLockTime (block height)",
+                series_daily: "",
+                quantity: "Transactions carrying a non-zero block-height nLockTime",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase transactions with 0 < nLockTime < 500,000,000 (regardless of input nSequence).",
+            },
+            Measurement {
+                series: "CSV relative timelock inputs",
+                series_daily: "",
+                quantity: "Inputs encoding a non-zero BIP-68 relative locktime in nSequence",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Inputs in version >= 2 non-coinbase transactions with nSequence bit 31 clear and a non-zero lower 16-bit lock value.",
+            },
+            Measurement {
+                series: "Non-SIGHASH_ALL inputs",
+                series_daily: "",
+                quantity: "Standard single-sig inputs signed with a sighash flag other than default SIGHASH_ALL",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Standard two-push P2PKH scriptSig, two-item P2WPKH witness, and single-item Taproot key-path inputs whose signature uses SIGHASH_NONE, SIGHASH_SINGLE, or ANYONECANPAY. Script-hash, multisig, P2PK, and Tapscript inputs are excluded.",
+            },
+            Measurement {
+                series: "nLockTime (Unix time)",
+                series_daily: "",
+                quantity: "Transactions carrying a Unix-timestamp nLockTime",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase transactions with nLockTime >= 500,000,000 (regardless of input nSequence).",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Tracks how often Bitcoin transactions use timelocks and alternative signature hash flags. Most modern wallets set a block-height nLockTime equal to the current chain tip to discourage miners from reorganizing recent blocks for fees (anti-fee-sniping).\n\nBIP-68 relative timelocks (CSV) lock an input until a set number of blocks or seconds have passed after confirmation, forming a core building block for Lightning channels and vaults. Non-SIGHASH_ALL flags let signers commit to only part of a transaction, powering decentralized marketplaces and collaborative spends."),
+            technical: "Measured directly from transaction headers, sequences, and standard single-key signatures in block_extended_stats. Block-height nLockTime counts non-coinbase transactions with nLockTime below 500,000,000 (the consensus split between block heights and Unix timestamps), and Unix-time nLockTime counts values at or above 500,000,000; input nSequence finality is not checked.\n\nCSV inputs count version 2 or higher non-coinbase inputs with bit 31 of nSequence clear and a non-zero lower 16-bit value (excluding nSequence = 0 RBF inputs). Non-SIGHASH_ALL inspects standard P2PKH, P2WPKH, and Taproot key-path signatures, leaving out P2SH, P2WSH, bare multisig, P2PK, and Tapscript spends. Daily resolution sums counts over each UTC day.",
+        }),
+    },
+    ChartMeta {
+        slug: "witness-split",
+        title: "SegWit v0 vs Taproot Witness Data",
+        desc_per_block: "Per-input witness stack bytes split between SegWit v0 and Taproot (P2TR), in decimal megabytes",
+        desc_daily: "Daily per-input witness stack bytes split between SegWit v0 and Taproot, in decimal megabytes",
+        category: Category::Network,
+        unit: Unit::Megabytes,
+        shape: Shape::StackedAbsolute,
+        source: Source::Extended(ExtendedChart::WitnessSplit),
+        measurements: &[
+            Measurement {
+                series: "SegWit v0 witness",
+                series_daily: "",
+                quantity: "Per-input witness stack bytes classified as SegWit v0 (including P2SH-wrapped SegWit)",
+                method_per_block: Method::HeuristicallyDetected,
+                method_daily: Method::HeuristicallyDetected,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-empty non-coinbase input witness stacks not matching Taproot key-path or script-path shape (excluding the 2-byte transaction marker/flag), divided by 1,000,000 (decimal MB).",
+            },
+            Measurement {
+                series: "Taproot witness",
+                series_daily: "",
+                quantity: "Per-input witness stack bytes classified as Taproot (P2TR key-path and Tapscript)",
+                method_per_block: Method::HeuristicallyDetected,
+                method_daily: Method::HeuristicallyDetected,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase input witness stacks matching Taproot key-path (single 64- or 65-byte Schnorr signature) or script-path control block (including Ordinals envelopes), divided by 1,000,000 (decimal MB).",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Splits Bitcoin's per-input witness data into two distinct eras: SegWit v0 (activated in 2017) and Taproot (activated in 2021). Witness data carries the cryptographic proofs and scripts needed to authorize spends and receives a 75% weight discount relative to base transaction bytes.\n\nComparing the two bands shows when Taproot script-path activity (including Ordinals inscriptions) overtakes routine SegWit v0 signatures as the largest consumer of witness space."),
+            technical: "Classified per non-coinbase input from witness stack structure: single-item 64- or 65-byte stacks (Taproot key-path Schnorr signatures) and stacks carrying a valid Tapscript control block are summed into Taproot witness bytes, while all other non-empty witness stacks (including native P2WPKH, P2WSH, and P2SH-wrapped SegWit v0) are summed into SegWit v0 witness bytes.\n\nOnly per-input witness stack bytes are summed (the 2-byte SegWit transaction marker/flag and empty-witness length bytes for legacy inputs are excluded, so the sum sits slightly below total serialized witness bytes). Values use decimal megabytes (1,000,000 bytes per MB) and daily resolution sums across each UTC day.",
+        }),
+    },
+    ChartMeta {
+        slug: "sub1-zerofee-txs",
+        title: "Sub-1 sat/vB & Zero-Fee Transactions",
+        desc_per_block: "Non-coinbase transactions paying strictly under 1 sat/vB and transactions paying exactly 0 sats per block",
+        desc_daily: "Daily totals of sub-1 sat/vB and zero-fee non-coinbase transactions",
+        category: Category::Fees,
+        unit: Unit::Count,
+        shape: Shape::Line,
+        source: Source::Extended(ExtendedChart::Sub1ZeroFeeTxs),
+        measurements: &[
+            Measurement {
+                series: "Sub-1 sat/vB txs",
+                series_daily: "",
+                quantity: "Non-coinbase transactions paying more than 0 sats but strictly less than 1 sat/vB",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Confirmed non-coinbase transactions with fee > 0 and (fee / vsize) < 1.0 sat/vB.",
+            },
+            Measurement {
+                series: "Zero-fee txs",
+                series_daily: "",
+                quantity: "Non-coinbase transactions paying exactly 0 sats in on-chain fees",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Confirmed non-coinbase transactions whose exact fee (sum of inputs minus sum of outputs) equals 0 sats.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Tracks transactions that confirm below the historical 1 sat/vB default relay floor: both positive-fee transactions paying fractions of a satoshi per virtual byte and completely zero-fee transactions.\n\nFor nearly a decade, Bitcoin Core's default minimum relay fee kept sub-1 sat/vB transactions rare outside direct miner submissions. Lowering that default relay floor opened the mempool to sub-1 sat/vB traffic during quiet fee periods, while zero-fee transactions today typically reflect out-of-band miner payments, CPFP parent transactions, or ephemeral anchor packages."),
+            technical: "Computed per non-coinbase transaction using exact spent prevout values (fee = sum of inputs minus sum of outputs) and virtual size (vsize = ceil(weight / 4)). The two series are mutually exclusive: zero-fee counts transactions with fee == 0, and sub-1 sat/vB counts transactions with fee > 0 and fee * 4 < weight.\n\nCoinbase transactions are excluded from both series. Daily resolution sums per-block counts across each UTC day.",
+        }),
+    },
+    ChartMeta {
+        slug: "unclaimed-rewards",
+        title: "Cumulative Unclaimed Block Rewards",
+        desc_per_block: "Running total of BTC permanently left unclaimed when miners under-paid their own coinbase outputs",
+        desc_daily: "Cumulative BTC permanently left unclaimed in block coinbase outputs at the end of each UTC day",
+        category: Category::Fees,
+        unit: Unit::Btc,
+        shape: Shape::Line,
+        source: Source::Extended(ExtendedChart::UnclaimedRewards),
+        measurements: &[
+            Measurement {
+                series: "Cumulative unclaimed BTC",
+                series_daily: "",
+                quantity: "Cumulative BTC permanently forfeited by miners claiming less than subsidy plus fees",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::CumulativeInWindow,
+                daily: Aggregation::CumulativeInWindow,
+                population: "Sum of max(0, scheduled_subsidy + exact_block_fees - coinbase_output_value) across all blocks up to each point. Excludes the unspendable genesis coinbase and overwritten BIP-30 duplicate coinbases.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Tracks bitcoin that miners were permitted by consensus rules to claim in a block's coinbase transaction but left uncollected. Under Bitcoin's consensus rules, a coinbase output may never exceed the scheduled block subsidy plus transaction fees, but claiming less is valid.\n\nAny satoshi left unclaimed in a coinbase is permanently removed from the circulating supply cap and can never be recovered by a later block. Most steps on this staircase come from early mining software bugs and misconfigured pool templates."),
+            technical: "For every block, exact fees are computed from spent prevout inputs minus transaction outputs, then added to the block's scheduled halving-era subsidy. Whenever the coinbase transaction's total output value falls below subsidy plus fees, the shortfall is recorded in unclaimed_reward_sats.\n\nThe chart plots the running cumulative sum in BTC, seeded with the exact cumulative total prior to the selected window so narrowed ranges show the true running total. Notice this measures unclaimed coinbase rewards specifically, not the unspendable genesis block or coins burned to OP_RETURN outputs.",
+        }),
+    },
+    ChartMeta {
+        slug: "merged-mining-tags",
+        title: "Merged Mining Commitments",
+        desc_per_block: "Trailing 12-block (~2h) rolling count of blocks carrying merged-mining commitments in coinbase OP_RETURN outputs",
+        desc_daily: "Daily blocks carrying merged-mining commitments in coinbase OP_RETURN outputs by protocol",
+        category: Category::Mining,
+        unit: Unit::Count,
+        shape: Shape::Line,
+        source: Source::MergedMining,
+        measurements: &[
+            Measurement {
+                series: "Rootstock (RSK)",
+                series_daily: "",
+                quantity: "Blocks carrying a Rootstock merged-mining tag in a coinbase OP_RETURN output",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::WindowedDerived,
+                daily: Aggregation::DailyTotal,
+                population: "Blocks whose coinbase transaction contains an OP_RETURN output matching the RSKBLOCK merged-mining marker (12-block rolling count per block, daily total on daily ranges).",
+            },
+            Measurement {
+                series: "CoreDAO",
+                series_daily: "",
+                quantity: "Blocks carrying a CoreDAO commitment tag in a coinbase OP_RETURN output",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::WindowedDerived,
+                daily: Aggregation::DailyTotal,
+                population: "Blocks whose coinbase transaction contains an OP_RETURN output matching the exact CORE commitment marker.",
+            },
+            Measurement {
+                series: "exSat",
+                series_daily: "",
+                quantity: "Blocks carrying an exSat commitment tag in a coinbase OP_RETURN output",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::WindowedDerived,
+                daily: Aggregation::DailyTotal,
+                population: "Blocks whose coinbase transaction contains an OP_RETURN output matching the EXSAT commitment marker.",
+            },
+            Measurement {
+                series: "Hathor",
+                series_daily: "",
+                quantity: "Blocks carrying a Hathor merged-mining tag in a coinbase OP_RETURN output",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::WindowedDerived,
+                daily: Aggregation::DailyTotal,
+                population: "Blocks whose coinbase transaction contains an OP_RETURN output matching the Hathor merged-mining marker.",
+            },
+            Measurement {
+                series: "Syscoin",
+                series_daily: "",
+                quantity: "Blocks carrying a Syscoin merged-mining tag in a coinbase OP_RETURN output",
+                method_per_block: Method::Measured,
+                method_daily: Method::Measured,
+                per_block: Aggregation::WindowedDerived,
+                daily: Aggregation::DailyTotal,
+                population: "Blocks whose coinbase transaction contains an OP_RETURN output matching the Syscoin merged-mining marker.",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Measures how many Bitcoin blocks carry merged-mining commitments for auxiliary chains inside coinbase OP_RETURN outputs. Merged mining lets Bitcoin mining pools reuse the same proof-of-work hash to secure sidechains and auxiliary networks at essentially zero extra energy cost.\n\nA single Bitcoin block can commit to multiple auxiliary networks at once by including several coinbase OP_RETURN outputs, so the five lines are not mutually exclusive and can sum to more than the number of blocks mined in that window."),
+            technical: "Parsed directly from non-witness-commitment OP_RETURN outputs inside each block's coinbase transaction (excluding the standard BIP-141 witness commitment aa21a9ed). Exact comma-delimited tags map to Rootstock (RSKBLOCK), CoreDAO (CORE), exSat (EXSAT), Hathor, and Syscoin.\n\nEarlier merged-mining schemes that placed commitments inside the coinbase scriptSig rather than an OP_RETURN output (such as historical Namecoin auxpow) are not counted here. Per-block ranges smooth binary presence with a trailing 12-block rolling count; daily resolution counts blocks per UTC day.",
+        }),
+    },
+    ChartMeta {
+        slug: "stamps-counterparty",
+        title: "Bitcoin Stamps & Counterparty",
+        desc_per_block: "Counterparty OP_RETURN outputs (cleartext and ARC4) and Bitcoin Stamps bare-multisig transactions per block",
+        desc_daily: "Daily totals of Counterparty OP_RETURN outputs and Bitcoin Stamps transactions",
+        category: Category::Embedded,
+        unit: Unit::Count,
+        shape: Shape::Line,
+        source: Source::Dashboard {
+            per_block: super::stamps_counterparty_chart,
+            daily: Daily::Fn(super::stamps_counterparty_chart_daily),
+        },
+        measurements: &[
+            Measurement {
+                series: "Counterparty",
+                series_daily: "",
+                quantity: "OP_RETURN outputs carrying a Counterparty (CNTRPRTY) protocol payload",
+                method_per_block: Method::HeuristicallyDetected,
+                method_daily: Method::HeuristicallyDetected,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase OP_RETURN outputs carrying either a cleartext or ARC4-obfuscated CNTRPRTY prefix (decrypted with the first input's txid key). Bare multisig Counterparty outputs are excluded from this line.",
+            },
+            Measurement {
+                series: "Bitcoin Stamps",
+                series_daily: "",
+                quantity: "Transactions carrying a Classic Bitcoin Stamps or SRC-20 bare-multisig payload",
+                method_per_block: Method::HeuristicallyDetected,
+                method_daily: Method::HeuristicallyDetected,
+                per_block: Aggregation::PerBlockObservation,
+                daily: Aggregation::DailyTotal,
+                population: "Non-coinbase transactions at height 779,652 or above whose ARC4-decrypted bare-multisig payload carries a STAMP: image marker or SRC-20 token payload (deduplicated per transaction).",
+            },
+        ],
+        about: Some(About {
+            definition: Some("Tracks two closely related Bitcoin metaprotocols: Counterparty (launched in 2014 for tokens and assets on Bitcoin) and Bitcoin Stamps (launched in 2023 to store images and SRC-20 tokens directly inside unprunable bare-multisig UTXOs).\n\nUnlike OP_RETURN data, which full nodes can safely prune because it is provably unspendable, bare-multisig Stamps embed their bytes inside fake public keys in spendable outputs, keeping them in the UTXO set permanently."),
+            technical: "Counterparty obfuscates most post-2014 OP_RETURN payloads using ARC4 keyed with the first input's previous transaction ID, so naive cleartext searches miss almost all historical Counterparty activity. Our parser runs ARC4 decryption across OP_RETURN outputs to detect the CNTRPRTY prefix alongside cleartext messages (bare-multisig Counterparty outputs are not included in this count).\n\nBitcoin Stamps detection runs on bare-multisig outputs from height 779,652 onward (Stamp zero's activation block) and counts transactions carrying either a classic Counterparty-encapsulated STAMP: payload or an SRC-20 payload, deduplicated per transaction. Because Counterparty counts OP_RETURN outputs and Stamps counts bare-multisig transactions, the two series are disjoint. Daily resolution totals counts across each UTC day.",
+        }),
+    },
 ];
 
 /// Look up a chart by slug. `None` is a 404, not a blank chart.
@@ -3058,6 +3543,7 @@ pub const MULTI_METRIC: &[&str] = &[
     "opreturn-count",
     "protocol-fee-competition",
     "protocol-fees",
+    "stamps-counterparty",
     "subsidy-fees",
     "taproot-spend-types",
     "unified-count",
@@ -5672,6 +6158,16 @@ mod tests {
         ("time-dist", "63.2%"),    // what an exponential predicts, not the
         ("time-dist", "5.0%"),     // chain. These three are mathematics and
         ("time-dist", "0.25%"),    // move only if the distribution does.
+        ("sub1-zerofee-txs", "0"), // zero-fee threshold definition
+        ("sub1-zerofee-txs", "1"), // historical 1 sat/vB default relay floor
+        ("timelocks-spending", "2"), // BIP-68 requires tx version >= 2
+        ("timelocks-spending", "500,000,000"), // consensus nLockTime height/time cutoff
+        ("timelocks-spending", "0"), // non-zero lower 16-bit CSV / nLockTime check
+        ("witness-split", "1,000,000"), // decimal bytes per megabyte
+        ("coinjoin-activity", "5"), // detector min-input & min-equal-output count
+        ("coinjoin-activity", "10,000"), // detector output threshold in sats
+        ("stamps-counterparty", "779,652"), // Stamp #0 activation height gate
+        ("merged-mining-tags", "12"), // 12-block rolling window on per-block mode
     ];
 
     /// Figures in live copy that nothing re-measures yet. Shrink-only: see
@@ -5824,18 +6320,28 @@ mod tests {
             .collect();
         assert_eq!(
             stacked.len(),
-            9,
+            12,
             "the set of totalling stacked charts changed; re-check which of \
              them may be summed at daily resolution"
         );
 
         for c in CHARTS.iter() {
-            assert!(
-                c.plots_interval_totals(false),
-                "{}: one point is one block at per-block resolution, so it \
-                 is always summable there",
-                c.slug
-            );
+            if c.is_cumulative_stock() {
+                assert!(
+                    !c.plots_interval_totals(false)
+                        && !c.plots_interval_totals(true),
+                    "{}: cumulative stock snapshots must never be summed over \
+                     consecutive intervals",
+                    c.slug
+                );
+            } else {
+                assert!(
+                    c.plots_interval_totals(false),
+                    "{}: one point is one block at per-block resolution, so it \
+                     is always summable there",
+                    c.slug
+                );
+            }
         }
 
         let summable: Vec<&str> = stacked
@@ -5845,7 +6351,7 @@ mod tests {
             .collect();
         assert_eq!(
             summable,
-            vec!["address-types"],
+            vec!["address-types", "witness-split"],
             "only a chart declaring Aggregation::DailyTotal may have its \
              daily points added; everything else plots a per-block mean per \
              day, and summing those understated the last year by 143x"

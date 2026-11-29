@@ -1382,10 +1382,161 @@ pub async fn fetch_notable_top(
     limit: u64,
 ) -> Result<Vec<NotableTxInfo>, ServerFnError> {
     let limit = limit.min(50);
-    let conn = conn().await?;
-    let rows = super::db::query_notable_top(&conn, since, limit)
-        .map_err(|e| internal_err("DB query", e))?;
+    let state = state().await?;
+    let db = state.db.clone();
+    let rows = tokio::task::spawn_blocking(move || {
+        let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+        super::db::query_notable_top(&conn, since, limit)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
+    .map_err(|e| internal_err("Task join", e))??;
     Ok(rows.into_iter().map(NotableTxInfo::from).collect())
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Sweep 16 Extended Stats & Merged Mining server functions
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Fetch Sweep 16 extended block analytics (UTXO stock deltas, CoinJoin,
+/// timelocks, witness split, sub-1 sat/vB, unclaimed rewards).
+///
+/// When `daily == true`, `from_bound` and `to_bound` are Unix timestamps;
+/// when `daily == false`, they are contiguous block heights (capped at
+/// `MAX_PER_BLOCK_RANGE`) so midnight timestamp inversions never omit deltas.
+#[server(prefix = "/api", endpoint = "extended_series")]
+pub async fn fetch_extended_series(
+    from_bound: u64,
+    to_bound: u64,
+    daily: bool,
+) -> Result<ExtendedSeriesData, ServerFnError> {
+    if from_bound > to_bound {
+        return Err(bad_request("from_bound must not exceed to_bound"));
+    }
+    if !daily && super::types::block_range_too_large(from_bound, to_bound) {
+        return Err(bad_request(&format!(
+            "block range too large: max {} blocks",
+            super::types::MAX_PER_BLOCK_RANGE
+        )));
+    }
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .extended_series_cache
+        .clone()
+        .get_or_compute((from_bound, to_bound, daily), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::ensure_daily_extended_stats_populated(&conn)
+                    .map_err(|e| internal_err("DB rollup", e))?;
+                if daily {
+                    super::db::query_extended_series_daily(
+                        &conn, from_bound, to_bound,
+                    )
+                } else {
+                    super::db::query_extended_series_blocks(
+                        &conn, from_bound, to_bound,
+                    )
+                }
+                .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
+}
+
+/// Fetch merged-mining commitment counts (Rootstock, CoreDAO, exSat, Hathor,
+/// Syscoin) from coinbase `OP_RETURN` outputs.
+///
+/// When `daily == true`, `from_bound`/`to_bound` are Unix timestamps; when
+/// `daily == false`, they are contiguous block heights.
+#[server(prefix = "/api", endpoint = "merged_mining_series")]
+pub async fn fetch_merged_mining_series(
+    from_bound: u64,
+    to_bound: u64,
+    daily: bool,
+) -> Result<MergedMiningSeriesData, ServerFnError> {
+    if from_bound > to_bound {
+        return Err(bad_request("from_bound must not exceed to_bound"));
+    }
+    if !daily && super::types::block_range_too_large(from_bound, to_bound) {
+        return Err(bad_request(&format!(
+            "block range too large: max {} blocks",
+            super::types::MAX_PER_BLOCK_RANGE
+        )));
+    }
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .merged_mining_cache
+        .clone()
+        .get_or_compute((from_bound, to_bound, daily), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                if daily {
+                    super::db::ensure_daily_extended_stats_populated(&conn)
+                        .map_err(|e| internal_err("DB rollup", e))?;
+                    super::db::query_merged_mining_series_daily(
+                        &conn, from_bound, to_bound,
+                    )
+                } else {
+                    super::db::query_merged_mining_series_blocks(
+                        &conn, from_bound, to_bound,
+                    )
+                }
+                .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Horizon (BIP version-bit scanner & soft-fork activation history)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Scan all BIP-9 version bits across the current 2,016-block retarget window.
+#[server(prefix = "/api", endpoint = "horizon_bit_scan")]
+pub async fn fetch_horizon_bit_scan() -> Result<HorizonBitScan, ServerFnError> {
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .horizon_bit_scan_cache
+        .clone()
+        .get_or_compute((), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::query_horizon_bit_scan(&conn)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
+}
+
+/// Reconstruct historical soft-fork and failed-proposal activation curves
+/// directly from stored `blocks` rows.
+#[server(prefix = "/api", endpoint = "horizon_activation_curves")]
+pub async fn fetch_horizon_activation_curves(
+) -> Result<Vec<HorizonActivationCurve>, ServerFnError> {
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .horizon_history_cache
+        .clone()
+        .get_or_compute((), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::query_horizon_activation_curves(&conn)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
 }
 
 #[cfg(all(test, feature = "ssr"))]

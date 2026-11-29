@@ -1731,6 +1731,52 @@
                     body.appendChild(bdRow('Witness Data', fmtSize(localData.witnessBytes)));
                 }
 
+                // -- Mempool Package & Lineage (unconfirmed parent/child chains) --
+                if (tx.lineage) {
+                    var lin = tx.lineage;
+                    var pkgVsize = Math.max(lin.ancestor_vsize || 0, lin.descendant_vsize || 0);
+                    body.appendChild(bdDivider());
+                    body.appendChild(bdSection('Mempool Package & Lineage'));
+                    body.appendChild(bdRow('Package Size', (lin.ancestor_count || 1) + ' anc \u00b7 ' + (lin.descendant_count || 1) + ' desc (' + pkgVsize.toLocaleString() + ' vB)'));
+                    if (lin.effective_fee_rate != null) {
+                        var effNum = Number(lin.effective_fee_rate);
+                        var effFmt = effNum < 1 ? effNum.toFixed(2) : effNum.toFixed(1);
+                        var tagNote = lin.cpfp_boosted
+                            ? ' (CPFP boosted)'
+                            : (lin.paying_for_parent ? ' (paying for parent)' : '');
+                        body.appendChild(bdRow('Effective Mining Rate', effFmt + ' sat/vB' + tagNote));
+                    }
+                    var appendRelPills = function(labelText, list, accentBg, accentBorder, accentColor, arrowPrefix) {
+                        if (!Array.isArray(list) || list.length === 0) return;
+                        var wrap = document.createElement('div');
+                        wrap.style.cssText = 'margin-top:6px;';
+                        var lbl = document.createElement('div');
+                        lbl.style.cssText = 'font-family:monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;color:' + accentColor + ';margin-bottom:4px;';
+                        lbl.textContent = labelText + ' (' + list.length + ')';
+                        wrap.appendChild(lbl);
+                        var pills = document.createElement('div');
+                        pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+                        for (var ri = 0; ri < list.length; ri++) {
+                            var relTx = String(list[ri]);
+                            var rBtn = document.createElement('button');
+                            rBtn.type = 'button';
+                            rBtn.style.cssText = 'padding:2px 7px;border-radius:6px;background:' + accentBg + ';border:1px solid ' + accentBorder + ';color:' + accentColor + ';font-family:monospace;font-size:11px;cursor:pointer;';
+                            rBtn.title = 'Inspect ' + relTx;
+                            rBtn.textContent = arrowPrefix + ' ' + relTx.substring(0, 8) + '\u2026' + relTx.slice(-6);
+                            (function(nextTxid) {
+                                rBtn.addEventListener('click', function() {
+                                    window.showTxDetail(nextTxid);
+                                });
+                            })(relTx);
+                            pills.appendChild(rBtn);
+                        }
+                        wrap.appendChild(pills);
+                        body.appendChild(wrap);
+                    };
+                    appendRelPills('Unconfirmed Parents', lin.parents, 'rgba(56,189,248,0.14)', 'rgba(56,189,248,0.38)', '#7dd3fc', '\u2191');
+                    appendRelPills('Unconfirmed Children', lin.children, 'rgba(52,211,153,0.14)', 'rgba(52,211,153,0.38)', '#6ee7b7', '\u2193');
+                }
+
                 // -- Inputs & Outputs (unified bordered disclosure card) --
                 var ioCard = buildIoCard(tx.input_items, tx.inputs, tx.output_items, tx.outputs);
                 if (ioCard) {

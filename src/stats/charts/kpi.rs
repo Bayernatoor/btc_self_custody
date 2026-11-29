@@ -249,6 +249,13 @@ pub fn compute(
     compute_axis(option_json, shape, unit, points_are_interval_totals, 0)
 }
 
+/// Key figures for a cumulative stock chart (e.g. live UTXO set BTC balances),
+/// where summing consecutive block/day snapshots is meaningless so both range
+/// totals and range-summed band ranking are disabled.
+pub fn compute_stock(option_json: &str, shape: Shape, unit: Unit) -> Kpis {
+    compute_axis_inner(option_json, shape, unit, false, 0, true)
+}
+
 /// Key figures for one axis of a chart.
 ///
 /// Axis 0 is the metric. Axis 1 is whatever was laid over it, and a reader
@@ -264,6 +271,24 @@ pub fn compute_axis(
     unit: Unit,
     points_are_interval_totals: bool,
     axis: u64,
+) -> Kpis {
+    compute_axis_inner(
+        option_json,
+        shape,
+        unit,
+        points_are_interval_totals,
+        axis,
+        false,
+    )
+}
+
+fn compute_axis_inner(
+    option_json: &str,
+    shape: Shape,
+    unit: Unit,
+    points_are_interval_totals: bool,
+    axis: u64,
+    is_stock: bool,
 ) -> Kpis {
     // An empty option is what every caller passes while its data is in
     // flight, so it means "not yet" rather than "nothing to show".
@@ -311,6 +336,7 @@ pub fn compute_axis(
             unit,
             shape,
             points_are_interval_totals,
+            is_stock,
         ),
         _ => single_series(&opt, &series),
     }
@@ -428,6 +454,7 @@ fn bands(
     unit: Unit,
     shape: Shape,
     points_are_interval_totals: bool,
+    is_stock: bool,
 ) -> Kpis {
     // Two readings per band: its value at the last point, which is what the
     // chart's right edge shows, and its sum across the window, which is what
@@ -460,7 +487,7 @@ fn bands(
     let total_latest: f64 = latest.iter().map(|(_, v)| *v).sum();
     // Rank the bands on whichever total is meaningful, so "largest band" and
     // the share beside it never describe a different window from each other.
-    let dominant_over_range = unit.totals_over_a_range();
+    let dominant_over_range = unit.totals_over_a_range() && !is_stock;
     let totals = if dominant_over_range {
         &summed
     } else {

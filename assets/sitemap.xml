@@ -98,7 +98,7 @@
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://www.wehodlbtc.com/observatory/signaling</loc>
+    <loc>https://www.wehodlbtc.com/observatory/horizon</loc>
     <changefreq>hourly</changefreq>
     <priority>0.8</priority>
   </url>
@@ -489,6 +489,56 @@
   </url>
   <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/witness-versions</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/pq-exposed-stock</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/utxo-value-by-type</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/same-tx-reuse</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/coinjoin-activity</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/timelocks-spending</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/witness-split</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/sub1-zerofee-txs</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/unclaimed-rewards</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/merged-mining-tags</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.wehodlbtc.com/observatory/chart/stamps-counterparty</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
   </url>

@@ -606,6 +606,37 @@ pub struct MempoolInfo {
     pub mempoolminfee: f64,
 }
 
+/// Response from `getmempoolentry` RPC (typed to avoid `serde_json::Value` overhead).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MempoolEntryFees {
+    #[serde(default)]
+    pub base: f64,
+    #[serde(default)]
+    pub ancestor: f64,
+    #[serde(default)]
+    pub descendant: f64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MempoolEntry {
+    #[serde(default)]
+    pub vsize: u64,
+    #[serde(default)]
+    pub fees: MempoolEntryFees,
+    #[serde(default)]
+    pub ancestorcount: u64,
+    #[serde(default)]
+    pub ancestorsize: u64,
+    #[serde(default)]
+    pub descendantcount: u64,
+    #[serde(default)]
+    pub descendantsize: u64,
+    #[serde(default)]
+    pub depends: Vec<String>,
+    #[serde(default)]
+    pub spentby: Vec<String>,
+}
+
 /// Response from `gettxoutsetinfo` RPC. Used to get the total UTXO count.
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -937,6 +968,9 @@ pub(crate) fn extract_coinbase_op_return_tag(spk: &[u8]) -> Option<String> {
     }
     if payload.starts_with(b"CORE") {
         return Some("CORE".to_string());
+    }
+    if payload.starts_with(b"EXSAT") {
+        return Some("EXSAT".to_string());
     }
     if payload.starts_with(b"Hath") {
         return Some("Hathor".to_string());
@@ -2919,6 +2953,72 @@ impl BitcoinRpc {
             &[json!(txid), json!(true), json!(blockhash)],
         )
         .await
+    }
+
+    /// Fetch a single unconfirmed transaction's mempool package metadata
+    /// (`depends`, `spentby`, ancestor/descendant counts, sizes, and fees).
+    pub async fn get_mempool_entry_lineage(
+        &self,
+        txid: &str,
+    ) -> Result<MempoolEntry, StatsError> {
+        self.call_typed("getmempoolentry", &[json!(txid)]).await
+    }
+
+    /// Fetch `getmempoolentry` for a batch of txids in a single JSON-RPC HTTP
+    /// round-trip (used by BFS lineage walking to avoid sequential RTTs over WireGuard).
+    pub async fn get_mempool_entries_batch(
+        &self,
+        txids: &[String],
+    ) -> Result<Vec<(String, Option<MempoolEntry>)>, StatsError> {
+        if txids.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        struct EntryReply {
+            id: usize,
+            #[serde(default)]
+            result: Option<MempoolEntry>,
+        }
+        let batch: Vec<Value> = txids
+            .iter()
+            .enumerate()
+            .map(|(i, txid)| {
+                json!({
+                    "jsonrpc": "1.0",
+                    "id": i,
+                    "method": "getmempoolentry",
+                    "params": [txid]
+                })
+            })
+            .collect();
+        let mut response = self
+            .client
+            .post(&self.url)
+            .basic_auth(&self.user, Some(&self.password))
+            .json(&batch)
+            .send()
+            .await?
+            .error_for_status()?;
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > LIMIT {
+                return Err(StatsError::Rpc(
+                    "getmempoolentry batch response exceeded 2 MiB".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let replies: Vec<EntryReply> = serde_json::from_slice(&bytes)
+            .map_err(|e| StatsError::Rpc(format!("batch parse: {e}")))?;
+        let mut out: Vec<(String, Option<MempoolEntry>)> =
+            txids.iter().map(|t| (t.clone(), None)).collect();
+        for r in replies {
+            if r.id < out.len() {
+                out[r.id].1 = r.result;
+            }
+        }
+        Ok(out)
     }
 
     /// Fetch raw hex bytes for a small batch of mempool transactions in a

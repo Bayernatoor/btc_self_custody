@@ -346,7 +346,7 @@ mod tests {
             ("article-protocols", "/observatory/learn/protocols"),
             ("article-methodology", "/observatory/learn/methodology"),
             ("dataset-embedded", "/observatory/charts/embedded"),
-            ("dataset-signaling", "/observatory/signaling"),
+            ("dataset-signaling", "/observatory/horizon"),
             ("dataset-post-quantum", "/observatory/charts/post-quantum"),
             ("dataset-lookout", "/observatory/lookout"),
         ];

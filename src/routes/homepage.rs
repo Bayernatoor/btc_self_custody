@@ -103,7 +103,7 @@ mod hero_tests {
 pub fn HomePage() -> impl IntoView {
     view! {
         <Title text="We Hodl BTC - Bitcoin Self-Custody Guides & Live Blockchain Analytics"/>
-        <Meta name="description" content="Free Bitcoin self-custody guides for every level, from mobile wallets to multisig. Plus The Bitcoin Observatory: live blockchain analytics with 50+ charts powered by a full Bitcoin Core node."/>
+        <Meta name="description" content="Free Bitcoin self-custody guides for every level, from mobile wallets to desktop. Plus The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, The Lookout, and Horizon powered by an archival Bitcoin Core node."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/"/>
         <StaticJsonLd doc=static_docs::SITE/>
 
@@ -267,8 +267,8 @@ pub fn HomePage() -> impl IntoView {
                     <div class="absolute inset-0 flex flex-col items-center justify-end px-6 pb-4 text-center sm:pb-6">
                         <h3 class="text-lg sm:text-xl lg:text-2xl font-title text-white mb-1 drop-shadow-lg group-hover:text-[#f4a949] transition-colors">"The Bitcoin Observatory"</h3>
                         // max-w-xs wraps to two lines on mobile; text-balance keeps them even.
-                        <p class="text-xs sm:text-sm text-white/50 drop-shadow max-w-xs text-balance sm:max-w-none">
-                            "50+ charts, live block data, protocol analytics, and BIP signaling"
+                        <p class="text-xs sm:text-sm text-white/70 drop-shadow max-w-xs text-balance sm:max-w-none">
+                            "77 interactive charts, live mempool Heartbeat, The Lookout, and Horizon consensus tracking"
                         </p>
                     </div>
                 </div>
@@ -309,15 +309,15 @@ pub fn HomePage() -> impl IntoView {
                         <p class="text-xs text-white/40 leading-relaxed">"Runes, Ordinals, BRC-20, OP_RETURN protocols, inscription fees, and miner coinbase messages."</p>
                     </div>
                 </a>
-                <a href="/observatory/signaling" class="block opacity-0 animate-slideup" style="animation-delay: 500ms">
+                <a href="/observatory/horizon" class="block opacity-0 animate-slideup" style="animation-delay: 500ms">
                     <div class="group bg-white/5 border border-white/10 rounded-xl p-4 hover:bg-white/10 hover:border-white/20 transition-all duration-200 h-full">
                         <div class="w-8 h-8 rounded-lg bg-[#f7931a]/10 flex items-center justify-center mb-2.5">
                             <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
                             </svg>
                         </div>
-                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"BIP Signaling"</h4>
-                        <p class="text-xs text-white/40 leading-relaxed">"Monitor miner signaling for active Bitcoin Improvement Proposals in real time."</p>
+                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Horizon"</h4>
+                        <p class="text-xs text-white/65 leading-relaxed">"Consensus proposals, live BIP signaling telemetry, and historical soft-fork activation curves."</p>
                     </div>
                 </a>
             </div>

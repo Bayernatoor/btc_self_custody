@@ -107,6 +107,10 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                         |blocks| crate::stats::charts::coinbase_message_length_chart(blocks),
                         |_days| crate::stats::charts::coinbase_message_length_chart_daily(_days)
                     );
+                    let stamps_xcp_option = chart_memo!(dashboard_data, range, overlay_flags,
+                        |blocks| crate::stats::charts::stamps_counterparty_chart(blocks),
+                        |days| crate::stats::charts::stamps_counterparty_chart_daily(days)
+                    );
 
                     view! {
                         <div class="space-y-10">
@@ -122,6 +126,7 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                             <ChartCard title="OP_RETURN Volume" description=chart_desc(range, "OP_RETURN script volume per block in kilobytes, by protocol", "Daily average OP_RETURN script volume per block in kilobytes, by protocol") chart_id="chart-opreturn-bytes" option=op_bytes_option/>
                             <ChartCard title="OP_RETURN Protocol Share" description=chart_desc(range, "Detected OP_RETURN outputs by protocol. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% so far in 2026", "Detected OP_RETURN outputs by protocol, computed from each day's totals. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% so far in 2026") chart_id="chart-runes-pct" option=runes_pct_option/>
                             <ChartCard title="OP_RETURN Block Share" description=chart_desc(range, "OP_RETURN cost as a percentage of each block's weight", "OP_RETURN cost as a share of block weight, totaled over each day") chart_id="chart-op-block-share" option=op_block_share_option/>
+                            <ChartCard title="Bitcoin Stamps & Counterparty" description=chart_desc(range, "Counterparty OP_RETURN outputs (cleartext and ARC4) and Bitcoin Stamps bare-multisig transactions per block", "Daily totals of Counterparty OP_RETURN outputs and Bitcoin Stamps transactions") chart_id="chart-stamps-counterparty" option=stamps_xcp_option/>
 
                             // ── Inscriptions ─────────────────────
                             <SectionHeading id="section-witness" title="Ordinals & Witness Data"/>

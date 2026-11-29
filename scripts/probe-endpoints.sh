@@ -117,6 +117,12 @@ probe 200 "range_summary"          -X POST "$(sfn range_summary)"              -
 probe 200 "extremes"               -X POST "$(sfn extremes)"                   -d 'from_ts=1700000000&to_ts=1710000000'
 probe 200 "notable_stats"          -X POST "$(sfn notable_stats)"              -d 'since=1750000000'
 probe 200 "notable_top"            -X POST "$(sfn notable_top)"                -d 'since=1750000000&limit=5'
+probe 200 "extended_series daily"  -X POST "$(sfn extended_series)"            -d 'from_bound=1700000000&to_bound=1710000000&daily=true'
+probe 200 "extended_series blocks" -X POST "$(sfn extended_series)"            -d "from_bound=$((TIP - 50))&to_bound=$TIP&daily=false"
+probe 200 "merged_mining daily"    -X POST "$(sfn merged_mining_series)"       -d 'from_bound=1700000000&to_bound=1710000000&daily=true'
+probe 200 "horizon_bit_scan"       -X POST "$(sfn horizon_bit_scan)"           -d ''
+probe 200 "horizon_history"        -X POST "$(sfn horizon_activation_curves)"  -d ''
+probe 301 "/observatory/signaling -> horizon" "$BASE/observatory/signaling"
 
 # Nested struct arg. PostUrl encoding of a struct is serde_qs bracket form, but
 # recorded rather than asserted: if the encoding is wrong the failure looks

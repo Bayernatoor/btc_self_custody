@@ -954,6 +954,155 @@ pub struct NotableStatsInfo {
 }
 
 // ---------------------------------------------------------------------------
+// Extended block analytics (Sweep 16 `block_extended_stats` + merged mining)
+// ---------------------------------------------------------------------------
+
+/// Cumulative satoshi balances (UTXO set stock by script type) and unclaimed
+/// coinbase rewards strictly before the requested window. Adding each point's
+/// signed `net_*_value` delta reproduces the true chain-wide BTC stock at every
+/// point, even on short windows like 7D or 1Y.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExtendedStock {
+    pub p2pk_value: i64,
+    pub multisig_value: i64,
+    pub p2tr_value: i64,
+    pub p2pkh_value: i64,
+    pub p2sh_value: i64,
+    pub p2wpkh_value: i64,
+    pub p2wsh_value: i64,
+    pub p2a_value: i64,
+    pub other_value: i64,
+    pub unclaimed_reward_sats: u64,
+}
+
+/// One per-block or daily-aggregated row from `block_extended_stats`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExtendedPoint {
+    /// `"YYYY-MM-DD"` in daily mode; empty in per-block mode.
+    pub date: String,
+    /// Block height (per-block) or max height in day (daily).
+    pub height: u64,
+    /// Unix timestamp in seconds.
+    pub timestamp: u64,
+    /// 1 in per-block mode, or blocks mined that UTC day in daily mode.
+    pub block_count: u64,
+    pub same_tx_reuse_tx_count: u64,
+    pub same_tx_reuse_value: u64,
+    pub uncompressed_pubkey_count: u64,
+    pub net_p2pk_value: i64,
+    pub net_multisig_value: i64,
+    pub net_p2tr_value: i64,
+    pub net_p2pkh_value: i64,
+    pub net_p2sh_value: i64,
+    pub net_p2wpkh_value: i64,
+    pub net_p2wsh_value: i64,
+    pub net_p2a_value: i64,
+    pub net_other_value: i64,
+    pub timelock_height_count: u64,
+    pub timelock_time_count: u64,
+    pub csv_input_count: u64,
+    pub sighash_non_all_count: u64,
+    pub coinjoin_tx_count: u64,
+    pub coinjoin_value: u64,
+    pub dust_output_count: u64,
+    pub sub1_satvb_tx_count: u64,
+    pub zero_fee_tx_count: u64,
+    pub unclaimed_reward_sats: u64,
+    pub segwit_v0_witness_bytes: u64,
+    pub taproot_witness_bytes: u64,
+}
+
+/// Payload returned by `fetch_extended_series` for both per-block and daily modes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExtendedSeriesData {
+    pub is_daily: bool,
+    pub stock_before: ExtendedStock,
+    pub points: Vec<ExtendedPoint>,
+}
+
+/// One per-block or daily row counting merged-mining commitments parsed from
+/// coinbase `OP_RETURN` outputs (`blocks.coinbase_op_return_tags`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MergedMiningPoint {
+    pub date: String,
+    pub height: u64,
+    pub timestamp: u64,
+    pub block_count: u64,
+    pub rsk: u64,
+    pub core_dao: u64,
+    pub exsat: u64,
+    pub hathor: u64,
+    pub syscoin: u64,
+}
+
+/// Payload returned by `fetch_merged_mining_series`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MergedMiningSeriesData {
+    pub is_daily: bool,
+    pub points: Vec<MergedMiningPoint>,
+}
+
+// ---------------------------------------------------------------------------
+// Horizon (BIP version-bit scanner & soft-fork activation history)
+// ---------------------------------------------------------------------------
+
+/// One BIP-9 version bit (0..=28) scanned across the current 2,016-block window.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HorizonBitEntry {
+    pub bit: u32,
+    pub signaled_count: u64,
+    pub signaled_pct: f64,
+    /// True when this bit lies in the standard Overt ASICBoost rolling mask
+    /// (BIP-320, bits 13..=28), where miners flip bits as extra nonce space.
+    pub is_asicboost_bit: bool,
+    /// Named active or recent proposal associated with this bit, if any.
+    pub known_proposal: Option<String>,
+}
+
+/// Current retarget-window scan across all 29 BIP-9 version bits.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HorizonBitScan {
+    pub period: u64,
+    pub start_height: u64,
+    pub end_height: u64,
+    pub blocks_mined: u64,
+    pub latest_height: u64,
+    /// Non-ASICBoost bits (0..=12) with at least 1% signaling in the current window.
+    pub active_bits: Vec<HorizonBitEntry>,
+    /// All bits 0..=12 with raw counts for full transparency.
+    pub signaling_bits: Vec<HorizonBitEntry>,
+}
+
+/// One 2,016-block retarget period in a historical soft-fork activation curve.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HorizonHistoryPeriod {
+    pub period: u64,
+    pub start_height: u64,
+    pub end_height: u64,
+    pub signaled_count: u64,
+    pub total_blocks: u64,
+    pub signaled_pct: f64,
+    pub end_timestamp: u64,
+}
+
+/// Historical soft-fork activation curve reconstructed directly from `blocks`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HorizonActivationCurve {
+    pub id: String,
+    pub name: String,
+    pub bip: String,
+    pub mechanism: String,
+    pub outcome: String,
+    pub threshold_pct: f64,
+    pub activation_height: Option<u64>,
+    pub activation_date: String,
+    pub total_signaling_blocks: u64,
+    pub periods_to_lockin: Option<u64>,
+    pub summary: String,
+    pub periods: Vec<HorizonHistoryPeriod>,
+}
+
+// ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 

@@ -1,11 +1,14 @@
 {
  "@context": "https://schema.org",
  "@type": "Dataset",
- "name": "Bitcoin BIP Signaling Data",
- "description": "Per-block miner signaling data for active Bitcoin Improvement Proposals. Tracks BIP-54 (great consensus cleanup, coinbase locktime == height-1, 95% threshold) across 2,016-block retarget periods.",
- "url": "https://www.wehodlbtc.com/observatory/signaling",
+ "name": "Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History",
+ "description": "Active Bitcoin consensus proposal reference (BIP-54 Consensus Cleanup, BIP-119 CTV, BIP-347 OP_CAT, BIP-348 CSFS/TXHASH, BIP-360 P2MR), live BIP-9 version-bit scanner (excluding BIP-320 ASICBoost rolling bits), per-block BIP-54 coinbase locktime compatibility tracking, and node-verified historical soft-fork activation curves from BIP-34 through Taproot and BIP-110.",
+ "url": "https://www.wehodlbtc.com/observatory/horizon",
+ "license": "https://creativecommons.org/licenses/by/4.0/",
+ "temporalCoverage": "2009/..",
  "creator": {
   "@type": "Organization",
-  "name": "We Hodl BTC"
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
  }
 }

@@ -7,7 +7,7 @@ import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, hist
 import { setupInputHandlers, handleControlClick, initSoundButton } from './heartbeat-interaction.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import {
-    hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2SetPinnedTx,
+    hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
     hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips,
     drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns,
@@ -2348,6 +2348,9 @@ window.hbV2FocusTx = function(txid) {
 };
 window.hbV2SetPinnedTx = function(txidOrNull) {
     return hbV2SetPinnedTx(txidOrNull);
+};
+window.hbV2SetPinnedLineage = function(jsonOrNull) {
+    return hbV2SetPinnedLineage(jsonOrNull);
 };
 window.hbV2SetSpotlightFilter = function(band, xrayMask) {
     var _hb = getState();

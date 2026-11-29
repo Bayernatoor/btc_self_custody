@@ -237,6 +237,7 @@ pub fn ChartSettingsPanel() -> impl IntoView {
             || path == "/observatory/archives"
             || path == "/observatory/heartbeat"
             || path == "/observatory/lookout"
+            || path == "/observatory/horizon"
             || path == "/observatory/signaling"
             || path == "/observatory/learn"
             || path == "/observatory/learn/methodology"
@@ -527,7 +528,7 @@ pub fn ObservatoryNav() -> impl IntoView {
         ("/observatory/almanac", "Almanac"),
         ("/observatory/archives", "The Archives"),
         ("/observatory/lookout", "The Lookout"),
-        ("/observatory/signaling", "Signaling"),
+        ("/observatory/horizon", "Horizon"),
     ];
 
     let charts: Vec<(&'static str, &'static str)> = vec![

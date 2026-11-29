@@ -161,6 +161,32 @@ impl TestApp {
                 &[CacheTag::OnNewBlock],
                 Some(64),
             );
+        let extended_series_cache = cb
+            .cache::<(u64, u64, bool), types::ExtendedSeriesData>(
+                "extended_series",
+                Duration::from_secs(600),
+                &[CacheTag::OnNewBlock],
+            );
+        let merged_mining_cache = cb
+            .cache::<(u64, u64, bool), types::MergedMiningSeriesData>(
+                "merged_mining",
+                Duration::from_secs(600),
+                &[CacheTag::OnNewBlock],
+            );
+        let horizon_bit_scan_cache = cb
+            .cache_with_capacity::<(), types::HorizonBitScan>(
+                "horizon_bit_scan",
+                Duration::from_secs(300),
+                &[CacheTag::OnNewBlock],
+                Some(2),
+            );
+        let horizon_history_cache = cb
+            .cache_with_capacity::<(), Vec<types::HorizonActivationCurve>>(
+                "horizon_history",
+                Duration::from_secs(3600),
+                &[CacheTag::OnNewBlock],
+                Some(2),
+            );
         let state = Arc::new(StatsState {
             db: pool,
             rpc,
@@ -181,6 +207,10 @@ impl TestApp {
             mining_price_cache,
             daily_price_table_cache,
             tx_detail_cache,
+            extended_series_cache,
+            merged_mining_cache,
+            horizon_bit_scan_cache,
+            horizon_history_cache,
             heartbeat_tx,
             heartbeat_store,
             heartbeat_blocks: Default::default(),

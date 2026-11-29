@@ -1574,3 +1574,68 @@ pub fn coinbase_message_length_chart_daily(
 ) -> serde_json::Value {
     no_daily_builder_chart("Coinbase Message Length")
 }
+
+// ---------------------------------------------------------------------------
+// Bitcoin Stamps & Counterparty (ARC4 + cleartext)
+// ---------------------------------------------------------------------------
+
+/// Per-block Bitcoin Stamps & Counterparty transactions (both cleartext and
+/// ARC4-obfuscated Counterparty, plus classic bare-multisig and SRC-20 Stamps).
+pub fn stamps_counterparty_chart(blocks: &[BlockSummary]) -> serde_json::Value {
+    if blocks.is_empty() {
+        return no_data_chart("Bitcoin Stamps & Counterparty");
+    }
+
+    let xcp_str = build_data_array_f64(blocks, |b| b.counterparty_count as f64);
+    let stamps_str = build_data_array_f64(blocks, |b| b.stamps_count as f64);
+
+    build_option(json!({
+        "xAxis": x_axis_for(false, &[]),
+        "yAxis": y_axis_si("Count / block"),
+        "dataZoom": data_zoom(),
+        "tooltip": tooltip_axis(),
+        "legend": { "show": true },
+        "series": [
+            { "name": "Counterparty", "type": "line", "data": data_array_value(&xcp_str),
+              "lineStyle": { "width": 1.8, "color": COUNTERPARTY_COLOR },
+              "itemStyle": { "color": COUNTERPARTY_COLOR }, "symbol": "none" },
+            { "name": "Bitcoin Stamps", "type": "line", "data": data_array_value(&stamps_str),
+              "lineStyle": { "width": 1.8, "color": MULTISIG_COLOR },
+              "itemStyle": { "color": MULTISIG_COLOR }, "symbol": "none" }
+        ]
+    }))
+}
+
+/// Daily total Bitcoin Stamps & Counterparty transactions.
+pub fn stamps_counterparty_chart_daily(
+    days: &[DailyAggregate],
+) -> serde_json::Value {
+    if days.is_empty() {
+        return no_data_chart("Bitcoin Stamps & Counterparty");
+    }
+    let dates: Vec<String> = days.iter().map(|d| d.date.clone()).collect();
+    let xcp: Vec<f64> = days
+        .iter()
+        .map(|d| d.total_counterparty_count as f64)
+        .collect();
+    let stamps: Vec<f64> = days
+        .iter()
+        .map(|d| (d.avg_stamps_count * d.block_count as f64).round())
+        .collect();
+
+    build_option(json!({
+        "xAxis": x_axis_for(true, &dates),
+        "yAxis": y_axis_si("Count / day"),
+        "dataZoom": data_zoom(),
+        "tooltip": tooltip_axis(),
+        "legend": { "show": true },
+        "series": [
+            { "name": "Counterparty", "type": "line", "data": xcp,
+              "lineStyle": { "width": 1.8, "color": COUNTERPARTY_COLOR },
+              "itemStyle": { "color": COUNTERPARTY_COLOR }, "symbol": "none" },
+            { "name": "Bitcoin Stamps", "type": "line", "data": stamps,
+              "lineStyle": { "width": 1.8, "color": MULTISIG_COLOR },
+              "itemStyle": { "color": MULTISIG_COLOR }, "symbol": "none" }
+        ]
+    }))
+}

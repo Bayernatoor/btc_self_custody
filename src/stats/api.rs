@@ -157,6 +157,17 @@ pub struct StatsState {
     /// 5m TTL, invalidated on new block so unconfirmed -> confirmed transitions
     /// refresh promptly). Singleflight coalesces concurrent clicks on huge txs.
     pub tx_detail_cache: Arc<Cache<String, serde_json::Value>>,
+    /// Extended stats series cache (per-block or daily), keyed by `(from_ts, to_ts, is_daily)`.
+    pub extended_series_cache:
+        Arc<Cache<(u64, u64, bool), super::types::ExtendedSeriesData>>,
+    /// Merged-mining commitment series cache, keyed by `(from_ts, to_ts, is_daily)`.
+    pub merged_mining_cache:
+        Arc<Cache<(u64, u64, bool), super::types::MergedMiningSeriesData>>,
+    /// Horizon live BIP-9 version-bit scan (singleton, invalidated on new block).
+    pub horizon_bit_scan_cache: Arc<Cache<(), super::types::HorizonBitScan>>,
+    /// Horizon historical soft-fork activation curves (immutable historical windows).
+    pub horizon_history_cache:
+        Arc<Cache<(), Vec<super::types::HorizonActivationCurve>>>,
     /// Broadcast channel for real-time heartbeat events (ZMQ → SSE).
     pub heartbeat_tx: broadcast::Sender<super::zmq_subscriber::HeartbeatEvent>,
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.
@@ -866,6 +877,202 @@ pub async fn get_signaling_periods(
     })))
 }
 
+/// Walk unconfirmed parent (`depends`) and child (`spentby`) links around an
+/// unconfirmed mempool transaction via level-batched BFS over `getmempoolentry`.
+///
+/// Budgets are split evenly between ancestors (12 lookups) and descendants (12
+/// lookups) so a deep ancestor chain can never starve descendant discovery, and
+/// each BFS frontier runs in a single JSON-RPC batch (2-4 HTTP round-trips total
+/// instead of up to 24 sequential WireGuard RTTs).
+///
+/// Effective mining fee rate follows Bitcoin Core's ancestor-set / CPFP rules:
+/// - `own_effective = min(base_rate, ancestor_rate)` — a low-fee parent drags a
+///   high-fee child down, while a high-fee parent never boosts a low-fee child.
+/// - `child_boost = max(descendant ancestor_rate)` — a high-fee child pulls a
+///   low-fee parent up via CPFP.
+/// - `effective_fee_rate = max(own_effective, child_boost)`.
+async fn fetch_mempool_lineage(
+    rpc: &super::rpc::BitcoinRpc,
+    root_txid: &str,
+) -> Option<serde_json::Value> {
+    const MAX_PER_SIDE: usize = 25;
+    const MAX_SIDE_LOOKUPS: usize = 12;
+
+    let root = rpc.get_mempool_entry_lineage(root_txid).await.ok()?;
+    let has_family = !root.depends.is_empty()
+        || !root.spentby.is_empty()
+        || root.ancestorcount > 1
+        || root.descendantcount > 1;
+    if !has_family {
+        return None;
+    }
+
+    let parents: Vec<String> =
+        root.depends.iter().take(MAX_PER_SIDE).cloned().collect();
+    let children: Vec<String> =
+        root.spentby.iter().take(MAX_PER_SIDE).cloned().collect();
+
+    let mut raw_edges: Vec<(String, String)> = Vec::new();
+    let mut edge_seen: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut push_edge = |p: String, c: String| {
+        if edge_seen.insert((p.clone(), c.clone())) {
+            raw_edges.push((p, c));
+        }
+    };
+
+    // Level-batched upward BFS (ancestors)
+    let mut ancestors: Vec<String> = Vec::new();
+    let mut anc_seen: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    anc_seen.insert(root_txid.to_string());
+    let mut anc_frontier: Vec<String> = Vec::new();
+    for p in &root.depends {
+        if ancestors.len() < MAX_PER_SIDE && anc_seen.insert(p.clone()) {
+            ancestors.push(p.clone());
+            anc_frontier.push(p.clone());
+            push_edge(p.clone(), root_txid.to_string());
+        }
+    }
+    let mut anc_budget = MAX_SIDE_LOOKUPS;
+    while !anc_frontier.is_empty()
+        && anc_budget > 0
+        && ancestors.len() < MAX_PER_SIDE
+    {
+        let take_n = anc_frontier.len().min(anc_budget);
+        let batch_ids: Vec<String> = anc_frontier.drain(..take_n).collect();
+        anc_budget -= batch_ids.len();
+        let Ok(replies) = rpc.get_mempool_entries_batch(&batch_ids).await
+        else {
+            break;
+        };
+        let mut next_frontier = Vec::new();
+        for (cur, maybe_entry) in replies {
+            if let Some(entry) = maybe_entry {
+                for gp in entry.depends {
+                    if anc_seen.contains(&gp) {
+                        push_edge(gp, cur.clone());
+                    } else if ancestors.len() < MAX_PER_SIDE {
+                        anc_seen.insert(gp.clone());
+                        ancestors.push(gp.clone());
+                        next_frontier.push(gp.clone());
+                        push_edge(gp, cur.clone());
+                    }
+                }
+            }
+        }
+        anc_frontier.extend(next_frontier);
+    }
+
+    // Level-batched downward BFS (descendants) — also collects each walked
+    // descendant's ancestor fee rate to measure true CPFP boost on `root`.
+    let mut descendants: Vec<String> = Vec::new();
+    let mut desc_seen: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    desc_seen.insert(root_txid.to_string());
+    let mut desc_frontier: Vec<String> = Vec::new();
+    for ch in &root.spentby {
+        if descendants.len() < MAX_PER_SIDE && desc_seen.insert(ch.clone()) {
+            descendants.push(ch.clone());
+            desc_frontier.push(ch.clone());
+            push_edge(root_txid.to_string(), ch.clone());
+        }
+    }
+    let mut desc_budget = MAX_SIDE_LOOKUPS;
+    let mut max_desc_ancestor_rate = 0.0_f64;
+    while !desc_frontier.is_empty() && desc_budget > 0 {
+        let take_n = desc_frontier.len().min(desc_budget);
+        let batch_ids: Vec<String> = desc_frontier.drain(..take_n).collect();
+        desc_budget -= batch_ids.len();
+        let Ok(replies) = rpc.get_mempool_entries_batch(&batch_ids).await
+        else {
+            break;
+        };
+        let mut next_frontier = Vec::new();
+        for (cur, maybe_entry) in replies {
+            if let Some(entry) = maybe_entry {
+                if entry.ancestorsize > 0 {
+                    let anc_sats =
+                        (entry.fees.ancestor.max(0.0) * 100_000_000.0).round();
+                    let rate = anc_sats / entry.ancestorsize as f64;
+                    if rate > max_desc_ancestor_rate {
+                        max_desc_ancestor_rate = rate;
+                    }
+                }
+                for gc in entry.spentby {
+                    if desc_seen.contains(&gc) {
+                        push_edge(cur.clone(), gc);
+                    } else if descendants.len() < MAX_PER_SIDE {
+                        desc_seen.insert(gc.clone());
+                        descendants.push(gc.clone());
+                        next_frontier.push(gc.clone());
+                        push_edge(cur.clone(), gc);
+                    }
+                }
+            }
+        }
+        desc_frontier.extend(next_frontier);
+    }
+
+    let base_fee_sats =
+        (root.fees.base.max(0.0) * 100_000_000.0).round() as u64;
+    let base_rate = if root.vsize > 0 {
+        base_fee_sats as f64 / root.vsize as f64
+    } else {
+        0.0
+    };
+    let ancestor_fee_sats =
+        (root.fees.ancestor.max(0.0) * 100_000_000.0).round() as u64;
+    let descendant_fee_sats =
+        (root.fees.descendant.max(0.0) * 100_000_000.0).round() as u64;
+    let ancestor_rate = if root.ancestorsize > 0 {
+        ancestor_fee_sats as f64 / root.ancestorsize as f64
+    } else {
+        base_rate
+    };
+    let descendant_rate_fallback = if root.descendantsize > 0 {
+        descendant_fee_sats as f64 / root.descendantsize as f64
+    } else {
+        0.0
+    };
+    // Own effective rate is capped by ancestors (a high-fee parent never boosts
+    // a low-fee child, whereas a low-fee parent drags a high-fee child down).
+    let own_effective = if root.ancestorcount > 1 && base_rate > 0.0 {
+        base_rate.min(ancestor_rate)
+    } else {
+        base_rate
+    };
+    // Descendant CPFP boost: a high-fee child pulls a low-fee parent up.
+    let child_boost_rate = if root.descendantcount > 1 {
+        max_desc_ancestor_rate.max(descendant_rate_fallback)
+    } else {
+        0.0
+    };
+    let effective_rate = own_effective.max(child_boost_rate);
+    let cpfp_boosted =
+        root.descendantcount > 1 && effective_rate > own_effective * 1.1;
+    let paying_for_parent =
+        root.ancestorcount > 1 && ancestor_rate < base_rate * 0.9;
+
+    Some(serde_json::json!({
+        "parents": parents,
+        "children": children,
+        "ancestors": ancestors,
+        "descendants": descendants,
+        "edges": raw_edges,
+        "ancestor_count": root.ancestorcount,
+        "ancestor_vsize": root.ancestorsize,
+        "ancestor_fee_sats": ancestor_fee_sats,
+        "ancestor_fee_rate": (ancestor_rate * 10.0).round() / 10.0,
+        "effective_fee_rate": (effective_rate * 10.0).round() / 10.0,
+        "cpfp_boosted": cpfp_boosted,
+        "paying_for_parent": paying_for_parent,
+        "descendant_count": root.descendantcount,
+        "descendant_vsize": root.descendantsize,
+        "descendant_fee_sats": descendant_fee_sats,
+    }))
+}
+
 /// GET /api/stats/tx/{txid} - fetch full transaction details from our own node.
 /// Uses getrawtransaction with verbose=true (requires txindex=1).
 /// Replaces the mempool.space API dependency for the tx detail modal.
@@ -1209,6 +1416,14 @@ pub async fn get_tx_detail(
                 })
                 .unwrap_or_default();
 
+            // Unconfirmed mempool lineage (CPFP package + parent/child links).
+            let lineage = if confirmations == 0 {
+                fetch_mempool_lineage(&state_for_fetch.rpc, &txid_for_fetch)
+                    .await
+            } else {
+                None
+            };
+
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
                 "txid": txid_for_fetch,
                 "version": version,
@@ -1234,6 +1449,7 @@ pub async fn get_tx_detail(
                 "first_seen": first_seen,
                 "features": features,
                 "landmarks": landmarks,
+                "lineage": lineage,
             }))
         })
         .await?;

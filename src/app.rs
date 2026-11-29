@@ -78,13 +78,13 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta property="og:type" content="website"/>
                 <meta property="og:url" content="https://www.wehodlbtc.com/"/>
                 <meta property="og:image" content="https://www.wehodlbtc.com/img/metadata_unfurl_image.png"/>
-                <meta property="og:description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory — live blockchain analytics with real-time network stats, fee charts, mining data, and BIP signaling tracker."/>
+                <meta property="og:description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."/>
                 <meta property="og:site_name" content="We Hodl BTC"/>
 
                 // Twitter
                 <meta name="twitter:card" content="summary_large_image"/>
                 <meta name="twitter:title" content="We Hodl BTC — Bitcoin Self-Custody & Blockchain Analytics"/>
-                <meta name="twitter:description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory — live blockchain analytics with real-time network stats, fee charts, mining data, and BIP signaling tracker."/>
+                <meta name="twitter:description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."/>
                 <meta name="twitter:url" content="https://www.wehodlbtc.com/"/>
                 <meta name="twitter:image" content="https://www.wehodlbtc.com/img/metadata_unfurl_image.png"/>
                 <meta name="twitter:site" content="@bayernatoor"/>
@@ -174,7 +174,7 @@ pub fn App() -> impl IntoView {
 
     view! {
         <Title text="We Hodl BTC - Bitcoin Self-Custody Guides & Blockchain Analytics"/>
-        <Meta name="description" content="Free, opinionated Bitcoin self-custody guides and The Bitcoin Observatory — live blockchain analytics with real-time network stats, fee charts, mining data, and BIP signaling tracker."/>
+        <Meta name="description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."/>
         <Meta name="keywords" content="Bitcoin, self-custody, hardware wallet, Sparrow Wallet, multisig, Bitcoin security, blockchain analytics, Bitcoin charts, mining difficulty, SegWit, Taproot, BIP signaling, mempool, Bitcoin node"/>
 
         <Router>
@@ -211,7 +211,7 @@ pub fn App() -> impl IntoView {
                             <Route path=path!("/charts/embedded") view=EmbeddedChartsPage/>
                             <Route path=path!("/charts/post-quantum") view=PostQuantumChartsPage/>
                             <Route path=path!("/chart/:slug") view=SingleChartPage/>
-                            <Route path=path!("/signaling") view=SignalingPage/>
+                            <Route path=path!("/horizon") view=SignalingPage/>
                             <Route path=path!("/logbook") view=StatsSummaryPage/>
                             <Route path=path!("/almanac") view=OnThisDayPage/>
                             <Route path=path!("/archives") view=HallOfFamePage/>
@@ -225,6 +225,7 @@ pub fn App() -> impl IntoView {
                             // an in-app SPA link (all internal links have
                             // been updated to the new paths, so the
                             // client-side case is belt-and-suspenders only).
+                            <Route path=path!("/signaling") view=|| redirect_permanent("/observatory/horizon")/>
                             <Route path=path!("/stats") view=|| redirect_permanent("/observatory/logbook")/>
                             <Route path=path!("/on-this-day") view=|| redirect_permanent("/observatory/almanac")/>
                             <Route path=path!("/hall-of-fame") view=|| redirect_permanent("/observatory/archives")/>

@@ -198,6 +198,24 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var lines = [];
     if (blip.txid) {
         lines.push('TX: ' + blip.txid.substring(0, 16) + '...');
+        // Show exact lineage relationship when inspecting an unconfirmed tx family
+        var tipLin = _hb && _hb._pinnedLineage;
+        if (tipLin && tipLin.hasRelatives && tipLin.pinned === _hb._pinnedTxid) {
+            var hop = tipLin.hopDepth && tipLin.hopDepth.has(blip.txid) ? tipLin.hopDepth.get(blip.txid) : null;
+            if (blip.txid === tipLin.pinned) {
+                lines.push({ text: '\u2605 Selected transaction', color: '#f7931a' });
+            } else if (tipLin.directParents && tipLin.directParents.has(blip.txid)) {
+                lines.push({ text: '\u2191 Direct unconfirmed parent (-1) \u00b7 Click to trace', color: '#38bdf8' });
+            } else if (tipLin.directChildren && tipLin.directChildren.has(blip.txid)) {
+                lines.push({ text: '\u2193 Direct unconfirmed child (+1) \u00b7 Click to trace', color: '#34d399' });
+            } else if (tipLin.ancestors && tipLin.ancestors.has(blip.txid)) {
+                var aHop = (typeof hop === 'number' && hop < 0) ? ' (' + hop + ' hops)' : '';
+                lines.push({ text: '\u2191 Unconfirmed ancestor' + aHop + ' \u00b7 Click to trace', color: '#7dd3fc' });
+            } else if (tipLin.descendants && tipLin.descendants.has(blip.txid)) {
+                var dHop = (typeof hop === 'number' && hop > 0) ? ' (+' + hop + ' hops)' : '';
+                lines.push({ text: '\u2193 Unconfirmed descendant' + dHop + ' \u00b7 Click to trace', color: '#6ee7b7' });
+            }
+        }
     } else {
         lines.push('~' + (blip.txCount || 1) + ' tx' + ((blip.txCount || 1) > 1 ? 's' : ''));
     }
@@ -1199,6 +1217,279 @@ export function drawFrame(frameTime) {
         }
     }
 
+    // ── Draw pinned mempool lineage overlay (parents / children / arcs) ──
+    // Only renders in brick mode (Bloodstream draws floating cells inside a curved
+    // vein tube where brick-stack coordinates do not apply).
+    if (!isHistory && _hb.renderMode !== 'bloodstream' && _hb._pinnedLineage && _hb._pinnedTxid && _hb._pinnedLineage.pinned === _hb._pinnedTxid && _hb.timeline) {
+        var lin = _hb._pinnedLineage;
+        var hasRelatives = !!lin.hasRelatives;
+        if (hasRelatives) {
+            var findBlipPos = function(txid) {
+                for (var ti = _hb.timeline.length - 1; ti >= 0; ti--) {
+                    var tseg = _hb.timeline[ti];
+                    if (tseg.type !== 'flatline' || !tseg._blipsByTxid) continue;
+                    var bl = tseg._blipsByTxid.get(txid);
+                    if (bl && !bl._removed && bl.fadeStart === 0 && (bl.timestamp == null || now >= bl.timestamp)) {
+                        var vx = bl.gridX !== undefined ? bl.gridX : bl.x;
+                        if (vx === undefined) return null;
+                        var cx = (vx - _hb.viewOffset) * _hb.zoom;
+                        var hs = brickHeightScale(_hb.zoom);
+                        var bw = Math.max(4, (bl.brickW || 4) * _hb.zoom);
+                        var bh = Math.max(4, (bl.brickH || bl.height || 6) * hs);
+                        var sy = (bl.stackY || 0) * hs;
+                        var dropY = bl.dropOffset || 0;
+                        var topY = baseline - sy - bh - dropY;
+                        return { cx: cx, cy: topY + bh * 0.5, x: cx - bw * 0.5, y: topY, w: bw, h: bh };
+                    }
+                }
+                return null;
+            };
+
+            var posCache = new Map();
+            var getPos = function(txid) {
+                if (posCache.has(txid)) return posCache.get(txid);
+                var p = findBlipPos(txid);
+                posCache.set(txid, p);
+                return p;
+            };
+
+            var hoveredTxid = (_hb.hoveredBlip && _hb.hoveredBlip.txid) ? _hb.hoveredBlip.txid : null;
+            var reducedMotion = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            var pulsePhase = reducedMotion ? 0.52 : ((now * 0.42) % 1);
+
+            ctx.save();
+            // 1. Curved glowing directional arcs (parent -> child), drawn in two
+            // passes so secondary deep-family arcs stay softly behind the crisp
+            // direct parent -> selected -> child spine and hovered-node paths.
+            if (Array.isArray(lin.edges) && lin.edges.length > 0) {
+                var drawEdgePass = function(primaryPass) {
+                    for (var ei = 0; ei < lin.edges.length; ei++) {
+                        var edge = lin.edges[ei];
+                        if (!Array.isArray(edge) || edge.length < 2) continue;
+                        var fromId = edge[0], toId = edge[1];
+                        var isFromPinned = fromId === lin.pinned;
+                        var isToPinned = toId === lin.pinned;
+                        var isDirect = isFromPinned || isToPinned;
+                        if (lin.directOnly && !isDirect) continue;
+                        var isHoverLinked = !!(hoveredTxid && (fromId === hoveredTxid || toId === hoveredTxid));
+                        var isPrimary = isDirect || isHoverLinked;
+                        if (primaryPass !== isPrimary) continue;
+
+                        var pPos = getPos(fromId);
+                        var cPos = getPos(toId);
+                        if (!pPos || !cPos) continue;
+                        if ((pPos.cx < -80 && cPos.cx < -80) || (pPos.cx > w + 80 && cPos.cx > w + 80)) continue;
+
+                        var dx = cPos.cx - pPos.cx;
+                        var dy = cPos.cy - pPos.cy;
+                        var dist = Math.hypot(dx, dy);
+                        var lift = Math.min(96, Math.max(22, dist * 0.25));
+                        var midX = (pPos.cx + cPos.cx) * 0.5;
+                        var midY = Math.min(pPos.cy, cPos.cy) - lift;
+
+                        var isDescEdge = isFromPinned || (lin.descendants && lin.descendants.has(toId) && !isToPinned);
+                        var arcColor;
+                        if (isHoverLinked && !isDirect) {
+                            arcColor = isDescEdge ? 'rgba(52, 211, 153, 0.92)' : 'rgba(56, 189, 248, 0.92)';
+                        } else if (isFromPinned) {
+                            arcColor = 'rgba(52, 211, 153, 0.95)';
+                        } else if (isToPinned) {
+                            arcColor = 'rgba(56, 189, 248, 0.95)';
+                        } else {
+                            arcColor = isDescEdge ? 'rgba(52, 211, 153, 0.24)' : 'rgba(56, 189, 248, 0.24)';
+                        }
+
+                        ctx.strokeStyle = arcColor;
+                        ctx.lineWidth = isPrimary ? 2.2 : 1.0;
+                        if (isPrimary) {
+                            ctx.shadowColor = isDescEdge ? 'rgba(52, 211, 153, 0.55)' : 'rgba(56, 189, 248, 0.55)';
+                            ctx.shadowBlur = 6;
+                        }
+                        ctx.beginPath();
+                        ctx.moveTo(pPos.cx, pPos.cy);
+                        ctx.quadraticCurveTo(midX, midY, cPos.cx, cPos.cy);
+                        ctx.stroke();
+                        ctx.shadowBlur = 0;
+
+                        // Animated directional light pulse traveling parent (t=0) -> child (t=1)
+                        var t = (pulsePhase + (ei * 0.17)) % 1;
+                        var invT = 1 - t;
+                        var px = invT * invT * pPos.cx + 2 * invT * t * midX + t * t * cPos.cx;
+                        var py = invT * invT * pPos.cy + 2 * invT * t * midY + t * t * cPos.cy;
+                        var tx = 2 * invT * (midX - pPos.cx) + 2 * t * (cPos.cx - midX);
+                        var ty = 2 * invT * (midY - pPos.cy) + 2 * t * (cPos.cy - midY);
+                        var ang = Math.atan2(ty, tx);
+
+                        if (isPrimary) {
+                            // Crisp glowing chevron pulse along the curve
+                            ctx.save();
+                            ctx.translate(px, py);
+                            ctx.rotate(ang);
+                            ctx.fillStyle = isDescEdge ? '#6ee7b7' : '#7dd3fc';
+                            ctx.shadowColor = isDescEdge ? 'rgba(52, 211, 153, 0.9)' : 'rgba(56, 189, 248, 0.9)';
+                            ctx.shadowBlur = 8;
+                            ctx.beginPath();
+                            ctx.moveTo(5.5, 0);
+                            ctx.lineTo(-3.5, -3.5);
+                            ctx.lineTo(-1.5, 0);
+                            ctx.lineTo(-3.5, 3.5);
+                            ctx.closePath();
+                            ctx.fill();
+                            ctx.restore();
+                        } else if (!reducedMotion) {
+                            // Subtle flowing spark on secondary tree edges
+                            ctx.fillStyle = isDescEdge ? 'rgba(110, 231, 183, 0.55)' : 'rgba(125, 211, 252, 0.55)';
+                            ctx.beginPath();
+                            ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+
+                        // Endpoint arrowhead pulled slightly outside the child ring
+                        if (isPrimary && dist > 16) {
+                            var endAng = Math.atan2(cPos.cy - midY, cPos.cx - midX);
+                            var pull = Math.min(dist * 0.25, Math.max(cPos.w, cPos.h) * 0.5 + 4);
+                            var ax = cPos.cx - pull * Math.cos(endAng);
+                            var ay = cPos.cy - pull * Math.sin(endAng);
+                            var arrLen = 6.5;
+                            ctx.fillStyle = arcColor;
+                            ctx.beginPath();
+                            ctx.moveTo(ax, ay);
+                            ctx.lineTo(ax - arrLen * Math.cos(endAng - 0.45), ay - arrLen * Math.sin(endAng - 0.45));
+                            ctx.lineTo(ax - arrLen * Math.cos(endAng + 0.45), ay - arrLen * Math.sin(endAng + 0.45));
+                            ctx.closePath();
+                            ctx.fill();
+                        }
+                    }
+                };
+                drawEdgePass(false);
+                drawEdgePass(true);
+            }
+
+            // 2. Highlight rings & role micro-pills around visible family members
+            var drawRing = function(pos, strokeColor, glowColor, lineW, blur) {
+                if (!pos || pos.cx < -20 || pos.cx > w + 20) return;
+                ctx.shadowColor = glowColor;
+                ctx.shadowBlur = blur;
+                ctx.strokeStyle = strokeColor;
+                ctx.lineWidth = lineW;
+                ctx.strokeRect(pos.x - 2.5, pos.y - 2.5, pos.w + 5, pos.h + 5);
+                ctx.shadowBlur = 0;
+            };
+            var drawRolePill = function(pos, label, bgColor, borderColor, textColor) {
+                if (!pos || pos.cx < 16 || pos.cx > w - 16) return;
+                ctx.font = 'bold 9px "JetBrains Mono", ui-monospace, monospace';
+                var tw = ctx.measureText(label).width;
+                var pw = tw + 10;
+                var ph = 15;
+                var px = Math.max(6, Math.min(w - pw - 6, pos.cx - pw * 0.5));
+                var py = Math.max(8, pos.y - ph - 7);
+                ctx.fillStyle = bgColor;
+                ctx.strokeStyle = borderColor;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                roundRect(ctx, px, py, pw, ph, 4);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = textColor;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(label, px + pw * 0.5, py + ph * 0.5 + 0.5);
+            };
+
+            // Deep ancestors/descendants first (softer rings unless hovered)
+            if (!lin.directOnly) {
+                lin.ancestors.forEach(function(txid) {
+                    if (lin.directParents && lin.directParents.has(txid)) return;
+                    var pos = getPos(txid);
+                    var isHov = hoveredTxid === txid;
+                    drawRing(pos, isHov ? '#38bdf8' : 'rgba(56, 189, 248, 0.52)', 'rgba(56, 189, 248, 0.65)', isHov ? 2.2 : 1.3, isHov ? 9 : 4);
+                    if (isHov) {
+                        var h = lin.hopDepth && lin.hopDepth.get(txid);
+                        drawRolePill(pos, typeof h === 'number' ? String(h) : 'ANC', 'rgba(10, 26, 46, 0.94)', '#38bdf8', '#7dd3fc');
+                    }
+                });
+                lin.descendants.forEach(function(txid) {
+                    if (lin.directChildren && lin.directChildren.has(txid)) return;
+                    var pos = getPos(txid);
+                    var isHov = hoveredTxid === txid;
+                    drawRing(pos, isHov ? '#34d399' : 'rgba(52, 211, 153, 0.52)', 'rgba(52, 211, 153, 0.65)', isHov ? 2.2 : 1.3, isHov ? 9 : 4);
+                    if (isHov) {
+                        var h = lin.hopDepth && lin.hopDepth.get(txid);
+                        drawRolePill(pos, typeof h === 'number' ? ('+' + h) : 'DESC', 'rgba(10, 26, 46, 0.94)', '#34d399', '#6ee7b7');
+                    }
+                });
+            }
+
+            // Direct parents (-1)
+            var multiParents = lin.directParents && lin.directParents.size > 2;
+            if (lin.directParents) {
+                lin.directParents.forEach(function(txid) {
+                    var pos = getPos(txid);
+                    drawRing(pos, '#38bdf8', 'rgba(56, 189, 248, 0.9)', 2.2, 9);
+                    drawRolePill(pos, multiParents ? '-1' : 'PARENT', 'rgba(10, 26, 46, 0.94)', 'rgba(56, 189, 248, 0.85)', '#7dd3fc');
+                });
+            }
+
+            // Direct children (+1)
+            var multiChildren = lin.directChildren && lin.directChildren.size > 2;
+            if (lin.directChildren) {
+                lin.directChildren.forEach(function(txid) {
+                    var pos = getPos(txid);
+                    drawRing(pos, '#34d399', 'rgba(52, 211, 153, 0.9)', 2.2, 9);
+                    drawRolePill(pos, multiChildren ? '+1' : 'CHILD', 'rgba(10, 26, 46, 0.94)', 'rgba(52, 211, 153, 0.85)', '#6ee7b7');
+                });
+            }
+
+            // Pinned / selected tx on top
+            var pinnedPos = getPos(lin.pinned);
+            drawRing(pinnedPos, '#f7931a', 'rgba(247, 147, 26, 0.95)', 2.5, 11);
+            drawRolePill(pinnedPos, 'THIS TX', 'rgba(247, 147, 26, 0.95)', '#fde68a', '#0a1929');
+
+            // 3. Compact floating canvas legend (bottom-left, only while lineage is active)
+            var legItems = [
+                { color: '#38bdf8', text: lin.directOnly ? 'Parent (-1)' : ('Ancestors (' + lin.ancestors.size + ')') },
+                { color: '#f7931a', text: 'This TX' },
+                { color: '#34d399', text: lin.directOnly ? 'Child (+1)' : ('Descendants (' + lin.descendants.size + ')') },
+                { color: null, text: 'Flow: Parent \u2192 Child' }
+            ];
+            ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
+            var totalLegW = 18;
+            for (var li = 0; li < legItems.length; li++) {
+                totalLegW += (legItems[li].color ? 12 : 0) + ctx.measureText(legItems[li].text).width + 14;
+            }
+            if (w > totalLegW + 32) {
+                var lx = 14;
+                var ly = h - 38;
+                ctx.fillStyle = 'rgba(10, 25, 43, 0.88)';
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.30)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                roundRect(ctx, lx, ly, totalLegW, 24, 8);
+                ctx.fill();
+                ctx.stroke();
+                var cxLeg = lx + 11;
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                for (var lj = 0; lj < legItems.length; lj++) {
+                    var item = legItems[lj];
+                    if (item.color) {
+                        ctx.fillStyle = item.color;
+                        ctx.beginPath();
+                        ctx.arc(cxLeg + 3, ly + 12, 3.2, 0, Math.PI * 2);
+                        ctx.fill();
+                        cxLeg += 11;
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+                    } else {
+                        ctx.fillStyle = 'rgba(148, 163, 184, 0.9)';
+                    }
+                    ctx.fillText(item.text, cxLeg, ly + 12.5);
+                    cxLeg += ctx.measureText(item.text).width + 14;
+                }
+            }
+            ctx.restore();
+        }
+    }
+
     // ── Draw control bar ─────────────────────────────────
     // Control bar is now HTML (outside canvas). Sync button states.
     if (_hb._syncControls) _hb._syncControls();
@@ -1608,6 +1899,9 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
     var spotActive = spotBand >= 0 || spotXray !== 0;
+    var linObjLod = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
+    var linFamilyLod = linObjLod ? linObjLod.family : null;
+    var dimModeLod = spotActive || !!linFamilyLod;
     var cols = {};                    // stable virtual bucket -> aggregate
     for (var i = 0; i < blips.length; i++) {
         var b = blips[i];
@@ -1625,7 +1919,10 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         var c = cols[k];
         if (!c) c = cols[k] = { h: 0, notable: false, ncolor: null, counts: {}, topN: 0, topColor: null, spotMatch: false, spotColor: null };
         if (top > c.h) c.h = top;
-        if (spotActive && blipMatchesSpotlight(b, spotBand, spotXray)) {
+        if (linFamilyLod && b.txid && linFamilyLod.has(b.txid)) {
+            c.spotMatch = true;
+            c.spotColor = (b.txid === linObjLod.pinned) ? 'rgba(247, 147, 26, ' : (linObjLod.descendants && linObjLod.descendants.has(b.txid) ? 'rgba(52, 211, 153, ' : 'rgba(56, 189, 248, ');
+        } else if (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBand, spotXray)) {
             c.spotMatch = true;
             if (!c.spotColor) c.spotColor = (b.feePending && !b.notableType) ? PENDING_FEE_COLOR : (b.color || feeRateColor(b.feeRate));
         }
@@ -1646,7 +1943,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         var col = cols[key];
         // blip.color is an "rgba(r, g, b, " prefix awaiting an alpha + ")".
         var color, alpha;
-        if (spotActive) {
+        if (dimModeLod) {
             if (col.spotMatch) {
                 color = col.spotColor || col.topColor || PENDING_FEE_COLOR;
                 alpha = 0.95 * rf;
@@ -1691,6 +1988,8 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
     var spotActive = spotBand >= 0 || spotXray !== 0;
+    var linObj = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === pinnedTxid) ? _hb._pinnedLineage : null;
+    var linFamily = linObj ? linObj.family : null;
 
     var dimmedNorm = Object.create(null);
     var settledNorm = Object.create(null);
@@ -1786,7 +2085,9 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         }
 
         var isPinnedHere = !!(pinnedTxid && blip.txid === pinnedTxid);
-        var dimmedBySpot = spotActive && !isPinnedHere && !blipMatchesSpotlight(blip, spotBand, spotXray);
+        var inLineageFamily = !!(linFamily && blip.txid && linFamily.has(blip.txid));
+        var dimmedByLineage = !!(linFamily && !inLineageFamily);
+        var dimmedBySpot = dimmedByLineage || (spotActive && !isPinnedHere && !inLineageFamily && !blipMatchesSpotlight(blip, spotBand, spotXray));
 
         if (dimmedBySpot) {
             var dm = dimmedNorm[baseColor];
@@ -1818,8 +2119,8 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         }
     }
 
-    // 0. Dimmed background bricks when a fee-band or X-Ray spotlight is active
-    if (spotActive) {
+    // 0. Dimmed background bricks when a fee-band, X-Ray, or lineage spotlight is active
+    if (spotActive || linFamily) {
         var dimAlpha = (0.10 * rf).toFixed(2);
         for (var dmKey in dimmedNorm) {
             var dmCoords = dimmedNorm[dmKey];
@@ -2434,7 +2735,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     var spotXrayZoom = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
                     var spotActiveZoom = spotBandZoom >= 0 || spotXrayZoom !== 0;
                     var isPinnedZoom = !!(_hb._pinnedTxid && blip.txid === _hb._pinnedTxid);
-                    var dimmedZoom = spotActiveZoom && !isPinnedZoom && !blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom);
+                    var linObjZoom = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
+                    var inLinZoom = !!(linObjZoom && linObjZoom.family && blip.txid && linObjZoom.family.has(blip.txid));
+                    var dimmedZoom = (!!linObjZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom));
                     var drawAlpha = isHoveredBlip ? Math.min(1, bOpacity + 0.18) : bOpacity;
                     if (dimmedZoom) {
                         drawAlpha = Math.max(0.06, drawAlpha * 0.14);

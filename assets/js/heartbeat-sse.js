@@ -2139,9 +2139,115 @@ export function hbV2SetPinnedTx(txidOrNull) {
     if (!_hb._pinnedTxid) {
         _hb._pinnedBlip = null;
         _hb._pendingFocusTxid = null;
+        _hb._pinnedLineage = null;
         return;
     }
     _hb._pinnedBlip = lookupBlipOnTimeline(_hb, _hb._pinnedTxid);
+    if (_hb._pinnedLineage && _hb._pinnedLineage.pinned !== _hb._pinnedTxid) {
+        _hb._pinnedLineage = null;
+    }
+}
+
+export function hbV2SetPinnedLineage(jsonOrNull) {
+    var _hb = getState();
+    if (!_hb) return;
+    if (!jsonOrNull) {
+        _hb._pinnedLineage = null;
+        return;
+    }
+    try {
+        var data = typeof jsonOrNull === 'string' ? JSON.parse(jsonOrNull) : jsonOrNull;
+        if (!data || !data.pinned) {
+            _hb._pinnedLineage = null;
+            return;
+        }
+        var pinned = String(data.pinned);
+        var ancSet = new Set(Array.isArray(data.ancestors) ? data.ancestors : []);
+        var descSet = new Set(Array.isArray(data.descendants) ? data.descendants : []);
+        var edges = Array.isArray(data.edges) ? data.edges : [];
+        var directParents = new Set(Array.isArray(data.parents) ? data.parents : []);
+        var directChildren = new Set(Array.isArray(data.children) ? data.children : []);
+        // Fall back to deriving direct parents/children from edges if omitted
+        for (var ei = 0; ei < edges.length; ei++) {
+            var e = edges[ei];
+            if (!Array.isArray(e) || e.length < 2) continue;
+            if (e[1] === pinned) directParents.add(e[0]);
+            if (e[0] === pinned) directChildren.add(e[1]);
+        }
+
+        // Compute signed hop depths from pinned via BFS over the DAG edges:
+        // negative for ancestors (-1 = direct parent), positive for descendants (+1 = direct child).
+        var parentsOf = new Map();
+        var childrenOf = new Map();
+        for (var k = 0; k < edges.length; k++) {
+            var ed = edges[k];
+            if (!Array.isArray(ed) || ed.length < 2) continue;
+            var p = ed[0], c = ed[1];
+            if (!parentsOf.has(c)) parentsOf.set(c, []);
+            parentsOf.get(c).push(p);
+            if (!childrenOf.has(p)) childrenOf.set(p, []);
+            childrenOf.get(p).push(c);
+        }
+        var hopDepth = new Map();
+        hopDepth.set(pinned, 0);
+        // Upstream BFS (ancestors -> negative hops)
+        var upQ = [pinned];
+        for (var ui = 0; ui < upQ.length; ui++) {
+            var cur = upQ[ui];
+            var curD = hopDepth.get(cur);
+            var ps = parentsOf.get(cur);
+            if (!ps) continue;
+            for (var pi = 0; pi < ps.length; pi++) {
+                var par = ps[pi];
+                if (!hopDepth.has(par)) {
+                    hopDepth.set(par, curD - 1);
+                    upQ.push(par);
+                }
+            }
+        }
+        // Downstream BFS (descendants -> positive hops)
+        var dnQ = [pinned];
+        for (var di = 0; di < dnQ.length; di++) {
+            var cur2 = dnQ[di];
+            var curD2 = hopDepth.get(cur2);
+            var cs = childrenOf.get(cur2);
+            if (!cs) continue;
+            for (var ci = 0; ci < cs.length; ci++) {
+                var ch = cs[ci];
+                if (!hopDepth.has(ch)) {
+                    hopDepth.set(ch, curD2 + 1);
+                    dnQ.push(ch);
+                }
+            }
+        }
+
+        var directOnly = !!data.directOnly;
+        var family = new Set([pinned]);
+        if (directOnly) {
+            directParents.forEach(function(txid) { family.add(txid); });
+            directChildren.forEach(function(txid) { family.add(txid); });
+        } else {
+            ancSet.forEach(function(txid) { family.add(txid); });
+            descSet.forEach(function(txid) { family.add(txid); });
+            directParents.forEach(function(txid) { family.add(txid); });
+            directChildren.forEach(function(txid) { family.add(txid); });
+        }
+
+        _hb._pinnedLineage = {
+            pinned: pinned,
+            ancestors: ancSet,
+            descendants: descSet,
+            directParents: directParents,
+            directChildren: directChildren,
+            hopDepth: hopDepth,
+            family: family,
+            edges: edges,
+            directOnly: directOnly,
+            hasRelatives: ancSet.size > 0 || descSet.size > 0 || directParents.size > 0 || directChildren.size > 0
+        };
+    } catch (_) {
+        _hb._pinnedLineage = null;
+    }
 }
 
 export function hbV2FocusBlockHeight(height) {

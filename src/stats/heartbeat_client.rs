@@ -42,6 +42,42 @@ pub struct TxIoEntry {
     pub copy: Option<String>,
 }
 
+/// Unconfirmed mempool ancestor/descendant package & CPFP lineage returned by
+/// `/api/stats/tx/{txid}` when a transaction has linked unconfirmed relatives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TxLineage {
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default)]
+    pub children: Vec<String>,
+    #[serde(default)]
+    pub ancestors: Vec<String>,
+    #[serde(default)]
+    pub descendants: Vec<String>,
+    #[serde(default)]
+    pub edges: Vec<(String, String)>,
+    #[serde(default)]
+    pub ancestor_count: u64,
+    #[serde(default)]
+    pub ancestor_vsize: u64,
+    #[serde(default)]
+    pub ancestor_fee_sats: u64,
+    #[serde(default)]
+    pub ancestor_fee_rate: f64,
+    #[serde(default)]
+    pub effective_fee_rate: f64,
+    #[serde(default)]
+    pub cpfp_boosted: bool,
+    #[serde(default)]
+    pub paying_for_parent: bool,
+    #[serde(default)]
+    pub descendant_count: u64,
+    #[serde(default)]
+    pub descendant_vsize: u64,
+    #[serde(default)]
+    pub descendant_fee_sats: u64,
+}
+
 /// Deep node details fetched asynchronously from `/api/stats/tx/{txid}`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TxDeepDetails {
@@ -53,6 +89,7 @@ pub struct TxDeepDetails {
     pub input_items: Vec<TxIoEntry>,
     pub output_items: Vec<TxIoEntry>,
     pub features: Vec<String>,
+    pub lineage: Option<TxLineage>,
 }
 
 /// Reactive view model for the in-place pinned transaction panel.
@@ -190,6 +227,8 @@ pub struct RawTxDetailResponse {
     pub output_items: Vec<TxIoEntry>,
     #[serde(default)]
     pub features: Vec<String>,
+    #[serde(default)]
+    pub lineage: Option<TxLineage>,
 }
 
 /// Rolling 60-second mempool arrival rate tracker (`tx/s`), fed by live
@@ -460,6 +499,7 @@ pub fn apply_deep_details(
         input_items: raw.input_items.clone(),
         output_items: raw.output_items.clone(),
         features: raw.features.clone(),
+        lineage: raw.lineage.clone(),
     });
     if pinned.fee.is_none() {
         pinned.fee = raw.fee;
@@ -858,6 +898,11 @@ mod js_bridge {
         #[wasm_bindgen(js_name = hbV2SetPinnedTx, catch)]
         fn js_hb_v2_set_pinned_tx(txid: Option<&str>) -> Result<(), JsValue>;
 
+        #[wasm_bindgen(js_name = hbV2SetPinnedLineage, catch)]
+        fn js_hb_v2_set_pinned_lineage(
+            lineage_json: Option<&str>,
+        ) -> Result<(), JsValue>;
+
         #[wasm_bindgen(js_name = hbV2SetSpotlightFilter, catch)]
         fn js_hb_v2_set_spotlight_filter(
             band: i32,
@@ -914,6 +959,10 @@ mod js_bridge {
         let _ = js_hb_v2_set_pinned_tx(txid);
     }
 
+    pub fn hb_v2_set_pinned_lineage(lineage_json: Option<&str>) {
+        let _ = js_hb_v2_set_pinned_lineage(lineage_json);
+    }
+
     pub fn hb_v2_set_spotlight_filter(band: i32, xray_mask: u32) {
         let _ = js_hb_v2_set_spotlight_filter(band, xray_mask);
     }
@@ -959,6 +1008,7 @@ mod js_bridge {
         false
     }
     pub fn hb_v2_set_pinned_tx(_txid: Option<&str>) {}
+    pub fn hb_v2_set_pinned_lineage(_lineage_json: Option<&str>) {}
     pub fn hb_v2_set_spotlight_filter(_band: i32, _xray_mask: u32) {}
     pub fn hb_v2_focus_block_height(_height: u64) -> bool {
         false
@@ -980,7 +1030,7 @@ pub use js_bridge::{
     hb_v2_apply_effect, hb_v2_enter_history_mode, hb_v2_exit_history_mode,
     hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
     hb_v2_install_snapshot, hb_v2_is_pending_slot_offscreen,
-    hb_v2_set_connection_state, hb_v2_set_pinned_tx,
+    hb_v2_set_connection_state, hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx,
     hb_v2_set_spotlight_filter,
 };
 
@@ -3658,6 +3708,7 @@ mod tests {
             input_items: vec![],
             output_items: vec![],
             features: vec!["SegWit".to_string(), "RBF".to_string()],
+            lineage: None,
         });
         assert_eq!(pinned.status, PinnedTxStatus::Unconfirmed);
         assert_eq!(pinned.fee, None);
@@ -3840,6 +3891,7 @@ mod tests {
                 copy: None,
             }],
             features: vec!["Taproot".to_string(), "RBF".to_string()],
+            lineage: None,
         };
         apply_deep_details(&mut pinned, &raw);
         assert!(!pinned.deep_loading);

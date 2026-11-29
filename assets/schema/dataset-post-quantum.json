@@ -2,12 +2,16 @@
  "@context": "https://schema.org",
  "@type": "Dataset",
  "name": "Bitcoin Public Key Exposure Analytics",
- "description": "Which Bitcoin outputs have published a public key on chain, measured from a full Bitcoin Core node. Covers outputs created per block and per day by type (P2PK, bare multisig and Taproot publish a key when created; P2PKH, P2SH, P2WPKH and P2WSH publish only a hash), weighted both by output count and by the bitcoin in them. Includes a dumptxoutset snapshot of the unspent transaction output set at block 975,464, reconciled to the satoshi against gettxoutsetinfo: 55,611,217 unspent outputs carrying a public key, holding 1,935,871 BTC, broken down by output type and by the year each output was created. Measures exposure by construction only and does not count public keys revealed through address reuse.",
+ "description": "Which Bitcoin outputs have published a public key on chain, measured from a full archival Bitcoin Core node. Covers outputs created per block and per day by type, continuous cumulative unspent BTC stock held in key-exposed script types (P2PK, Taproot, bare multisig) and across all script types from genesis to present, same-transaction address reuse and uncompressed 65-byte public key spends, plus a dumptxoutset snapshot at block 975,464 reconciled to the satoshi against gettxoutsetinfo (55,611,217 unspent exposed outputs holding 1,935,871 BTC). Measures exposure by construction only and says nothing about when or whether any key becomes breakable.",
  "url": "https://www.wehodlbtc.com/observatory/charts/post-quantum",
+ "license": "https://creativecommons.org/licenses/by/4.0/",
  "temporalCoverage": "2009-01-03/..",
  "variableMeasured": [
   "Share of outputs created that publish a public key",
   "Share of bitcoin created that is paid into outputs publishing a public key",
+  "Continuous unspent BTC held in key-exposed script types over time",
+  "Continuous unspent BTC held across every script type over time",
+  "Same-transaction address reuse and legacy uncompressed public key spends",
   "Unspent outputs by output type",
   "Bitcoin held in unspent outputs by output type",
   "Exposed bitcoin by the year the output was created"
@@ -15,6 +19,7 @@
  "isAccessibleForFree": true,
  "creator": {
   "@type": "Organization",
-  "name": "We Hodl BTC"
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
  }
 }

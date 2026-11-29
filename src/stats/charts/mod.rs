@@ -32,6 +32,7 @@ pub mod adoption;
 #[cfg(test)]
 mod conformance;
 pub mod embedded;
+pub mod extended;
 pub mod fees;
 pub mod gauges;
 pub mod kpi;
@@ -46,6 +47,7 @@ pub mod utxo_snapshot_data;
 
 pub use adoption::*;
 pub use embedded::*;
+pub use extended::*;
 pub use fees::*;
 pub use gauges::*;
 pub use mining::*;

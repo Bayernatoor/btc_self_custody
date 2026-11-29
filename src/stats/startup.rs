@@ -198,10 +198,36 @@ pub async fn init() -> Option<(
         );
     let tx_detail_cache = cb.cache_with_capacity::<String, serde_json::Value>(
         "tx_detail",
-        Duration::from_secs(300),
+        Duration::from_secs(30),
         &[CacheTag::OnNewBlock],
         Some(64),
     );
+    let extended_series_cache = cb
+        .cache::<(u64, u64, bool), types::ExtendedSeriesData>(
+            "extended_series",
+            Duration::from_secs(600),
+            &[CacheTag::OnNewBlock],
+        );
+    let merged_mining_cache = cb
+        .cache::<(u64, u64, bool), types::MergedMiningSeriesData>(
+            "merged_mining",
+            Duration::from_secs(600),
+            &[CacheTag::OnNewBlock],
+        );
+    let horizon_bit_scan_cache = cb
+        .cache_with_capacity::<(), types::HorizonBitScan>(
+            "horizon_bit_scan",
+            Duration::from_secs(300),
+            &[CacheTag::OnNewBlock],
+            Some(2),
+        );
+    let horizon_history_cache = cb
+        .cache_with_capacity::<(), Vec<types::HorizonActivationCurve>>(
+            "horizon_history",
+            Duration::from_secs(3600),
+            &[CacheTag::OnNewBlock],
+            Some(2),
+        );
 
     let state = Arc::new(StatsState {
         db: pool,
@@ -221,6 +247,10 @@ pub async fn init() -> Option<(
         mining_price_cache,
         daily_price_table_cache,
         tx_detail_cache,
+        extended_series_cache,
+        merged_mining_cache,
+        horizon_bit_scan_cache,
+        horizon_history_cache,
         time_histogram_cache,
         fullness_histogram_cache,
         heartbeat_tx,
@@ -307,7 +337,20 @@ pub fn spawn_background_tasks(
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        tracing::warn!("Unknown-miner re-attribution failed: {e}");
+                        tracing::warn!(
+                            "Unknown-miner re-attribution failed: {e}"
+                        );
+                    }
+                }
+                match db::ensure_daily_extended_stats_populated(&conn) {
+                    Ok(true) => {
+                        tracing::info!("Rebuilt daily_extended_stats rollup");
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            "daily_extended_stats rollup error: {e}"
+                        );
                     }
                 }
                 let extremes =

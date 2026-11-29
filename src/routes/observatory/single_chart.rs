@@ -13,11 +13,13 @@ use leptos_meta::{Link, Meta, Title};
 use leptos_router::hooks::use_params_map;
 
 use super::components::{show_block_detail, Chart, DataLoadError};
-use super::helpers::range_to_blocks;
+use super::helpers::{
+    range_to_blocks, use_extended_series, use_merged_mining_series,
+};
 use super::shared::{DashboardData, ObservatoryState};
 use crate::stats::charts::kpi::{self, Kpis};
 use crate::stats::charts::registry::{
-    self, ChartMeta, Daily, MiningChart, Source,
+    self, ChartMeta, Daily, ExtendedChart, MiningChart, Source,
 };
 use crate::stats::charts::OverlayFlags;
 use crate::stats::server_fns::{
@@ -286,16 +288,28 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
     let set_right_log_scale = state.set_overlay_right_log_scale;
     let compare = state.compare;
     let set_compare = state.set_compare;
+    let needs_extended = matches!(meta.source, Source::Extended(_));
+    let needs_merged = matches!(meta.source, Source::MergedMining);
+    let extended_data = use_extended_series(&state, needs_extended);
+    let merged_data = use_merged_mining_series(&state, needs_merged);
     // Which resolution is actually in play, read off the data rather than the
     // range name: `range_to_blocks` maps "custom" to 999,999, so the name
     // always reads as daily even for a short custom window the resource
     // correctly fetched per block.
-    let resolved_daily = Signal::derive(move || match dashboard_data.get() {
-        Some((_, Ok(DashboardData::Daily(_)))) => true,
-        Some((_, Ok(DashboardData::PerBlock(_)))) => false,
-        // Nothing resolved yet: fall back to what the range implies, so the
-        // first paint is not wrong in the common case.
-        _ => uses_daily_aggregates(range_to_blocks(&range.get())),
+    let resolved_daily = Signal::derive(move || match meta.source {
+        Source::Extended(_) => match extended_data.get() {
+            Some((_, Ok(ext))) => ext.is_daily,
+            _ => uses_daily_aggregates(range_to_blocks(&range.get())),
+        },
+        Source::MergedMining => match merged_data.get() {
+            Some((_, Ok(mm))) => mm.is_daily,
+            _ => uses_daily_aggregates(range_to_blocks(&range.get())),
+        },
+        _ => match dashboard_data.get() {
+            Some((_, Ok(DashboardData::Daily(_)))) => true,
+            Some((_, Ok(DashboardData::PerBlock(_)))) => false,
+            _ => uses_daily_aggregates(range_to_blocks(&range.get())),
+        },
     });
 
     // The stored slug is an intent, not a guarantee: it survives navigation to
@@ -579,6 +593,61 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     _ => serde_json::to_string(&v).unwrap_or_default(),
                 }
             }
+            Source::Extended(which) => {
+                let want = (
+                    range.get(),
+                    state.custom_from.get(),
+                    state.custom_to.get(),
+                );
+                let Some((stamp, Ok(ext))) = extended_data.get() else {
+                    return String::new();
+                };
+                if stamp != want {
+                    return String::new();
+                }
+                let v = match which {
+                    ExtendedChart::PqExposedStock => {
+                        crate::stats::charts::pq_exposed_stock_chart(&ext)
+                    }
+                    ExtendedChart::UtxoValueByType => {
+                        crate::stats::charts::utxo_value_by_type_chart(&ext)
+                    }
+                    ExtendedChart::SameTxReuse => {
+                        crate::stats::charts::same_tx_reuse_chart(&ext)
+                    }
+                    ExtendedChart::CoinjoinActivity => {
+                        crate::stats::charts::coinjoin_activity_chart(&ext)
+                    }
+                    ExtendedChart::TimelocksSpending => {
+                        crate::stats::charts::timelocks_spending_chart(&ext)
+                    }
+                    ExtendedChart::WitnessSplit => {
+                        crate::stats::charts::witness_split_chart(&ext)
+                    }
+                    ExtendedChart::Sub1ZeroFeeTxs => {
+                        crate::stats::charts::sub1_zerofee_txs_chart(&ext)
+                    }
+                    ExtendedChart::UnclaimedRewards => {
+                        crate::stats::charts::unclaimed_rewards_chart(&ext)
+                    }
+                };
+                finish(v, ext.is_daily)
+            }
+            Source::MergedMining => {
+                let want = (
+                    range.get(),
+                    state.custom_from.get(),
+                    state.custom_to.get(),
+                );
+                let Some((stamp, Ok(mm))) = merged_data.get() else {
+                    return String::new();
+                };
+                if stamp != want {
+                    return String::new();
+                }
+                let v = crate::stats::charts::merged_mining_tags_chart(&mm);
+                finish(v, mm.is_daily)
+            }
             _ => {
                 let Some((_, Ok(data))) = dashboard_data.get() else {
                     return String::new();
@@ -754,7 +823,12 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         serde_json::to_string(&v).unwrap_or_default()
                     }
                     // Mining is handled above; the compiler cannot see that.
-                    (_, Source::Mining(_)) => String::new(),
+                    (
+                        _,
+                        Source::Mining(_)
+                        | Source::Extended(_)
+                        | Source::MergedMining,
+                    ) => String::new(),
                 }
             }
         }
@@ -769,12 +843,16 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         if daily_gap.get() {
             return kpi::Kpis::Unavailable;
         }
-        kpi::compute(
-            &option.get(),
-            meta.shape,
-            meta.unit,
-            meta.plots_interval_totals(resolved_daily.get()),
-        )
+        if meta.is_cumulative_stock() {
+            kpi::compute_stock(&option.get(), meta.shape, meta.unit)
+        } else {
+            kpi::compute(
+                &option.get(),
+                meta.shape,
+                meta.unit,
+                meta.plots_interval_totals(resolved_daily.get()),
+            )
+        }
     });
     // The same five numbers for the comparison. Seeing the shape of a second
     // series but not being able to read its peak is half a comparison, and
@@ -796,10 +874,19 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         })
     });
 
-    // True when the dashboard fetch for the selected window came back an
-    // error. Borrowed rather than cloned, for the reason `data_loading` is.
-    let load_failed = Memo::new(move |_| {
-        dashboard_data.with(|v| v.as_ref().is_some_and(|(_, r)| r.is_err()))
+    // True when the active data fetch for this chart came back an error.
+    let load_failed = Memo::new(move |_| match meta.source {
+        Source::Extended(_) => extended_data.with(|v| {
+            v.as_ref()
+                .is_some_and(|(_, r)| matches!(r, Err(msg) if !msg.is_empty()))
+        }),
+        Source::MergedMining => merged_data.with(|v| {
+            v.as_ref()
+                .is_some_and(|(_, r)| matches!(r, Err(msg) if !msg.is_empty()))
+        }),
+        _ => {
+            dashboard_data.with(|v| v.as_ref().is_some_and(|(_, r)| r.is_err()))
+        }
     });
 
     let cid = canvas_id(meta.slug);
@@ -956,7 +1043,11 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     <Show when=move || load_failed.get()>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl">
                             <DataLoadError on_retry=Callback::new(move |_| {
-                                state.dashboard_data.refetch()
+                                match meta.source {
+                                    Source::Extended(_) => extended_data.refetch(),
+                                    Source::MergedMining => merged_data.refetch(),
+                                    _ => state.dashboard_data.refetch(),
+                                }
                             })/>
                         </div>
                     </Show>

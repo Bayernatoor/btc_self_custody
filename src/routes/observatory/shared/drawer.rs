@@ -200,6 +200,18 @@ fn drawer_pages() -> Vec<DrawerPage> {
                             label: "Transaction Type Share",
                             card_id: "card-chart-tx-type-evolution",
                         },
+                        DrawerChart {
+                            label: "CoinJoin Activity",
+                            card_id: "card-chart-coinjoin-activity",
+                        },
+                        DrawerChart {
+                            label: "Timelocks & Spending Features",
+                            card_id: "card-chart-timelocks-spending",
+                        },
+                        DrawerChart {
+                            label: "SegWit v0 vs Taproot Witness Data",
+                            card_id: "card-chart-witness-split",
+                        },
                     ],
                 },
             ],
@@ -258,6 +270,14 @@ fn drawer_pages() -> Vec<DrawerPage> {
                         label: "Inscription and Runes Fees",
                         card_id: "card-chart-protocol-fees",
                     },
+                    DrawerChart {
+                        label: "Sub-1 sat/vB & Zero-Fee Transactions",
+                        card_id: "card-chart-sub1-zerofee-txs",
+                    },
+                    DrawerChart {
+                        label: "Cumulative Unclaimed Block Rewards",
+                        card_id: "card-chart-unclaimed-rewards",
+                    },
                 ],
             }],
         },
@@ -305,6 +325,10 @@ fn drawer_pages() -> Vec<DrawerPage> {
                             label: "Empty Blocks by Pool",
                             card_id: "card-chart-empty-by-pool",
                         },
+                        DrawerChart {
+                            label: "Merged Mining Commitments",
+                            card_id: "card-chart-merged-mining-tags",
+                        },
                     ],
                 },
             ],
@@ -348,6 +372,10 @@ fn drawer_pages() -> Vec<DrawerPage> {
                         DrawerChart {
                             label: "OP_RETURN Block Share",
                             card_id: "card-chart-op-block-share",
+                        },
+                        DrawerChart {
+                            label: "Bitcoin Stamps & Counterparty",
+                            card_id: "card-chart-stamps-counterparty",
                         },
                     ],
                 },
@@ -394,23 +422,45 @@ fn drawer_pages() -> Vec<DrawerPage> {
         DrawerPage {
             label: "Post-Quantum",
             path_prefix: "/observatory/charts/post-quantum",
-            sections: vec![DrawerSection {
-                label: "Exposed by construction",
-                charts: vec![
-                    DrawerChart {
-                        label: "Value Exposed by Construction",
-                        card_id: "card-chart-pq-exposed-value",
-                    },
-                    DrawerChart {
-                        label: "Exposure by Construction",
-                        card_id: "card-chart-pq-exposure",
-                    },
-                    DrawerChart {
-                        label: "P2PK Outputs Created",
-                        card_id: "card-chart-pq-p2pk-creation",
-                    },
-                ],
-            }],
+            sections: vec![
+                DrawerSection {
+                    label: "Exposed by construction",
+                    charts: vec![
+                        DrawerChart {
+                            label: "Value Exposed by Construction",
+                            card_id: "card-chart-pq-exposed-value",
+                        },
+                        DrawerChart {
+                            label: "Exposure by Construction",
+                            card_id: "card-chart-pq-exposure",
+                        },
+                        DrawerChart {
+                            label: "P2PK Outputs Created",
+                            card_id: "card-chart-pq-p2pk-creation",
+                        },
+                    ],
+                },
+                DrawerSection {
+                    label: "Address reuse & legacy keys",
+                    charts: vec![DrawerChart {
+                        label: "Same-TX Address Reuse & Uncompressed Keys",
+                        card_id: "card-chart-same-tx-reuse",
+                    }],
+                },
+                DrawerSection {
+                    label: "Unspent supply over time",
+                    charts: vec![
+                        DrawerChart {
+                            label: "Quantum-Exposed BTC Over Time",
+                            card_id: "card-chart-pq-exposed-stock",
+                        },
+                        DrawerChart {
+                            label: "UTXO Set Value by Script Type",
+                            card_id: "card-chart-utxo-value-by-type",
+                        },
+                    ],
+                },
+            ],
         },
     ]
 }

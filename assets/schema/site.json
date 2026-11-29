@@ -15,7 +15,7 @@
    "@type": "WebSite",
    "name": "We Hodl BTC",
    "url": "https://www.wehodlbtc.com",
-   "description": "Free Bitcoin self-custody guides and The Bitcoin Observatory: 69 blockchain charts, live mempool Heartbeat, notable transaction archive, and full-chain analytics from a Bitcoin Core node.",
+   "description": "Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, Horizon consensus tracker, and full-chain analytics from a Bitcoin Core node.",
    "publisher": {
     "@id": "https://www.wehodlbtc.com/#org"
    }

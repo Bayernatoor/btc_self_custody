@@ -23,6 +23,12 @@ pub fn MiningChartsPage() -> impl IntoView {
     let retargets = state.retargets;
     let custom_from = state.custom_from;
     let custom_to = state.custom_to;
+    let merged_mining_res = use_merged_mining_series(&state, true);
+    let merged_mining_option = merged_mining_chart_option(
+        merged_mining_res,
+        &state,
+        crate::stats::charts::merged_mining_tags_chart,
+    );
 
     // Mining-specific data (pool dominance + empty blocks).
     //
@@ -192,6 +198,7 @@ pub fn MiningChartsPage() -> impl IntoView {
                         <ChartCard title="Mining Diversity Index" description="Herfindahl-Hirschman Index (HHI) measuring mining concentration. Conventionally below 1,000 is competitive and above 1,800 is concentrated" chart_id="chart-diversity" option=diversity_option/>
                         <ChartCard title="Empty Blocks" description="Blocks carrying only the coinbase transaction, mostly from the early chain: 78,800 are from 2009 and 2010" chart_id="chart-empty-blocks" option=empty_blocks_option/>
                         <ChartCard title="Empty Blocks by Pool" description="Coinbase-only blocks in the range, grouped by the pool that mined them" chart_id="chart-empty-by-pool" option=empty_by_pool_option/>
+                        <ChartCard title="Merged Mining Commitments" description=chart_desc(range, "Trailing 12-block (~2h) rolling count of blocks carrying merged-mining commitments in coinbase OP_RETURN outputs", "Daily blocks carrying merged-mining commitments in coinbase OP_RETURN outputs by protocol") chart_id="chart-merged-mining-tags" option=merged_mining_option/>
                     </div>
                 }
             }

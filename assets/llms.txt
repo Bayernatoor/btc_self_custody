@@ -6,7 +6,7 @@
 
 We Hodl BTC is a Bitcoin education and analytics platform. It provides:
 - Step-by-step self-custody guides (mobile and desktop wallets, Bitcoin-only and non-custodial)
-- The Bitcoin Observatory: a live blockchain analytics dashboard with 69 charts, real-time mempool telemetry, and full-chain historical archives from genesis (2009) to present
+- The Bitcoin Observatory: a live blockchain analytics dashboard with 77 interactive charts (plus 2 UTXO snapshot charts), real-time mempool telemetry, consensus tracking, and full-chain historical archives from genesis (2009) to present
 
 ## The Bitcoin Observatory
 
@@ -16,25 +16,25 @@ Real-time Bitcoin blockchain analytics at https://www.wehodlbtc.com/observatory
 Current readings from the Bitcoin network. Live block height (clickable for block inspection), mining difficulty, network hashrate, chain size, average block time, last retarget, mempool transaction count, virtual size and memory usage, next-block fee estimate, total mempool fees and relay floor, mempool load percentage, live 60-second ZMQ arrival rate (tx/s), BTC price, sats per dollar, market cap, circulating supply, UTXO count, halving countdown, and difficulty adjustment predictor using measured epoch block times.
 
 ### Network Charts
-Block size, weight utilization, transaction count, TPS, block intervals, chain size growth, block fullness distribution, block time distribution, rapid consecutive blocks, weekday activity patterns. SegWit adoption, Taproot outputs, witness versions, address type evolution, address type share, witness data share, Taproot spend types, Taproot adoption velocity, cumulative SegWit/Taproot adoption, P2PKH sunset tracker, multi-type adoption velocity, UTXO flow, UTXO growth rate, transaction density, RBF adoption, batching trends, transaction type evolution (legacy/SegWit/Taproot).
+Block size, weight utilization, transaction count, TPS, block intervals, chain size growth, block fullness distribution, block time distribution, rapid consecutive blocks, weekday activity patterns. SegWit adoption, Taproot outputs, witness versions, address type evolution, address type share, witness data share, SegWit v0 vs Taproot witness byte split, Taproot spend types, Taproot adoption velocity, cumulative SegWit/Taproot adoption, P2PKH sunset tracker, multi-type adoption velocity, UTXO flow, UTXO growth rate, transaction density, RBF adoption, batching trends, transaction type evolution, CoinJoin activity, and timelocks & spending features (block-height and timestamp nLockTime, BIP-68 CSV relative timelocks, non-SIGHASH_ALL inputs).
 
 ### Fee Charts
-Total fees per block in BTC and satoshis, average fee per transaction, median fee rate, fee rate percentiles (p10/p25/median/p75/p90) with a toggle between Bitcoin Core vbyte-weighted and equal-weight per-tx medians, subsidy vs fees, fee revenue share (% of block reward), BTC transferred volume, input vs output value flow, fee pressure vs block space scatter, fee spike detector, halving era comparison, max transaction fee, and protocol fee revenue breakdown (inscriptions vs Runes vs other).
+Total fees per block in BTC and satoshis, average fee per transaction, median fee rate, fee rate percentiles (p10/p25/median/p75/p90) with a toggle between Bitcoin Core vbyte-weighted and equal-weight per-tx medians, sub-1 sat/vB and zero-fee transactions, cumulative unclaimed block rewards, subsidy vs fees, fee revenue share (% of block reward), BTC transferred volume, input vs output value flow, fee pressure vs block space scatter, fee spike detector, halving era comparison, max transaction fee, and protocol fee revenue breakdown (inscriptions vs Runes vs other).
 
 ### Mining Charts
-Difficulty history, difficulty ribbon (7 MAs for miner capitulation detection), mining pool dominance distribution across 160+ pools identified by payout addresses and coinbase signatures (Foundry USA, AntPool, ViaBTC, F2Pool, MARA Pool, OCEAN with template sub-miner identification, and more), mining diversity index (HHI gauge), empty block tracking by month, and empty blocks by pool.
+Difficulty history, difficulty ribbon (7 MAs for miner capitulation detection), mining pool dominance distribution across 160+ pools identified by payout addresses and coinbase signatures (Foundry USA, AntPool, ViaBTC, F2Pool, MARA Pool, OCEAN with template sub-miner identification, and more), merged mining commitments in coinbase OP_RETURN outputs (Rootstock RSK, CoreDAO, exSat, Hathor, Syscoin), mining diversity index (HHI gauge), empty block tracking by month, and empty blocks by pool.
 
 ### Embedded Data Charts
-OP_RETURN protocol tracking: Runes (OP_RETURN OP_13 runestones), Omni Layer, Counterparty (both cleartext and ARC4-obfuscated payloads across OP_RETURN and multisig), and other data carriers by count and bytes. Exact Tapscript multi-envelope Ordinals inscription count, envelope bytes, and block share. BRC-20 token activity. Bitcoin Stamps and SRC-20 (classic bare-multisig STAMP: images and SRC-20 tokens). Protocol dominance percentage and all embedded data as percentage of block weight/size.
+OP_RETURN protocol tracking: Runes (OP_RETURN OP_13 runestones), Omni Layer, Counterparty (both cleartext and ARC4-obfuscated payloads across OP_RETURN and multisig), and other data carriers by count and bytes. Exact Tapscript multi-envelope Ordinals inscription count, envelope bytes, and block share. BRC-20 token activity. Dedicated Bitcoin Stamps and Counterparty chart covering classic bare-multisig STAMP: images, SRC-20 tokens, and ARC4-decrypted Counterparty payloads. Protocol dominance percentage and all embedded data as percentage of block weight/size.
 
 ### Post-Quantum Charts
-Which Bitcoin outputs have published a public key on chain. P2PK, bare multisig and Taproot publish a key the moment the output is created; P2PKH, P2SH, P2WPKH and P2WSH publish only a hash and reveal the key when spent. Covers exposure by construction counted per output and weighted by the bitcoin paid into each one, plus P2PK creation over time. A snapshot section measures the unspent transaction output set itself, taken with dumptxoutset at block 975,464 and reconciled to the satoshi against gettxoutsetinfo: 55,611,217 unspent outputs carry a public key and hold 1,935,871 BTC, 9.6% of all bitcoin, with 88% of that placed before 2013 and almost all of it in P2PK. Exposure through address reuse is not counted, so the figures are a floor. Nothing on the page states when or whether a published key becomes breakable.
+Which Bitcoin outputs have published a public key on chain. P2PK, bare multisig and Taproot publish a key the moment the output is created; P2PKH, P2SH, P2WPKH and P2WSH publish only a hash and reveal the key when spent. Covers creation flow by output count and BTC value, P2PK creation, same-transaction address reuse and legacy uncompressed 65-byte public key spends, continuous cumulative Quantum-Exposed BTC Over Time and UTXO Set Value by Script Type reconstructed block by block from genesis via verified UTXO deltas, plus a dumptxoutset snapshot at block 975,464 reconciled to the satoshi against gettxoutsetinfo (55,611,217 unspent exposed outputs holding 1,935,871 BTC, 9.6% of supply). Measures exposure by construction only and never claims when or whether a published key becomes breakable.
 
 ### Heartbeat
-Real-time EKG and falling-brick visualization of the Bitcoin mempool and confirmed blocks. Unconfirmed transactions land as live bricks sized by vbytes and colored by fee band, while block arrivals trigger cardiac spikes proportional to total fees and fullness. Includes an 11-filter Mempool X-Ray spotlight (RBF, SegWit, Legacy, Taproot, P2A, v3/TRUC, OP_RETURN, Runes, Inscriptions, Multisig, Notables), interactive fee-band spotlight, Pinned TX inspector with live queue position and script-type I/O breakdown, infinite historical block spikes, and a Landmark Blocks browser. Built on ZMQ and Server-Sent Events (SSE) for sub-second updates.
+Real-time EKG and falling-brick visualization of the Bitcoin mempool and confirmed blocks. Unconfirmed transactions land as live bricks sized by vbytes and colored by fee band, while block arrivals trigger cardiac spikes proportional to total fees and fullness. Includes an 11-filter Mempool X-Ray spotlight, interactive fee-band spotlight, Pinned TX inspector with live queue position, script-type I/O breakdown, Mempool Package & Parent/Child CPFP Lineage (clickable parent/child txids, effective CPFP fee rate, and glowing canvas connector arcs across unconfirmed transaction families), infinite historical block spikes, and a Landmark Blocks browser. Built on ZMQ and Server-Sent Events (SSE) for sub-second updates.
 
 ### The Lookout
-Full-history and real-time notable Bitcoin transaction archive covering ~5 million transactions from 2009 to present. Tracks whale transfers (with exact self-change and peel-chain suppression), round-number transfers, large Ordinals inscriptions, UTXO consolidations, exchange batch fan-outs, extreme fee outliers, and readable OP_RETURN messages with deterministic daily USD valuation, live mempool-to-block reconciliation, filters, leaderboard, and interactive transaction inspection.
+Full-history and real-time notable Bitcoin transaction archive covering ~5 million transactions from 2009 to present. Tracks whale transfers (with exact self-change and peel-chain suppression), round-number transfers, large Ordinals inscriptions, UTXO consolidations, exchange batch fan-outs, extreme fee outliers, and readable OP_RETURN messages with deterministic daily USD valuation, live mempool-to-block reconciliation, filters, leaderboard, and interactive transaction inspection with unconfirmed CPFP package lineage.
 
 ### The Logbook
 Range-filtered network observations and record-breaking block extremes (largest block, most transactions, highest fees, most Taproot outputs, most inscriptions, most Runes, highest value block, and more). Covers network throughput, Bitcoin Core vbyte-weighted fee rates, SegWit/Taproot adoption, embedded data including Bitcoin Stamps and Counterparty, mining pool dominance, and BTC/USD price boundaries. Click any record to inspect the full block.
@@ -45,10 +45,11 @@ A curated collection of 64 remarkable Bitcoin blocks and transactions across fiv
 ### Almanac
 What happened on any calendar date across every year of Bitcoin from 2009 to present. Compares daily block counts, transactions, fees, UTC close prices, circulating supply, block fullness, SegWit, Taproot, inscriptions, Runes, Counterparty, and Stamps, with clickable block ranges and curated historical milestones.
 
-### BIP Signaling Tracker
-Per-block miner signaling for active Bitcoin Improvement Proposals:
-- BIP-54: Great Consensus Cleanup (coinbase locktime == height-1 and non-final sequence, 95% threshold)
-Block grid visualization, historical period chart, and progress tracking per 2,016-block retarget period.
+### Horizon
+Where Bitcoin is going, structured in three layers:
+1. Active Consensus Proposals: neutral, plain-English technical reference cards (what it enables, trade-offs, technical measurement, and an explicit editorial last-reviewed date) for BIP-54 (Consensus Cleanup), BIP-119 (CTV), BIP-347 (OP_CAT), BIP-348 (CSFS) & OP_TXHASH, and BIP-360 (Pay-to-Merkle-Root / P2MR).
+2. Live On-Chain Telemetry: automatic current-window BIP-9 version-bit scanner (bits 0..=12, excluding BIP-320 Overt ASICBoost rolling bits) plus per-block BIP-54 coinbase compatibility tracking across 2,016-block retarget periods.
+3. Soft-Fork Activation History: real node-verified historical activation and failure curves reconstructed from stored blocks for BIP-34, BIP-66, BIP-65, CSV (BIP-68/112/113), SegWit (BIP-141), SegWit2x (NYA), Taproot (BIP-341), and BIP-110.
 
 ### Protocol Guide
 Technical comparison of Bitcoin data embedding protocols: Omni Layer (2013), Counterparty (2014), Stamps (2023), Ordinals/Inscriptions (2023), BRC-20 (2023), and Runes (2024). Includes chronological timeline, how each works, pruning characteristics, and trade-offs.
@@ -87,7 +88,7 @@ All blockchain data is sourced directly from a full archival Bitcoin Core node w
 - Almanac: https://www.wehodlbtc.com/observatory/almanac
 - The Archives: https://www.wehodlbtc.com/observatory/archives
 - The Lookout: https://www.wehodlbtc.com/observatory/lookout
-- BIP Signaling: https://www.wehodlbtc.com/observatory/signaling
+- Horizon: https://www.wehodlbtc.com/observatory/horizon
 - Learn: https://www.wehodlbtc.com/observatory/learn
 - Protocol Guide: https://www.wehodlbtc.com/observatory/learn/protocols
 - Data Methodology: https://www.wehodlbtc.com/observatory/learn/methodology
