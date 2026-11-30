@@ -355,6 +355,9 @@ impl BlockJobs {
                 info.height,
                 info.txids.clone(),
             );
+            if let Ok(mut tracker) = state.rbf_tracker.lock() {
+                tracker.remove_confirmed_txids(&info.txids);
+            }
             let event = HeartbeatEvent::BlockTxids {
                 hash: hash.clone(),
                 height: info.height,

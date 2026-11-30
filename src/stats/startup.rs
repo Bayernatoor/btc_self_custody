@@ -262,6 +262,9 @@ pub async fn init() -> Option<(
         fee_outlier_rbf_guard: Arc::new(std::sync::Mutex::new(
             std::collections::HashMap::new(),
         )),
+        rbf_tracker: Arc::new(std::sync::Mutex::new(
+            super::notable::RbfTracker::default(),
+        )),
         sse_connections: std::sync::atomic::AtomicUsize::new(0),
     });
 

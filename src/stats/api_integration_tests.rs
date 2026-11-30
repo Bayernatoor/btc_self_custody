@@ -220,6 +220,9 @@ impl TestApp {
             fee_outlier_rbf_guard: Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
+            rbf_tracker: Arc::new(std::sync::Mutex::new(
+                crate::stats::notable::RbfTracker::default(),
+            )),
             sse_connections: AtomicUsize::new(0),
         });
 
@@ -1030,6 +1033,87 @@ async fn heartbeat_tx_lookup_validates_txid_and_reports_all_statuses() {
     let parsed: TxLookupStatus =
         serde_json::from_value(body).expect("parse TxLookupStatus");
     assert!(matches!(parsed, TxLookupStatus::Absent { .. }));
+}
+
+#[tokio::test]
+async fn heartbeat_tx_lookup_and_tx_detail_surface_rbf_replacement_timeline() {
+    let app = TestApp::new();
+    let tx_old = test_hex(31);
+    let tx_new = test_hex(32);
+    let block_hash = test_hex(33);
+
+    // Seed replacement edge old -> new in SQLite and admit `tx_new` to live mirror.
+    {
+        let conn = app.state.db.get().expect("db conn");
+        crate::stats::db::insert_rbf_replacement(
+            &conn,
+            &crate::stats::db::RbfReplacementInsert {
+                replaced_txid: &tx_old,
+                replacing_txid: &tx_new,
+                replaced_fee: Some(200),
+                replaced_vsize: Some(200),
+                replacing_fee: Some(504),
+                replacing_vsize: Some(200),
+                replaced_first_seen: 1_700_000_000,
+                replaced_at: 1_700_000_045,
+            },
+        )
+        .expect("insert rbf edge");
+    }
+    app.state.heartbeat_store.install_checkpoint(
+        &[&tx_new],
+        true,
+        1_700_000_045,
+    );
+
+    // 1. /api/stats/heartbeat/tx/{tx_old} returns TxLookupStatus::Replaced with active final_status.
+    let (status, body) = app.get(&format!("/heartbeat/tx/{tx_old}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let parsed: TxLookupStatus =
+        serde_json::from_value(body).expect("parse TxLookupStatus");
+    match parsed {
+        TxLookupStatus::Replaced { txid, rbf } => {
+            assert_eq!(txid, tx_old);
+            assert!(rbf.is_replaced);
+            assert_eq!(rbf.replaced_by.as_deref(), Some(tx_new.as_str()));
+            assert_eq!(rbf.final_txid, tx_new);
+            assert_eq!(rbf.final_status, "unconfirmed");
+            assert_eq!(rbf.timeline.len(), 2);
+            assert_eq!(rbf.timeline[0].txid, tx_old);
+            assert_eq!(rbf.timeline[1].txid, tx_new);
+        }
+        other => panic!("expected Replaced, got {other:?}"),
+    }
+
+    // 2. /api/stats/tx/{tx_old} falls back to 200 OK with `replaced: true` when Core lacks evicted tx.
+    let (status, body) = app.get(&format!("/tx/{tx_old}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["replaced"].as_bool(), Some(true));
+    assert_eq!(body["rbf"]["final_txid"].as_str(), Some(tx_new.as_str()));
+    assert_eq!(body["rbf"]["final_status"].as_str(), Some("unconfirmed"));
+
+    // 3. Once `tx_new` confirms in a block, /heartbeat/tx/{tx_old} reflects confirmed block height.
+    app.state
+        .heartbeat_store
+        .observe_block(block_hash.clone(), 1_700_000_120);
+    app.state.heartbeat_store.apply_block_inclusion(
+        block_hash,
+        978_500,
+        vec![tx_new.clone()],
+    );
+    let (status, body) = app.get(&format!("/heartbeat/tx/{tx_old}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let parsed: TxLookupStatus =
+        serde_json::from_value(body).expect("parse TxLookupStatus");
+    match parsed {
+        TxLookupStatus::Replaced { rbf, .. } => {
+            assert_eq!(rbf.final_status, "confirmed");
+            assert_eq!(rbf.final_block_height, Some(978_500));
+        }
+        other => {
+            panic!("expected Replaced with confirmed final, got {other:?}")
+        }
+    }
 }
 
 #[tokio::test]

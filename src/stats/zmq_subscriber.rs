@@ -656,6 +656,47 @@ async fn process_rawtx(
         }
     }
 
+    // Track general mempool RBF replacements whenever Core admitted the tx
+    // (`mempool_meta.is_some()` proves it passed mempool acceptance and evicted
+    // any conflicting earlier mempool transaction spending the same outpoint).
+    let detected_rbf_replacements: Vec<super::notable::DetectedRbfReplacement> =
+        if let Some((fee, vsize)) = mempool_meta {
+            let input_ops: Vec<super::notable::Outpoint> = parsed
+                .inputs
+                .iter()
+                .filter_map(|inp| inp.prev_outpoint)
+                .collect();
+            let reps = if !input_ops.is_empty() {
+                state
+                    .rbf_tracker
+                    .lock()
+                    .map(|mut tracker| {
+                        tracker.record_mempool_tx(
+                            &parsed.txid,
+                            &input_ops,
+                            fee,
+                            vsize,
+                            now,
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for rep in &reps {
+                tracing::debug!(
+                    "ZMQ: RBF replacement {} -> {} ({} -> {} sats)",
+                    rep.replaced_txid,
+                    parsed.txid,
+                    rep.replaced_fee,
+                    fee,
+                );
+            }
+            reps
+        } else {
+            Vec::new()
+        };
+
     // Track RBF replacement for unconfirmed fee_outliers so bidding wars
     // supersede the prior unconfirmed row instead of stacking dead ghosts.
     let mut superseded_fee_txids: Vec<String> = Vec::new();
@@ -685,6 +726,7 @@ async fn process_rawtx(
 
     // Persist off the hot path.
     let db = state.db.clone();
+    let tx_detail_cache = Arc::clone(&state.tx_detail_cache);
     let notable_type = enriched.notable_type;
     let is_notable = enriched.is_notable;
     let value_usd = enriched.value_usd;
@@ -720,6 +762,37 @@ async fn process_rawtx(
                     tx_flags,
                 },
             );
+            for rep in &detected_rbf_replacements {
+                let _ = db::insert_rbf_replacement(
+                    &conn,
+                    &db::RbfReplacementInsert {
+                        replaced_txid: &rep.replaced_txid,
+                        replacing_txid: &parsed.txid,
+                        replaced_fee: Some(rep.replaced_fee),
+                        replaced_vsize: Some(rep.replaced_vsize),
+                        replacing_fee: Some(fee),
+                        replacing_vsize: Some(vsize),
+                        replaced_first_seen: rep.replaced_first_seen,
+                        replaced_at: now,
+                    },
+                );
+            }
+            // Invalidate cached `/api/stats/tx/{txid}` payloads *after* the DB
+            // rows land (including earlier hops in multi-bump chains) so no
+            // concurrent lookup caches a pre-insert or truncated timeline.
+            if !detected_rbf_replacements.is_empty() {
+                tx_detail_cache.invalidate_key(&parsed.txid);
+                for rep in &detected_rbf_replacements {
+                    tx_detail_cache.invalidate_key(&rep.replaced_txid);
+                }
+                if let Ok(Some(chain)) =
+                    db::query_rbf_chain(&conn, &parsed.txid)
+                {
+                    for hop in &chain.timeline {
+                        tx_detail_cache.invalidate_key(&hop.txid);
+                    }
+                }
+            }
         }
 
         for old_txid in &superseded_fee_txids {
@@ -1339,6 +1412,18 @@ pub async fn prune_old_txs(state: &Arc<StatsState>) {
                 Err(e) => {
                     tracing::warn!("ZMQ: notable prune failed: {e}")
                 }
+            }
+            // Keep 30 days of RBF replacement edges for timeline lookup.
+            let thirty_days_ago = seven_days_ago.saturating_sub(23 * 24 * 3600);
+            match db::prune_rbf_replacements(&conn, thirty_days_ago) {
+                Ok(count) => {
+                    if count > 0 {
+                        tracing::info!(
+                            "ZMQ: pruned {count} old RBF replacement edges"
+                        );
+                    }
+                }
+                Err(e) => tracing::warn!("ZMQ: rbf prune failed: {e}"),
             }
         }
     })

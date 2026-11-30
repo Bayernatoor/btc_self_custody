@@ -320,6 +320,24 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
 
+    // Persistent RBF replacement edges observed live via ZMQ so searching an
+    // evicted/replaced txid (or inspecting its replacement) surfaces the full
+    // fee-bump chain even after Bitcoin Core drops the original from mempool.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS rbf_replacements (
+            replaced_txid       TEXT    PRIMARY KEY,
+            replacing_txid      TEXT    NOT NULL,
+            replaced_fee        INTEGER,
+            replaced_vsize      INTEGER,
+            replacing_fee       INTEGER,
+            replacing_vsize     INTEGER,
+            replaced_first_seen INTEGER NOT NULL DEFAULT 0,
+            replaced_at         INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rbf_replacing_txid ON rbf_replacements(replacing_txid);
+        CREATE INDEX IF NOT EXISTS idx_rbf_replaced_at ON rbf_replacements(replaced_at);",
+    )?;
+
     // Persistent notable transactions table (separate from mempool_txs).
     // Holds all notable txs regardless of confirmation status, indefinitely
     // (until manually pruned). This powers the dedicated whale-watch page
@@ -3720,6 +3738,240 @@ pub fn prune_mempool_txs(
         "DELETE FROM mempool_txs WHERE first_seen < ?1",
         params![older_than],
     )
+}
+
+/// Parameters for persisting one observed RBF replacement edge.
+pub struct RbfReplacementInsert<'a> {
+    pub replaced_txid: &'a str,
+    pub replacing_txid: &'a str,
+    pub replaced_fee: Option<u64>,
+    pub replaced_vsize: Option<u32>,
+    pub replacing_fee: Option<u64>,
+    pub replacing_vsize: Option<u32>,
+    pub replaced_first_seen: u64,
+    pub replaced_at: u64,
+}
+
+/// Persist one observed RBF replacement edge (`replaced_txid -> replacing_txid`).
+pub fn insert_rbf_replacement(
+    conn: &Connection,
+    r: &RbfReplacementInsert<'_>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO rbf_replacements (
+             replaced_txid, replacing_txid,
+             replaced_fee, replaced_vsize,
+             replacing_fee, replacing_vsize,
+             replaced_first_seen, replaced_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(replaced_txid) DO UPDATE SET
+             replacing_txid      = excluded.replacing_txid,
+             replaced_fee        = COALESCE(rbf_replacements.replaced_fee, excluded.replaced_fee),
+             replaced_vsize      = COALESCE(rbf_replacements.replaced_vsize, excluded.replaced_vsize),
+             replacing_fee       = COALESCE(excluded.replacing_fee, rbf_replacements.replacing_fee),
+             replacing_vsize     = COALESCE(excluded.replacing_vsize, rbf_replacements.replacing_vsize),
+             replaced_first_seen = CASE
+                 WHEN rbf_replacements.replaced_first_seen > 0 THEN rbf_replacements.replaced_first_seen
+                 ELSE excluded.replaced_first_seen
+             END,
+             replaced_at         = excluded.replaced_at",
+        params![
+            r.replaced_txid,
+            r.replacing_txid,
+            r.replaced_fee,
+            r.replaced_vsize,
+            r.replacing_fee,
+            r.replacing_vsize,
+            r.replaced_first_seen,
+            r.replaced_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Prune RBF replacement records older than `older_than` (Unix seconds).
+pub fn prune_rbf_replacements(
+    conn: &Connection,
+    older_than: u64,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM rbf_replacements WHERE replaced_at < ?1",
+        params![older_than],
+    )
+}
+
+#[derive(Clone, Debug)]
+struct RbfEdgeRow {
+    replaced_txid: String,
+    replacing_txid: String,
+    replaced_fee: Option<u64>,
+    replaced_vsize: Option<u32>,
+    replacing_fee: Option<u64>,
+    replacing_vsize: Option<u32>,
+    replaced_first_seen: u64,
+    replaced_at: u64,
+}
+
+fn fetch_rbf_outgoing(
+    conn: &Connection,
+    txid: &str,
+) -> rusqlite::Result<Option<RbfEdgeRow>> {
+    conn.query_row(
+        "SELECT replaced_txid, replacing_txid, replaced_fee, replaced_vsize,
+                replacing_fee, replacing_vsize, replaced_first_seen, replaced_at
+         FROM rbf_replacements
+         WHERE replaced_txid = ?1",
+        params![txid],
+        |row| {
+            Ok(RbfEdgeRow {
+                replaced_txid: row.get(0)?,
+                replacing_txid: row.get(1)?,
+                replaced_fee: row.get(2)?,
+                replaced_vsize: row.get(3)?,
+                replacing_fee: row.get(4)?,
+                replacing_vsize: row.get(5)?,
+                replaced_first_seen: row.get::<_, Option<u64>>(6)?.unwrap_or(0),
+                replaced_at: row.get(7)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn fetch_rbf_incoming(
+    conn: &Connection,
+    txid: &str,
+) -> rusqlite::Result<Option<RbfEdgeRow>> {
+    conn.query_row(
+        "SELECT replaced_txid, replacing_txid, replaced_fee, replaced_vsize,
+                replacing_fee, replacing_vsize, replaced_first_seen, replaced_at
+         FROM rbf_replacements
+         WHERE replacing_txid = ?1
+         ORDER BY replaced_at DESC, COALESCE(replaced_fee, 0) DESC, replaced_txid ASC
+         LIMIT 1",
+        params![txid],
+        |row| {
+            Ok(RbfEdgeRow {
+                replaced_txid: row.get(0)?,
+                replacing_txid: row.get(1)?,
+                replaced_fee: row.get(2)?,
+                replaced_vsize: row.get(3)?,
+                replacing_fee: row.get(4)?,
+                replacing_vsize: row.get(5)?,
+                replaced_first_seen: row.get::<_, Option<u64>>(6)?.unwrap_or(0),
+                replaced_at: row.get(7)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Reconstruct the full ordered RBF replacement timeline containing `txid`
+/// (whether `txid` is the original broadcast, an intermediate bump, or the
+/// final replacing transaction). Returns `Ok(None)` when `txid` has no
+/// recorded RBF edges.
+pub fn query_rbf_chain(
+    conn: &Connection,
+    txid: &str,
+) -> rusqlite::Result<Option<super::heartbeat_sync::RbfTimelineInfo>> {
+    use super::heartbeat_sync::{RbfTimelineHop, RbfTimelineInfo};
+    use std::collections::HashSet;
+
+    const MAX_HOPS: usize = 32;
+    let needle = txid.to_ascii_lowercase();
+
+    let direct_out = fetch_rbf_outgoing(conn, &needle)?;
+    let direct_in = fetch_rbf_incoming(conn, &needle)?;
+    if direct_out.is_none() && direct_in.is_none() {
+        return Ok(None);
+    }
+
+    let mut visited = HashSet::new();
+    visited.insert(needle.clone());
+
+    // Walk backward from `needle` to earliest ancestor.
+    let mut back_edges: Vec<RbfEdgeRow> = Vec::new();
+    let mut cur_back = direct_in.clone();
+    while let Some(edge) = cur_back {
+        if back_edges.len() >= MAX_HOPS
+            || !visited.insert(edge.replaced_txid.clone())
+        {
+            break;
+        }
+        let prev_id = edge.replaced_txid.clone();
+        back_edges.push(edge);
+        cur_back = fetch_rbf_incoming(conn, &prev_id)?;
+    }
+    back_edges.reverse();
+
+    // Walk forward from `needle` to final active replacement.
+    let mut fwd_edges: Vec<RbfEdgeRow> = Vec::new();
+    let mut cur_fwd = direct_out.clone();
+    while let Some(edge) = cur_fwd {
+        if fwd_edges.len() >= MAX_HOPS
+            || !visited.insert(edge.replacing_txid.clone())
+        {
+            break;
+        }
+        let next_id = edge.replacing_txid.clone();
+        fwd_edges.push(edge);
+        cur_fwd = fetch_rbf_outgoing(conn, &next_id)?;
+    }
+
+    // Combine edges oldest -> newest: every edge contributes its `replaced_txid`
+    // hop, and the very last edge also contributes the final `replacing_txid` hop.
+    let mut all_edges = back_edges;
+    all_edges.extend(fwd_edges);
+    if all_edges.is_empty() {
+        return Ok(None);
+    }
+
+    let mut timeline: Vec<RbfTimelineHop> =
+        Vec::with_capacity(all_edges.len() + 1);
+    for (idx, edge) in all_edges.iter().enumerate() {
+        let first_seen = if edge.replaced_first_seen > 0 {
+            edge.replaced_first_seen
+        } else if idx > 0 {
+            all_edges[idx - 1].replaced_at
+        } else {
+            0
+        };
+        timeline.push(RbfTimelineHop {
+            txid: edge.replaced_txid.clone(),
+            fee: edge.replaced_fee,
+            vsize: edge.replaced_vsize,
+            first_seen,
+            replaced_at: Some(edge.replaced_at),
+        });
+    }
+    let last_edge = all_edges.last().expect("all_edges checked non-empty");
+    timeline.push(RbfTimelineHop {
+        txid: last_edge.replacing_txid.clone(),
+        fee: last_edge.replacing_fee,
+        vsize: last_edge.replacing_vsize,
+        first_seen: last_edge.replaced_at,
+        replaced_at: None,
+    });
+
+    let is_replaced = direct_out.is_some();
+    let is_replacement = direct_in.is_some();
+    let replaced_by = direct_out.as_ref().map(|e| e.replacing_txid.clone());
+    let final_txid = last_edge.replacing_txid.clone();
+    let replaced_at = direct_out
+        .as_ref()
+        .map(|e| e.replaced_at)
+        .or_else(|| direct_in.as_ref().map(|e| e.replaced_at));
+
+    Ok(Some(RbfTimelineInfo {
+        is_replaced,
+        is_replacement,
+        replaced_by,
+        final_txid,
+        final_status: "unknown".to_string(),
+        final_block_height: None,
+        replaced_at,
+        timeline,
+    }))
 }
 
 /// Row from the mempool_txs table, used for SSE history on connect.
@@ -7944,6 +8196,93 @@ mod tests {
             501_000_000,
             "the rollup must be rebuilt by the migration, not left for an ops step"
         );
+    }
+
+    #[test]
+    fn rbf_replacements_roundtrip_multi_hop_cycle_guard_and_prune() {
+        let conn = setup_db();
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let c = "cc".repeat(32);
+
+        insert_rbf_replacement(
+            &conn,
+            &RbfReplacementInsert {
+                replaced_txid: &a,
+                replacing_txid: &b,
+                replaced_fee: Some(200),
+                replaced_vsize: Some(200),
+                replacing_fee: Some(500),
+                replacing_vsize: Some(200),
+                replaced_first_seen: 1_700_000_000,
+                replaced_at: 1_700_000_060,
+            },
+        )
+        .unwrap();
+        insert_rbf_replacement(
+            &conn,
+            &RbfReplacementInsert {
+                replaced_txid: &b,
+                replacing_txid: &c,
+                replaced_fee: Some(500),
+                replaced_vsize: Some(200),
+                replacing_fee: Some(1_200),
+                replacing_vsize: Some(200),
+                replaced_first_seen: 1_700_000_060,
+                replaced_at: 1_700_000_120,
+            },
+        )
+        .unwrap();
+
+        // Querying original A, middle B, or final C all reconstruct the full 3-hop chain.
+        let from_a = query_rbf_chain(&conn, &a).unwrap().expect("chain for A");
+        assert!(from_a.is_replaced);
+        assert!(!from_a.is_replacement);
+        assert_eq!(from_a.replaced_by.as_deref(), Some(b.as_str()));
+        assert_eq!(from_a.final_txid, c);
+        assert_eq!(from_a.timeline.len(), 3);
+        assert_eq!(from_a.timeline[0].txid, a);
+        assert_eq!(from_a.timeline[1].txid, b);
+        assert_eq!(from_a.timeline[2].txid, c);
+        assert_eq!(from_a.timeline[2].fee, Some(1_200));
+
+        let from_b = query_rbf_chain(&conn, &b).unwrap().expect("chain for B");
+        assert!(from_b.is_replaced);
+        assert!(from_b.is_replacement);
+        assert_eq!(from_b.final_txid, c);
+        assert_eq!(from_b.timeline.len(), 3);
+
+        let from_c = query_rbf_chain(&conn, &c).unwrap().expect("chain for C");
+        assert!(!from_c.is_replaced);
+        assert!(from_c.is_replacement);
+        assert_eq!(from_c.replaced_by, None);
+        assert_eq!(from_c.final_txid, c);
+        assert_eq!(from_c.timeline.len(), 3);
+
+        // Unrelated tx returns None.
+        assert!(query_rbf_chain(&conn, &"dd".repeat(32)).unwrap().is_none());
+
+        // Cycle guard: corrupt edge C -> A terminates cleanly without looping.
+        insert_rbf_replacement(
+            &conn,
+            &RbfReplacementInsert {
+                replaced_txid: &c,
+                replacing_txid: &a,
+                replaced_fee: Some(1_200),
+                replaced_vsize: Some(200),
+                replacing_fee: Some(1_500),
+                replacing_vsize: Some(200),
+                replaced_first_seen: 1_700_000_120,
+                replaced_at: 1_700_000_180,
+            },
+        )
+        .unwrap();
+        let cyclic = query_rbf_chain(&conn, &a).unwrap().expect("cyclic chain");
+        assert!(cyclic.timeline.len() <= 4);
+
+        // Pruning drops older edges while keeping newer ones.
+        let pruned = prune_rbf_replacements(&conn, 1_700_000_100).unwrap();
+        assert_eq!(pruned, 1);
     }
 
     /// Opening a database that predates the v10/v11 columns must still work.

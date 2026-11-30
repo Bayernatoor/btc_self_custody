@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::heartbeat_sync::{
     ApplyEffect, CanonicalBlock, CompactTx, ConfirmedBlock, Coverage,
-    HeartbeatMirror, PendingBlock, QueuePosition, TxFlags,
+    HeartbeatMirror, PendingBlock, QueuePosition, RbfTimelineInfo, TxFlags,
 };
 
 // ---------------------------------------------------------------------------
@@ -23,7 +23,15 @@ pub enum PinnedTxStatus {
         block_hash: String,
         block_height: u64,
     },
-    /// Departed the node's mempool without a known confirmation (RBF or eviction).
+    /// Superseded in the mempool by a higher-fee RBF replacement transaction.
+    Replaced {
+        replaced_by: String,
+        final_txid: String,
+        final_status: String,
+        final_block_height: Option<u64>,
+        replaced_at: Option<u64>,
+    },
+    /// Departed the node's mempool without a known confirmation or RBF match.
     Removed,
 }
 
@@ -90,6 +98,7 @@ pub struct TxDeepDetails {
     pub output_items: Vec<TxIoEntry>,
     pub features: Vec<String>,
     pub lineage: Option<TxLineage>,
+    pub rbf: Option<RbfTimelineInfo>,
 }
 
 /// Reactive view model for the in-place pinned transaction panel.
@@ -229,6 +238,10 @@ pub struct RawTxDetailResponse {
     pub features: Vec<String>,
     #[serde(default)]
     pub lineage: Option<TxLineage>,
+    #[serde(default)]
+    pub replaced: Option<bool>,
+    #[serde(default)]
+    pub rbf: Option<RbfTimelineInfo>,
 }
 
 /// Rolling 60-second mempool arrival rate tracker (`tx/s`), fed by live
@@ -397,6 +410,53 @@ pub fn pinned_from_confirmed(
     }
 }
 
+/// Build a [`PinnedTxView`] for an RBF-replaced transaction using the observed
+/// replacement chain metadata from `/api/stats/heartbeat/tx/{txid}`.
+pub fn pinned_from_replaced(
+    txid: String,
+    rbf: RbfTimelineInfo,
+) -> PinnedTxView {
+    let self_hop = rbf.timeline.iter().find(|h| h.txid == txid).cloned();
+    let fee = self_hop.as_ref().and_then(|h| h.fee);
+    let vsize = self_hop.as_ref().and_then(|h| h.vsize);
+    let first_seen = self_hop.as_ref().map(|h| h.first_seen).unwrap_or(0);
+    let replaced_by = rbf
+        .replaced_by
+        .clone()
+        .unwrap_or_else(|| rbf.final_txid.clone());
+    let status = PinnedTxStatus::Replaced {
+        replaced_by,
+        final_txid: rbf.final_txid.clone(),
+        final_status: rbf.final_status.clone(),
+        final_block_height: rbf.final_block_height,
+        replaced_at: rbf.replaced_at,
+    };
+    PinnedTxView {
+        txid,
+        status,
+        fee,
+        vsize,
+        value: None,
+        first_seen,
+        flags: TxFlags::NONE,
+        op_return_text: None,
+        on_canvas: false,
+        deep: Some(TxDeepDetails {
+            inputs: None,
+            outputs: None,
+            size: None,
+            weight: None,
+            confirmations: Some(0),
+            input_items: Vec::new(),
+            output_items: Vec::new(),
+            features: Vec::new(),
+            lineage: None,
+            rbf: Some(rbf),
+        }),
+        deep_loading: false,
+    }
+}
+
 /// Apply a `BlockDisconnected` event directly to a pinned view before mirror sync.
 ///
 /// If the pinned transaction was confirmed in the disconnected block hash, retract
@@ -481,6 +541,34 @@ pub fn update_pinned_from_mirror(
     if matches!(pinned.status, PinnedTxStatus::Unconfirmed) {
         pinned.status = PinnedTxStatus::Removed;
         pinned.on_canvas = false;
+        return;
+    }
+
+    // While viewing a replaced tx whose winning replacement is still active,
+    // upgrade its final status live the moment the replacement confirms.
+    if let PinnedTxStatus::Replaced {
+        ref final_txid,
+        ref mut final_status,
+        ref mut final_block_height,
+        ..
+    } = pinned.status
+    {
+        if *final_status != "confirmed" && !final_txid.is_empty() {
+            if let Some((_, block_height)) = mirror.confirmed_in(final_txid) {
+                *final_status = "confirmed".to_string();
+                if block_height > 0 {
+                    *final_block_height = Some(block_height);
+                }
+                if let Some(rbf) =
+                    pinned.deep.as_mut().and_then(|d| d.rbf.as_mut())
+                {
+                    rbf.final_status = "confirmed".to_string();
+                    if block_height > 0 {
+                        rbf.final_block_height = Some(block_height);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -490,17 +578,79 @@ pub fn apply_deep_details(
     raw: &RawTxDetailResponse,
 ) {
     pinned.deep_loading = false;
-    pinned.deep = Some(TxDeepDetails {
-        inputs: raw.inputs,
-        outputs: raw.outputs,
-        size: raw.size,
-        weight: raw.weight,
-        confirmations: raw.confirmations,
-        input_items: raw.input_items.clone(),
-        output_items: raw.output_items.clone(),
-        features: raw.features.clone(),
-        lineage: raw.lineage.clone(),
-    });
+    let is_confirmed =
+        raw.confirmed.unwrap_or(false) || raw.confirmations.unwrap_or(0) > 0;
+    let is_replaced = !is_confirmed && raw.replaced.unwrap_or(false);
+
+    // When a pinned unconfirmed tx transitions live to Replaced, the server's
+    // minimal replaced fallback omits script/IO fields that Core already dropped.
+    // Preserve previously fetched immutable details while clearing mempool lineage.
+    if is_replaced {
+        if let Some(existing) = pinned.deep.as_mut() {
+            if raw.inputs.is_some() {
+                existing.inputs = raw.inputs;
+            }
+            if raw.outputs.is_some() {
+                existing.outputs = raw.outputs;
+            }
+            if raw.size.is_some() {
+                existing.size = raw.size;
+            }
+            if raw.weight.is_some() {
+                existing.weight = raw.weight;
+            }
+            existing.confirmations = Some(0);
+            if !raw.input_items.is_empty() {
+                existing.input_items = raw.input_items.clone();
+            }
+            if !raw.output_items.is_empty() {
+                existing.output_items = raw.output_items.clone();
+            }
+            if !raw.features.is_empty() {
+                existing.features = raw.features.clone();
+            }
+            existing.lineage = None;
+            existing.rbf = raw.rbf.clone();
+        } else {
+            pinned.deep = Some(TxDeepDetails {
+                inputs: raw.inputs,
+                outputs: raw.outputs,
+                size: raw.size,
+                weight: raw.weight,
+                confirmations: Some(0),
+                input_items: raw.input_items.clone(),
+                output_items: raw.output_items.clone(),
+                features: raw.features.clone(),
+                lineage: None,
+                rbf: raw.rbf.clone(),
+            });
+        }
+        if let Some(rbf) = raw.rbf.as_ref() {
+            pinned.status = PinnedTxStatus::Replaced {
+                replaced_by: rbf
+                    .replaced_by
+                    .clone()
+                    .unwrap_or_else(|| rbf.final_txid.clone()),
+                final_txid: rbf.final_txid.clone(),
+                final_status: rbf.final_status.clone(),
+                final_block_height: rbf.final_block_height,
+                replaced_at: rbf.replaced_at,
+            };
+        }
+    } else {
+        pinned.deep = Some(TxDeepDetails {
+            inputs: raw.inputs,
+            outputs: raw.outputs,
+            size: raw.size,
+            weight: raw.weight,
+            confirmations: raw.confirmations,
+            input_items: raw.input_items.clone(),
+            output_items: raw.output_items.clone(),
+            features: raw.features.clone(),
+            lineage: raw.lineage.clone(),
+            rbf: raw.rbf.clone(),
+        });
+    }
     if pinned.fee.is_none() {
         pinned.fee = raw.fee;
     }
@@ -1061,10 +1211,10 @@ mod client {
         hb_v2_install_snapshot, hb_v2_set_connection_state,
         hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, js_bridge,
         normalize_tx_query, parse_history_mode_info, parse_search_query,
-        pinned_from_compact, pinned_from_confirmed, retry_delay_ms,
-        update_pinned_from_mirror, ArrivalRateTracker, HistoryModeInfo,
-        InitialSearchParam, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
-        RawTxDetailResponse, SearchQuery,
+        pinned_from_compact, pinned_from_confirmed, pinned_from_replaced,
+        retry_delay_ms, update_pinned_from_mirror, ArrivalRateTracker,
+        HistoryModeInfo, InitialSearchParam, PendingBlockBanner,
+        PinnedTxStatus, PinnedTxView, RawTxDetailResponse, SearchQuery,
     };
     use crate::stats::heartbeat_sync::{
         ApplyEffect, ApplyOutcome, Coverage, FeeBandSummary, HeartbeatDelta,
@@ -2295,8 +2445,24 @@ mod client {
                             self.inner.signals.set_coverage_note.try_set(note);
                     }
                     if let Some(pv) = updated_pinned {
+                        let check_rbf_txid =
+                            matches!(pv.status, PinnedTxStatus::Removed)
+                                .then(|| pv.txid.clone());
                         let _ =
                             self.inner.signals.set_pinned_tx.try_set(Some(pv));
+                        // If a pinned mempool tx was just removed (not confirmed),
+                        // check `/api/stats/tx/{txid}` (with one delayed retry for
+                        // slow ZMQ `rawtx` -> `getmempoolentry` enrichment) to
+                        // upgrade the panel when it was superseded via RBF.
+                        if let Some(removed_id) = check_rbf_txid {
+                            let (mg, lg) = self.begin_lookup_generation();
+                            self.fetch_deep_tx_details_inner(
+                                &removed_id,
+                                mg,
+                                lg,
+                                true,
+                            );
+                        }
                     }
                 }
             }
@@ -2996,6 +3162,12 @@ mod client {
                     self.set_pinned_queue_if_changed(None);
                     self.fetch_deep_tx_details(&txid, mount_gen, lookup_gen);
                 }
+                TxLookupStatus::Replaced { txid, rbf } => {
+                    hb_v2_set_pinned_tx(None);
+                    let pv = pinned_from_replaced(txid, rbf);
+                    let _ = self.inner.signals.set_pinned_tx.try_set(Some(pv));
+                    self.set_pinned_queue_if_changed(None);
+                }
                 TxLookupStatus::Absent { .. } => {
                     if txid.len() == 64 {
                         self.fetch_server_tx_lookup(
@@ -3135,6 +3307,34 @@ mod client {
                                     );
                                     return;
                                 }
+                                TxLookupStatus::Replaced { txid, rbf } => {
+                                    hb_v2_set_pinned_tx(None);
+                                    let short_final: String = rbf
+                                        .final_txid
+                                        .chars()
+                                        .take(12)
+                                        .collect();
+                                    let pv = pinned_from_replaced(txid, rbf);
+                                    let _ = ok_client
+                                        .inner
+                                        .signals
+                                        .set_pinned_tx
+                                        .try_set(Some(pv));
+                                    ok_client.set_pinned_queue_if_changed(None);
+                                    if focus_camera {
+                                        let _ = ok_client
+                                            .inner
+                                            .signals
+                                            .set_search_feedback
+                                            .try_set(Some((
+                                                false,
+                                                format!(
+                                                    "Replaced via RBF \u{2192} {short_final}\u{2026}"
+                                                ),
+                                            )));
+                                    }
+                                    return;
+                                }
                                 TxLookupStatus::Absent { coverage } => {
                                     ok_client.fetch_historical_tx_fallback(
                                         &txid_ok,
@@ -3218,11 +3418,56 @@ mod client {
                         {
                             let is_confirmed = raw.confirmed.unwrap_or(false)
                                 || raw.confirmations.unwrap_or(0) > 0;
+                            let is_replaced =
+                                !is_confirmed && raw.replaced.unwrap_or(false);
                             let block_height = raw.block_height.unwrap_or(0);
                             let block_hash =
                                 raw.block_hash.clone().unwrap_or_default();
                             let (tx_status, on_canvas, feedback_msg) =
-                                if is_confirmed {
+                                if is_replaced {
+                                    hb_v2_set_pinned_tx(None);
+                                    let (
+                                        replaced_by,
+                                        final_txid,
+                                        final_status,
+                                        final_block_height,
+                                        replaced_at,
+                                    ) = match raw.rbf.as_ref() {
+                                        Some(r) => (
+                                            r.replaced_by
+                                                .clone()
+                                                .unwrap_or_else(|| {
+                                                    r.final_txid.clone()
+                                                }),
+                                            r.final_txid.clone(),
+                                            r.final_status.clone(),
+                                            r.final_block_height,
+                                            r.replaced_at,
+                                        ),
+                                        None => (
+                                            String::new(),
+                                            String::new(),
+                                            "unknown".to_string(),
+                                            None,
+                                            None,
+                                        ),
+                                    };
+                                    let short_final: String =
+                                        final_txid.chars().take(12).collect();
+                                    (
+                                        PinnedTxStatus::Replaced {
+                                            replaced_by,
+                                            final_txid,
+                                            final_status,
+                                            final_block_height,
+                                            replaced_at,
+                                        },
+                                        false,
+                                        format!(
+                                            "Replaced via RBF \u{2192} {short_final}\u{2026}"
+                                        ),
+                                    )
+                                } else if is_confirmed {
                                     hb_v2_set_pinned_tx(None);
                                     let msg = if block_height > 0 {
                                         format!(
@@ -3376,6 +3621,18 @@ mod client {
             mount_gen: u64,
             lookup_gen: u64,
         ) {
+            self.fetch_deep_tx_details_inner(
+                txid, mount_gen, lookup_gen, false,
+            );
+        }
+
+        fn fetch_deep_tx_details_inner(
+            &self,
+            txid: &str,
+            mount_gen: u64,
+            lookup_gen: u64,
+            retry_rbf_once: bool,
+        ) {
             let Ok(controller) = AbortController::new() else {
                 return;
             };
@@ -3432,6 +3689,46 @@ mod client {
                             }
                             return;
                         }
+                    }
+                    // ZMQ `sequence R` reaches the browser ahead of `rawtx`
+                    // `getmempoolentry` + SQLite write for the replacing tx;
+                    // retry once ~900ms later if this tx is still pinned as Removed.
+                    if retry_rbf_once && status == 404 {
+                        let retry_client = ok_client.downgrade();
+                        let retry_txid = txid_ok.clone();
+                        set_timeout(
+                            move || {
+                                let Some(c) = upgrade_client(&retry_client)
+                                else {
+                                    return;
+                                };
+                                if !c.is_lookup_live(mount_gen, lookup_gen) {
+                                    return;
+                                }
+                                let still_removed = c
+                                    .inner
+                                    .signals
+                                    .pinned_tx
+                                    .try_get_untracked()
+                                    .flatten()
+                                    .is_some_and(|p| {
+                                        p.txid == retry_txid
+                                            && matches!(
+                                                p.status,
+                                                PinnedTxStatus::Removed
+                                            )
+                                    });
+                                if still_removed {
+                                    c.fetch_deep_tx_details_inner(
+                                        &retry_txid,
+                                        mount_gen,
+                                        lookup_gen,
+                                        false,
+                                    );
+                                }
+                            },
+                            std::time::Duration::from_millis(900),
+                        );
                     }
                     let _ = ok_client.inner.signals.set_pinned_tx.try_update(
                         |opt| {
@@ -3709,6 +4006,7 @@ mod tests {
             output_items: vec![],
             features: vec!["SegWit".to_string(), "RBF".to_string()],
             lineage: None,
+            rbf: None,
         });
         assert_eq!(pinned.status, PinnedTxStatus::Unconfirmed);
         assert_eq!(pinned.fee, None);
@@ -3892,6 +4190,8 @@ mod tests {
             }],
             features: vec!["Taproot".to_string(), "RBF".to_string()],
             lineage: None,
+            replaced: None,
+            rbf: None,
         };
         apply_deep_details(&mut pinned, &raw);
         assert!(!pinned.deep_loading);
@@ -4025,6 +4325,156 @@ mod tests {
         assert_eq!(retry_delay_ms(5), 15_000);
         assert_eq!(retry_delay_ms(8), 15_000);
         assert_eq!(retry_delay_ms(20), 15_000);
+    }
+
+    #[test]
+    fn pinned_from_replaced_and_deep_upgrade_surface_rbf_status() {
+        use super::super::heartbeat_sync::{RbfTimelineHop, RbfTimelineInfo};
+
+        let old_id = txid(0x41);
+        let new_id = txid(0x42);
+        let rbf = RbfTimelineInfo {
+            is_replaced: true,
+            is_replacement: false,
+            replaced_by: Some(new_id.clone()),
+            final_txid: new_id.clone(),
+            final_status: "unconfirmed".to_string(),
+            final_block_height: None,
+            replaced_at: Some(1_700_000_050),
+            timeline: vec![
+                RbfTimelineHop {
+                    txid: old_id.clone(),
+                    fee: Some(200),
+                    vsize: Some(200),
+                    first_seen: 1_700_000_000,
+                    replaced_at: Some(1_700_000_050),
+                },
+                RbfTimelineHop {
+                    txid: new_id.clone(),
+                    fee: Some(504),
+                    vsize: Some(200),
+                    first_seen: 1_700_000_050,
+                    replaced_at: None,
+                },
+            ],
+        };
+
+        let pv = pinned_from_replaced(old_id.clone(), rbf.clone());
+        assert_eq!(pv.fee, Some(200));
+        assert_eq!(pv.vsize, Some(200));
+        assert!(matches!(
+            pv.status,
+            PinnedTxStatus::Replaced { ref final_txid, .. } if final_txid == &new_id
+        ));
+        assert!(pv.deep.as_ref().and_then(|d| d.rbf.as_ref()).is_some());
+
+        // Live transition Removed -> Replaced via apply_deep_details preserves
+        // previously fetched immutable fields (weight, features, I/O) while
+        // clearing stale mempool lineage.
+        let mut live_pv = PinnedTxView {
+            txid: old_id.clone(),
+            status: PinnedTxStatus::Removed,
+            fee: Some(200),
+            vsize: Some(200),
+            value: Some(100_000),
+            first_seen: 1_700_000_000,
+            flags: TxFlags::NONE,
+            op_return_text: None,
+            on_canvas: false,
+            deep: Some(TxDeepDetails {
+                inputs: Some(1),
+                outputs: Some(2),
+                size: Some(240),
+                weight: Some(800),
+                confirmations: Some(0),
+                input_items: Vec::new(),
+                output_items: Vec::new(),
+                features: vec!["SegWit".to_string(), "RBF".to_string()],
+                lineage: Some(TxLineage {
+                    ancestor_count: 2,
+                    ..Default::default()
+                }),
+                rbf: None,
+            }),
+            deep_loading: true,
+        };
+        let raw = RawTxDetailResponse {
+            replaced: Some(true),
+            rbf: Some(rbf.clone()),
+            ..Default::default()
+        };
+        apply_deep_details(&mut live_pv, &raw);
+        assert!(matches!(
+            live_pv.status,
+            PinnedTxStatus::Replaced { ref final_txid, .. } if final_txid == &new_id
+        ));
+        let d = live_pv.deep.as_ref().expect("deep preserved");
+        assert_eq!(d.weight, Some(800));
+        assert_eq!(d.features, vec!["SegWit".to_string(), "RBF".to_string()]);
+        assert!(d.lineage.is_none());
+
+        // On-chain confirmation must never be downgraded to Replaced even if an
+        // RBF timeline payload is attached.
+        let mut confirmed_pv =
+            pinned_from_confirmed(old_id.clone(), txid(0x99), 979_000);
+        let raw_confirmed = RawTxDetailResponse {
+            confirmed: Some(true),
+            confirmations: Some(1),
+            replaced: Some(false),
+            rbf: Some(rbf),
+            ..Default::default()
+        };
+        apply_deep_details(&mut confirmed_pv, &raw_confirmed);
+        assert!(matches!(
+            confirmed_pv.status,
+            PinnedTxStatus::Confirmed {
+                block_height: 979_000,
+                ..
+            }
+        ));
+
+        // Watching a Replaced tx updates its final status live once `final_txid`
+        // confirms in a canonical block.
+        let mut mirror = HeartbeatMirror::default();
+        mirror
+            .install_snapshot(base_snapshot(
+                10,
+                vec![CompactTx::pending(new_id.clone(), 1_700_000_050)],
+            ))
+            .unwrap();
+        let blk_hash = txid(0x88);
+        mirror.apply_delta(delta(
+            11,
+            DeltaKind::BlockObserved {
+                hash: blk_hash.clone(),
+                observed_at: 1_700_000_120,
+            },
+        ));
+        mirror.apply_delta(delta(
+            12,
+            DeltaKind::BlockInclusion {
+                hash: blk_hash,
+                height: 979_123,
+                txids: vec![new_id.clone()],
+            },
+        ));
+        update_pinned_from_mirror(&mut live_pv, &mirror);
+        assert!(matches!(
+            live_pv.status,
+            PinnedTxStatus::Replaced {
+                ref final_status,
+                final_block_height: Some(979_123),
+                ..
+            } if final_status == "confirmed"
+        ));
+        assert_eq!(
+            live_pv
+                .deep
+                .as_ref()
+                .and_then(|d| d.rbf.as_ref())
+                .and_then(|r| r.final_block_height),
+            Some(979_123)
+        );
     }
 
     #[test]

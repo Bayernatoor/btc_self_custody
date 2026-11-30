@@ -613,6 +613,60 @@ pub struct ResyncRequired {
     pub latest_seq: u64,
 }
 
+/// One version in a detected BIP-125 / full-RBF replacement chain, ordered
+/// oldest (original broadcast) to newest (active or confirmed replacement).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RbfTimelineHop {
+    pub txid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsize: Option<u32>,
+    #[serde(default)]
+    pub first_seen: u64,
+    /// Unix timestamp when this version was superseded by the next hop
+    /// (`None` for the final transaction in the chain).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_at: Option<u64>,
+}
+
+impl RbfTimelineHop {
+    /// Fee rate in sat/vB when both fee and a positive vsize are known.
+    pub fn fee_rate_sat_per_vb(&self) -> Option<f64> {
+        let fee = self.fee?;
+        let vsize = self.vsize?;
+        (vsize > 0).then(|| fee as f64 / f64::from(vsize))
+    }
+}
+
+/// Complete RBF replacement summary attached to `/api/stats/tx/{txid}` and
+/// `TxLookupStatus::Replaced` whenever a transaction was replaced or itself
+/// replaced an earlier unconfirmed version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RbfTimelineInfo {
+    /// True if the queried txid was superseded by a later replacement.
+    pub is_replaced: bool,
+    /// True if the queried txid replaced an earlier unconfirmed txid.
+    pub is_replacement: bool,
+    /// Immediate successor txid if `is_replaced` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
+    /// Final (latest) txid at the tip of the replacement chain.
+    pub final_txid: String,
+    /// Live status of `final_txid`: `"unconfirmed"`, `"confirmed"`, or `"unknown"`.
+    #[serde(default)]
+    pub final_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_block_height: Option<u64>,
+    /// Timestamp when the queried txid was replaced (if `is_replaced`), or
+    /// when it replaced its predecessor (if `is_replacement`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_at: Option<u64>,
+    /// Ordered replacement timeline from earliest broadcast to `final_txid`.
+    #[serde(default)]
+    pub timeline: Vec<RbfTimelineHop>,
+}
+
 /// Response payload for lightweight server-assisted transaction lookup
 /// (`/api/stats/heartbeat/tx/{txid}`).
 ///
@@ -626,6 +680,10 @@ pub enum TxLookupStatus {
         txid: String,
         block_hash: String,
         block_height: u64,
+    },
+    Replaced {
+        txid: String,
+        rbf: RbfTimelineInfo,
     },
     Absent {
         coverage: Coverage,

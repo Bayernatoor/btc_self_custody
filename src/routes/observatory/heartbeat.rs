@@ -1242,11 +1242,23 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 let fee_paid_text = tx
                                     .fee
                                     .map(|f| format!("{} sats", super::helpers::format_number(f)))
-                                    .unwrap_or_else(|| "Pending...".to_string());
+                                    .unwrap_or_else(|| {
+                                        if matches!(tx.status, PinnedTxStatus::Replaced { .. }) {
+                                            "--".to_string()
+                                        } else {
+                                            "Pending...".to_string()
+                                        }
+                                    });
                                 let size_text = tx
                                     .vsize
                                     .map(|v| format!("{} vB", super::helpers::format_number(u64::from(v))))
-                                    .unwrap_or_else(|| "Pending...".to_string());
+                                    .unwrap_or_else(|| {
+                                        if matches!(tx.status, PinnedTxStatus::Replaced { .. }) {
+                                            "--".to_string()
+                                        } else {
+                                            "Pending...".to_string()
+                                        }
+                                    });
                                 let weight_text = tx
                                     .deep
                                     .as_ref()
@@ -1260,8 +1272,15 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 let value_text = tx
                                     .value
                                     .map(|sats| format!("{:.8} BTC", sats as f64 / 1e8))
-                                    .unwrap_or_else(|| "Pending...".to_string());
+                                    .unwrap_or_else(|| {
+                                        if matches!(tx.status, PinnedTxStatus::Replaced { .. }) {
+                                            "--".to_string()
+                                        } else {
+                                            "Pending...".to_string()
+                                        }
+                                    });
                                 let first_seen_text = format_first_seen(tx.first_seen);
+                                let current_txid_for_rbf = tx.txid.clone();
                                 let notable = primary_notable_label(tx.flags);
                                 let header_features: Vec<String> = tx
                                     .deep
@@ -1335,6 +1354,55 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         "Details"
                                                                     </button>
                                                                 })}
+                                                            </div>
+                                                        }.into_any()
+                                                    }
+                                                    PinnedTxStatus::Replaced { final_txid, final_status, final_block_height, .. } => {
+                                                        let final_jump_id = final_txid.clone();
+                                                        let sub_note = if final_status == "confirmed" {
+                                                            match final_block_height {
+                                                                Some(h) if h > 0 => format!(
+                                                                    "Replacement confirmed #{}",
+                                                                    super::helpers::format_number(h)
+                                                                ),
+                                                                _ => "Replacement confirmed".to_string(),
+                                                            }
+                                                        } else if final_status == "unconfirmed" {
+                                                            "Replacement active in mempool".to_string()
+                                                        } else {
+                                                            "Superseded via Replace-By-Fee".to_string()
+                                                        };
+                                                        view! {
+                                                            <div class="flex flex-col gap-1">
+                                                                <div class="flex flex-wrap items-center gap-1.5">
+                                                                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] lg:text-[11px] font-bold tracking-wider bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a]">
+                                                                        <span class="w-1.5 h-1.5 rounded-full bg-[#f7931a]"></span>
+                                                                        "RBF REPLACED"
+                                                                    </span>
+                                                                    {(!final_jump_id.is_empty()).then(|| {
+                                                                        let jump_id = final_jump_id.clone();
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class="px-2 py-0.5 rounded bg-[#f7931a]/20 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[10px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
+                                                                                on:click=move |_| {
+                                                                                    #[cfg(feature = "hydrate")]
+                                                                                    {
+                                                                                        let client = hb_client.try_with_value(|c| c.clone()).flatten();
+                                                                                        if let Some(c) = client {
+                                                                                            c.search(&format!("tx:{jump_id}"));
+                                                                                        }
+                                                                                    }
+                                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                                    let _ = &jump_id;
+                                                                                }
+                                                                            >
+                                                                                "View replacement \u{2192}"
+                                                                            </button>
+                                                                        }
+                                                                    })}
+                                                                </div>
+                                                                <span class="text-[10px] text-white/65">{sub_note}</span>
                                                             </div>
                                                         }.into_any()
                                                     }
@@ -1560,6 +1628,114 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     <div class="text-[10px] lg:text-[11px] text-[#ffa500] uppercase font-semibold">"OP_RETURN Message"</div>
                                                     <p class="text-[11px] lg:text-xs text-white/90 break-words whitespace-pre-wrap">{msg}</p>
                                                 </div>
+                                            })}
+
+                                            // RBF Replacement Timeline card (shown for both replaced txs and winning replacements)
+                                            {deep.as_ref().and_then(|d| d.rbf.clone()).filter(|r| r.timeline.len() > 1).map(|rbf| {
+                                                let total_hops = rbf.timeline.len();
+                                                let bump_badge = rbf
+                                                    .timeline
+                                                    .first()
+                                                    .and_then(|h| h.fee_rate_sat_per_vb())
+                                                    .zip(rbf.timeline.last().and_then(|h| h.fee_rate_sat_per_vb()))
+                                                    .filter(|(first_r, _)| *first_r > 0.0)
+                                                    .map(|(first_r, last_r)| {
+                                                        let pct = ((last_r - first_r) / first_r * 100.0).round() as i64;
+                                                        if pct >= 0 {
+                                                            format!("+{pct}% fee rate")
+                                                        } else {
+                                                            format!("{pct}% fee rate")
+                                                        }
+                                                    });
+                                                let final_status_for_rows = rbf.final_status.clone();
+                                                let final_height_for_rows = rbf.final_block_height;
+                                                let viewing_id = current_txid_for_rbf.clone();
+                                                let hops = rbf.timeline.clone();
+                                                view! {
+                                                    <div class="rounded-lg bg-[#f7931a]/[0.06] border border-[#f7931a]/30 p-2.5 space-y-2 text-[10px] lg:text-[11px] font-mono">
+                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                            <span class="text-[#f7931a] font-semibold uppercase tracking-wider text-[10px]">
+                                                                {format!("RBF Timeline ({total_hops} versions)")}
+                                                            </span>
+                                                            {bump_badge.map(|b| view! {
+                                                                <span class="px-1.5 py-0.5 rounded bg-[#f7931a]/15 border border-[#f7931a]/35 text-[9px] font-semibold text-[#f7931a]">
+                                                                    {b}
+                                                                </span>
+                                                            })}
+                                                        </div>
+                                                        <div class="space-y-1">
+                                                            {hops.into_iter().enumerate().map(|(idx, hop)| {
+                                                                let is_viewing = hop.txid.eq_ignore_ascii_case(&viewing_id);
+                                                                let is_last = idx + 1 == total_hops;
+                                                                let short = format!(
+                                                                    "{}\u{2026}{}",
+                                                                    hop.txid.get(..8).unwrap_or(&hop.txid),
+                                                                    hop.txid.get(hop.txid.len().saturating_sub(6)..).unwrap_or(""),
+                                                                );
+                                                                let rate_label = match hop.fee_rate_sat_per_vb() {
+                                                                    Some(r) if r < 1.0 => format!("{r:.2} sat/vB"),
+                                                                    Some(r) => format!("{r:.1} sat/vB"),
+                                                                    None => "--".to_string(),
+                                                                };
+                                                                let status_chip = if !is_last {
+                                                                    "Replaced".to_string()
+                                                                } else if final_status_for_rows == "confirmed" {
+                                                                    match final_height_for_rows {
+                                                                        Some(h) if h > 0 => format!("#{}", super::helpers::format_number(h)),
+                                                                        _ => "Confirmed".to_string(),
+                                                                    }
+                                                                } else if final_status_for_rows == "unconfirmed" {
+                                                                    "Active".to_string()
+                                                                } else {
+                                                                    "Latest".to_string()
+                                                                };
+                                                                let hop_txid = hop.txid.clone();
+                                                                let row_cls = if is_viewing {
+                                                                    "w-full flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#f7931a]/15 border border-[#f7931a]/45 text-white text-left"
+                                                                } else {
+                                                                    "w-full flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#0a1a2e]/70 hover:bg-[#f7931a]/12 border border-white/10 hover:border-[#f7931a]/35 text-white/80 hover:text-white cursor-pointer transition-colors text-left"
+                                                                };
+                                                                let chip_cls = if !is_last {
+                                                                    "text-[9px] text-white/50"
+                                                                } else if final_status_for_rows == "confirmed" || final_status_for_rows == "unconfirmed" {
+                                                                    "text-[9px] text-[#00e676] font-semibold"
+                                                                } else {
+                                                                    "text-[9px] text-[#f7931a]"
+                                                                };
+                                                                view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        class=row_cls
+                                                                        title=format!("Inspect v{} ({})", idx + 1, hop_txid)
+                                                                        on:click=move |_| {
+                                                                            if is_viewing {
+                                                                                return;
+                                                                            }
+                                                                            #[cfg(feature = "hydrate")]
+                                                                            {
+                                                                                let client = hb_client.try_with_value(|c| c.clone()).flatten();
+                                                                                if let Some(c) = client {
+                                                                                    c.search(&format!("tx:{hop_txid}"));
+                                                                                }
+                                                                            }
+                                                                            #[cfg(not(feature = "hydrate"))]
+                                                                            let _ = &hop_txid;
+                                                                        }
+                                                                    >
+                                                                        <span class="inline-flex items-center gap-1.5 min-w-0">
+                                                                            <span class="text-[#f7931a] font-bold">{format!("v{}", idx + 1)}</span>
+                                                                            <span class="truncate">{short}</span>
+                                                                        </span>
+                                                                        <span class="inline-flex items-center gap-2 shrink-0">
+                                                                            <span class="text-white/90 font-semibold">{rate_label}</span>
+                                                                            <span class=chip_cls>{status_chip}</span>
+                                                                        </span>
+                                                                    </button>
+                                                                }
+                                                            }).collect_view()}
+                                                        </div>
+                                                    </div>
+                                                }
                                             })}
 
                                             // Mempool Package & Parent/Child Lineage card (unconfirmed chains / CPFP)
@@ -2004,6 +2180,28 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             "Details"
                                                         </button>
                                                     }.into_any(),
+                                                    PinnedTxStatus::Replaced { final_txid, .. } if !final_txid.is_empty() => {
+                                                        let jump_id = final_txid.clone();
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[11px] lg:text-xs 2xl:text-sm font-semibold text-[#f7931a] cursor-pointer transition-colors"
+                                                                on:click=move |_| {
+                                                                    #[cfg(feature = "hydrate")]
+                                                                    {
+                                                                        let client = hb_client.try_with_value(|c| c.clone()).flatten();
+                                                                        if let Some(c) = client {
+                                                                            c.search(&format!("tx:{jump_id}"));
+                                                                        }
+                                                                    }
+                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                    let _ = &jump_id;
+                                                                }
+                                                            >
+                                                                "Jump to replacement \u{2192}"
+                                                            </button>
+                                                        }.into_any()
+                                                    }
                                                     _ => view! { <span></span> }.into_any(),
                                                 }}
                                                 <button

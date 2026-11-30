@@ -1627,7 +1627,10 @@
                 statusLbl.textContent = 'Status';
                 var statusVal = document.createElement('span');
                 statusVal.className = 'bd-val';
-                if (tx.confirmed) {
+                if (tx.replaced) {
+                    statusVal.textContent = 'Replaced via RBF';
+                    statusVal.style.color = '#f7931a';
+                } else if (tx.confirmed) {
                     statusVal.textContent = 'Confirmed';
                     statusVal.style.color = '#22c55e';
                 } else {
@@ -1637,6 +1640,52 @@
                 statusRow.appendChild(statusLbl);
                 statusRow.appendChild(statusVal);
                 body.appendChild(statusRow);
+
+                if (tx.replaced && tx.rbf && tx.rbf.final_txid) {
+                    var repRow = document.createElement('div');
+                    repRow.className = 'bd-row';
+                    var repLbl = document.createElement('span');
+                    repLbl.className = 'bd-label';
+                    repLbl.textContent = 'Replaced By';
+                    var repBtn = document.createElement('button');
+                    repBtn.type = 'button';
+                    repBtn.style.cssText = 'color:#f7931a;font-family:monospace;font-size:12px;background:rgba(247,147,26,0.12);border:1px solid rgba(247,147,26,0.4);border-radius:6px;padding:2px 8px;cursor:pointer;';
+                    var finId = String(tx.rbf.final_txid);
+                    repBtn.title = 'Inspect replacement ' + finId;
+                    repBtn.textContent = finId.substring(0, 10) + '\u2026' + finId.slice(-6) + ' \u2192';
+                    (function(nextId) {
+                        repBtn.addEventListener('click', function() {
+                            window.showTxDetail(nextId);
+                        });
+                    })(finId);
+                    repRow.appendChild(repLbl);
+                    repRow.appendChild(repBtn);
+                    body.appendChild(repRow);
+                    if (tx.rbf.final_status === 'confirmed' && tx.rbf.final_block_height) {
+                        var fbRow = document.createElement('div');
+                        fbRow.className = 'bd-row';
+                        var fbLbl = document.createElement('span');
+                        fbLbl.className = 'bd-label';
+                        fbLbl.textContent = 'Replacement Block';
+                        var fbBtn = document.createElement('button');
+                        fbBtn.type = 'button';
+                        fbBtn.style.cssText = 'color:#22c55e;font-family:monospace;font-size:12px;background:none;border:none;padding:0;cursor:pointer;text-decoration:underline;';
+                        fbBtn.textContent = '#' + Number(tx.rbf.final_block_height).toLocaleString();
+                        (function(heightNum) {
+                            fbBtn.addEventListener('click', function() {
+                                if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
+                                if (typeof window.showBlockDetail === 'function') window.showBlockDetail(heightNum);
+                            });
+                        })(Number(tx.rbf.final_block_height));
+                        fbRow.appendChild(fbLbl);
+                        fbRow.appendChild(fbBtn);
+                        body.appendChild(fbRow);
+                    }
+                    if (tx.rbf.replaced_at) {
+                        var rt = fmtTimestamp(tx.rbf.replaced_at);
+                        if (rt) body.appendChild(bdRow('Replaced At', rt));
+                    }
+                }
 
                 if (tx.confirmed) {
                     if (tx.confirmations) {
@@ -1736,6 +1785,55 @@
                 }
                 if (localData && localData.witnessBytes > 0) {
                     body.appendChild(bdRow('Witness Data', fmtSize(localData.witnessBytes)));
+                }
+
+                // -- RBF Replacement Timeline (shown for replaced txs & winning replacements) --
+                if (tx.rbf && Array.isArray(tx.rbf.timeline) && tx.rbf.timeline.length > 1) {
+                    var rbf = tx.rbf;
+                    body.appendChild(bdDivider());
+                    body.appendChild(bdSection('RBF Replacement Timeline (' + rbf.timeline.length + ' versions)'));
+                    var listWrap = document.createElement('div');
+                    listWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;margin-top:4px;';
+                    for (var hi = 0; hi < rbf.timeline.length; hi++) {
+                        var hop = rbf.timeline[hi];
+                        var hopId = String(hop.txid || '');
+                        var isCur = hopId.toLowerCase() === String(txid).toLowerCase();
+                        var isLast = hi === rbf.timeline.length - 1;
+                        var hRate = (hop.fee != null && hop.vsize > 0) ? (hop.fee / hop.vsize) : null;
+                        var hRateStr = hRate != null
+                            ? ((hRate < 1 ? hRate.toFixed(2) : hRate.toFixed(1)) + ' sat/vB')
+                            : '--';
+                        var hStatus = !isLast
+                            ? 'Replaced'
+                            : (rbf.final_status === 'confirmed'
+                                ? (rbf.final_block_height ? ('#' + Number(rbf.final_block_height).toLocaleString()) : 'Confirmed')
+                                : (rbf.final_status === 'unconfirmed' ? 'Active' : 'Latest'));
+                        var hopBtn = document.createElement('button');
+                        hopBtn.type = 'button';
+                        hopBtn.style.cssText = isCur
+                            ? 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 8px;border-radius:6px;background:rgba(247,147,26,0.16);border:1px solid rgba(247,147,26,0.48);color:#ffffff;font-family:monospace;font-size:11px;text-align:left;cursor:default;'
+                            : 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);color:rgba(255,255,255,0.82);font-family:monospace;font-size:11px;text-align:left;cursor:pointer;';
+                        hopBtn.title = 'Inspect v' + (hi + 1) + ' (' + hopId + ')';
+                        var leftSpan = document.createElement('span');
+                        leftSpan.textContent = 'v' + (hi + 1) + ' \u00b7 ' + hopId.substring(0, 8) + '\u2026' + hopId.slice(-6);
+                        var rightSpan = document.createElement('span');
+                        var rColor = !isLast
+                            ? 'rgba(255,255,255,0.65)'
+                            : ((rbf.final_status === 'confirmed' || rbf.final_status === 'unconfirmed') ? '#22c55e' : '#f7931a');
+                        rightSpan.style.cssText = 'color:' + rColor + ';';
+                        rightSpan.textContent = hRateStr + ' \u00b7 ' + hStatus;
+                        hopBtn.appendChild(leftSpan);
+                        hopBtn.appendChild(rightSpan);
+                        if (!isCur) {
+                            (function(targetTxid) {
+                                hopBtn.addEventListener('click', function() {
+                                    window.showTxDetail(targetTxid);
+                                });
+                            })(hopId);
+                        }
+                        listWrap.appendChild(hopBtn);
+                    }
+                    body.appendChild(listWrap);
                 }
 
                 // -- Mempool Package & Lineage (unconfirmed parent/child chains) --

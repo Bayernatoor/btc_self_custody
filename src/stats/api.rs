@@ -183,6 +183,9 @@ pub struct StatsState {
             std::collections::HashMap<super::notable::Outpoint, String>,
         >,
     >,
+    /// Bounded in-memory outpoint tracker for general mempool RBF replacement
+    /// detection across all live ZMQ transactions.
+    pub rbf_tracker: Arc<std::sync::Mutex<super::notable::RbfTracker>>,
     /// Active SSE connection count (guard against connection exhaustion).
     pub sse_connections: AtomicUsize,
 }
@@ -1091,6 +1094,103 @@ async fn fetch_mempool_lineage(
     }))
 }
 
+/// Resolve any persisted RBF replacement chain containing `txid` and enrich
+/// `final_status` / `final_block_height` from the live Heartbeat mirror (with
+/// a bounded Core RPC fallback for older confirmed replacements).
+///
+/// When the caller has already fetched `txid` from Core (`already_fetched`:
+/// `(confirmations, block_height)`), reuse that result if `txid` is itself the
+/// chain's `final_txid` to avoid a duplicate RPC round-trip.
+async fn resolve_rbf_timeline(
+    state: &SharedStatsState,
+    txid: &str,
+    already_fetched: Option<(u64, Option<u64>)>,
+) -> Option<super::heartbeat_sync::RbfTimelineInfo> {
+    let db = state.db.clone();
+    let needle = txid.to_ascii_lowercase();
+    let mut rbf = tokio::task::spawn_blocking(move || {
+        db.get()
+            .ok()
+            .and_then(|conn| db::query_rbf_chain(&conn, &needle).ok().flatten())
+    })
+    .await
+    .ok()
+    .flatten()?;
+
+    if let Some((confs, bh)) = already_fetched {
+        if rbf.final_txid.eq_ignore_ascii_case(txid) {
+            if confs > 0 {
+                rbf.final_status = "confirmed".to_string();
+                rbf.final_block_height = bh;
+            } else {
+                rbf.final_status = "unconfirmed".to_string();
+            }
+            return Some(rbf);
+        }
+    }
+
+    match state.heartbeat_store.lookup_tx(&rbf.final_txid) {
+        super::heartbeat_sync::TxLookupStatus::Unconfirmed(_) => {
+            rbf.final_status = "unconfirmed".to_string();
+        }
+        super::heartbeat_sync::TxLookupStatus::Confirmed {
+            block_height,
+            ..
+        } => {
+            rbf.final_status = "confirmed".to_string();
+            if block_height > 0 {
+                rbf.final_block_height = Some(block_height);
+            }
+        }
+        super::heartbeat_sync::TxLookupStatus::Replaced { .. }
+        | super::heartbeat_sync::TxLookupStatus::Absent { .. } => {
+            if let Ok(Ok(tx)) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                state.rpc.get_raw_transaction(&rbf.final_txid),
+            )
+            .await
+            {
+                match tx["confirmations"].as_i64() {
+                    Some(confs) if confs > 0 => {
+                        rbf.final_status = "confirmed".to_string();
+                        let block_hash =
+                            tx["blockhash"].as_str().unwrap_or("").to_string();
+                        let bh = match tx["blockheight"].as_u64() {
+                            Some(h) => Some(h),
+                            None if !block_hash.is_empty() => {
+                                let db2 = state.db.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    db2.get().ok().and_then(|conn| {
+                                        db::query_block_height_by_hash(
+                                            &conn,
+                                            &block_hash,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    })
+                                })
+                                .await
+                                .ok()
+                                .flatten()
+                            }
+                            None => None,
+                        };
+                        rbf.final_block_height = bh;
+                    }
+                    // Absent `confirmations` in Core's verbose response means unconfirmed in mempool;
+                    // negative confirmations indicate a reorged/conflicted tx, so leave as "unknown".
+                    None => {
+                        rbf.final_status = "unconfirmed".to_string();
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    Some(rbf)
+}
+
 /// GET /api/stats/tx/{txid} - fetch full transaction details from our own node.
 /// Uses getrawtransaction with verbose=true (requires txindex=1).
 /// Replaces the mempool.space API dependency for the tx detail modal.
@@ -1110,13 +1210,54 @@ pub async fn get_tx_detail(
         .tx_detail_cache
         .clone()
         .get_or_compute(cache_key, || async move {
-            let tx = state_for_fetch
+            let tx = match state_for_fetch
                 .rpc
                 .get_raw_transaction(&txid_for_fetch)
                 .await
-                .map_err(|_| {
-                    (axum::http::StatusCode::NOT_FOUND, "Transaction not found")
-                })?;
+            {
+                Ok(tx) => tx,
+                Err(_) => {
+                    if let Some(rbf) = resolve_rbf_timeline(
+                        &state_for_fetch,
+                        &txid_for_fetch,
+                        None,
+                    )
+                    .await
+                    {
+                        if rbf.is_replaced {
+                            let self_hop = rbf
+                                .timeline
+                                .iter()
+                                .find(|h| h.txid == txid_for_fetch);
+                            let fee_opt = self_hop.and_then(|h| h.fee);
+                            let vsize =
+                                self_hop.and_then(|h| h.vsize).unwrap_or(0);
+                            let fee_rate = self_hop
+                                .and_then(|h| h.fee_rate_sat_per_vb())
+                                .unwrap_or(0.0);
+                            let first_seen = self_hop
+                                .map(|h| h.first_seen)
+                                .filter(|&ts| ts > 0);
+                            return Ok(serde_json::json!({
+                                "txid": txid_for_fetch,
+                                "replaced": true,
+                                "confirmed": false,
+                                "confirmations": 0,
+                                "fee": fee_opt.unwrap_or(0),
+                                "fee_known": fee_opt.is_some(),
+                                "fee_rate": (fee_rate * 10.0).round() / 10.0,
+                                "vsize": vsize,
+                                "first_seen": first_seen,
+                                "rbf": rbf,
+                            }));
+                        }
+                    }
+                    return Err((
+                        axum::http::StatusCode::NOT_FOUND,
+                        "Transaction not found",
+                    ));
+                }
+            };
 
             // Transform the Bitcoin Core JSON into a format the frontend expects.
             // Bitcoin Core returns vin[].prevout for spent outputs (verbosity 2),
@@ -1451,8 +1592,22 @@ pub async fn get_tx_detail(
                 None
             };
 
+            // Attach any recorded RBF replacement timeline (e.g. when viewing
+            // the winning unconfirmed or confirmed replacement transaction).
+            // If this transaction actually confirmed on-chain despite a prior
+            // mempool replacement observation (a miner mined v1 instead of v2),
+            // suppress the contradicted replacement record.
+            let rbf = resolve_rbf_timeline(
+                &state_for_fetch,
+                &txid_for_fetch,
+                Some((confirmations, block_height)),
+            )
+            .await
+            .filter(|r| !(confirmations > 0 && r.is_replaced));
+
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
                 "txid": txid_for_fetch,
+                "replaced": false,
                 "version": version,
                 "locktime": locktime,
                 "is_coinbase": is_coinbase,
@@ -1477,6 +1632,7 @@ pub async fn get_tx_detail(
                 "features": features,
                 "landmarks": landmarks,
                 "lineage": lineage,
+                "rbf": rbf,
             }))
         })
         .await?;
@@ -1848,7 +2004,18 @@ pub async fn get_heartbeat_tx_lookup(
         return Err((axum::http::StatusCode::BAD_REQUEST, "Invalid txid"));
     }
     let normalized = txid.to_ascii_lowercase();
-    let status = state.heartbeat_store.lookup_tx(&normalized);
+    let mut status = state.heartbeat_store.lookup_tx(&normalized);
+    if matches!(status, super::heartbeat_sync::TxLookupStatus::Absent { .. }) {
+        if let Some(rbf) = resolve_rbf_timeline(&state, &normalized, None).await
+        {
+            if rbf.is_replaced {
+                status = super::heartbeat_sync::TxLookupStatus::Replaced {
+                    txid: normalized,
+                    rbf,
+                };
+            }
+        }
+    }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(status)))
 }
 

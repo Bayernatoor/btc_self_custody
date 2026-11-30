@@ -341,6 +341,171 @@ impl PeelTracker {
     }
 }
 
+/// Bounded in-memory cap for [`RbfTracker`] (150k mempool txs ≈ 15–24 MB worst
+/// case on the 4 GB droplet, covering heavy mempool congestion cleanly).
+pub const RBF_TRACKER_CAPACITY: usize = 150_000;
+
+#[derive(Debug, Clone)]
+struct TrackedRbfTx {
+    fee: u64,
+    vsize: u32,
+    first_seen: u64,
+    inputs: Vec<Outpoint>,
+}
+
+/// One RBF replacement detected when a newly admitted mempool transaction
+/// spends an outpoint previously claimed by an unconfirmed transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedRbfReplacement {
+    pub replaced_txid: String,
+    pub replaced_fee: u64,
+    pub replaced_vsize: u32,
+    pub replaced_first_seen: u64,
+}
+
+/// Bounded FIFO outpoint index for detecting general mempool RBF replacements
+/// (BIP-125 / full-RBF) without adding any extra RPC calls on the ZMQ hot path.
+///
+/// Only transactions admitted by Bitcoin Core (`getmempoolentry` succeeded) are
+/// recorded, so conflicting double-spends rejected by Core never create false
+/// replacements. Eviction is FIFO-bounded and confirmed transactions can be
+/// cleared on new blocks; mempool removals (`R`) are intentionally NOT evicted
+/// here because Core emits `R` for the replaced tx moments before `rawtx`
+/// enrichment finishes for its replacement.
+#[derive(Debug)]
+pub struct RbfTracker {
+    txs: HashMap<[u8; 32], TrackedRbfTx>,
+    outpoints: HashMap<Outpoint, [u8; 32]>,
+    order: VecDeque<[u8; 32]>,
+    capacity: usize,
+}
+
+impl Default for RbfTracker {
+    fn default() -> Self {
+        Self::new(RBF_TRACKER_CAPACITY)
+    }
+}
+
+impl RbfTracker {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        let prealloc = cap.min(16_384);
+        Self {
+            txs: HashMap::with_capacity(prealloc),
+            outpoints: HashMap::with_capacity(prealloc * 2),
+            order: VecDeque::with_capacity(prealloc),
+            capacity: cap,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.txs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.txs.is_empty()
+    }
+
+    /// Record a newly admitted mempool transaction and return any earlier
+    /// unconfirmed transactions whose spent outpoints it superseded.
+    pub fn record_mempool_tx(
+        &mut self,
+        txid_hex: &str,
+        inputs: &[Outpoint],
+        fee: u64,
+        vsize: u32,
+        first_seen: u64,
+    ) -> Vec<DetectedRbfReplacement> {
+        let Some(txid_bytes) = parse_txid_bytes(txid_hex) else {
+            return Vec::new();
+        };
+        if inputs.is_empty() || self.txs.contains_key(&txid_bytes) {
+            return Vec::new();
+        }
+
+        let mut displaced_ids: Vec<[u8; 32]> = Vec::new();
+        for &op in inputs {
+            if let Some(prev_id) = self.outpoints.insert(op, txid_bytes) {
+                if prev_id != txid_bytes && !displaced_ids.contains(&prev_id) {
+                    displaced_ids.push(prev_id);
+                }
+            }
+        }
+
+        let mut replacements = Vec::with_capacity(displaced_ids.len());
+        for prev_id in displaced_ids {
+            if let Some(prev_tx) = self.txs.remove(&prev_id) {
+                // Evict all other outpoints once claimed by the displaced tx so
+                // a later unrelated spend of an unspent sibling outpoint cannot
+                // falsely register a second replacement and overwrite the real one.
+                for op in prev_tx.inputs {
+                    if self.outpoints.get(&op) == Some(&prev_id) {
+                        self.outpoints.remove(&op);
+                    }
+                }
+                let mut hex = String::with_capacity(64);
+                for b in &prev_id {
+                    use std::fmt::Write as _;
+                    let _ = write!(&mut hex, "{b:02x}");
+                }
+                replacements.push(DetectedRbfReplacement {
+                    replaced_txid: hex,
+                    replaced_fee: prev_tx.fee,
+                    replaced_vsize: prev_tx.vsize,
+                    replaced_first_seen: prev_tx.first_seen,
+                });
+            }
+        }
+
+        while self.txs.len() >= self.capacity {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.txs.remove(&oldest) {
+                for op in evicted.inputs {
+                    if self.outpoints.get(&op) == Some(&oldest) {
+                        self.outpoints.remove(&op);
+                    }
+                }
+            }
+        }
+
+        self.txs.insert(
+            txid_bytes,
+            TrackedRbfTx {
+                fee,
+                vsize,
+                first_seen,
+                inputs: inputs.to_vec(),
+            },
+        );
+        self.order.push_back(txid_bytes);
+        if self.order.len() > self.capacity.saturating_mul(2) {
+            let txs_ref = &self.txs;
+            self.order.retain(|id| txs_ref.contains_key(id));
+        }
+
+        replacements
+    }
+
+    /// Evict confirmed transaction IDs once mined into a canonical block so
+    /// memory stays lean and mined transactions never stay indexed.
+    pub fn remove_confirmed_txids(&mut self, txid_hexes: &[String]) {
+        for hex in txid_hexes {
+            let Some(id) = parse_txid_bytes(hex) else {
+                continue;
+            };
+            if let Some(removed) = self.txs.remove(&id) {
+                for op in removed.inputs {
+                    if self.outpoints.get(&op) == Some(&id) {
+                        self.outpoints.remove(&op);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // === Unified Transaction View & Context ===
 
 /// Hash a raw `scriptPubKey` byte slice to a compact 32-byte key for exact
@@ -1418,6 +1583,81 @@ mod tests {
             baseline_sat_vb: 0.0,
         };
         assert!(classify_tx(&tx, &ctx_2010, None).flags.whale);
+    }
+
+    #[test]
+    fn rbf_tracker_detects_single_multi_hop_multi_conflict_and_eviction() {
+        let mut tracker = RbfTracker::new(4);
+        let op1 = Outpoint {
+            txid: [0xaa; 32],
+            vout: 0,
+        };
+        let op2 = Outpoint {
+            txid: [0xbb; 32],
+            vout: 1,
+        };
+        let op3 = Outpoint {
+            txid: [0xcc; 32],
+            vout: 0,
+        };
+
+        let tx_a = "11".repeat(32);
+        let tx_a2 = "22".repeat(32);
+        let tx_b = "33".repeat(32);
+        let tx_c = "44".repeat(32);
+
+        assert!(tracker
+            .record_mempool_tx(&tx_a, &[op1], 200, 200, 1000)
+            .is_empty());
+        assert!(tracker
+            .record_mempool_tx(&tx_a2, &[op2], 300, 250, 1005)
+            .is_empty());
+        assert!(tracker
+            .record_mempool_tx(&tx_a, &[op1], 200, 200, 1000)
+            .is_empty());
+
+        let reps_b =
+            tracker.record_mempool_tx(&tx_b, &[op1, op2], 900, 300, 1020);
+        assert_eq!(reps_b.len(), 2);
+        assert_eq!(reps_b[0].replaced_txid, tx_a);
+        assert_eq!(reps_b[0].replaced_fee, 200);
+        assert_eq!(reps_b[1].replaced_txid, tx_a2);
+        assert_eq!(reps_b[1].replaced_fee, 300);
+
+        let reps_c = tracker.record_mempool_tx(&tx_c, &[op1], 1800, 300, 1050);
+        assert_eq!(reps_c.len(), 1);
+        assert_eq!(reps_c[0].replaced_txid, tx_b);
+        assert_eq!(reps_c[0].replaced_fee, 900);
+        assert_eq!(reps_c[0].replaced_first_seen, 1020);
+
+        // `tx_b` was evicted when `tx_c` replaced it via `op1`; spending its
+        // dropped sibling outpoint `op2` later must NOT falsely flag `tx_b` again.
+        let tx_sibling = "54".repeat(32);
+        assert!(tracker
+            .record_mempool_tx(&tx_sibling, &[op2], 400, 200, 1060)
+            .is_empty());
+
+        tracker.remove_confirmed_txids(&[tx_c, tx_sibling]);
+        let tx_d = "55".repeat(32);
+        assert!(tracker
+            .record_mempool_tx(&tx_d, &[op1, op3], 500, 200, 1100)
+            .is_empty());
+
+        for n in 0..8u8 {
+            let id = format!("{:02x}", 0x60 + n).repeat(32);
+            let op = Outpoint {
+                txid: [0x60 + n; 32],
+                vout: 0,
+            };
+            tracker.record_mempool_tx(
+                &id,
+                &[op],
+                100,
+                100,
+                1200 + u64::from(n),
+            );
+        }
+        assert!(tracker.len() <= 4);
     }
 
     // --- Fee outlier (2011 fixed-fee, 2017 zero-val sweep, Block 840k spike) ---
