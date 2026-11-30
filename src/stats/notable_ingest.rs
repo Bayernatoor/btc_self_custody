@@ -7,7 +7,7 @@
 //! `getblock(..., 3)` pass.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use futures::stream::{self, StreamExt};
 use rusqlite::Connection;
@@ -436,7 +436,7 @@ pub async fn reconcile_live_block(
     height: u64,
     hash: &str,
     live_price_usd: f64,
-    peel_tracker: &Mutex<PeelTracker>,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
 ) {
     // Retry transient RPC hiccups so live tip blocks don't leave permanent
     // holes in `block_extended_stats` or `notable_txs`.
@@ -464,80 +464,89 @@ pub async fn reconcile_live_block(
         return;
     };
 
-    let conn = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("Lookout v2: DB pool error at height {height}: {e}");
-            return;
-        }
-    };
+    // Offload synchronous multi-megabyte JSON parsing and SQLite writes from
+    // the Tokio async worker pool so concurrent API requests stay responsive.
+    let pool = pool.clone();
+    let peel_tracker = Arc::clone(peel_tracker);
+    let _ = tokio::task::spawn_blocking(move || {
+        let conn = match pool.get() {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(
+                    "Lookout v2: DB pool error at height {height}: {e}"
+                );
+                return;
+            }
+        };
 
-    // Guard against verbosity-2 payloads sneaking into `block_extended_stats`
-    // (which would drop spend deltas and corrupt `SUM(net_*)`).
-    let missing_prevout = block_json["tx"].as_array().is_some_and(|txs| {
-        txs.iter().skip(1).any(|tx| {
-            tx["vin"]
-                .as_array()
-                .is_some_and(|vins| vins.iter().any(|v| v["prevout"].is_null()))
-        })
-    });
-    if missing_prevout {
-        tracing::error!(
-            "BlockExtendedStats: getblock(v3) at height {height} missing vin.prevout; skipping extended stats upsert"
-        );
-    } else {
-        let (_, ext) = BitcoinRpc::parse_block_and_extended(&block_json);
-        if let Err(e) = db::upsert_block_extended_stats(&conn, &[ext]) {
-            tracing::warn!(
-                "BlockExtendedStats: upsert failed at height {height}: {e}"
-            );
-        }
-    }
-
-    let rolling_med = db::query_rolling_median_fee_rate(
-        &conn,
-        height,
-        FEE_BASELINE_WINDOW_BLOCKS,
-    )
-    .unwrap_or(0.0);
-    let price_usd = if live_price_usd > 0.0 {
-        live_price_usd
-    } else {
-        PriceTable::load(&conn)
-            .ok()
-            .map(|t| {
-                let ts = block_json["time"].as_u64().unwrap_or(0);
-                t.price_at(ts)
+        // Guard against verbosity-2 payloads sneaking into `block_extended_stats`
+        // (which would drop spend deltas and corrupt `SUM(net_*)`).
+        let missing_prevout = block_json["tx"].as_array().is_some_and(|txs| {
+            txs.iter().skip(1).any(|tx| {
+                tx["vin"]
+                    .as_array()
+                    .is_some_and(|vins| vins.iter().any(|v| v["prevout"].is_null()))
             })
-            .unwrap_or(0.0)
-    };
-
-    let mut tracker = peel_tracker
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match reconcile_confirmed_block_v3(
-        &conn,
-        &block_json,
-        price_usd,
-        rolling_med,
-        &mut tracker,
-    ) {
-        Ok(stats) => {
-            if stats.notable_upserted > 0 || stats.tentative_removed > 0 {
-                tracing::info!(
-                    "Lookout v2 block #{height}: upserted {} notable txs, removed {} tentative, suppressed {} dup op_returns",
-                    stats.notable_upserted,
-                    stats.tentative_removed,
-                    stats.op_return_dups_suppressed,
+        });
+        if missing_prevout {
+            tracing::error!(
+                "BlockExtendedStats: getblock(v3) at height {height} missing vin.prevout; skipping extended stats upsert"
+            );
+        } else {
+            let (_, ext) = BitcoinRpc::parse_block_and_extended(&block_json);
+            if let Err(e) = db::upsert_block_extended_stats(&conn, &[ext]) {
+                tracing::warn!(
+                    "BlockExtendedStats: upsert failed at height {height}: {e}"
                 );
             }
         }
-        Err(e) => {
-            tracing::warn!(
-                "Lookout v2 reconcile failed at height {height}: {e}"
-            );
+
+        let rolling_med = db::query_rolling_median_fee_rate(
+            &conn,
+            height,
+            FEE_BASELINE_WINDOW_BLOCKS,
+        )
+        .unwrap_or(0.0);
+        let price_usd = if live_price_usd > 0.0 {
+            live_price_usd
+        } else {
+            PriceTable::load(&conn)
+                .ok()
+                .map(|t| {
+                    let ts = block_json["time"].as_u64().unwrap_or(0);
+                    t.price_at(ts)
+                })
+                .unwrap_or(0.0)
+        };
+
+        let mut tracker = peel_tracker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match reconcile_confirmed_block_v3(
+            &conn,
+            &block_json,
+            price_usd,
+            rolling_med,
+            &mut tracker,
+        ) {
+            Ok(stats) => {
+                if stats.notable_upserted > 0 || stats.tentative_removed > 0 {
+                    tracing::info!(
+                        "Lookout v2 block #{height}: upserted {} notable txs, removed {} tentative, suppressed {} dup op_returns",
+                        stats.notable_upserted,
+                        stats.tentative_removed,
+                        stats.op_return_dups_suppressed,
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Lookout v2 reconcile failed at height {height}: {e}"
+                );
+            }
         }
-    }
+    })
+    .await;
 }
 
 /// Warm up the live `PeelTracker` from the last `warmup_blocks` confirmed

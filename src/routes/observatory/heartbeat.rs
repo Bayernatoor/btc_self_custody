@@ -167,6 +167,9 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (pinned_tx, set_pinned_tx) = signal(Option::<PinnedTxView>::None);
     let (lineage_direct_only, set_lineage_direct_only) = signal(false);
     let (show_lineage_info, set_show_lineage_info) = signal(false);
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (expecting_lineage_txid, set_expecting_lineage_txid) =
+        signal(Option::<String>::None);
     // Sync pinned transaction's unconfirmed parent/child lineage onto the canvas
     // spotlight overlay (clears automatically when unpinned or confirmed).
     Effect::new(move |_| {
@@ -1835,9 +1838,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 type="button"
                                                                                 title=format!("Pin parent transaction {ptx}")
                                                                                 class="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 hover:text-white cursor-pointer transition-colors"
-                                                                                on:click=move |_| {
+                                                                                 on:click=move |_| {
                                                                                     #[cfg(feature = "hydrate")]
                                                                                     {
+                                                                                        set_expecting_lineage_txid.set(Some(target.clone()));
                                                                                         if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
                                                                                             c.search(&target);
                                                                                         }
@@ -1869,9 +1873,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 type="button"
                                                                                 title=format!("Pin child transaction {ctx}")
                                                                                 class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 hover:text-white cursor-pointer transition-colors"
-                                                                                on:click=move |_| {
+                                                                                 on:click=move |_| {
                                                                                     #[cfg(feature = "hydrate")]
                                                                                     {
+                                                                                        set_expecting_lineage_txid.set(Some(target.clone()));
                                                                                         if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
                                                                                             c.search(&target);
                                                                                         }
@@ -2123,9 +2128,29 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     </div>
                                                 }.into_any()
                                             } else if deep_loading {
+                                                let show_lineage_skeleton = is_unconfirmed
+                                                    && expecting_lineage_txid
+                                                        .get_untracked()
+                                                        .as_deref()
+                                                        == Some(tx.txid.as_str());
                                                 view! {
-                                                    <div class="pt-1.5 border-t border-white/10 text-[10px] lg:text-xs text-white/65">
-                                                        "Loading inputs, outputs, weight..."
+                                                    <div class="space-y-2 pt-1">
+                                                        {show_lineage_skeleton.then(|| view! {
+                                                            <div class="rounded-lg bg-sky-500/[0.04] border border-sky-400/15 p-2.5 space-y-2 animate-pulse">
+                                                                <div class="flex items-center justify-between gap-2">
+                                                                    <div class="h-3 w-36 rounded bg-white/10"></div>
+                                                                    <div class="h-3 w-20 rounded bg-white/10"></div>
+                                                                </div>
+                                                                <div class="h-6 w-full rounded bg-white/[0.06]"></div>
+                                                                <div class="flex gap-1.5">
+                                                                    <div class="h-5 w-24 rounded bg-white/[0.07]"></div>
+                                                                    <div class="h-5 w-24 rounded bg-white/[0.07]"></div>
+                                                                </div>
+                                                            </div>
+                                                        })}
+                                                        <div class="rounded-lg bg-white/[0.03] border border-white/10 px-2.5 py-2 text-[10px] lg:text-[11px] font-mono text-white/60">
+                                                            "Loading inputs, outputs, weight..."
+                                                        </div>
                                                     </div>
                                                 }.into_any()
                                             } else {

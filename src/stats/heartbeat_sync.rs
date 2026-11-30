@@ -1554,10 +1554,16 @@ impl HeartbeatMirror {
         node_observed_at: Option<u64>,
     ) -> Option<HeartbeatSnapshot> {
         let stream_epoch = self.epoch.clone()?;
-        let (pending_blocks, transactions) = if self.pending_blocks.is_empty() {
+        let (pending_blocks, mut transactions) = if self
+            .pending_blocks
+            .is_empty()
+        {
             (
                 Vec::new(),
-                self.members.values().map(|m| m.tx.clone()).collect(),
+                self.members
+                    .values()
+                    .map(|m| m.tx.clone())
+                    .collect::<Vec<_>>(),
             )
         } else {
             let min_pending = self
@@ -1592,9 +1598,17 @@ impl HeartbeatMirror {
                         m.observed_order.saturating_sub(min_pending);
                     tx
                 })
-                .collect();
+                .collect::<Vec<_>>();
             (pending_blocks, transactions)
         };
+        // Canonical `(first_seen, txid)` ordering once on the server (cached across
+        // all clients) so WASM clients can forward the raw snapshot JSON straight to
+        // JS without re-sorting and re-serializing 50k+ transactions on mobile.
+        transactions.sort_by(|a, b| {
+            a.first_seen
+                .cmp(&b.first_seen)
+                .then_with(|| a.txid.cmp(&b.txid))
+        });
         let recent_confirmations = self.recent_confirmations();
 
         Some(HeartbeatSnapshot {
@@ -3981,6 +3995,40 @@ mod tests {
         assert_eq!(
             mirror.count_matching_spotlight(None, (1 << 5) | (1 << 4)),
             1
+        );
+    }
+
+    #[test]
+    fn to_snapshot_emits_transactions_in_canonical_first_seen_txid_order() {
+        let mut mirror = HeartbeatMirror::default();
+        let t_late = CompactTx::pending(hex_id(0x01), 1_700_000_500);
+        let t_mid_b = CompactTx::pending(hex_id(0x0b), 1_700_000_200);
+        let t_mid_a = CompactTx::pending(hex_id(0x0a), 1_700_000_200);
+        let t_zero = CompactTx::pending(hex_id(0xff), 0);
+
+        mirror
+            .install_snapshot(base_snapshot(
+                10,
+                vec![t_late, t_mid_b, t_mid_a, t_zero],
+            ))
+            .expect("install");
+
+        let snap = mirror
+            .to_snapshot("snap-ordered".to_string(), 1_700_000_600, None)
+            .expect("snapshot");
+        let got: Vec<(u64, String)> = snap
+            .transactions
+            .into_iter()
+            .map(|t| (t.first_seen, t.txid))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, hex_id(0xff)),
+                (1_700_000_200, hex_id(0x0a)),
+                (1_700_000_200, hex_id(0x0b)),
+                (1_700_000_500, hex_id(0x01)),
+            ]
         );
     }
 }

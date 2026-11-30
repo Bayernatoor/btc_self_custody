@@ -1191,6 +1191,7 @@ pub use js_bridge::{
 #[cfg(feature = "hydrate")]
 mod client {
     use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, VecDeque};
     use std::rc::{Rc, Weak};
 
     use leptos::prelude::*;
@@ -1265,6 +1266,17 @@ mod client {
         perf_now.unwrap_or_else(js_sys::Date::now)
     }
 
+    const TX_DETAIL_CACHE_CAP: usize = 64;
+    const TX_DETAIL_UNCONFIRMED_FRESH_MS: f64 = 15_000.0;
+    const TX_DETAIL_CONFIRMED_FRESH_MS: f64 = 300_000.0;
+
+    #[derive(Clone)]
+    struct CachedTxDetail {
+        raw: RawTxDetailResponse,
+        fetched_at_ms: f64,
+        is_confirmed: bool,
+    }
+
     #[derive(Default)]
     struct ClientState {
         mirror: HeartbeatMirror,
@@ -1304,7 +1316,114 @@ mod client {
         last_spotlight_match: Option<u64>,
         /// Rolling 60s arrival rate tracker fed by live `MembershipAdd` deltas.
         arrival_tracker: ArrivalRateTracker,
+        /// Short-lived client cache of `/api/stats/tx/{txid}` responses so walking
+        /// back and forth between parent/child pills renders in 0ms without flicker.
+        tx_detail_cache: HashMap<String, CachedTxDetail>,
+        tx_detail_cache_order: VecDeque<String>,
         destroyed: bool,
+    }
+
+    impl ClientState {
+        fn get_cached_tx_detail(
+            &self,
+            txid: &str,
+            now_ms: f64,
+        ) -> Option<(RawTxDetailResponse, bool)> {
+            let entry = self.tx_detail_cache.get(txid)?;
+            let ttl = if entry.is_confirmed {
+                TX_DETAIL_CONFIRMED_FRESH_MS
+            } else {
+                TX_DETAIL_UNCONFIRMED_FRESH_MS
+            };
+            let is_fresh = now_ms >= entry.fetched_at_ms
+                && (now_ms - entry.fetched_at_ms) < ttl;
+            Some((entry.raw.clone(), is_fresh))
+        }
+
+        fn insert_cached_tx_detail(
+            &mut self,
+            txid: &str,
+            raw: RawTxDetailResponse,
+            now_ms: f64,
+        ) {
+            let is_confirmed = raw.confirmed.unwrap_or(false)
+                || raw.confirmations.unwrap_or(0) > 0;
+            let key = txid.to_ascii_lowercase();
+            let existed = self.tx_detail_cache.contains_key(&key);
+            self.tx_detail_cache.insert(
+                key.clone(),
+                CachedTxDetail {
+                    raw,
+                    fetched_at_ms: now_ms,
+                    is_confirmed,
+                },
+            );
+            if !existed {
+                self.tx_detail_cache_order.push_back(key);
+                while self.tx_detail_cache_order.len() > TX_DETAIL_CACHE_CAP {
+                    if let Some(evicted) =
+                        self.tx_detail_cache_order.pop_front()
+                    {
+                        self.tx_detail_cache.remove(&evicted);
+                    }
+                }
+            }
+        }
+
+        fn invalidate_unconfirmed_tx_details(&mut self) {
+            if self.tx_detail_cache.is_empty() {
+                return;
+            }
+            self.tx_detail_cache.retain(|_, v| v.is_confirmed);
+            let cache = &self.tx_detail_cache;
+            self.tx_detail_cache_order.retain(|k| cache.contains_key(k));
+        }
+
+        /// On block confirmation, evict newly confirmed txids and mark remaining
+        /// unconfirmed entries stale so clicking them right after a block still
+        /// renders cached details immediately while refreshing in the background.
+        fn handle_block_inclusion_cache(&mut self, confirmed_txids: &[String]) {
+            if self.tx_detail_cache.is_empty() {
+                return;
+            }
+            for txid in confirmed_txids {
+                self.invalidate_tx_detail(txid);
+            }
+            for entry in self.tx_detail_cache.values_mut() {
+                if !entry.is_confirmed {
+                    entry.fetched_at_ms = 0.0;
+                }
+            }
+        }
+
+        fn invalidate_tx_detail(&mut self, txid: &str) {
+            if self.tx_detail_cache.is_empty() {
+                return;
+            }
+            let key = txid.to_ascii_lowercase();
+            if self.tx_detail_cache.remove(&key).is_some() {
+                self.tx_detail_cache_order.retain(|k| k != &key);
+            }
+        }
+
+        /// Hydrate `pv` synchronously from the client detail cache when present.
+        /// Returns `true` when the caller should (re)fetch `/api/stats/tx/{txid}`.
+        fn hydrate_from_cache_or_mark_loading(
+            &self,
+            pv: &mut PinnedTxView,
+            now_ms: f64,
+        ) -> bool {
+            let key = pv.txid.to_ascii_lowercase();
+            if let Some((cached, is_fresh)) =
+                self.get_cached_tx_detail(&key, now_ms)
+            {
+                apply_deep_details(pv, &cached);
+                !is_fresh
+            } else {
+                pv.deep_loading = true;
+                true
+            }
+        }
     }
 
     struct ClientInner {
@@ -1822,7 +1941,11 @@ mod client {
                         return;
                     };
                     ok_client.install_snapshot_and_open_stream(
-                        snapshot, is_resync, mount_gen, cycle_gen,
+                        snapshot,
+                        Some(body),
+                        is_resync,
+                        mount_gen,
+                        cycle_gen,
                     );
                 },
                 move |_err| {
@@ -1846,6 +1969,7 @@ mod client {
         fn install_snapshot_and_open_stream(
             &self,
             snapshot: HeartbeatSnapshot,
+            raw_snapshot_json: Option<String>,
             is_resync: bool,
             mount_gen: u64,
             cycle_gen: u64,
@@ -1878,7 +2002,10 @@ mod client {
                     return;
                 };
                 let epoch = epoch.to_string();
-                let snapshot_json = build_canvas_snapshot_json(&st.mirror);
+                // Reuse the server's pre-sorted snapshot JSON directly when available,
+                // avoiding a ~10 MB re-serialization + 50k-item sort inside WASM on mobile.
+                let snapshot_json = raw_snapshot_json
+                    .unwrap_or_else(|| build_canvas_snapshot_json(&st.mirror));
                 let coverage_note =
                     st.mirror.coverage().reason().map(str::to_string);
                 let newest_block = st
@@ -2278,6 +2405,25 @@ mod client {
                             ApplyEffect::BlockInclusion { .. }
                                 | ApplyEffect::BlockDisconnected { .. }
                         );
+                        match &eff {
+                            ApplyEffect::BlockInclusion {
+                                confirmed_txids,
+                                ..
+                            } => {
+                                st.handle_block_inclusion_cache(
+                                    confirmed_txids,
+                                );
+                            }
+                            ApplyEffect::BlockDisconnected { .. } => {
+                                st.invalidate_unconfirmed_tx_details();
+                            }
+                            ApplyEffect::MembershipRemove { txids } => {
+                                for removed_id in txids {
+                                    st.invalidate_tx_detail(removed_id);
+                                }
+                            }
+                            _ => {}
+                        }
                         let now_ms = client_now_ms();
                         if matches!(eff, ApplyEffect::MembershipAdd { .. }) {
                             st.arrival_tracker.record(now_ms);
@@ -2902,12 +3048,17 @@ mod client {
                         hb_v2_set_pinned_tx(Some(&tx.txid));
                     }
                     let mut pv = pinned_from_compact(&tx, on_canvas);
-                    let queue = {
+                    let (queue, needs_fetch) = {
                         let mut st = self.inner.state.borrow_mut();
-                        st.last_queue_refresh_ms = client_now_ms();
-                        compute_pinned_queue_position(&pv, &st.mirror)
+                        let now_ms = client_now_ms();
+                        st.last_queue_refresh_ms = now_ms;
+                        let needs_fetch = st
+                            .hydrate_from_cache_or_mark_loading(
+                                &mut pv, now_ms,
+                            );
+                        let q = compute_pinned_queue_position(&pv, &st.mirror);
+                        (q, needs_fetch)
                     };
-                    pv.deep_loading = true;
                     let txid = tx.txid.clone();
                     let _ = self.inner.signals.set_pinned_tx.try_set(Some(pv));
                     self.set_pinned_queue_if_changed(queue);
@@ -2921,7 +3072,11 @@ mod client {
                         .signals
                         .set_search_feedback
                         .try_set(Some((false, msg)));
-                    self.fetch_deep_tx_details(&txid, mount_gen, lookup_gen);
+                    if needs_fetch {
+                        self.fetch_deep_tx_details(
+                            &txid, mount_gen, lookup_gen,
+                        );
+                    }
                 }
                 MirrorTxMatch::Confirmed {
                     txid,
@@ -2934,7 +3089,13 @@ mod client {
                         block_hash,
                         block_height,
                     );
-                    pv.deep_loading = true;
+                    let needs_fetch = {
+                        let st = self.inner.state.borrow();
+                        st.hydrate_from_cache_or_mark_loading(
+                            &mut pv,
+                            client_now_ms(),
+                        )
+                    };
                     let _ = self.inner.signals.set_pinned_tx.try_set(Some(pv));
                     self.set_pinned_queue_if_changed(None);
                     let _ =
@@ -2945,7 +3106,11 @@ mod client {
                                 format_u64_commas(block_height)
                             ),
                         )));
-                    self.fetch_deep_tx_details(&txid, mount_gen, lookup_gen);
+                    if needs_fetch {
+                        self.fetch_deep_tx_details(
+                            &txid, mount_gen, lookup_gen,
+                        );
+                    }
                 }
             }
         }
@@ -3135,16 +3300,23 @@ mod client {
                 TxLookupStatus::Unconfirmed(tx) => {
                     hb_v2_set_pinned_tx(Some(&tx.txid));
                     let mut pv = pinned_from_compact(&tx, true);
-                    let queue = {
+                    let (queue, needs_fetch) = {
                         let mut st = self.inner.state.borrow_mut();
-                        st.last_queue_refresh_ms = client_now_ms();
-                        compute_pinned_queue_position(&pv, &st.mirror)
+                        let now_ms = client_now_ms();
+                        st.last_queue_refresh_ms = now_ms;
+                        let needs_fetch = st
+                            .hydrate_from_cache_or_mark_loading(
+                                &mut pv, now_ms,
+                            );
+                        let q = compute_pinned_queue_position(&pv, &st.mirror);
+                        (q, needs_fetch)
                     };
-                    pv.deep_loading = true;
                     let id = tx.txid.clone();
                     let _ = self.inner.signals.set_pinned_tx.try_set(Some(pv));
                     self.set_pinned_queue_if_changed(queue);
-                    self.fetch_deep_tx_details(&id, mount_gen, lookup_gen);
+                    if needs_fetch {
+                        self.fetch_deep_tx_details(&id, mount_gen, lookup_gen);
+                    }
                 }
                 TxLookupStatus::Confirmed {
                     txid,
@@ -3157,10 +3329,20 @@ mod client {
                         block_hash,
                         block_height,
                     );
-                    pv.deep_loading = true;
+                    let needs_fetch = {
+                        let st = self.inner.state.borrow();
+                        st.hydrate_from_cache_or_mark_loading(
+                            &mut pv,
+                            client_now_ms(),
+                        )
+                    };
                     let _ = self.inner.signals.set_pinned_tx.try_set(Some(pv));
                     self.set_pinned_queue_if_changed(None);
-                    self.fetch_deep_tx_details(&txid, mount_gen, lookup_gen);
+                    if needs_fetch {
+                        self.fetch_deep_tx_details(
+                            &txid, mount_gen, lookup_gen,
+                        );
+                    }
                 }
                 TxLookupStatus::Replaced { txid, rbf } => {
                     hb_v2_set_pinned_tx(None);
@@ -3520,7 +3702,13 @@ mod client {
                             apply_deep_details(&mut pv, &raw);
                             let queue = {
                                 let mut st = ok_client.inner.state.borrow_mut();
-                                st.last_queue_refresh_ms = client_now_ms();
+                                let now_ms = client_now_ms();
+                                st.insert_cached_tx_detail(
+                                    &txid_owned,
+                                    raw,
+                                    now_ms,
+                                );
+                                st.last_queue_refresh_ms = now_ms;
                                 compute_pinned_queue_position(&pv, &st.mirror)
                             };
                             let _ = ok_client
@@ -3661,6 +3849,17 @@ mod client {
                         if let Ok(raw) =
                             serde_json::from_str::<RawTxDetailResponse>(&body)
                         {
+                            {
+                                ok_client
+                                    .inner
+                                    .state
+                                    .borrow_mut()
+                                    .insert_cached_tx_detail(
+                                        &txid_ok,
+                                        raw.clone(),
+                                        client_now_ms(),
+                                    );
+                            }
                             let mut refreshed_pv: Option<PinnedTxView> = None;
                             let _ = ok_client
                                 .inner

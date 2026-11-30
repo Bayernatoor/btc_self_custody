@@ -291,6 +291,7 @@ export function shiftSegmentBlips(seg, deltaX) {
     seg._colHeights = {};
     seg._colBlips = new Map();
     seg._blipsByTxid = new Map();
+    seg._maxColHeight = 0;
     seg._sortedByX = false;
     for (var i = 0; i < seg.blips.length; i++) {
         var b = seg.blips[i];
@@ -298,7 +299,10 @@ export function shiftSegmentBlips(seg, deltaX) {
         b.x = (b.x || 0) + deltaX;
         if (b.absorbOriginX !== undefined) b.absorbOriginX += deltaX;
         if (b.absorbTargetX !== undefined) b.absorbTargetX += deltaX;
-        if (b.fadeStart > 0) continue;
+        if (b.fadeStart > 0) {
+            seg._hasAbsorbing = true;
+            continue;
+        }
         var newGx = (b.gridX !== undefined ? b.gridX : b.x) + gridDelta;
         if (newGx < minGx) newGx = minGx;
         b.gridX = newGx;
@@ -314,6 +318,7 @@ export function shiftSegmentBlips(seg, deltaX) {
         b.stackY = sy;
         b.height = sy + (b.brickH || 0);
         seg._colHeights[newGx] = b.height;
+        if (b.height > seg._maxColHeight) seg._maxColHeight = b.height;
     }
 }
 
@@ -364,6 +369,7 @@ export function compressSealedFlatline(_hb, preFlatline, blockSegIndex, interBlo
         s.x_start += deltaX;
         if (s.x_end !== null) s.x_end += deltaX;
         if (typeof s._carryEndX === 'number') s._carryEndX += deltaX;
+        if (typeof s._snapshotEndX === 'number') s._snapshotEndX += deltaX;
         if (s.type === 'flatline') {
             shiftSegmentBlips(s, deltaX);
         }
@@ -454,7 +460,21 @@ export function registerBlipInSeg(seg, blip) {
         seg._colBlips.set(gx, col);
     }
     col.push(blip);
-    seg._colHeights[gx] = (blip.stackY || 0) + (blip.brickH || 0);
+    var colH = (blip.stackY || 0) + (blip.brickH || 0);
+    seg._colHeights[gx] = colH;
+    if (colH > (seg._maxColHeight || 0)) {
+        seg._maxColHeight = colH;
+    }
+    // Hard timeline invariant: on the open live flatline, no brick center may
+    // ever sit past `_hb.virtualX` (the green live sweep head). Use strict `gx >`
+    // (never `gx + 5 >`) because normal 60fps arrivals land at `Math.floor(virtualX / 5) * 5`,
+    // which is already behind the smoothly advancing sweep head.
+    if (seg.x_end === null && typeof gx === 'number' && isFinite(gx)) {
+        var _hb = getState();
+        if (_hb && _hb.timeline && _hb.timeline[_hb.timeline.length - 1] === seg && gx > _hb.virtualX) {
+            _hb.virtualX = gx;
+        }
+    }
 }
 
 function removeBlipFromArray(seg, blip) {
@@ -480,11 +500,14 @@ export function restackColumns(liveSeg, dirtyGridXs) {
     if (!liveSeg || !dirtyGridXs) return;
     ensureSegMaps(liveSeg);
     var iter = Array.isArray(dirtyGridXs) ? dirtyGridXs : Array.from(dirtyGridXs);
+    var maxRemoved = false;
     for (var di = 0; di < iter.length; di++) {
         var gx = iter[di];
         if (gx === undefined || gx === null) continue;
+        var prevH = liveSeg._colHeights[gx] || 0;
         var col = liveSeg._colBlips.get(gx);
         if (!col) {
+            if (prevH >= (liveSeg._maxColHeight || 0)) maxRemoved = true;
             delete liveSeg._colHeights[gx];
             continue;
         }
@@ -501,10 +524,20 @@ export function restackColumns(liveSeg, dirtyGridXs) {
         if (kept.length > 0) {
             liveSeg._colBlips.set(gx, kept);
             liveSeg._colHeights[gx] = sy;
+            if (sy > (liveSeg._maxColHeight || 0)) liveSeg._maxColHeight = sy;
+            else if (prevH >= (liveSeg._maxColHeight || 0) && sy < prevH) maxRemoved = true;
         } else {
             liveSeg._colBlips.delete(gx);
             delete liveSeg._colHeights[gx];
+            if (prevH >= (liveSeg._maxColHeight || 0)) maxRemoved = true;
         }
+    }
+    if (maxRemoved) {
+        var nextMax = 0;
+        for (var rk in liveSeg._colHeights) {
+            if (liveSeg._colHeights[rk] > nextMax) nextMax = liveSeg._colHeights[rk];
+        }
+        liveSeg._maxColHeight = nextMax;
     }
 }
 
@@ -1166,6 +1199,9 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     liveSeg._blipsByTxid = new Map();
     liveSeg._colHeights = {};
     liveSeg._colBlips = new Map();
+    liveSeg._maxColHeight = 0;
+    liveSeg._hasAbsorbing = false;
+    liveSeg._snapshotEndX = undefined;
 
     // Sort pending blocks chronologically and partition rawTxs into buckets:
     // bucket 0 (left of pending[0]), buckets 1..N-1 (between pending[k-1] and pending[k]),
@@ -1189,6 +1225,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
 
     var TARGET_COL_H = 65;
     var parsedTxs = new Array(rawTxs.length);
+    var parsedHeights = new Float32Array(rawTxs.length);
+    var parsedJits = new Float32Array(rawTxs.length);
     var parsedCount = 0;
     var totalBrickH = 0;
     var unknownBrickH = 0;
@@ -1196,11 +1234,17 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         var ptx = compactTupleToTx(rawTxs[pi]);
         if (!ptx || !ptx.txid) continue;
         if (_hb._removedTxids && _hb._removedTxids.has(ptx.txid)) continue;
-        if (deferPendingForInitial && sortedPending.length > 0 && ptx.first_seen > 0) {
+        if (deferPendingForInitial && sortedPending.length > 0) {
             var placedBucket = -1;
             for (var pbi1 = sortedPending.length - 1; pbi1 >= 0; pbi1--) {
+                var pOrd = sortedPending[pbi1].observed_order || 0;
                 var pObs = sortedPending[pbi1].observed_at || 0;
-                if (pObs > 0 && ptx.first_seen > pObs) {
+                if (pOrd > 0 && ptx.observed_order != null && ptx.observed_order > 0) {
+                    if (ptx.observed_order > pOrd) {
+                        placedBucket = pbi1;
+                        break;
+                    }
+                } else if (pObs > 0 && ptx.first_seen > pObs) {
                     placedBucket = pbi1;
                     break;
                 }
@@ -1210,7 +1254,6 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 continue;
             }
         }
-        parsedTxs[parsedCount++] = ptx;
         var pFlags = notableFlags(ptx);
         var pNotable = anyNotable(pFlags);
         var pPending = ptx.fee == null || ptx.vsize == null || ptx.vsize <= 0;
@@ -1220,6 +1263,10 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         var pH = pNotable
             ? (18 + pNorm * 10 + pJitter * 3)
             : (pPending ? (5 + pJitter * 2) : (3 + pNorm * 14 + pJitter * 3));
+        parsedTxs[parsedCount] = ptx;
+        parsedHeights[parsedCount] = pH;
+        parsedJits[parsedCount] = pJitter;
+        parsedCount++;
         totalBrickH += pH;
         if (!ptx.first_seen) unknownBrickH += pH;
     }
@@ -1243,7 +1290,16 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     } else if (neededX > _hb.virtualX) {
         _hb.virtualX = neededX;
     }
+    var startGridX = Math.ceil(liveSeg.x_start / 5) * 5;
     var flatlineSpan = _hb.virtualX - liveSeg.x_start;
+    var usableSpan = Math.max(5, flatlineSpan - 15);
+    var usableCols = Math.max(1, Math.floor(usableSpan / 5));
+    var snapshotEndX = startGridX + usableCols * 5;
+    if (snapshotEndX + 5 > _hb.virtualX) {
+        _hb.virtualX = snapshotEndX + 5;
+        flatlineSpan = _hb.virtualX - liveSeg.x_start;
+    }
+    liveSeg._snapshotEndX = snapshotEndX;
     liveSeg._loadFillCount = parsedCount;
 
     // Auto-fit zoom ONLY on initial load when auto-following and not pinned (never in history mode).
@@ -1266,9 +1322,6 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     // sort by deterministic yKey so bursts mix vertically with zero diagonal shear.
     var DROP_DURATION = (isResync || _hb._suppressLiveVisuals) ? 0 : 2.3;
     var dropOrigin = nowSec + ((isResync || _hb._suppressLiveVisuals) ? 0 : 0.08);
-    var startGridX = Math.ceil(liveSeg.x_start / 5) * 5;
-    var usableSpan = Math.max(5, flatlineSpan - 15);
-    var usableCols = Math.max(1, Math.floor(usableSpan / 5));
     var denomH = Math.max(1, totalBrickH);
     var unknownCols = unknownBrickH > 0
         ? Math.max(1, Math.min(usableCols, Math.round((unknownBrickH / denomH) * usableCols)))
@@ -1282,15 +1335,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     var cumH = 0;
     for (var pj = 0; pj < parsedCount; pj++) {
         var pTx = parsedTxs[pj];
-        var pFlags2 = notableFlags(pTx);
-        var pNotable2 = anyNotable(pFlags2);
-        var pPending2 = pTx.fee == null || pTx.vsize == null || pTx.vsize <= 0;
-        var pRate2 = pPending2 ? null : (pTx.fee / pTx.vsize);
-        var pNorm2 = pPending2 ? 0.15 : Math.min(Math.log2(Math.max(0, pRate2) + 1) / 6, 1.0);
-        var pJit2 = txidJitter(pTx.txid);
-        var pH2 = pNotable2
-            ? (18 + pNorm2 * 10 + pJit2 * 3)
-            : (pPending2 ? (5 + pJit2 * 2) : (3 + pNorm2 * 14 + pJit2 * 3));
+        var pH2 = parsedHeights[pj];
+        var pJit2 = parsedJits[pj];
         var pCol;
         if (!pTx.first_seen && unknownCols > 0) {
             pCol = Math.floor(((txidSkylineOffset(pTx.txid) + 1) * 0.5) * unknownCols);
@@ -1327,7 +1373,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     var notableTxs = [];
     var idx = 0;
     var CHUNK_SIZE = 4000;
-    var snapRec = { seg: liveSeg, items: planned, nextIdx: 0, buildBlip: buildBlip };
+    var snapRec = { seg: liveSeg, items: planned, nextIdx: 0, buildBlip: buildBlip, endX: snapshotEndX };
     _hb._pendingSnapshot = snapRec;
 
     // On initial load with pending_blocks, reserve each pending slot in order and
@@ -1348,10 +1394,16 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                     for (var ppi = 0; ppi < bucketTxs.length; ppi++) {
                         var pptx = bucketTxs[ppi];
                         if (postSeg._blipsByTxid.has(pptx.txid)) continue;
-                        var pColPos = findColumnWithRoom(_hb, postSeg, postMaxGx, postMinGx, postMaxGx, 10, postSoftMax, maxStack, 24, true);
+                        var pBlip = buildBlip(pptx, postMaxGx, postMaxGx, 0, nowSec, false);
+                        var pColPos = findColumnWithRoom(_hb, postSeg, postMaxGx, postMinGx, postMaxGx, pBlip.brickH, postSoftMax, maxStack, 24, true);
                         postMaxGx = pColPos.maxGx;
-                        registerBlipInSeg(postSeg, buildBlip(pptx, pColPos.gx, pColPos.sy, 0, nowSec, false));
+                        pBlip.x = pColPos.gx;
+                        pBlip.gridX = pColPos.gx;
+                        pBlip.stackY = pColPos.sy;
+                        pBlip.height = pColPos.sy + pBlip.brickH;
+                        registerBlipInSeg(postSeg, pBlip);
                     }
+                    if (postMaxGx + 5 > _hb.virtualX) _hb.virtualX = postMaxGx + 5;
                 }
             }
         }
@@ -1362,7 +1414,10 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
 
     var finishSnapshot = function() {
         var curSeg = snapRec.seg;
-        if (curSeg) curSeg._loadFillCount = 0;
+        if (curSeg) {
+            curSeg._loadFillCount = 0;
+            curSeg._snapshotEndX = undefined;
+        }
         if (_hb._pendingSnapshot === snapRec) {
             _hb._pendingSnapshot = null;
         }
@@ -1473,6 +1528,10 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     };
 
     placeChunk();
+    // Reset lastFrameTime after snapshot installation so heavy synchronous
+    // mobile JSON/WASM parsing is never misclassified by drawFrame as a 5s+
+    // hidden-tab stall (which would fire recoverTimeline mid-chunk).
+    _hb.lastFrameTime = Date.now() / 1000;
 }
 
 // ── Incremental v2 effect application ────────────────────────────────────
@@ -1504,6 +1563,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         if (leftSeg.blips && leftSeg.blips.length > 0 && leftSeg._blipsByTxid.size === 0) {
             leftSeg._colHeights = {};
             leftSeg._colBlips = new Map();
+            leftSeg._maxColHeight = 0;
             for (var li = 0; li < leftSeg.blips.length; li++) {
                 var lb = leftSeg.blips[li];
                 if (!lb || lb._removed || lb.fadeStart > 0) continue;
@@ -1517,6 +1577,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
                 lb.stackY = lsy;
                 lb.height = lsy + (lb.brickH || 0);
                 leftSeg._colHeights[lgx] = lb.height;
+                if (lb.height > leftSeg._maxColHeight) leftSeg._maxColHeight = lb.height;
             }
         }
 
@@ -1530,6 +1591,10 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         if (typeof rightSeg._carryEndX === 'number') {
             leftSeg._carryEndX = Math.max(leftSeg.x_start, rightSeg._carryEndX - removedWidth);
         }
+        if (typeof rightSeg._snapshotEndX === 'number') {
+            leftSeg._snapshotEndX = Math.max(leftSeg.x_start, rightSeg._snapshotEndX - removedWidth);
+        }
+        if (rightSeg._hasAbsorbing) leftSeg._hasAbsorbing = true;
 
         var minLeftGx = Math.ceil(leftSeg.x_start / 5) * 5;
         var gridShift = Math.round(removedWidth / 5) * 5;
@@ -1571,6 +1636,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
             rs.x_start -= removedWidth;
             if (rs.x_end !== null) rs.x_end -= removedWidth;
             if (typeof rs._carryEndX === 'number') rs._carryEndX -= removedWidth;
+            if (typeof rs._snapshotEndX === 'number') rs._snapshotEndX -= removedWidth;
             if (rs.type === 'flatline') shiftSegmentBlips(rs, -removedWidth);
         }
         _hb.virtualX = Math.max(leftSeg.x_start, _hb.virtualX - removedWidth);
@@ -1600,6 +1666,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         rs2.x_start -= removedWidth;
         if (rs2.x_end !== null) rs2.x_end -= removedWidth;
         if (typeof rs2._carryEndX === 'number') rs2._carryEndX -= removedWidth;
+        if (typeof rs2._snapshotEndX === 'number') rs2._snapshotEndX -= removedWidth;
         if (rs2.type === 'flatline') shiftSegmentBlips(rs2, -removedWidth);
     }
     var tail = _hb.timeline.length > 0 ? _hb.timeline[_hb.timeline.length - 1] : null;
@@ -1895,6 +1962,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     if (_hb._deferredDetails) _hb._deferredDetails.delete(rctxid);
                     var rvBlip = rv._revealByTxid ? rv._revealByTxid.get(rctxid) : null;
                     if (rvBlip && !rvBlip._removed && rvBlip.fadeStart === 0) {
+                        if (rv.oldSeg) rv.oldSeg._hasAbsorbing = true;
                         rvBlip.fadeStart = rvNow;
                         rvBlip._confirmedHeight = rv.height || effect.height || 0;
                         rvBlip.absorbTargetX = rv.absorbX;
@@ -1994,6 +2062,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                         var cBlip = incSeg._blipsByTxid.get(ctxid);
                         incSeg._blipsByTxid.delete(ctxid);
                         if (cBlip.fadeStart === 0) {
+                            incSeg._hasAbsorbing = true;
                             cBlip.fadeStart = absorbNow;
                             cBlip._confirmedHeight = effect.height || 0;
                             cBlip.absorbTargetX = absorbX;
@@ -2950,6 +3019,7 @@ export function flushTxBatch(nowMsOverride) {
         liveSeg._blipsByTxid = new Map();
         liveSeg._colHeights = {};
         liveSeg._colBlips = new Map();
+        liveSeg._maxColHeight = 0;
 
         for (var ki = 0; ki < liveSeg.blips.length; ki++) {
             var cb = liveSeg.blips[ki];
@@ -2976,7 +3046,8 @@ export function flushTxBatch(nowMsOverride) {
             var newStackY = liveSeg._colHeights[cb.gridX] || 0;
             cb.stackY = newStackY;
             cb.height = (cb.brickH || 0) + newStackY;
-            liveSeg._colHeights[cb.gridX] = newStackY + (cb.brickH || 0);
+            liveSeg._colHeights[cb.gridX] = cb.height;
+            if (cb.height > liveSeg._maxColHeight) liveSeg._maxColHeight = cb.height;
             col.push(cb);
         }
         liveSeg.blips = kept;

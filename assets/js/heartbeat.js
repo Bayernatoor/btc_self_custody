@@ -4,8 +4,7 @@
 
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
 import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
-import { setupInputHandlers, handleControlClick, initSoundButton } from './heartbeat-interaction.js';
-import { stopMomentum } from './heartbeat-interaction.js';
+import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, clampViewOffsetY } from './heartbeat-interaction.js';
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
@@ -263,10 +262,19 @@ window.initHeartbeat = function(canvasId) {
             if (!s) return;
             var r = (container || canvas).getBoundingClientRect();
             if (r.width <= 0 || r.height <= 0) return;
-            canvas.width = Math.round(r.width * dpr);
-            canvas.height = Math.round(r.height * dpr);
+            var curDpr = Math.min(window.devicePixelRatio || 1, 2);
+            var prevW = s.width;
+            canvas.width = Math.max(1, Math.round(r.width * curDpr));
+            canvas.height = Math.max(1, Math.round(r.height * curDpr));
+            s.dpr = curDpr;
             s.ctx = canvas.getContext('2d');
-            s.ctx.scale(dpr, dpr);
+            if (s.ctx) {
+                if (typeof s.ctx.setTransform === 'function') {
+                    s.ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
+                } else {
+                    s.ctx.scale(curDpr, curDpr);
+                }
+            }
             s.width = r.width;
             s.height = r.height;
             // On fullscreen-enter the canvas gets much taller; drop the baseline to
@@ -276,6 +284,14 @@ window.initHeartbeat = function(canvasId) {
                 s._recenterPending = false;
                 var base = (s.height < 350 ? s.height * 0.78 : s.height * 0.55);
                 s.viewOffsetY = s.height * 0.60 - base;
+            } else {
+                clampViewOffsetY(s);
+            }
+            // Keep the live head locked cleanly when viewport width changes (mobile
+            // orientation change or address-bar resize) instead of drifting across frames.
+            if (Math.abs(r.width - prevW) > 0.5 && s._viewMode !== 'history' && s.autoFollow && !s._reveal && !s._pinnedTxid && s.zoom > 0) {
+                var headFrac = s._liveHeadFrac || HEAD_POSITION_FRAC;
+                s.viewOffset = s.virtualX - (s.width * headFrac) / s.zoom;
             }
         });
         _hb.resizeObs.observe(container);
@@ -284,43 +300,54 @@ window.initHeartbeat = function(canvasId) {
     // Start animation loop
     _hb.rafId = requestAnimationFrame(drawFrame);
 
-    // Sync HTML control button states periodically (every frame via RAF)
+    // Sync HTML control button states only when values actually change (avoids
+    // ~360 DOM lookups and style writes/sec at 60 FPS on mobile and desktop).
+    var _ctrlCache = { zoomText: null, paused: null, autoFollow: null };
     _hb._syncControls = function() {
         var s = getState();
         if (!s) return;
-        // Zoom label (2 decimals when zoomed out past 1x so 0.03x-0.1x reads)
-        var zl = document.getElementById('heartbeat-zoom-label');
-        if (zl) zl.textContent = s.zoom.toFixed(s.zoom < 1 ? 2 : 1) + 'x';
-        // Pause / Play icon: toggle pre-rendered SVGs (fallback to text if legacy span)
-        var pauseSvg = document.getElementById('heartbeat-pause-svg');
-        var playSvg = document.getElementById('heartbeat-play-svg');
-        if (pauseSvg && playSvg) {
-            pauseSvg.classList.toggle('hidden', !!s.paused);
-            playSvg.classList.toggle('hidden', !s.paused);
-        } else {
-            var pb = document.getElementById('heartbeat-btn-pause-icon');
-            if (pb) pb.textContent = s.paused ? '\u25B6' : '\u23F8';
+        var zoomText = s.zoom.toFixed(s.zoom < 1 ? 2 : 1) + 'x';
+        if (zoomText !== _ctrlCache.zoomText) {
+            _ctrlCache.zoomText = zoomText;
+            var zl = document.getElementById('heartbeat-zoom-label');
+            if (zl) zl.textContent = zoomText;
         }
-        var pauseBtn = document.getElementById('heartbeat-btn-pause');
-        if (pauseBtn) {
-            pauseBtn.setAttribute('aria-pressed', s.paused ? 'true' : 'false');
-        }
-        // LIVE pill: glows green while following the head, dims when free-panned.
-        var lb = document.getElementById('heartbeat-btn-live');
-        var dot = document.getElementById('heartbeat-live-dot');
-        if (lb) {
-            if (s.autoFollow) {
-                lb.style.color = '#00e676';
-                lb.style.background = 'rgba(0,230,118,0.12)';
-                lb.style.borderColor = 'rgba(0,230,118,0.4)';
-                lb.style.opacity = '1';
-                if (dot) dot.style.background = '#00e676';
+        var isPaused = !!s.paused;
+        if (isPaused !== _ctrlCache.paused) {
+            _ctrlCache.paused = isPaused;
+            var pauseSvg = document.getElementById('heartbeat-pause-svg');
+            var playSvg = document.getElementById('heartbeat-play-svg');
+            if (pauseSvg && playSvg) {
+                pauseSvg.classList.toggle('hidden', isPaused);
+                playSvg.classList.toggle('hidden', !isPaused);
             } else {
-                lb.style.color = 'rgba(255,255,255,0.55)';
-                lb.style.background = 'rgba(255,255,255,0.05)';
-                lb.style.borderColor = 'rgba(255,255,255,0.12)';
-                lb.style.opacity = '0.9';
-                if (dot) dot.style.background = 'rgba(255,255,255,0.4)';
+                var pb = document.getElementById('heartbeat-btn-pause-icon');
+                if (pb) pb.textContent = isPaused ? '\u25B6' : '\u23F8';
+            }
+            var pauseBtn = document.getElementById('heartbeat-btn-pause');
+            if (pauseBtn) {
+                pauseBtn.setAttribute('aria-pressed', isPaused ? 'true' : 'false');
+            }
+        }
+        var isFollowing = !!s.autoFollow;
+        if (isFollowing !== _ctrlCache.autoFollow) {
+            _ctrlCache.autoFollow = isFollowing;
+            var lb = document.getElementById('heartbeat-btn-live');
+            var dot = document.getElementById('heartbeat-live-dot');
+            if (lb) {
+                if (isFollowing) {
+                    lb.style.color = '#00e676';
+                    lb.style.background = 'rgba(0,230,118,0.12)';
+                    lb.style.borderColor = 'rgba(0,230,118,0.4)';
+                    lb.style.opacity = '1';
+                    if (dot) dot.style.background = '#00e676';
+                } else {
+                    lb.style.color = 'rgba(255,255,255,0.55)';
+                    lb.style.background = 'rgba(255,255,255,0.05)';
+                    lb.style.borderColor = 'rgba(255,255,255,0.12)';
+                    lb.style.opacity = '0.9';
+                    if (dot) dot.style.background = 'rgba(255,255,255,0.4)';
+                }
             }
         }
     };
@@ -385,6 +412,7 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
                 kept.push(blp);
                 continue;
             }
+            closingSeg._hasAbsorbing = true;
             blp.fadeStart = absorbNow;
             blp._confirmedHeight = b.height;
             blp.absorbTargetX = absorbX;
@@ -634,6 +662,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                                 if (_hb.hoveredBlip === rblp) _hb.hoveredBlip = null;
                                 if (_hb._pinnedBlip === rblp) _hb._pinnedBlip = null;
                             } else {
+                                rfSeg._hasAbsorbing = true;
                                 rblp.fadeStart = postAbsorbNow;
                                 rblp._confirmedHeight = b.height;
                                 rblp.absorbTargetX = absorbX;
@@ -740,6 +769,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                             sSeg.x_start += shiftDelta;
                             if (sSeg.x_end !== null) sSeg.x_end += shiftDelta;
                             if (typeof sSeg._carryEndX === 'number') sSeg._carryEndX += shiftDelta;
+                            if (typeof sSeg._snapshotEndX === 'number') sSeg._snapshotEndX += shiftDelta;
                             if (sSeg.type === 'flatline') shiftSegmentBlips(sSeg, shiftDelta);
                         }
                         _hb.virtualX += shiftDelta;
@@ -1044,6 +1074,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
             : Math.ceil(width / 5) * 5;
         seg._colHeights = {};
         seg._colBlips = new Map();
+        seg._maxColHeight = 0;
         seg._sortedByX = false;
         for (var ei = 0; ei < seg.blips.length; ei++) {
             var eb = seg.blips[ei];
@@ -1065,14 +1096,15 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
                     eb.timestamp = (Date.now() / 1000) + 0.35 + postWaveSpan + 0.15 + postJit;
                 }
                 seg._colHeights[eb.gridX] = eb.height;
+                if (eb.height > seg._maxColHeight) seg._maxColHeight = eb.height;
             }
         }
         var shiftedMaxX = isFinite(maxPostGx) ? (maxPostGx + shiftCols + 15) : (seg.x_start + width + 15);
-        _hb.virtualX = Math.max(shiftedMaxX, seg.x_start + width + 15);
+        _hb.virtualX = Math.max(shiftedMaxX, seg.x_start + width + 15, carryEndX + 5);
     } else {
         // Set the geometry UP FRONT (before placing), matching the exact carried
         // backlog footprint so no empty void appears between carried bricks and live head.
-        _hb.virtualX = Math.max(_hb.virtualX, seg.x_start + width);
+        _hb.virtualX = Math.max(_hb.virtualX, seg.x_start + width, carryEndX + 5);
     }
     // If an inspecting viewer (!autoFollow, e.g. zoomed way in at 34x on the live
     // mempool) was stranded in empty space past the new live head when mining +
@@ -1639,7 +1671,9 @@ function _recoverTimelineInner(_hb, gapSecs) {
 
     var computeCompactGapAnchor = function() {
         var curTail = _hb.timeline && _hb.timeline.length > 0 ? _hb.timeline[_hb.timeline.length - 1] : null;
-        if (!curTail || curTail.type !== 'flatline' || curTail.x_end !== null) return _hb.virtualX;
+        if (!curTail || curTail.type !== 'flatline' || curTail.x_end !== null) {
+            return { anchor: _hb.virtualX, minSafeX: _hb.virtualX };
+        }
         var minTailGx = Math.ceil(curTail.x_start / 5) * 5;
         var lastGx = -1;
         if (curTail._colHeights) {
@@ -1653,12 +1687,25 @@ function _recoverTimelineInner(_hb, gapSecs) {
         if (typeof curTail._carryEndX === 'number' && curTail._carryEndX > lastGx) {
             lastGx = curTail._carryEndX;
         }
+        if (typeof curTail._snapshotEndX === 'number' && curTail._snapshotEndX > lastGx) {
+            lastGx = curTail._snapshotEndX;
+        }
+        // Never shrink virtualX while an async chunked snapshot or carry is still
+        // laying planned columns onto curTail (otherwise remaining chunks land
+        // to the right of the green live dot!).
+        var hasInFlightFill = (_hb._pendingSnapshot && _hb._pendingSnapshot.seg === curTail)
+            || (_hb._pendingCarry && _hb._pendingCarry.seg === curTail);
+        var minSafeX = lastGx >= minTailGx ? (lastGx + 5) : curTail.x_start;
+        if (hasInFlightFill) {
+            var preserved = Math.max(_hb.virtualX, minSafeX);
+            return { anchor: preserved, minSafeX: preserved };
+        }
         // If trailing empty void already exists past the rightmost brick, backfill it
         // instead of carving a second empty desert past virtualX.
         if (lastGx >= minTailGx && (_hb.virtualX - lastGx) > 25) {
-            return lastGx + 5;
+            return { anchor: lastGx + 5, minSafeX: minSafeX };
         }
-        return _hb.virtualX;
+        return { anchor: Math.max(_hb.virtualX, minSafeX), minSafeX: minSafeX };
     };
 
     if (newQueued.length > 0) {
@@ -1703,7 +1750,8 @@ function _recoverTimelineInner(_hb, gapSecs) {
         // only by real elapsed time since the newest block (or volume width if
         // many txs arrived) and map timestamps over the ACTUAL post-block window.
         var newestBlockTs = catchUpBlocks(newQueued, preBlockHidden);
-        var gapStart = computeCompactGapAnchor();
+        var gapInfo = computeCompactGapAnchor();
+        var gapStart = gapInfo.anchor;
         var actualPostElapsed = newestBlockTs > 0 ? Math.max(0, now - newestBlockTs) : Math.max(0, gapSecs);
         var postBuffered = countBufferedHidden();
         var postSpanPx;
@@ -1715,7 +1763,7 @@ function _recoverTimelineInner(_hb, gapSecs) {
             postSpanPx = Math.min(actualPostElapsed, 15) * (FLATLINE_PX_PER_SEC * 0.22);
         }
         if (postSpanPx > 0) {
-            _hb.virtualX = gapStart + postSpanPx;
+            _hb.virtualX = Math.max(gapInfo.minSafeX, gapStart + postSpanPx);
         }
         var winStart = newestBlockTs > 0 ? newestBlockTs : (now - actualPostElapsed);
         drainHiddenTxsAcrossGap(gapStart, Math.max(gapStart, _hb.virtualX - 5), winStart, now);
@@ -1724,7 +1772,8 @@ function _recoverTimelineInner(_hb, gapSecs) {
         // No blocks while away: advance the live head proportionally to buffered
         // arrivals so quiet background tabs never carve a 1,500px sparse desert
         // while busy tabs still spread smoothly across the actual elapsed window.
-        var gapStartNoBlk = computeCompactGapAnchor();
+        var gapInfoNoBlk = computeCompactGapAnchor();
+        var gapStartNoBlk = gapInfoNoBlk.anchor;
         var actualGap = gapSecs > 0 ? gapSecs : 0;
         var noBlkBuffered = countBufferedHidden();
         var spanPx;
@@ -1736,7 +1785,7 @@ function _recoverTimelineInner(_hb, gapSecs) {
             spanPx = Math.min(actualGap, 15) * (FLATLINE_PX_PER_SEC * 0.22);
         }
         if (spanPx > 0) {
-            _hb.virtualX = gapStartNoBlk + spanPx;
+            _hb.virtualX = Math.max(gapInfoNoBlk.minSafeX, gapStartNoBlk + spanPx);
         }
         drainHiddenTxsAcrossGap(gapStartNoBlk, Math.max(gapStartNoBlk, _hb.virtualX - 5), now - actualGap, now);
         flushHiddenPendingSlots();

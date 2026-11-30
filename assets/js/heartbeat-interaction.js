@@ -20,10 +20,14 @@ export function clampViewOffsetY(_hb) {
     var tallestVirtual = 160;
     if (_hb.timeline && _hb.timeline.length > 0) {
         var tail = _hb.timeline[_hb.timeline.length - 1];
-        if (tail && tail.type === 'flatline' && tail._colHeights) {
+        if (tail && tail.type === 'flatline') {
             var observedMax = 0;
-            for (var k in tail._colHeights) {
-                if (tail._colHeights[k] > observedMax) observedMax = tail._colHeights[k];
+            if (typeof tail._maxColHeight === 'number' && tail._maxColHeight > 0) {
+                observedMax = tail._maxColHeight;
+            } else if (tail._colHeights) {
+                for (var k in tail._colHeights) {
+                    if (tail._colHeights[k] > observedMax) observedMax = tail._colHeights[k];
+                }
             }
             if (observedMax > 0) tallestVirtual = Math.max(80, Math.min(observedMax + 24, 300));
         }
@@ -542,6 +546,7 @@ export function setupInputHandlers(canvas) {
             // Two-finger gesture = pinch-zoom AND 2D pan in one motion (maps-style).
             var rect = canvas.getBoundingClientRect();
             var dist = touchDistance(e.touches[0], e.touches[1]);
+            if (!(_hb._pinchStartDist > 0) || !(dist > 0)) return;
             var mid = touchMidpoint(e.touches[0], e.touches[1], rect);
             var scale = dist / _hb._pinchStartDist;
             var newZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb._pinchStartZoom * scale));

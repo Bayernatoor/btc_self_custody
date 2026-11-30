@@ -2058,6 +2058,139 @@ runScenario('21. Overnight soak (1fps throttled bursts, aged clamping, 8h hidden
         `21e: expected 10 post-pending bricks RIGHT of pending slot, got ${postSeg2 ? postSeg2._blipsByTxid.size : 0}`);
 });
 
+runScenario('22. Mobile foundation invariants (mid-snapshot stall recovery, pending_block post-bucket coords, O(1) hit-test)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 22a. Exact reproduction of mobile production bug:
+    //      Large 12k-tx initial snapshot starts chunked placement on narrow mobile
+    //      viewport (width=390, height=740). Before rAF drains the remaining chunks,
+    //      a >5s mobile stall / app switch triggers `_hbRecoverTimeline(6.5)`.
+    //      Must NEVER shrink `virtualX` below the planned snapshot footprint or leave
+    //      a single brick sitting to the right of the green live dot (`s.virtualX`).
+    resetState({
+        virtualX: 500, zoom: 1.6, width: 390, height: 740,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 120,
+        lastFrameTime: nowSec - 8,
+    });
+    let s = state.getState();
+    const init12k = [];
+    for (let i = 0; i < 12000; i++) {
+        init12k.push([txid(700000 + i), nowSec - 3600 + Math.floor(i / 4), 100, 200, 50000, 0, '', i]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: init12k,
+        recent_blocks: [{
+            hash: 'd1'.repeat(32), height: 979000, timestamp: nowSec - 120,
+            tx_count: 2000, total_fees: 5000000, size: 1500000, weight: 3900000,
+        }],
+        pending_blocks: [], recent_confirmations: [], coverage: { status: 'complete' },
+    }), false);
+    // Snapshot install itself must reset lastFrameTime so drawFrame doesn't misclassify
+    // slow mobile snapshot parsing as a 5s+ hidden-tab stall.
+    assert(Math.abs((Date.now() / 1000) - s.lastFrameTime) < 2,
+        '22a: hbV2InstallSnapshot must refresh lastFrameTime');
+    assert(s._pendingSnapshot && s._historyRaf,
+        '22a: 12k initial snapshot should still have chunks queued before drainRafs');
+    const preRecoverVirtX = s.virtualX;
+    // Simulate a brief tab switch / stall firing recoverTimeline mid-chunk.
+    window._hbRecoverTimeline(6.5);
+    assert(s.virtualX >= preRecoverVirtX,
+        `22a: recoverTimeline mid-snapshot shrank virtualX! before=${preRecoverVirtX}, after=${s.virtualX}`);
+    drainRafs(200);
+    const tailSeg = s.timeline[s.timeline.length - 1];
+    assert(tailSeg._blipsByTxid.size === 12000,
+        `22a: expected all 12000 bricks placed, got ${tailSeg._blipsByTxid.size}`);
+    let pastHeadCount = 0;
+    let maxBrickX = -Infinity;
+    for (let bi = 0; bi < tailSeg.blips.length; bi++) {
+        const b = tailSeg.blips[bi];
+        if (!b || b._removed) continue;
+        if (b.x > maxBrickX) maxBrickX = b.x;
+        if (b.x + 5 > s.virtualX || b.gridX + 5 > s.virtualX) pastHeadCount++;
+    }
+    assert(pastHeadCount === 0,
+        `22a: ${pastHeadCount} bricks sit past live sweep head! maxBrickX=${maxBrickX}, virtualX=${s.virtualX}`);
+
+    // 22b. Cold load with pending_block + post-pending arrivals (fixes swapped buildBlip args):
+    //      Every post-pending brick must sit inside postSeg (`gridX >= postSeg.x_start`,
+    //      `gridX === x`, `gridX + 5 <= virtualX`) and stack cleanly with non-overlapping stackY.
+    resetState({
+        virtualX: 500, zoom: 1.6, width: 390, height: 740,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 300,
+    });
+    s = state.getState();
+    const H_PEND_COLD = 'f1'.repeat(32);
+    const coldTxs = [];
+    for (let i = 0; i < 25; i++) {
+        coldTxs.push([txid(720000 + i), nowSec - 10, 300, 200, 50000, 0, '', 10 + i]);
+    }
+    // Same-second post-pending arrivals distinguished by observed_order > 100
+    for (let j = 0; j < 15; j++) {
+        coldTxs.push([txid(721000 + j), nowSec - 10, 600, 200, 50000, 0, '', 101 + j]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: coldTxs,
+        recent_blocks: [{
+            hash: 'd2'.repeat(32), height: 979001, timestamp: nowSec - 300,
+            tx_count: 2000, total_fees: 5000000, size: 1500000, weight: 3900000,
+        }],
+        pending_blocks: [{ hash: H_PEND_COLD, observed_at: nowSec - 10, height: null, observed_order: 100 }],
+        recent_confirmations: [], coverage: { status: 'complete' },
+    }), false);
+    drainRafs(50);
+    const pIdxCold = s.timeline.findIndex((g) => g.type === 'pending_block' && g.hash === H_PEND_COLD);
+    assert(pIdxCold > 0, '22b: pending_block reserved on cold load');
+    const preCold = s.timeline[pIdxCold - 1];
+    const postCold = s.timeline[pIdxCold + 1];
+    assert(preCold._blipsByTxid.size === 25,
+        `22b: expected 25 pre-pending bricks (observed_order <= 100), got ${preCold._blipsByTxid.size}`);
+    assert(postCold._blipsByTxid.size === 15,
+        `22b: expected 15 post-pending bricks (observed_order > 100), got ${postCold._blipsByTxid.size}`);
+    let nonZeroStacks = 0;
+    for (let k = 0; k < postCold.blips.length; k++) {
+        const pb = postCold.blips[k];
+        assert(pb.gridX === pb.x, `22b: post-pending blip gridX (${pb.gridX}) !== x (${pb.x})`);
+        assert(pb.gridX >= postCold.x_start,
+            `22b: post-pending blip gridX (${pb.gridX}) < postSeg.x_start (${postCold.x_start})`);
+        assert(pb.gridX + 5 <= s.virtualX,
+            `22b: post-pending blip gridX (${pb.gridX}) past virtualX (${s.virtualX})`);
+        if (pb.stackY > 0) nonZeroStacks++;
+    }
+    assert(nonZeroStacks > 0, '22b: 15 post-pending bricks must stack vertically (non-zero stackY)');
+
+    // 22c. O(1) column-indexed hit-testing parity (blipAtCanvasXY & blipAtVirtualX)
+    const sample = postCold.blips[Math.floor(postCold.blips.length / 2)];
+    sample.timestamp = nowSec - 5; // ensure already visible
+    s.zoom = 6.0;
+    s.viewOffset = sample.x - (s.width * 0.5) / s.zoom;
+    const baseY = s.height * 0.55;
+    const hs = timeline.brickHeightScale(s.zoom);
+    const sampleCx = blips.virtualToCanvas(sample.gridX);
+    const sampleCy = baseY - (sample.stackY + sample.brickH * 0.5) * hs;
+    const hit2d = blips.blipAtCanvasXY(sampleCx, sampleCy, baseY);
+    assert(hit2d && hit2d.txid === sample.txid,
+        `22c: blipAtCanvasXY missed indexed brick! expected ${sample.txid}, got ${hit2d ? hit2d.txid : null}`);
+    const hitMiss = blips.blipAtCanvasXY(sampleCx, 2, baseY);
+    assert(hitMiss === null, '22c: blipAtCanvasXY should return null in empty sky');
+    const hit1d = blips.blipAtVirtualX(sample.x + 0.5, 4);
+    assert(hit1d && hit1d.gridX === sample.gridX,
+        '22c: blipAtVirtualX missed indexed column');
+
+    // 22d. Smooth 60fps live arrivals must NEVER hop _hb.virtualX forward when
+    //      bricks land in the current head column (`Math.floor(virtualX / 5) * 5`).
+    const smoothVirtX = Math.floor(s.virtualX / 5) * 5 + 1.25;
+    s.virtualX = smoothVirtX;
+    for (let li = 0; li < 5; li++) {
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'tx_details',
+            tx: [txid(730000 + li), nowSec, 400, 200, 50000, 0, '', 0],
+        }));
+        sse.flushTxBatch(Date.now() + 200);
+    }
+    assert(s.virtualX === smoothVirtX,
+        `22d: live arrival hopped virtualX! before=${smoothVirtX}, after=${s.virtualX}`);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

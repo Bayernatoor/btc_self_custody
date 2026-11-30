@@ -925,7 +925,7 @@ async fn fetch_mempool_lineage(
         }
     };
 
-    // Level-batched upward BFS (ancestors)
+    // Initialize upward (ancestor) and downward (descendant) BFS frontiers.
     let mut ancestors: Vec<String> = Vec::new();
     let mut anc_seen: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -938,41 +938,13 @@ async fn fetch_mempool_lineage(
             push_edge(p.clone(), root_txid.to_string());
         }
     }
-    let mut anc_budget = MAX_SIDE_LOOKUPS;
-    let mut anc_rounds = 0usize;
-    while !anc_frontier.is_empty()
-        && anc_budget > 0
-        && anc_rounds < MAX_ROUNDS
-        && ancestors.len() < MAX_PER_SIDE
-    {
-        anc_rounds += 1;
-        let take_n = anc_frontier.len().min(anc_budget);
-        let batch_ids: Vec<String> = anc_frontier.drain(..take_n).collect();
-        anc_budget -= batch_ids.len();
-        let Ok(replies) = rpc.get_mempool_entries_batch(&batch_ids).await
-        else {
-            break;
-        };
-        let mut next_frontier = Vec::new();
-        for (cur, maybe_entry) in replies {
-            if let Some(entry) = maybe_entry {
-                for gp in entry.depends {
-                    if anc_seen.contains(&gp) {
-                        push_edge(gp, cur.clone());
-                    } else if ancestors.len() < MAX_PER_SIDE {
-                        anc_seen.insert(gp.clone());
-                        ancestors.push(gp.clone());
-                        next_frontier.push(gp.clone());
-                        push_edge(gp, cur.clone());
-                    }
-                }
-            }
-        }
-        anc_frontier.extend(next_frontier);
+    // When `root` has at most one unconfirmed ancestor (`ancestorcount <= 2`),
+    // `root.depends` already captures every ancestor node and edge with zero
+    // grandparents or parent-to-parent edges possible; skip the upward RPC.
+    if root.ancestorcount <= 2 && root.depends.len() <= 1 {
+        anc_frontier.clear();
     }
 
-    // Level-batched downward BFS (descendants): also collects each walked
-    // descendant's ancestor fee rate to measure true CPFP boost on `root`.
     let mut descendants: Vec<String> = Vec::new();
     let mut desc_seen: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -985,23 +957,70 @@ async fn fetch_mempool_lineage(
             push_edge(root_txid.to_string(), ch.clone());
         }
     }
+
+    // Step upward and downward BFS together in a single combined JSON-RPC batch
+    // per round (cuts WireGuard RTTs in half while keeping independent per-side
+    // budgets so deep ancestors can never starve descendant CPFP discovery).
+    let mut anc_budget = MAX_SIDE_LOOKUPS;
     let mut desc_budget = MAX_SIDE_LOOKUPS;
-    let mut desc_rounds = 0usize;
     let mut max_desc_ancestor_rate = 0.0_f64;
-    while !desc_frontier.is_empty()
-        && desc_budget > 0
-        && desc_rounds < MAX_ROUNDS
-    {
-        desc_rounds += 1;
-        let take_n = desc_frontier.len().min(desc_budget);
-        let batch_ids: Vec<String> = desc_frontier.drain(..take_n).collect();
-        desc_budget -= batch_ids.len();
-        let Ok(replies) = rpc.get_mempool_entries_batch(&batch_ids).await
+    for _round in 0..MAX_ROUNDS {
+        let anc_batch: Vec<String> = if !anc_frontier.is_empty()
+            && anc_budget > 0
+            && ancestors.len() < MAX_PER_SIDE
+        {
+            let take_n = anc_frontier.len().min(anc_budget);
+            let ids: Vec<String> = anc_frontier.drain(..take_n).collect();
+            anc_budget -= ids.len();
+            ids
+        } else {
+            Vec::new()
+        };
+        let desc_batch: Vec<String> =
+            if !desc_frontier.is_empty() && desc_budget > 0 {
+                let take_n = desc_frontier.len().min(desc_budget);
+                let ids: Vec<String> = desc_frontier.drain(..take_n).collect();
+                desc_budget -= ids.len();
+                ids
+            } else {
+                Vec::new()
+            };
+        if anc_batch.is_empty() && desc_batch.is_empty() {
+            break;
+        }
+        let anc_len = anc_batch.len();
+        let mut combined_ids = Vec::with_capacity(anc_len + desc_batch.len());
+        combined_ids.extend(anc_batch);
+        combined_ids.extend(desc_batch);
+        let Ok(mut replies) =
+            rpc.get_mempool_entries_batch(&combined_ids).await
         else {
             break;
         };
-        let mut next_frontier = Vec::new();
+        let desc_replies = if replies.len() > anc_len {
+            replies.split_off(anc_len)
+        } else {
+            Vec::new()
+        };
+        let mut next_anc_frontier = Vec::new();
         for (cur, maybe_entry) in replies {
+            if let Some(entry) = maybe_entry {
+                for gp in entry.depends {
+                    if anc_seen.contains(&gp) {
+                        push_edge(gp, cur.clone());
+                    } else if ancestors.len() < MAX_PER_SIDE {
+                        anc_seen.insert(gp.clone());
+                        ancestors.push(gp.clone());
+                        next_anc_frontier.push(gp.clone());
+                        push_edge(gp, cur.clone());
+                    }
+                }
+            }
+        }
+        anc_frontier.extend(next_anc_frontier);
+
+        let mut next_desc_frontier = Vec::new();
+        for (cur, maybe_entry) in desc_replies {
             if let Some(entry) = maybe_entry {
                 if entry.ancestorsize > 0 {
                     let anc_sats =
@@ -1017,13 +1036,13 @@ async fn fetch_mempool_lineage(
                     } else if descendants.len() < MAX_PER_SIDE {
                         desc_seen.insert(gc.clone());
                         descendants.push(gc.clone());
-                        next_frontier.push(gc.clone());
+                        next_desc_frontier.push(gc.clone());
                         push_edge(cur.clone(), gc);
                     }
                 }
             }
         }
-        desc_frontier.extend(next_frontier);
+        desc_frontier.extend(next_desc_frontier);
     }
 
     let base_fee_sats =
@@ -1210,20 +1229,59 @@ pub async fn get_tx_detail(
         .tx_detail_cache
         .clone()
         .get_or_compute(cache_key, || async move {
-            let tx = match state_for_fetch
-                .rpc
-                .get_raw_transaction(&txid_for_fetch)
-                .await
-            {
+            // Check our in-memory live mirror first (O(log n), ~1us). When the tx
+            // is currently unconfirmed, fire getrawtransaction, mempool lineage BFS,
+            // and RBF timeline lookup concurrently so WireGuard RTTs overlap.
+            let (mirror_unconfirmed, first_seen) =
+                match state_for_fetch.heartbeat_store.lookup_tx(&txid_for_fetch) {
+                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(m) => {
+                        (true, (m.first_seen > 0).then_some(m.first_seen))
+                    }
+                    _ => (false, None),
+                };
+
+            let (tx_res, speculative_lineage, speculative_rbf) =
+                if mirror_unconfirmed {
+                    let (raw_res, lin_res, rbf_res) = tokio::join!(
+                        state_for_fetch
+                            .rpc
+                            .get_raw_transaction(&txid_for_fetch),
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            fetch_mempool_lineage(
+                                &state_for_fetch.rpc,
+                                &txid_for_fetch,
+                            ),
+                        ),
+                        resolve_rbf_timeline(
+                            &state_for_fetch,
+                            &txid_for_fetch,
+                            Some((0, None)),
+                        ),
+                    );
+                    (raw_res, lin_res.ok().flatten(), rbf_res)
+                } else {
+                    let raw_res = state_for_fetch
+                        .rpc
+                        .get_raw_transaction(&txid_for_fetch)
+                        .await;
+                    (raw_res, None, None)
+                };
+
+            let tx = match tx_res {
                 Ok(tx) => tx,
                 Err(_) => {
-                    if let Some(rbf) = resolve_rbf_timeline(
-                        &state_for_fetch,
-                        &txid_for_fetch,
-                        None,
-                    )
-                    .await
-                    {
+                    let rbf_opt = if mirror_unconfirmed {
+                        speculative_rbf
+                    } else {
+                        resolve_rbf_timeline(
+                            &state_for_fetch,
+                            &txid_for_fetch,
+                            None,
+                        )
+                        .await
+                    };
+                    if let Some(rbf) = rbf_opt {
                         if rbf.is_replaced {
                             let self_hop = rbf
                                 .timeline
@@ -1235,7 +1293,7 @@ pub async fn get_tx_detail(
                             let fee_rate = self_hop
                                 .and_then(|h| h.fee_rate_sat_per_vb())
                                 .unwrap_or(0.0);
-                            let first_seen = self_hop
+                            let rbf_first_seen = self_hop
                                 .map(|h| h.first_seen)
                                 .filter(|&ts| ts > 0);
                             return Ok(serde_json::json!({
@@ -1247,7 +1305,7 @@ pub async fn get_tx_detail(
                                 "fee_known": fee_opt.is_some(),
                                 "fee_rate": (fee_rate * 10.0).round() / 10.0,
                                 "vsize": vsize,
-                                "first_seen": first_seen,
+                                "first_seen": rbf_first_seen,
                                 "rbf": rbf,
                             }));
                         }
@@ -1359,18 +1417,6 @@ pub async fn get_tx_detail(
                 tx["blocktime"].as_u64().or_else(|| tx["time"].as_u64());
             let version = tx["version"].as_i64();
             let locktime = tx["locktime"].as_u64().unwrap_or(0);
-
-            // Authoritative first-seen observation timestamp from our live mirror
-            // (zero-cost O(log n) in-memory lookup when unconfirmed).
-            let first_seen =
-                match state_for_fetch.heartbeat_store.lookup_tx(&txid_for_fetch) {
-                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(m)
-                        if m.first_seen > 0 =>
-                    {
-                        Some(m.first_seen)
-                    }
-                    _ => None,
-                };
 
             // Detect features from vin / vout
             let has_witness = vin
@@ -1577,17 +1623,23 @@ pub async fn get_tx_detail(
 
             // Unconfirmed mempool lineage (CPFP package + parent/child links),
             // bounded to 3s so deep chains never stall Core's RPC workqueue.
+            // Reuses the parallel result started above when our mirror already knew
+            // the transaction was unconfirmed; falls back if coverage was partial.
             let lineage = if confirmations == 0 {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    fetch_mempool_lineage(
-                        &state_for_fetch.rpc,
-                        &txid_for_fetch,
-                    ),
-                )
-                .await
-                .ok()
-                .flatten()
+                if mirror_unconfirmed {
+                    speculative_lineage
+                } else {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        fetch_mempool_lineage(
+                            &state_for_fetch.rpc,
+                            &txid_for_fetch,
+                        ),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                }
             } else {
                 None
             };
@@ -1597,12 +1649,16 @@ pub async fn get_tx_detail(
             // If this transaction actually confirmed on-chain despite a prior
             // mempool replacement observation (a miner mined v1 instead of v2),
             // suppress the contradicted replacement record.
-            let rbf = resolve_rbf_timeline(
-                &state_for_fetch,
-                &txid_for_fetch,
-                Some((confirmations, block_height)),
-            )
-            .await
+            let rbf = if confirmations == 0 && mirror_unconfirmed {
+                speculative_rbf
+            } else {
+                resolve_rbf_timeline(
+                    &state_for_fetch,
+                    &txid_for_fetch,
+                    Some((confirmations, block_height)),
+                )
+                .await
+            }
             .filter(|r| !(confirmations > 0 && r.is_replaced));
 
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({

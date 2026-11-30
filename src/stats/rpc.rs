@@ -2927,8 +2927,12 @@ impl BitcoinRpc {
         {
             Ok(v) => Ok(v),
             Err(e) => {
+                // Only fall back to verbosity=true for RPC-level compatibility errors
+                // (never turn an HTTP timeout during post-block contention into a
+                // second 30s hang that also strips prevout metadata).
                 let msg = e.to_string();
-                if msg.contains("No such mempool or blockchain transaction")
+                if !matches!(e, StatsError::Rpc(_))
+                    || msg.contains("No such mempool or blockchain transaction")
                     || msg.contains("genesis block coinbase")
                     || msg.contains("-5")
                 {

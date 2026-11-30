@@ -29,6 +29,19 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     }
 }
 
+// Cache parsed [r, g, b] for RGBA prefix strings ("rgba(r, g, b, ") so zoom >= 5
+// tile gradients never run regex matching on every visible brick each frame.
+var _rgbPrefixCache = Object.create(null);
+function parseRgbPrefix(prefix) {
+    if (!prefix) return null;
+    var cached = _rgbPrefixCache[prefix];
+    if (cached !== undefined) return cached;
+    var m = prefix.match(/(\d+)\D+(\d+)\D+(\d+)/);
+    var rgb = m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : null;
+    _rgbPrefixCache[prefix] = rgb;
+    return rgb;
+}
+
 // ── Helper: rounded rectangle path ────────────────────────────
 function roundRect(ctx, x, y, w, h, r) {
     ctx.moveTo(x + r, y);
@@ -576,6 +589,7 @@ function drawShockwave(ctx, cx, cy, t, color) {
 function startRevealHarvest(r, now) {
     if (!r || !r.confirmed || r.harvested) return;
     r.harvested = true;
+    if (r.oldSeg && r.confirmed.length > 0) r.oldSeg._hasAbsorbing = true;
     for (var i = 0; i < r.confirmed.length; i++) {
         var blp = r.confirmed[i];
         if (!blp || blp._removed || blp.fadeStart !== 0) continue;
@@ -1664,6 +1678,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         if (!b || b._removed || b.fadeStart > 0) continue; // skip removed/absorbing particles
         var vx = b.gridX !== undefined ? b.gridX : b.x;
         if (vx < viewLeft || vx > viewRight) continue;
+        if (typeof seg._revealLineEnd === 'number' && vx > seg._revealLineEnd) continue;
         // Honour the drop-in: bricks arrive left-to-right on first load
         // (dropDelay baked into timestamp), so the ribbon sweeps in instead of
         // popping up all at once. After load ages are large → fadeIn=1 (static).
@@ -1782,22 +1797,20 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         _wStart = _lo;
     }
 
-    for (var i = _wStart; i < blips.length; i++) {
-        var blip = blips[i];
-        if (!blip || blip._removed) continue;
+    var processBlip = function(blip) {
+        if (!blip || blip._removed) return;
         var bxVirt = blip.x;
-        if (_wSorted && bxVirt > viewRight) break;
-        if (bxVirt < viewLeft || bxVirt > viewRight) continue;
-        if (typeof seg._revealLineEnd === 'number' && bxVirt > seg._revealLineEnd) continue;
+        if (bxVirt < viewLeft || bxVirt > viewRight) return;
+        if (typeof seg._revealLineEnd === 'number' && bxVirt > seg._revealLineEnd) return;
 
         if (blip.fadeStart > 0) {
             absorbing.push(blip);
-            continue;
+            return;
         }
-        if (rf <= 0) continue;
+        if (rf <= 0) return;
 
         var age = nowSec - blip.timestamp;
-        if (age < 0) continue;
+        if (age < 0) return;
 
         var isNotable = !!blip.notableType;
         var fadeTime = isNotable ? 1.45 : 1.15;
@@ -1874,6 +1887,29 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
         if (isPinnedHere) {
             pinnedRect = [rx, ry, rw, rh];
+        }
+    };
+
+    // Fast path for dense live mempools at normal/close zoom: iterate ONLY the
+    // visible 5px grid columns in `seg._colBlips` instead of scanning 50k+ off-screen
+    // bricks on every 60fps frame.
+    var firstVisGx = Math.floor((viewLeft - 5) / 5) * 5;
+    var lastVisGx = Math.ceil((viewRight + 5) / 5) * 5;
+    var visColCount = Math.floor((lastVisGx - firstVisGx) / 5) + 1;
+    if (!seg._hasAbsorbing && seg._colBlips && seg._colBlips.size > 0 && visColCount > 0 && visColCount * 8 < blips.length) {
+        for (var vgx = firstVisGx; vgx <= lastVisGx; vgx += 5) {
+            var vCol = seg._colBlips.get(vgx);
+            if (!vCol) continue;
+            for (var vci = 0; vci < vCol.length; vci++) {
+                processBlip(vCol[vci]);
+            }
+        }
+    } else {
+        for (var i = _wStart; i < blips.length; i++) {
+            var blip = blips[i];
+            if (!blip || blip._removed) continue;
+            if (_wSorted && blip.x > viewRight) break;
+            processBlip(blip);
         }
     }
 
@@ -2151,13 +2187,34 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var spotActiveZoom = spotBandZoom >= 0 || spotXrayZoom !== 0;
         var linObjZoom = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
         var linFamZoom = linObjZoom ? linObjZoom.family : null;
-        for (var bi = _wStart; bi < seg.blips.length; bi++) {
-            var blip = seg.blips[bi];
+        // Build visible blip list from O(1) column index when zoomed in on a dense live
+        // segment (avoids scanning 50k+ off-screen bricks at 60 FPS on mobile/desktop).
+        var zoomBlips = seg.blips;
+        var zoomStart = _wStart;
+        var zoomSorted = _wSorted;
+        var zFirstGx = Math.floor((viewLeft - 5) / 5) * 5;
+        var zLastGx = Math.ceil((viewRight + 5) / 5) * 5;
+        var zVisCols = Math.floor((zLastGx - zFirstGx) / 5) + 1;
+        if (!seg._hasAbsorbing && seg._colBlips && seg._colBlips.size > 0 && zVisCols > 0 && zVisCols * 8 < seg.blips.length) {
+            zoomBlips = [];
+            for (var zgx = zFirstGx; zgx <= zLastGx; zgx += 5) {
+                var zCol = seg._colBlips.get(zgx);
+                if (!zCol) continue;
+                for (var zci = 0; zci < zCol.length; zci++) {
+                    zoomBlips.push(zCol[zci]);
+                }
+            }
+            zoomStart = 0;
+            zoomSorted = false;
+        }
+        for (var bi = zoomStart; bi < zoomBlips.length; bi++) {
+            var blip = zoomBlips[bi];
             if (!blip || blip._removed) continue;
             // Skip blips outside visible range. When sorted, everything past the
             // right edge is too, so stop iterating.
-            if (_wSorted && blip.x > viewRight) break;
+            if (zoomSorted && blip.x > viewRight) break;
             if (blip.x < viewLeft || blip.x > viewRight) continue;
+            if (typeof seg._revealLineEnd === 'number' && blip.x > seg._revealLineEnd) continue;
 
             var blipX = blip.x;
             var blipH = blip.height;
@@ -2502,11 +2559,11 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         drawAlpha = Math.max(0.06, drawAlpha * 0.14);
                     }
                     if (zoom >= 5 && rh > 5) {
-                        var rgbMatch = brickBaseColor.match(/(\d+)\D+(\d+)\D+(\d+)/);
-                        if (rgbMatch) {
-                            var bR = parseInt(rgbMatch[1]);
-                            var bG = parseInt(rgbMatch[2]);
-                            var bB = parseInt(rgbMatch[3]);
+                        var rgbParsed = parseRgbPrefix(brickBaseColor);
+                        if (rgbParsed) {
+                            var bR = rgbParsed[0];
+                            var bG = rgbParsed[1];
+                            var bB = rgbParsed[2];
                             var hoverBoost = isHoveredBlip ? 24 : 0;
                             var topR = Math.min(bR + 28 + hoverBoost, 255);
                             var topG = Math.min(bG + 22 + hoverBoost, 255);
@@ -2788,25 +2845,49 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     seg.blips = onscreen.concat(offscreen.slice(0, offscreen.length - excess));
                 }
             }
-        } else if (isLiveSeg) {
-            // Live segment: only clean up faded absorption particles, never prune txs
+        } else if (isLiveSeg && seg._hasAbsorbing) {
+            // Live segment: only scan/clean up faded absorption particles when
+            // absorbing bricks actually exist (O(1) skip on 99.9% of frames).
             var cutoff2 = nowSec;
             var hasFaded = false;
+            var anyStillAbsorbing = false;
             for (var fi = 0; fi < seg.blips.length; fi++) {
-                if (seg.blips[fi].fadeStart > 0 && (cutoff2 - seg.blips[fi].fadeStart) >= 6.5) {
-                    hasFaded = true; break;
+                var fbl = seg.blips[fi];
+                if (fbl && fbl.fadeStart > 0) {
+                    if ((cutoff2 - fbl.fadeStart) >= 6.5) hasFaded = true;
+                    else anyStillAbsorbing = true;
                 }
             }
             if (hasFaded) {
                 var keptLive = [];
+                var dirtyFadeCols = seg._colBlips ? new Set() : null;
                 for (var fl = 0; fl < seg.blips.length; fl++) {
                     var lb = seg.blips[fl];
                     if (!lb || lb._removed) continue;
-                    if (lb.fadeStart > 0 && (cutoff2 - lb.fadeStart) >= 6.5) continue;
+                    if (lb.fadeStart > 0 && (cutoff2 - lb.fadeStart) >= 6.5) {
+                        lb._removed = true;
+                        if (dirtyFadeCols && lb.gridX !== undefined) dirtyFadeCols.add(lb.gridX);
+                        continue;
+                    }
                     lb._segIdx = keptLive.length;
                     keptLive.push(lb);
                 }
                 seg.blips = keptLive;
+                if (dirtyFadeCols && dirtyFadeCols.size > 0) {
+                    dirtyFadeCols.forEach(function(fgx) {
+                        var fcol = seg._colBlips.get(fgx);
+                        if (!fcol) return;
+                        var keptCol = [];
+                        for (var fci = 0; fci < fcol.length; fci++) {
+                            if (fcol[fci] && !fcol[fci]._removed) keptCol.push(fcol[fci]);
+                        }
+                        if (keptCol.length > 0) seg._colBlips.set(fgx, keptCol);
+                        else seg._colBlips.delete(fgx);
+                    });
+                }
+            }
+            if (!anyStillAbsorbing) {
+                seg._hasAbsorbing = false;
             }
         }
     }

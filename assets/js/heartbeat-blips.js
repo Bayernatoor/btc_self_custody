@@ -102,12 +102,31 @@ export function blipAtVirtualX(vx, hitRadius) {
     var nowSec = Date.now() / 1000;
     var tl = _hb.timeline;
     var startIdx = findFirstSegIndexAtX(tl, viewLeft, _hb.virtualX);
+    var minCol = Math.floor((vx - hitRadius) / 5) * 5;
+    var maxCol = Math.ceil((vx + hitRadius) / 5) * 5;
+    var probeCols = Math.floor((maxCol - minCol) / 5) + 1;
     for (var i = startIdx; i < tl.length; i++) {
         var seg = tl[i];
         if (seg.x_start > viewRight) break;
         if (seg.type !== 'flatline' || !seg.blips) continue;
         var segEnd = seg.x_end !== null ? seg.x_end : _hb.virtualX;
         if (segEnd < viewLeft) continue;
+        if (seg._colBlips && seg._colBlips.size > 0 && probeCols > 0 && probeCols <= 64) {
+            for (var gx = minCol; gx <= maxCol; gx += 5) {
+                var col = seg._colBlips.get(gx);
+                if (!col) continue;
+                for (var ci = 0; ci < col.length; ci++) {
+                    var cBlip = col[ci];
+                    if (!cBlip || cBlip._removed || cBlip.fadeStart > 0 || cBlip.timestamp > nowSec) continue;
+                    var cDist = Math.abs(cBlip.x - vx);
+                    if (cDist < bestDist) {
+                        bestDist = cDist;
+                        best = cBlip;
+                    }
+                }
+            }
+            continue;
+        }
         for (var bi = 0; bi < seg.blips.length; bi++) {
             var blip = seg.blips[bi];
             if (!blip || blip._removed || blip.fadeStart > 0 || blip.timestamp > nowSec) continue;
@@ -142,51 +161,55 @@ export function blipAtCanvasXY(cx, cy, baseline) {
     }
     var endIdx = lo - 1;
 
+    var cursorVx = canvasToVirtual(cx);
+    var reachVx = isBs ? Math.max(10, 14 / Math.max(zoom, 0.1)) : 8;
+    var minCol = Math.floor((cursorVx - reachVx) / 5) * 5;
+    var maxCol = Math.ceil((cursorVx + reachVx) / 5) * 5;
+    var probeCols = Math.floor((maxCol - minCol) / 5) + 1;
+
+    var testBlip = function(blip) {
+        if (!blip || blip._removed || blip.fadeStart > 0 || blip.timestamp > nowSec) return false;
+        var bvx = blip.gridX !== undefined ? blip.gridX : blip.x;
+        if (bvx < viewLeft || bvx > viewRight) return false;
+        var bx = virtualToCanvas(bvx);
+        if (Math.abs(bx - cx) > (blip.brickW || 8) * zoom) return false;
+        if (isBs) {
+            var vs = blip.vsize || 200;
+            var bR = cellRadiusForVsize(vs);
+            var cellR = bR * Math.max(zoom * 0.4, 0.8);
+            var tubeH = Math.max(30, cellR * 2.5);
+            var bobPhase = blip.bobPhase || 0;
+            var colHash = ((blip.gridX || 0) * 0.6180339887) % 1;
+            var tubePos = ((bobPhase + colHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
+            var cellCY = baseline - tubePos * tubeH;
+            var dx = cx - bx, dy = cy - cellCY;
+            return dx * dx + dy * dy <= cellR * cellR;
+        }
+        var bw = (blip.brickW || 4) * zoom;
+        var bh = (blip.brickH || 10) * heightScale;
+        var sy = (blip.stackY || 0) * heightScale;
+        var left = bx - bw / 2;
+        var top = baseline - sy - bh;
+        return cx >= left && cx <= left + bw && cy >= top && cy <= top + bh;
+    };
+
     for (var i = endIdx; i >= startIdx; i--) {
         var seg = tl[i];
         if (seg.type !== 'flatline' || !seg.blips) continue;
         var segEnd = seg.x_end !== null ? seg.x_end : _hb.virtualX;
         if (segEnd < viewLeft || seg.x_start > viewRight) continue;
-        for (var bi = seg.blips.length - 1; bi >= 0; bi--) {
-            var blip = seg.blips[bi];
-            if (!blip || blip._removed || blip.fadeStart > 0 || blip.timestamp > nowSec) continue;
-            var bvx = blip.gridX || blip.x;
-            if (bvx < viewLeft || bvx > viewRight) continue;
-
-            var bx = virtualToCanvas(bvx);
-            // Cheap x-prune: a blip can only be under the cursor if its column is
-            // within ~a brick-width of it. `brickW * zoom` is a safe upper bound on
-            // both the brick half-width and the bloodstream cell radius, so this
-            // never skips a real hit, but it does skip the per-blip rect/circle
-            // math for the far-away majority: keeping the test cheap even if the
-            // live segment ever holds an extreme number of blips.
-            if (Math.abs(bx - cx) > (blip.brickW || 8) * zoom) continue;
-
-            if (isBs) {
-                // Circle hit test for bloodstream cells
-                var vs = blip.vsize || 200;
-                var bR = cellRadiusForVsize(vs);
-                var cellR = bR * Math.max(zoom * 0.4, 0.8);
-                var tubeH = Math.max(30, cellR * 2.5);
-                var bobPhase = blip.bobPhase || 0;
-                var colHash = ((blip.gridX || 0) * 0.6180339887) % 1;
-                var tubePos = ((bobPhase + colHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
-                var cellCY = baseline - tubePos * tubeH;
-                var dx = cx - bx, dy = cy - cellCY;
-                if (dx * dx + dy * dy <= cellR * cellR) {
-                    return blip;
-                }
-            } else {
-                // Rectangle hit test for bricks
-                var bw = (blip.brickW || 4) * zoom;
-                var bh = (blip.brickH || 10) * heightScale;
-                var sy = (blip.stackY || 0) * heightScale;
-                var left = bx - bw / 2;
-                var top = baseline - sy - bh;
-                if (cx >= left && cx <= left + bw && cy >= top && cy <= top + bh) {
-                    return blip;
+        if (seg._colBlips && seg._colBlips.size > 0 && probeCols > 0 && probeCols <= 40) {
+            for (var gx = maxCol; gx >= minCol; gx -= 5) {
+                var col = seg._colBlips.get(gx);
+                if (!col) continue;
+                for (var ci = col.length - 1; ci >= 0; ci--) {
+                    if (testBlip(col[ci])) return col[ci];
                 }
             }
+            continue;
+        }
+        for (var bi = seg.blips.length - 1; bi >= 0; bi--) {
+            if (testBlip(seg.blips[bi])) return seg.blips[bi];
         }
     }
     return null;
