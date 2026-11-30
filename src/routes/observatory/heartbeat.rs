@@ -1575,8 +1575,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 let children_list = lin.children.clone();
                                                 let cpfp_boosted = lin.cpfp_boosted;
                                                 let paying_for_parent = lin.paying_for_parent;
-                                                let has_deep_tree = (lin.ancestor_count as usize) > parents_list.len()
-                                                    || (lin.descendant_count as usize) > children_list.len();
+                                                let has_deep_tree = lin.ancestors.len() > parents_list.len()
+                                                    || lin.descendants.len() > children_list.len();
                                                 let eff_rate_str = if lin.effective_fee_rate < 1.0 {
                                                     format!("{:.2} sat/vB", lin.effective_fee_rate)
                                                 } else {
@@ -1607,6 +1607,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 {has_deep_tree.then(|| view! {
                                                                     <button
                                                                         type="button"
+                                                                        aria-pressed=move || if lineage_direct_only.get() { "true" } else { "false" }
                                                                         on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
                                                                         class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-white/10 hover:bg-white/20 text-white/85 border border-white/15 cursor-pointer transition-colors"
                                                                         title="Toggle between direct parents/children only and full ancestor/descendant tree"

@@ -481,6 +481,7 @@ export function heartbeatCenter() {
     _hb.viewOffsetY = 0;
     _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
     _hb.hoveredBlock = null;
+    _hb._focusedBlock = null;
     _hb.hoveredPendingBlock = null;
     _hb.hoveredBlip = null;
     _hb._pinnedBlip = null;

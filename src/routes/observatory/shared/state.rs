@@ -895,17 +895,26 @@ pub fn provide_observatory_state() -> ObservatoryState {
             if live != pathname {
                 return;
             }
+            // Skip chart query-param URL rewriting on pages that don't use
+            // range/overlay state (like Horizon, which owns its own `?tab=`).
+            if pathname == "/observatory/horizon"
+                || pathname == "/observatory/signaling"
+            {
+                return;
+            }
             let search = leptos::prelude::window()
                 .location()
                 .search()
                 .unwrap_or_default();
             let current_section =
                 super::url_sync::get_query_param(&search, "section");
+            let current_tab = super::url_sync::get_query_param(&search, "tab");
             super::url_sync::sync_url_to_state(
                 &pathname,
                 &r,
                 &overlays,
                 current_section.as_deref(),
+                current_tab.as_deref(),
                 cf.as_deref(),
                 ct.as_deref(),
                 scales,

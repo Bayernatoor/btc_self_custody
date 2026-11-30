@@ -162,6 +162,7 @@ function handleCanvasTap(mx, my) {
         if (typeof window.__hbSelectTx === 'function') {
             _hb.hoveredBlip = null;
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
             selectBrick(_hb, blip);
         } else if (_hb._pinnedBlip === blip || _hb.hoveredBlip === blip) {
@@ -176,6 +177,7 @@ function handleCanvasTap(mx, my) {
             _hb.hoverCanvasX = mx;
             _hb.autoFollow = false;
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
         }
         return;
@@ -190,9 +192,11 @@ function handleCanvasTap(mx, my) {
                 window.showBlockDetail(tapped.height);
             }
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
         } else {
             // First tap -> select + show the tooltip.
             _hb.hoveredBlock = tapped;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
             _hb.hoveredBlip = null;
         }
@@ -204,12 +208,14 @@ function handleCanvasTap(mx, my) {
     if (tappedPending) {
         _hb.hoveredPendingBlock = (_hb.hoveredPendingBlock === tappedPending) ? null : tappedPending;
         _hb.hoveredBlock = null;
+        _hb._focusedBlock = null;
         _hb.hoveredBlip = null;
         return;
     }
 
     // Tapped empty space -> dismiss hover tooltips AND pinned tx panel (matches desktop click).
     _hb.hoveredBlock = null;
+    _hb._focusedBlock = null;
     _hb.hoveredPendingBlock = null;
     _hb.hoveredBlip = null;
     _hb.hoveredFlatline = null;
@@ -264,6 +270,10 @@ export function setupInputHandlers(canvas) {
 
             // Keep LIVE engaged if the live tip remains visibly inside the canvas;
             // disengage cleanly if zooming aimed off-screen into older history.
+            if (_hb._focusedBlock) {
+                _hb._focusedBlock = null;
+                _hb.hoveredBlock = null;
+            }
             checkAutoFollow();
         }
     }, { passive: false });
@@ -277,6 +287,7 @@ export function setupInputHandlers(canvas) {
         var mx = e.clientX - rect.left, my = e.clientY - rect.top;
         stopMomentum();
         _hb.isDragging = true;
+        _hb._focusedBlock = null;
         _hb.autoFollow = false; // release immediately so drag isn't fought
         _hb.dragStartX = e.clientX;
         _hb.dragStartY = e.clientY;
@@ -316,6 +327,7 @@ export function setupInputHandlers(canvas) {
             if (mx >= 0 && mx <= _hb.width && my >= 0 && my <= _hb.height) {
                 var vx = canvasToVirtual(mx);
                 var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
+                _hb._focusedBlock = null;
                 _hb.hoveredBlock = blockAtVirtualX(vx);
                 _hb.hoveredPendingBlock = !_hb.hoveredBlock ? pendingBlockAtVirtualX(vx) : null;
                 _hb.hoveredBlip = null;
@@ -349,7 +361,12 @@ export function setupInputHandlers(canvas) {
                     : _hb.hoveredBlip ? 'pointer'
                     : _hb.hoveredFlatline ? 'crosshair' : 'default';
             } else {
-                _hb.hoveredBlock = null;
+                // Keep a search-focused block highlighted/tooltipped while the
+                // cursor sits over the search bar outside the canvas (e.g. Enter
+                // key + feedback banner shift).
+                if (!_hb._focusedBlock || _hb.hoveredBlock !== _hb._focusedBlock) {
+                    _hb.hoveredBlock = null;
+                }
                 _hb.hoveredPendingBlock = null;
                 _hb.hoveredBlip = null;
                 _hb.hoveredFlatline = null;
@@ -387,6 +404,7 @@ export function setupInputHandlers(canvas) {
         } else if (!_hb.hoveredPendingBlock) {
             // Click on empty canvas space -> dismiss hover tooltips & pinned tx selection
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
             _hb.hoveredBlip = null;
             _hb.hoveredFlatline = null;
@@ -426,6 +444,7 @@ export function setupInputHandlers(canvas) {
         if (k === 'Escape') {
             var hadPinned = !!(_hb._pinnedTxid || _hb._pinnedBlip);
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
             _hb.hoveredBlip = null;
             _hb.hoveredFlatline = null;
@@ -481,6 +500,10 @@ export function setupInputHandlers(canvas) {
         if (!_hb) return;
         _hb._isTouch = true; // enables tap-to-select tooltips + "tap again" hints
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(); // user takes over
+        if (_hb._focusedBlock) {
+            _hb._focusedBlock = null;
+            _hb.hoveredBlock = null;
+        }
         stopMomentum();
 
         if (e.touches.length === 2) {
@@ -671,6 +694,8 @@ export function handleControlClick(id) {
                 if (seg.type === 'block' && seg.x_end < centerVX - 10) {
                     _hb.autoFollow = false;
                     _hb.paused = true;
+                    _hb.hoveredBlock = null;
+                    _hb._focusedBlock = null;
                     var mid = (seg.x_start + seg.x_end) / 2;
                     _hb.viewOffset = mid - _hb.width / 2 / _hb.zoom;
                     break;
@@ -685,6 +710,8 @@ export function handleControlClick(id) {
                 if (nSeg.type === 'block' && nSeg.x_start > centerVXNext + 10) {
                     _hb.autoFollow = false;
                     _hb.paused = true;
+                    _hb.hoveredBlock = null;
+                    _hb._focusedBlock = null;
                     var nMid = (nSeg.x_start + nSeg.x_end) / 2;
                     _hb.viewOffset = nMid - _hb.width / 2 / _hb.zoom;
                     break;
@@ -752,6 +779,7 @@ export function handleControlClick(id) {
                 _hb.paused = false;
                 _hb.viewOffsetY = 0;
                 _hb.hoveredBlock = null;
+                _hb._focusedBlock = null;
                 _hb.hoveredPendingBlock = null;
                 _hb.hoveredBlip = null;
                 break;
@@ -767,6 +795,7 @@ export function handleControlClick(id) {
             _hb.viewOffsetY = 0;
             _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
             _hb.hoveredBlip = null;
             _hb._pinnedBlip = null;
@@ -792,6 +821,7 @@ export function handleControlClick(id) {
             _hb._liveHeadFrac = HEAD_POSITION_FRAC;
             _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
             _hb.hoveredBlock = null;
+            _hb._focusedBlock = null;
             _hb.hoveredPendingBlock = null;
             _hb.hoveredBlip = null;
             _hb._pinnedBlip = null;

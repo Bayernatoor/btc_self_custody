@@ -284,7 +284,7 @@ pub fn HomePage() -> impl IntoView {
                             </svg>
                         </div>
                         <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Live Readings"</h4>
-                        <p class="text-xs text-white/40 leading-relaxed">"Real-time block height, difficulty, mempool, hashrate, and halving countdown."</p>
+                        <p class="text-xs text-white/65 leading-relaxed">"Real-time block height, difficulty, mempool, hashrate, and halving countdown."</p>
                     </div>
                 </a>
                 <a href="/observatory/charts/network" class="block opacity-0 animate-slideup" style="animation-delay: 300ms">
@@ -294,8 +294,8 @@ pub fn HomePage() -> impl IntoView {
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/>
                             </svg>
                         </div>
-                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"50+ Charts"</h4>
-                        <p class="text-xs text-white/40 leading-relaxed">"Block metrics, fee analysis, SegWit and Taproot adoption, mining pools, and transaction trends."</p>
+                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"77 Charts"</h4>
+                        <p class="text-xs text-white/65 leading-relaxed">"Block metrics, fee analysis, SegWit and Taproot adoption, mining pools, and transaction trends."</p>
                     </div>
                 </a>
                 <a href="/observatory/charts/embedded" class="block opacity-0 animate-slideup" style="animation-delay: 400ms">
@@ -306,7 +306,7 @@ pub fn HomePage() -> impl IntoView {
                             </svg>
                         </div>
                         <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Embedded Data"</h4>
-                        <p class="text-xs text-white/40 leading-relaxed">"Runes, Ordinals, BRC-20, OP_RETURN protocols, inscription fees, and miner coinbase messages."</p>
+                        <p class="text-xs text-white/65 leading-relaxed">"Runes, Ordinals, BRC-20, OP_RETURN protocols, inscription fees, and miner coinbase messages."</p>
                     </div>
                 </a>
                 <a href="/observatory/horizon" class="block opacity-0 animate-slideup" style="animation-delay: 500ms">

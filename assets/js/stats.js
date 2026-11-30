@@ -60,8 +60,8 @@
         entries.forEach(function(entry) {
             if (!entry.isIntersecting) {
                 var el = entry.target;
+                el._lazyVisible = false;
                 if (el._chart) {
-                    el._lazyVisible = false;
                     setTimeout(function() {
                         // Re-check: user may have scrolled back before timeout
                         if (el._lazyVisible || !el._chart) return;
@@ -516,6 +516,13 @@
         // between scheduling and processing. Bail silently.
         if (!el || !el.isConnected) return;
         if (typeof echarts === 'undefined') return;
+        // Defer init while inside a display:none tab container so ECharts
+        // never lays out against 0x0 dimensions.
+        if (el.offsetWidth === 0 && el.offsetHeight === 0) {
+            el._pendingJson = optionJson;
+            el._lazyVisible = false;
+            return;
+        }
         if (!el._chart) {
             el.textContent = ''; // clear error message if one was shown
             el._chart = echarts.init(el, null, { renderer: 'canvas' });

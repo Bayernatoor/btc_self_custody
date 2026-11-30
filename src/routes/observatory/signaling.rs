@@ -32,14 +32,7 @@ enum HorizonTab {
 }
 
 impl HorizonTab {
-    fn from_query_and_hash(search: &str, hash: &str) -> Self {
-        let h = hash.trim_start_matches('#');
-        if h == "section-activation-history" {
-            return Self::History;
-        }
-        if h == "section-proposals" || PROPOSALS.iter().any(|p| p.slug == h) {
-            return Self::Proposals;
-        }
+    fn from_search(search: &str) -> Self {
         let query = search.trim_start_matches('?');
         for pair in query.split('&') {
             if let Some(val) = pair.strip_prefix("tab=") {
@@ -54,22 +47,101 @@ impl HorizonTab {
         Self::Live
     }
 
+    fn from_hash(hash: &str) -> Option<Self> {
+        let h = hash.trim_start_matches('#');
+        if h == "section-live-telemetry" {
+            return Some(Self::Live);
+        }
+        if h == "section-activation-history" {
+            return Some(Self::History);
+        }
+        if h == "section-proposals" || PROPOSALS.iter().any(|p| p.slug == h) {
+            return Some(Self::Proposals);
+        }
+        None
+    }
+
     #[cfg(feature = "hydrate")]
     fn sync_url(self) {
         if let Some(win) = leptos::web_sys::window() {
-            if let Ok(hist) = win.history() {
-                let url = match self {
-                    Self::Live => "/observatory/horizon",
-                    Self::History => "/observatory/horizon?tab=history",
-                    Self::Proposals => "/observatory/horizon?tab=proposals",
+            if let Ok(loc) = win.location().search() {
+                let mut kept: Vec<String> = loc
+                    .trim_start_matches('?')
+                    .split('&')
+                    .filter(|p| !p.is_empty() && !p.starts_with("tab="))
+                    .map(ToString::to_string)
+                    .collect();
+                match self {
+                    Self::Live => {}
+                    Self::History => kept.push("tab=history".to_string()),
+                    Self::Proposals => kept.push("tab=proposals".to_string()),
+                }
+                let url = if kept.is_empty() {
+                    "/observatory/horizon".to_string()
+                } else {
+                    format!("/observatory/horizon?{}", kept.join("&"))
                 };
-                let _ = hist.replace_state_with_url(
-                    &wasm_bindgen::JsValue::NULL,
-                    "",
-                    Some(url),
-                );
+                if let Ok(hist) = win.history() {
+                    let _ = hist.replace_state_with_url(
+                        &wasm_bindgen::JsValue::NULL,
+                        "",
+                        Some(&url),
+                    );
+                }
             }
         }
+    }
+}
+
+/// Verified specification / reference links for each historical soft-fork curve.
+fn activation_spec_links(id: &str) -> &'static [(&'static str, &'static str)] {
+    match id {
+        "bip34" => &[(
+            "BIP-34 Spec",
+            "https://github.com/bitcoin/bips/blob/master/bip-0034.mediawiki",
+        )],
+        "bip66" => &[(
+            "BIP-66 Spec",
+            "https://github.com/bitcoin/bips/blob/master/bip-0066.mediawiki",
+        )],
+        "bip65" => &[(
+            "BIP-65 Spec",
+            "https://github.com/bitcoin/bips/blob/master/bip-0065.mediawiki",
+        )],
+        "csv" => &[
+            (
+                "BIP-68 Spec",
+                "https://github.com/bitcoin/bips/blob/master/bip-0068.mediawiki",
+            ),
+            (
+                "BIP-112 Spec",
+                "https://github.com/bitcoin/bips/blob/master/bip-0112.mediawiki",
+            ),
+            (
+                "BIP-113 Spec",
+                "https://github.com/bitcoin/bips/blob/master/bip-0113.mediawiki",
+            ),
+        ],
+        "segwit" => &[(
+            "BIP-141 Spec",
+            "https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki",
+        )],
+        "segwit2x" => &[("SegWit2x Reference", "https://en.bitcoin.it/wiki/SegWit2x")],
+        "taproot" => &[
+            (
+                "BIP-341 Spec",
+                "https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki",
+            ),
+            (
+                "BIP-342 Spec",
+                "https://github.com/bitcoin/bips/blob/master/bip-0342.mediawiki",
+            ),
+        ],
+        "bip110" => &[(
+            "BIP-110 Spec",
+            "https://github.com/bitcoin/bips/blob/master/bip-0110.mediawiki",
+        )],
+        _ => &[],
     }
 }
 
@@ -112,7 +184,7 @@ fn ProposalCard(
     view! {
         <article
             id=proposal.slug
-            class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6 transition-colors hover:border-white/25"
+            class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 transition-colors hover:border-white/25"
         >
             <div class="flex flex-wrap items-center gap-2 mb-2.5">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/40">
@@ -149,6 +221,7 @@ fn ProposalCard(
             <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
                 <button
                     type="button"
+                    aria-expanded=move || if expanded.get() { "true" } else { "false" }
                     class="inline-flex items-center gap-1.5 text-xs font-medium text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
                     on:click=move |_| set_expanded.update(|v| *v = !*v)
                 >
@@ -198,16 +271,40 @@ fn ProposalCard(
 #[component]
 pub fn SignalingPage() -> impl IntoView {
     let location = leptos_router::hooks::use_location();
-    let initial_tab = HorizonTab::from_query_and_hash(
-        &location.search.get_untracked(),
-        &location.hash.get_untracked(),
-    );
+    let initial_tab = HorizonTab::from_search(&location.search.get_untracked());
     let (active_tab, set_active_tab) = signal(initial_tab);
     let select_tab = move |tab: HorizonTab| {
         set_active_tab.set(tab);
         #[cfg(feature = "hydrate")]
         tab.sync_url();
     };
+
+    // React to hash navigation (e.g. `#bip-54` or `#section-activation-history`)
+    // without causing SSR/hydration mismatches on initial mount.
+    Effect::new(move |_| {
+        let h = location.hash.get();
+        if let Some(target) = HorizonTab::from_hash(&h) {
+            if target != active_tab.get_untracked() {
+                set_active_tab.set(target);
+            }
+            #[cfg(feature = "hydrate")]
+            {
+                let target_id = h.trim_start_matches('#').to_string();
+                leptos::prelude::set_timeout(
+                    move || {
+                        if let Some(doc) = leptos::prelude::window().document()
+                        {
+                            if let Some(el) = doc.get_element_by_id(&target_id)
+                            {
+                                el.scroll_into_view();
+                            }
+                        }
+                    },
+                    std::time::Duration::from_millis(60),
+                );
+            }
+        }
+    });
 
     let (bip_method, set_bip_method) = signal("locktime".to_string());
     let (period_offset, set_period_offset) = signal(0u64);
@@ -275,7 +372,7 @@ pub fn SignalingPage() -> impl IntoView {
 
     view! {
         <Title text="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"/>
-        <Meta name="description" content="Where Bitcoin is going: neutral guides to active consensus proposals (BIP-54, CTV, OP_CAT, TXHASH/CSFS, BIP-360), live BIP-9 version-bit and BIP-54 signaling telemetry, and node-verified soft-fork activation history from BIP-34 to Taproot and BIP-110."/>
+        <Meta name="description" content="Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to 9 active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361)."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/horizon"/>
         <StaticJsonLd doc=static_docs::DATASET_SIGNALING/>
 
@@ -295,69 +392,83 @@ pub fn SignalingPage() -> impl IntoView {
             </div>
         </div>
 
-        // Segmented tab bar + provenance badge
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+        // Sleek underline tab bar (matches ObservatoryNav) + provenance note
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-white/10 mb-6">
             <div
                 role="tablist"
                 aria-label="Horizon sections"
-                class="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#0d2137] border border-white/15 self-start"
+                class="flex items-center gap-5 sm:gap-6 overflow-x-auto -mb-px"
+                on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                    let cur = active_tab.get_untracked();
+                    let next = match ev.key().as_str() {
+                        "ArrowRight" => Some(match cur {
+                            HorizonTab::Live => HorizonTab::History,
+                            HorizonTab::History => HorizonTab::Proposals,
+                            HorizonTab::Proposals => HorizonTab::Live,
+                        }),
+                        "ArrowLeft" => Some(match cur {
+                            HorizonTab::Live => HorizonTab::Proposals,
+                            HorizonTab::History => HorizonTab::Live,
+                            HorizonTab::Proposals => HorizonTab::History,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(t) = next {
+                        ev.prevent_default();
+                        select_tab(t);
+                    }
+                }
             >
                 <button
+                    id="horizon-tab-live"
                     type="button"
                     role="tab"
+                    aria-controls="section-live-telemetry"
                     aria-selected=move || if active_tab.get() == HorizonTab::Live { "true" } else { "false" }
                     on:click=move |_| select_tab(HorizonTab::Live)
                     class=move || if active_tab.get() == HorizonTab::Live {
-                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#f7931a] text-black shadow-sm cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     } else {
-                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-white/75 hover:text-white hover:bg-white/10 cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     }
                 >
-                    <span class=move || if active_tab.get() == HorizonTab::Live {
-                        "w-2 h-2 rounded-full bg-black/70"
-                    } else {
-                        "w-2 h-2 rounded-full bg-emerald-400"
-                    }></span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
                     "Live Chain Telemetry"
                 </button>
                 <button
+                    id="horizon-tab-history"
                     type="button"
                     role="tab"
+                    aria-controls="section-activation-history"
                     aria-selected=move || if active_tab.get() == HorizonTab::History { "true" } else { "false" }
                     on:click=move |_| select_tab(HorizonTab::History)
                     class=move || if active_tab.get() == HorizonTab::History {
-                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#f7931a] text-black shadow-sm cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     } else {
-                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-white/75 hover:text-white hover:bg-white/10 cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     }
                 >
                     "Activation History"
-                    <span class=move || if active_tab.get() == HorizonTab::History {
-                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-black/15 text-black/80"
-                    } else {
-                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-white/10 text-white/70"
-                    }>"8"</span>
+                    <span class="text-[11px] font-mono text-white/40">"8"</span>
                 </button>
                 <button
+                    id="horizon-tab-proposals"
                     type="button"
                     role="tab"
+                    aria-controls="section-proposals"
                     aria-selected=move || if active_tab.get() == HorizonTab::Proposals { "true" } else { "false" }
                     on:click=move |_| select_tab(HorizonTab::Proposals)
                     class=move || if active_tab.get() == HorizonTab::Proposals {
-                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#f7931a] text-black shadow-sm cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     } else {
-                        "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-white/75 hover:text-white hover:bg-white/10 cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     }
                 >
                     "Consensus Proposals"
-                    <span class=move || if active_tab.get() == HorizonTab::Proposals {
-                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-black/15 text-black/80"
-                    } else {
-                        "px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-white/10 text-white/70"
-                    }>{PROPOSALS.len()}</span>
+                    <span class="text-[11px] font-mono text-white/40">{PROPOSALS.len()}</span>
                 </button>
             </div>
-            <span class="text-[11px] font-mono text-white/65">
+            <span class="text-[11px] font-mono text-white/50 pb-2">
                 {format!("Signaling live from node \u{b7} Editorial BIP status reviewed {LAST_REVIEWED}")}
             </span>
         </div>
@@ -368,6 +479,7 @@ pub fn SignalingPage() -> impl IntoView {
         <section
             id="section-live-telemetry"
             role="tabpanel"
+            aria-labelledby="horizon-tab-live"
             class=move || if active_tab.get() == HorizonTab::Live { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
@@ -383,7 +495,7 @@ pub fn SignalingPage() -> impl IntoView {
             </div>
 
             // Automatic BIP-9 Version-Bit Scanner
-            <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6 mb-6">
+            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 mb-6">
                 <Suspense fallback=move || view! {
                     <div class="h-24 bg-white/5 rounded-xl animate-pulse"></div>
                 }>
@@ -485,6 +597,7 @@ pub fn SignalingPage() -> impl IntoView {
 
                 <div class="flex items-center gap-3">
                     <button
+                        type="button"
                         class=move || {
                             if period_offset.get() >= 11 {
                                 "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/30 border border-white/10 cursor-not-allowed"
@@ -492,6 +605,7 @@ pub fn SignalingPage() -> impl IntoView {
                                 "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/80 border border-white/15 hover:text-white hover:border-white/35 hover:bg-white/10 transition-all cursor-pointer"
                             }
                         }
+                        disabled=move || { period_offset.get() >= 11 }
                         on:click=move |_| {
                             if period_offset.get_untracked() < 11 {
                                 set_period_offset.update(|o| *o += 1);
@@ -510,6 +624,7 @@ pub fn SignalingPage() -> impl IntoView {
                         }}
                     </span>
                     <button
+                        type="button"
                         class=move || {
                             if period_offset.get() == 0 {
                                 "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg text-white/30 border border-white/10 cursor-not-allowed"
@@ -605,7 +720,7 @@ pub fn SignalingPage() -> impl IntoView {
                                 view! {
                                     <div class="space-y-6">
                                         // Status card
-                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                        <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                                             <div class="flex flex-col lg:flex-row lg:items-start lg:gap-8">
                                                 <div class="flex-1 mb-4 lg:mb-0">
                                                     <div class="flex items-baseline gap-3 mb-3">
@@ -676,7 +791,7 @@ pub fn SignalingPage() -> impl IntoView {
                                         </div>
 
                                         // Miner breakdown
-                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                        <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                                             <h3 class="text-sm text-white font-semibold mb-4">"Mining Pool Compatibility"</h3>
                                             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                                                 {miner_list.iter().map(|(name, signaled, total)| {
@@ -703,8 +818,8 @@ pub fn SignalingPage() -> impl IntoView {
                                         </div>
 
                                         // Block grid
-                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
-                                            <div class="flex items-center justify-between mb-3">
+                                        <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
+                                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                                                 <h3 class="text-sm text-white font-semibold">"Block Grid (click any block to inspect)"</h3>
                                                 <div class="flex items-center gap-3 text-[11px] text-white/75">
                                                     <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-green-500/75"></span>{if is_locktime { "Compatible" } else { "Signaled" }}</span>
@@ -717,7 +832,7 @@ pub fn SignalingPage() -> impl IntoView {
                                         </div>
 
                                         // Period History chart
-                                        <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+                                        <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                                             <h3 class="text-sm text-white font-semibold mb-4">"BIP-54 Period History"</h3>
                                             <Chart id="chart-signaling-periods" option=Signal::derive(move || periods_chart.clone())/>
                                         </div>
@@ -741,6 +856,7 @@ pub fn SignalingPage() -> impl IntoView {
         <section
             id="section-activation-history"
             role="tabpanel"
+            aria-labelledby="horizon-tab-history"
             class=move || if active_tab.get() == HorizonTab::History { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
@@ -755,7 +871,7 @@ pub fn SignalingPage() -> impl IntoView {
                 </p>
             </div>
 
-            <div class="bg-[#0d2137] border border-white/15 rounded-2xl p-5 lg:p-6">
+            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                 <Suspense fallback=move || view! {
                     <div class="h-36 bg-white/5 rounded-xl animate-pulse"></div>
                 }>
@@ -818,6 +934,24 @@ pub fn SignalingPage() -> impl IntoView {
                                             <p class="text-xs sm:text-sm text-white/80 leading-relaxed">
                                                 {active.summary.clone()}
                                             </p>
+                                            {let spec_links = activation_spec_links(&active.id);
+                                            (!spec_links.is_empty()).then(|| view! {
+                                                <div class="flex flex-wrap items-center gap-3 mt-2.5">
+                                                    {spec_links.iter().map(|(lbl, href)| view! {
+                                                        <a
+                                                            href=*href
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            class="inline-flex items-center gap-1 text-xs font-medium text-[#f7931a] hover:text-[#fbbf24] transition-colors"
+                                                        >
+                                                            {*lbl}
+                                                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                                                            </svg>
+                                                        </a>
+                                                    }).collect::<Vec<_>>()}
+                                                </div>
+                                            })}
                                         </div>
                                         <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3 shrink-0 min-w-[260px]">
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
@@ -879,6 +1013,7 @@ pub fn SignalingPage() -> impl IntoView {
         <section
             id="section-proposals"
             role="tabpanel"
+            aria-labelledby="horizon-tab-proposals"
             class=move || if active_tab.get() == HorizonTab::Proposals { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">

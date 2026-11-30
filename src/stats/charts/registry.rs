@@ -1669,7 +1669,7 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::Calculated,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "Per block the subsidy follows from the height's halving era and is exact. Daily it reads the stored per-height sum (daily_blocks.total_subsidy) divided by the day's block count, so halving days blend the two eras accurately.",
+                population: "Per block the subsidy follows from the height's halving era and is exact. Daily it reads each day's summed per-block subsidy divided by the day's block count, so halving days blend the two eras accurately.",
             },
             Measurement {
                 series: "Fees",
@@ -2982,7 +2982,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("Tracks how much unspent bitcoin currently sits in output types whose public key is already published on chain. Unlike flow charts that count newly created outputs, this chart follows the actual live UTXO balance over time by adding newly created outputs and subtracting spent ones in every block.\n\nThree script types expose a public key the moment an output is created: early P2PK outputs, bare multisig outputs, and Taproot (P2TR) outputs, whose witness program is itself a tweaked public key. Hash-based outputs (P2PKH, P2SH, P2WPKH, P2WSH) only reveal a public key when spent, so unspent coins on never-reused hash addresses stay out of these bands."),
-            technical: "Computed from signed per-block UTXO value deltas stored in block_extended_stats, initialized from the exact cumulative balance prior to the selected window so short ranges still show true chain-wide holdings rather than starting at zero.\n\nEach block adds created spendable outputs (excluding provably unspendable scripts, the unspendable genesis coinbase, and the overwritten BIP-30 duplicate coinbases) and subtracts the exact prevout values spent by that block's inputs. P2PK outputs are validated with secp256k1 key parsing to match Bitcoin Core's script classification. Exposure from address reuse on hash-based types is not included here, so these curves represent exposure by construction only.",
+            technical: "Computed from signed per-block UTXO value deltas across every block's created and spent outputs, initialized from the exact cumulative balance prior to the selected window so short ranges still show true chain-wide holdings rather than starting at zero.\n\nEach block adds created spendable outputs (excluding provably unspendable scripts, the unspendable genesis coinbase, and the overwritten BIP-30 duplicate coinbases) and subtracts the exact prevout values spent by that block's inputs. P2PK outputs are validated with secp256k1 key parsing to match Bitcoin Core's script classification. Exposure from address reuse on hash-based types is not included here, so these curves represent exposure by construction only.",
         }),
     },
     ChartMeta {
@@ -2990,7 +2990,7 @@ pub const CHARTS: &[ChartMeta] = &[
         title: "UTXO Set Value by Script Type",
         desc_per_block: "Total unspent BTC held across every Bitcoin script type, tracked block by block from cumulative UTXO deltas",
         desc_daily: "Total unspent BTC held across every Bitcoin script type at the end of each UTC day",
-        category: Category::PostQuantum,
+        category: Category::Network,
         unit: Unit::Btc,
         shape: Shape::StackedAbsolute,
         source: Source::Extended(ExtendedChart::UtxoValueByType),
@@ -3068,7 +3068,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("Shows where the entire circulating supply of spendable bitcoin is stored at any point in history, broken down by output script type. Reading from bottom to top traces how custody has migrated from early P2PK and legacy P2PKH addresses into P2SH multisig, native SegWit (P2WPKH and P2WSH), and Taproot (P2TR).\n\nBecause every coin spent from one script type is deducted from its old band and added to its new band, the top edge of the stack tracks the total spendable UTXO supply over time."),
-            technical: "Reconstructed by accumulating signed per-block net value deltas from block_extended_stats starting from genesis and seeding any narrowed window with the exact cumulative balance prior to the window start.\n\nTotal spendable UTXO count and satoshi balance are verified against Bitcoin Core's dumptxoutset accounting (excluding provably unspendable scripts, the genesis coinbase, and overwritten BIP-30 duplicate coinbases). Daily points reflect the end-of-day UTC balance rather than a mean.",
+            technical: "Reconstructed by accumulating signed per-block net value deltas across every block starting from genesis and seeding any narrowed window with the exact cumulative balance prior to the window start.\n\nTotal spendable UTXO count and satoshi balance are verified against Bitcoin Core's dumptxoutset accounting (excluding provably unspendable scripts, the genesis coinbase, and overwritten BIP-30 duplicate coinbases). Daily points reflect the end-of-day UTC balance rather than a mean.",
         }),
     },
     ChartMeta {
@@ -3186,7 +3186,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("Tracks how often Bitcoin transactions use timelocks and alternative signature hash flags. Most modern wallets set a block-height nLockTime equal to the current chain tip to discourage miners from reorganizing recent blocks for fees (anti-fee-sniping).\n\nBIP-68 relative timelocks (CSV) lock an input until a set number of blocks or seconds have passed after confirmation, forming a core building block for Lightning channels and vaults. Non-SIGHASH_ALL flags let signers commit to only part of a transaction, powering decentralized marketplaces and collaborative spends."),
-            technical: "Measured directly from transaction headers, sequences, and standard single-key signatures in block_extended_stats. Block-height nLockTime counts non-coinbase transactions with nLockTime below 500,000,000 (the consensus split between block heights and Unix timestamps), and Unix-time nLockTime counts values at or above 500,000,000; input nSequence finality is not checked.\n\nCSV inputs count version 2 or higher non-coinbase inputs with bit 31 of nSequence clear and a non-zero lower 16-bit value (excluding nSequence = 0 RBF inputs). Non-SIGHASH_ALL inspects standard P2PKH, P2WPKH, and Taproot key-path signatures, leaving out P2SH, P2WSH, bare multisig, P2PK, and Tapscript spends. Daily resolution sums counts over each UTC day.",
+            technical: "Measured directly from transaction headers, sequences, and standard single-key signatures parsed from raw block transactions. Block-height nLockTime counts non-coinbase transactions with nLockTime below 500,000,000 (the consensus split between block heights and Unix timestamps), and Unix-time nLockTime counts values at or above 500,000,000; input nSequence finality is not checked.\n\nCSV inputs count version 2 or higher non-coinbase inputs with bit 31 of nSequence clear and a non-zero lower 16-bit value (excluding nSequence = 0 RBF inputs). Non-SIGHASH_ALL inspects standard P2PKH, P2WPKH, and Taproot key-path signatures, leaving out P2SH, P2WSH, bare multisig, P2PK, and Tapscript spends. Daily resolution sums counts over each UTC day.",
         }),
     },
     ChartMeta {
@@ -3284,7 +3284,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("Tracks bitcoin that miners were permitted by consensus rules to claim in a block's coinbase transaction but left uncollected. Under Bitcoin's consensus rules, a coinbase output may never exceed the scheduled block subsidy plus transaction fees, but claiming less is valid.\n\nAny satoshi left unclaimed in a coinbase is permanently removed from the circulating supply cap and can never be recovered by a later block. Most steps on this staircase come from early mining software bugs and misconfigured pool templates."),
-            technical: "For every block, exact fees are computed from spent prevout inputs minus transaction outputs, then added to the block's scheduled halving-era subsidy. Whenever the coinbase transaction's total output value falls below subsidy plus fees, the shortfall is recorded in unclaimed_reward_sats.\n\nThe chart plots the running cumulative sum in BTC, seeded with the exact cumulative total prior to the selected window so narrowed ranges show the true running total. Notice this measures unclaimed coinbase rewards specifically, not the unspendable genesis block or coins burned to OP_RETURN outputs.",
+            technical: "For every block, exact fees are computed from spent prevout inputs minus transaction outputs, then added to the block's scheduled halving-era subsidy. Whenever the coinbase transaction's total output value falls below subsidy plus fees, the shortfall is recorded in satoshis as unclaimed reward.\n\nThe chart plots the running cumulative sum in BTC, seeded with the exact cumulative total prior to the selected window so narrowed ranges show the true running total. Notice this measures unclaimed coinbase rewards specifically, not the unspendable genesis block or coins burned to OP_RETURN outputs.",
         }),
     },
     ChartMeta {
@@ -3389,7 +3389,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("Tracks two closely related Bitcoin metaprotocols: Counterparty (launched in 2014 for tokens and assets on Bitcoin) and Bitcoin Stamps (launched in 2023 to store images and SRC-20 tokens directly inside unprunable bare-multisig UTXOs).\n\nUnlike OP_RETURN data, which full nodes can safely prune because it is provably unspendable, bare-multisig Stamps embed their bytes inside fake public keys in spendable outputs, keeping them in the UTXO set permanently."),
-            technical: "Counterparty obfuscates most post-2014 OP_RETURN payloads using ARC4 keyed with the first input's previous transaction ID, so naive cleartext searches miss almost all historical Counterparty activity. Our parser runs ARC4 decryption across OP_RETURN outputs to detect the CNTRPRTY prefix alongside cleartext messages (bare-multisig Counterparty outputs are not included in this count).\n\nBitcoin Stamps detection runs on bare-multisig outputs from height 779,652 onward (Stamp zero's activation block) and counts transactions carrying either a classic Counterparty-encapsulated STAMP: payload or an SRC-20 payload, deduplicated per transaction. Because Counterparty counts OP_RETURN outputs and Stamps counts bare-multisig transactions, the two series are disjoint. Daily resolution totals counts across each UTC day.",
+            technical: "Counterparty obfuscates most post-2014 OP_RETURN payloads using ARC4 keyed with the first input's previous transaction ID, so naive cleartext searches miss almost all historical Counterparty activity. The parser runs ARC4 decryption across OP_RETURN outputs to detect the CNTRPRTY prefix alongside cleartext messages (bare-multisig Counterparty outputs are not included in this count).\n\nBitcoin Stamps detection runs on bare-multisig outputs from height 779,652 onward (Stamp zero's activation block) and counts transactions carrying either a classic Counterparty-encapsulated STAMP: payload or an SRC-20 payload, deduplicated per transaction. Because Counterparty counts OP_RETURN outputs and Stamps counts bare-multisig transactions, the two series are disjoint. Daily resolution totals counts across each UTC day.",
         }),
     },
 ];
@@ -3431,6 +3431,9 @@ const RELATED_ACROSS_CATEGORIES: &[(&str, &[&str])] = &[
     // The witness discount is why inscriptions are affordable at all, so the
     // adoption charts explain the volume ones and the reverse.
     ("inscription-envelope", &["taproot"]),
+    // Cumulative UTXO script-type supply complements the key-exposed subset.
+    ("pq-exposed-stock", &["utxo-value-by-type"]),
+    ("utxo-value-by-type", &["pq-exposed-stock"]),
 ];
 
 /// The curated neighbours for a chart, resolved to registry entries.

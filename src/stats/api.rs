@@ -886,9 +886,9 @@ pub async fn get_signaling_periods(
 /// instead of up to 24 sequential WireGuard RTTs).
 ///
 /// Effective mining fee rate follows Bitcoin Core's ancestor-set / CPFP rules:
-/// - `own_effective = min(base_rate, ancestor_rate)` — a low-fee parent drags a
+/// - `own_effective = min(base_rate, ancestor_rate)`: a low-fee parent drags a
 ///   high-fee child down, while a high-fee parent never boosts a low-fee child.
-/// - `child_boost = max(descendant ancestor_rate)` — a high-fee child pulls a
+/// - `child_boost = max(descendant ancestor_rate)`: a high-fee child pulls a
 ///   low-fee parent up via CPFP.
 /// - `effective_fee_rate = max(own_effective, child_boost)`.
 async fn fetch_mempool_lineage(
@@ -897,6 +897,7 @@ async fn fetch_mempool_lineage(
 ) -> Option<serde_json::Value> {
     const MAX_PER_SIDE: usize = 25;
     const MAX_SIDE_LOOKUPS: usize = 12;
+    const MAX_ROUNDS: usize = 4;
 
     let root = rpc.get_mempool_entry_lineage(root_txid).await.ok()?;
     let has_family = !root.depends.is_empty()
@@ -935,10 +936,13 @@ async fn fetch_mempool_lineage(
         }
     }
     let mut anc_budget = MAX_SIDE_LOOKUPS;
+    let mut anc_rounds = 0usize;
     while !anc_frontier.is_empty()
         && anc_budget > 0
+        && anc_rounds < MAX_ROUNDS
         && ancestors.len() < MAX_PER_SIDE
     {
+        anc_rounds += 1;
         let take_n = anc_frontier.len().min(anc_budget);
         let batch_ids: Vec<String> = anc_frontier.drain(..take_n).collect();
         anc_budget -= batch_ids.len();
@@ -964,7 +968,7 @@ async fn fetch_mempool_lineage(
         anc_frontier.extend(next_frontier);
     }
 
-    // Level-batched downward BFS (descendants) — also collects each walked
+    // Level-batched downward BFS (descendants): also collects each walked
     // descendant's ancestor fee rate to measure true CPFP boost on `root`.
     let mut descendants: Vec<String> = Vec::new();
     let mut desc_seen: std::collections::HashSet<String> =
@@ -979,8 +983,13 @@ async fn fetch_mempool_lineage(
         }
     }
     let mut desc_budget = MAX_SIDE_LOOKUPS;
+    let mut desc_rounds = 0usize;
     let mut max_desc_ancestor_rate = 0.0_f64;
-    while !desc_frontier.is_empty() && desc_budget > 0 {
+    while !desc_frontier.is_empty()
+        && desc_budget > 0
+        && desc_rounds < MAX_ROUNDS
+    {
+        desc_rounds += 1;
         let take_n = desc_frontier.len().min(desc_budget);
         let batch_ids: Vec<String> = desc_frontier.drain(..take_n).collect();
         desc_budget -= batch_ids.len();
@@ -1043,8 +1052,17 @@ async fn fetch_mempool_lineage(
         base_rate
     };
     // Descendant CPFP boost: a high-fee child pulls a low-fee parent up.
+    // Only fall back to `descendant_rate_fallback` when no descendant entries
+    // could be fetched AND `root` has no unconfirmed ancestors (because Core's
+    // descendant aggregate excludes `root`'s own ancestors).
     let child_boost_rate = if root.descendantcount > 1 {
-        max_desc_ancestor_rate.max(descendant_rate_fallback)
+        if max_desc_ancestor_rate > 0.0 {
+            max_desc_ancestor_rate
+        } else if root.ancestorcount <= 1 {
+            descendant_rate_fallback
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
@@ -1063,8 +1081,8 @@ async fn fetch_mempool_lineage(
         "ancestor_count": root.ancestorcount,
         "ancestor_vsize": root.ancestorsize,
         "ancestor_fee_sats": ancestor_fee_sats,
-        "ancestor_fee_rate": (ancestor_rate * 10.0).round() / 10.0,
-        "effective_fee_rate": (effective_rate * 10.0).round() / 10.0,
+        "ancestor_fee_rate": (ancestor_rate * 100.0).round() / 100.0,
+        "effective_fee_rate": (effective_rate * 100.0).round() / 100.0,
         "cpfp_boosted": cpfp_boosted,
         "paying_for_parent": paying_for_parent,
         "descendant_count": root.descendantcount,
@@ -1416,10 +1434,19 @@ pub async fn get_tx_detail(
                 })
                 .unwrap_or_default();
 
-            // Unconfirmed mempool lineage (CPFP package + parent/child links).
+            // Unconfirmed mempool lineage (CPFP package + parent/child links),
+            // bounded to 3s so deep chains never stall Core's RPC workqueue.
             let lineage = if confirmations == 0 {
-                fetch_mempool_lineage(&state_for_fetch.rpc, &txid_for_fetch)
-                    .await
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    fetch_mempool_lineage(
+                        &state_for_fetch.rpc,
+                        &txid_for_fetch,
+                    ),
+                )
+                .await
+                .ok()
+                .flatten()
             } else {
                 None
             };

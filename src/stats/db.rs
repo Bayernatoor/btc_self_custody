@@ -1473,6 +1473,10 @@ pub fn update_block_extras_bulk(
             &tx,
             blocks.iter().map(|b| b.time),
         )?;
+        refresh_daily_extended_for_timestamps(
+            &tx,
+            blocks.iter().map(|b| b.time),
+        )?;
     }
     tx.commit()?;
     Ok(updated)
@@ -5445,12 +5449,19 @@ pub fn ensure_daily_extended_stats_populated(
         .unwrap_or_else(|e| e.into_inner());
     // Separate MIN and MAX queries so SQLite uses O(log N) B-tree endpoint
     // lookups (~0.5 ms) instead of scanning all 978k rows (~120 ms).
+    // Fall back to `blocks` when `block_extended_stats` is empty so merged-mining
+    // daily rollups still populate cleanly from `blocks.coinbase_op_return_tags`.
     let ext_max: Option<i64> = conn
         .query_row("SELECT MAX(height) FROM block_extended_stats", [], |r| {
             r.get(0)
         })
         .ok()
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            conn.query_row("SELECT MAX(height) FROM blocks", [], |r| r.get(0))
+                .ok()
+                .flatten()
+        });
     let Some(ext_tip) = ext_max else {
         return Ok(false);
     };
@@ -5460,6 +5471,13 @@ pub fn ensure_daily_extended_stats_populated(
         })
         .ok()
         .flatten()
+        .or_else(|| {
+            conn.query_row("SELECT MIN(height) FROM blocks", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .ok()
+            .flatten()
+        })
         .unwrap_or(0);
     let (daily_count, daily_min, daily_max, daily_block_sum): (
         i64,
@@ -5703,6 +5721,10 @@ pub fn query_extended_series_blocks(
                     .and_then(|d| d.and_hms_opt(0, 0, 0))
                     .map(|dt| dt.and_utc().timestamp())
                     .unwrap_or(0);
+            // Upper timestamp bound prevents scanning idx_blocks_timestamp all
+            // the way to tip (~978k rows) for historical per-block windows.
+            // +86,400s comfortably covers consensus's +2h future-timestamp drift.
+            let safe_ts_ceil = (first.timestamp as i64).saturating_add(86_400);
             let mut stock = sum_stock_from_daily_before(conn, &safe_date)?;
             let tail = conn.query_row(
                 "SELECT COALESCE(SUM(e.net_p2pk_value), 0),
@@ -5717,8 +5739,14 @@ pub fn query_extended_series_blocks(
                         COALESCE(SUM(e.unclaimed_reward_sats), 0)
                  FROM blocks b
                  JOIN block_extended_stats e ON e.height = b.height
-                 WHERE b.timestamp >= ?1 AND date(b.timestamp, 'unixepoch') >= ?2 AND b.height < ?3",
-                params![safe_ts_floor, safe_date, first.height as i64],
+                 WHERE b.timestamp >= ?1 AND b.timestamp <= ?2
+                   AND date(b.timestamp, 'unixepoch') >= ?3 AND b.height < ?4",
+                params![
+                    safe_ts_floor,
+                    safe_ts_ceil,
+                    safe_date,
+                    first.height as i64
+                ],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -6014,7 +6042,7 @@ pub fn query_horizon_activation_curves(
             start_h: 681_408,
             end_h: 711_647,
             cond_sql: "(version & -536870912) = 536870912 AND (version & 4) != 0",
-            summary: "Introduced Schnorr signatures, key-path/script-path spending (P2TR), and Tapscript. Locked in on its third retarget window (#685,440) at 98.4% against a 90% threshold.",
+            summary: "Introduced Schnorr signatures, key-path/script-path spending (P2TR), and Tapscript. Locked in on its third retarget window (#685,440-#687,455) at 98.4% against a 90% threshold.",
         },
         Spec {
             id: "bip110",

@@ -148,7 +148,7 @@ pub fn pq_exposed_stock_chart(data: &ExtendedSeriesData) -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Post-Quantum: UTXO Set Value by Script Type (full supply stock)
+// 2. Network: UTXO Set Value by Script Type (full supply stock)
 // ---------------------------------------------------------------------------
 
 /// Cumulative BTC held in the UTXO set across every script type, reconstructed

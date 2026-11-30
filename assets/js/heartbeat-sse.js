@@ -850,6 +850,8 @@ export function hbV2InstallSnapshot(payloadJson, isResync) {
     if (!payload || typeof payload !== 'object') return;
 
     return withLiveTimeline(_hb, function() {
+        _hb.hoveredBlock = null;
+        _hb._focusedBlock = null;
         return _hbV2InstallSnapshotInner(_hb, payload, isResync);
     });
 }
@@ -1987,6 +1989,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     if (seg.type === 'block') {
                         removedConfirmed = true;
                         if (_hb.hoveredBlock === seg) _hb.hoveredBlock = null;
+                        if (_hb._focusedBlock === seg) _hb._focusedBlock = null;
                     } else {
                         if (_hb.hoveredPendingBlock === seg) _hb.hoveredPendingBlock = null;
                     }
@@ -2119,6 +2122,8 @@ export function hbV2FocusTx(txid) {
     _hb.zoom = Math.max(_hb.zoom || 1, 4.2);
     _hb.viewOffset = blip.x - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;
+    _hb.hoveredBlock = null;
+    _hb._focusedBlock = null;
     _hb._pinnedTxid = blip.txid;
     _hb._pinnedBlip = blip;
     _hb._searchHighlight = {
@@ -2271,6 +2276,7 @@ export function hbV2FocusBlockHeight(height) {
     _hb.viewOffset = mid - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;
     _hb.hoveredBlock = target;
+    _hb._focusedBlock = target;
     return true;
 }
 
@@ -2298,6 +2304,8 @@ export function hbV2FocusPendingSlot(hash) {
     var mid = (target.x_start + target.x_end) / 2;
     _hb.viewOffset = mid - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;
+    _hb.hoveredBlock = null;
+    _hb._focusedBlock = null;
     _hb.hoveredPendingBlock = target;
     return true;
 }

@@ -37,6 +37,11 @@ pub fn NetworkChartsPage() -> impl IntoView {
         &state,
         crate::stats::charts::witness_split_chart,
     );
+    let utxo_value_option = extended_chart_option(
+        extended_res,
+        &state,
+        crate::stats::charts::utxo_value_by_type_chart,
+    );
 
     // All chart signals created at component level so they persist across data refetches.
     // chart_memo! returns empty string when data is None (loading), individual charts
@@ -539,12 +544,12 @@ pub fn NetworkChartsPage() -> impl IntoView {
 
     view! {
         <Title text="Bitcoin Network Charts: Blocks, Adoption & Transactions | We Hodl BTC"/>
-        <Meta name="description" content="Bitcoin network analytics with block size, weight utilization, transaction count, block intervals, chain size growth, SegWit adoption, Taproot usage, witness versions, address types, and RBF trends."/>
+        <Meta name="description" content="Bitcoin network analytics: block size, weight utilization, transaction count, chain size growth, SegWit and Taproot adoption, UTXO set value by script type, witness split, CoinJoin activity, timelocks, and RBF trends."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/network"/>
         <ChartPageLayout
             title="Network"
             description="Block size, weight, intervals, adoption trends, and transaction metrics"
-            seo_text="Explore Bitcoin's network fundamentals from the genesis block to the latest tip. Block size and weight utilization show how full blocks are relative to the 4 million weight unit consensus limit. Transaction counts and block intervals reveal network throughput and how widely block intervals scatter around their ten-minute average. Chain size growth charts the cumulative blockchain footprint since 2009. Adoption charts track the shift from legacy P2PKH to SegWit and Taproot, including key-path versus script-path spend breakdowns that show how Taproot's privacy and programmability features are actually being used."
+            seo_text="Explore Bitcoin's network fundamentals from the genesis block to the latest tip. Block size and weight utilization show how full blocks are relative to the 4 million weight unit consensus limit. Transaction counts and block intervals reveal network throughput and how widely block intervals scatter around their ten-minute average. Chain size growth charts the cumulative blockchain footprint since 2009. Adoption and transaction charts track the shift from legacy P2PKH to SegWit and Taproot, continuous UTXO set value across every script type, SegWit v0 versus Taproot witness bytes, CoinJoin activity, timelocks, and RBF signaling."
         >
             // Error overlay (only on actual errors, not during refetch)
             {move || match dashboard_data.get() {
@@ -606,6 +611,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 <ChartCard title="Largest Transaction" description=chart_desc(range, "Size of the largest transaction in each block, in kilobytes", "Largest transaction (per-block ranges only)") chart_id="chart-largest-tx" option=largest_tx_option/>
                 <ChartCard title="Transaction Density" description=chart_desc(range, "Transactions per 1,000 serialized bytes of block space", "Daily transaction density (total transactions over total serialized kilobytes)") chart_id="chart-tx-density" option=tx_density_option/>
                 <ChartCard title="UTXO Growth Rate" description=chart_desc(range, "Net change in the spendable output set per block: every output created, less unspendable outputs, less inputs consumed (coinbase included)", "Net change in the spendable output set per day: every output created, less unspendable outputs, less inputs consumed (coinbase included)") chart_id="chart-utxo-growth" option=utxo_growth_option/>
+                <ChartCard title="UTXO Set Value by Script Type" description=chart_desc(range, "Total unspent BTC held across every Bitcoin script type, tracked block by block from cumulative UTXO deltas", "Total unspent BTC held across every Bitcoin script type at the end of each UTC day") chart_id="chart-utxo-value-by-type" option=utxo_value_option/>
                 <ChartCard title="Transaction Type Share" description="Breakdown of transactions by input type: Legacy (non-witness), SegWit v0, and Taproot" chart_id="chart-tx-type-evolution" option=tx_type_evolution_option/>
                 <ChartCard title="CoinJoin Activity" description=chart_desc(range, "Detected equal-output collaborative transactions per block with a 144-block moving average", "Daily totals of detected equal-output collaborative transactions with a 7-day moving average") chart_id="chart-coinjoin-activity" option=coinjoin_option/>
                 <ChartCard title="Timelocks & Spending Features" description=chart_desc(range, "Block-height nLockTime, timestamp nLockTime, CSV relative timelock inputs, and non-SIGHASH_ALL inputs per block", "Daily totals of nLockTime transactions, CSV relative timelock inputs, and non-SIGHASH_ALL inputs") chart_id="chart-timelocks-spending" option=timelocks_option/>

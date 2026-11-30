@@ -148,6 +148,7 @@ window.initHeartbeat = function(canvasId) {
         dragStartX: 0,
         dragStartOffset: 0,
         hoveredBlock: null,
+        _focusedBlock: null,
         hoveredPendingBlock: null,
         hoveredBlip: null,
         _pinnedTxid: null,
@@ -2224,7 +2225,8 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
     _hb.autoFollow = false;
     _hb.paused = false;
     _hb.viewOffsetY = 0;
-    _hb.hoveredBlock = null;
+    _hb.hoveredBlock = targetSeg || null;
+    _hb._focusedBlock = targetSeg || null;
     _hb.hoveredPendingBlock = null;
     _hb.hoveredBlip = null;
     _hb.hoveredFlatline = null;
@@ -2272,6 +2274,7 @@ window.hbV2ExitHistoryMode = function() {
     _hb.paused = false;
     _hb.viewOffsetY = 0;
     _hb.hoveredBlock = null;
+    _hb._focusedBlock = null;
     _hb.hoveredPendingBlock = null;
     _hb.hoveredBlip = null;
     _hb.hoveredFlatline = null;

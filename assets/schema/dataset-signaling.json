@@ -2,7 +2,7 @@
  "@context": "https://schema.org",
  "@type": "Dataset",
  "name": "Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History",
- "description": "Active Bitcoin consensus proposal reference (BIP-54 Consensus Cleanup, BIP-119 CTV, BIP-347 OP_CAT, BIP-348 CSFS/TXHASH, BIP-360 P2MR), live BIP-9 version-bit scanner (excluding BIP-320 ASICBoost rolling bits), per-block BIP-54 coinbase locktime compatibility tracking, and node-verified historical soft-fork activation curves from BIP-34 through Taproot and BIP-110.",
+ "description": "Live BIP-9 version-bit scanner (excluding BIP-320 ASICBoost rolling bits), per-block BIP-54 coinbase locktime compatibility tracking, node-verified historical soft-fork activation curves from BIP-34 through Taproot and BIP-110, and neutral guides to 9 active Bitcoin consensus proposals (BIP-54 Consensus Cleanup, BIP-119 CTV, BIP-443 OP_CCV, BIP-347 OP_CAT, BIP-348/346 CSFS & TXHASH, BIP-118 ANYPREVOUT, BIP-441/440 Great Script Restoration, BIP-360 P2MR, and BIP-361 PQ Migration).",
  "url": "https://www.wehodlbtc.com/observatory/horizon",
  "license": "https://creativecommons.org/licenses/by/4.0/",
  "temporalCoverage": "2009/..",

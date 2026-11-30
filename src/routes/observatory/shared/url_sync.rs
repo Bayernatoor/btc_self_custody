@@ -95,6 +95,7 @@ pub(super) fn sync_url_to_state(
     range: &str,
     overlays: &[(&str, bool)],
     section: Option<&str>,
+    tab: Option<&str>,
     custom_from: Option<&str>,
     custom_to: Option<&str>,
     scales: Scales,
@@ -116,6 +117,7 @@ pub(super) fn sync_url_to_state(
         Some(active.join(","))
     };
     let section_param = section.map(|s| s.to_string());
+    let tab_param = tab.map(|s| s.to_string());
     let from_param = custom_from.map(|s| s.to_string());
     let to_param = custom_to.map(|s| s.to_string());
 
@@ -123,6 +125,7 @@ pub(super) fn sync_url_to_state(
         ("range", range_param),
         ("overlays", overlays_param),
         ("section", section_param),
+        ("tab", tab_param),
         ("from", from_param),
         ("to", to_param),
         ("scale", Scales::param(scales.left_log)),

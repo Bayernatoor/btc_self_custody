@@ -197,6 +197,10 @@ fn drawer_pages() -> Vec<DrawerPage> {
                             card_id: "card-chart-utxo-growth",
                         },
                         DrawerChart {
+                            label: "UTXO Set Value by Script Type",
+                            card_id: "card-chart-utxo-value-by-type",
+                        },
+                        DrawerChart {
                             label: "Transaction Type Share",
                             card_id: "card-chart-tx-type-evolution",
                         },
@@ -424,7 +428,14 @@ fn drawer_pages() -> Vec<DrawerPage> {
             path_prefix: "/observatory/charts/post-quantum",
             sections: vec![
                 DrawerSection {
-                    label: "Exposed by construction",
+                    label: "Current holdings",
+                    charts: vec![DrawerChart {
+                        label: "Quantum-Exposed BTC Over Time",
+                        card_id: "card-chart-pq-exposed-stock",
+                    }],
+                },
+                DrawerSection {
+                    label: "Creation & key hygiene",
                     charts: vec![
                         DrawerChart {
                             label: "Value Exposed by Construction",
@@ -435,28 +446,12 @@ fn drawer_pages() -> Vec<DrawerPage> {
                             card_id: "card-chart-pq-exposure",
                         },
                         DrawerChart {
+                            label: "Same-TX Address Reuse & Uncompressed Keys",
+                            card_id: "card-chart-same-tx-reuse",
+                        },
+                        DrawerChart {
                             label: "P2PK Outputs Created",
                             card_id: "card-chart-pq-p2pk-creation",
-                        },
-                    ],
-                },
-                DrawerSection {
-                    label: "Address reuse & legacy keys",
-                    charts: vec![DrawerChart {
-                        label: "Same-TX Address Reuse & Uncompressed Keys",
-                        card_id: "card-chart-same-tx-reuse",
-                    }],
-                },
-                DrawerSection {
-                    label: "Unspent supply over time",
-                    charts: vec![
-                        DrawerChart {
-                            label: "Quantum-Exposed BTC Over Time",
-                            card_id: "card-chart-pq-exposed-stock",
-                        },
-                        DrawerChart {
-                            label: "UTXO Set Value by Script Type",
-                            card_id: "card-chart-utxo-value-by-type",
                         },
                     ],
                 },
@@ -681,22 +676,31 @@ pub fn ChartDrawer() -> impl IntoView {
                                                                         set_open.set(false);
                                                                         #[cfg(feature = "hydrate")]
                                                                         {
-                                                                            let on_single = leptos::prelude::window()
+                                                                            let current_path = leptos::prelude::window()
                                                                                 .location()
                                                                                 .pathname()
-                                                                                .unwrap_or_default()
-                                                                                .starts_with("/observatory/chart/");
-                                                                            let url = if on_single {
-                                                                                format!("/observatory/chart/{}", slug_of(card_id))
+                                                                                .unwrap_or_default();
+                                                                            let on_single = current_path.starts_with("/observatory/chart/");
+                                                                            if on_single {
+                                                                                let url = format!("/observatory/chart/{}", slug_of(card_id));
+                                                                                let _ = leptos::prelude::window().location().set_href(&url);
                                                                             } else if let Some(el) =
                                                                                 leptos::prelude::document().get_element_by_id(card_id)
                                                                             {
-                                                                                el.scroll_into_view();
-                                                                                return;
+                                                                                // Only scroll directly when the card is actually laid out;
+                                                                                // cards inside a `display: none` tab report height 0 and
+                                                                                // need hash navigation so the page reveals that tab first.
+                                                                                if el.get_bounding_client_rect().height() > 0.0 {
+                                                                                    el.scroll_into_view();
+                                                                                } else {
+                                                                                    let _ = leptos::prelude::window()
+                                                                                        .location()
+                                                                                        .set_hash(&format!("#{card_id}"));
+                                                                                }
                                                                             } else {
-                                                                                format!("{}#{}", path_prefix, card_id)
-                                                                            };
-                                                                            let _ = leptos::prelude::window().location().set_href(&url);
+                                                                                let url = format!("{}#{}", path_prefix, card_id);
+                                                                                let _ = leptos::prelude::window().location().set_href(&url);
+                                                                            }
                                                                         }
                                                                     }
                                                                 >
