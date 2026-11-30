@@ -934,8 +934,8 @@ export function drawFrame(frameTime) {
     var baseline = (h < 350 ? h * 0.78 : h * 0.55) + (_hb.viewOffsetY || 0);
 
     // Compute time delta (small after a recovery, since it reset lastFrameTime)
-    var dt = _hb.lastFrameTime > 0 ? (now - _hb.lastFrameTime) : 0;
-    if (dt > 0.5) dt = 0.5; // clamp to avoid huge jumps on tab switch
+    var rawFrameDt = _hb.lastFrameTime > 0 ? (now - _hb.lastFrameTime) : 0;
+    var dt = rawFrameDt > 0.5 ? 0.5 : rawFrameDt; // clamp animations/easing to avoid huge jumps on tab switch
     _hb.lastFrameTime = now;
 
     var isHistory = _hb._viewMode === 'history';
@@ -953,7 +953,19 @@ export function drawFrame(frameTime) {
     var liveSeg = (!isHistory && _hb.timeline.length > 0) ? _hb.timeline[_hb.timeline.length - 1] : null;
     var liveRatePx = computeLiveAdvanceRate(_hb, liveSeg);
     if (liveRatePx > 0) {
-        _hb.virtualX += dt * liveRatePx;
+        // When a visible tab is browser-throttled to ~0.5-2Hz (occluded/screen-off
+        // window, rawFrameDt in 0.5..5s) while SSE keeps delivering txs, honour the
+        // throttled elapsed time proportionally to queued arrivals so bricks keep
+        // normal column spacing instead of stacking onto half a column.
+        var advanceDt = dt;
+        if (rawFrameDt > 0.5 && rawFrameDt <= GAP_RECOVERY_SECS) {
+            var queuedNow = (_hb._txBatchQueue ? _hb._txBatchQueue.length : 0)
+                + (_hb._pendingAdds ? _hb._pendingAdds.size : 0);
+            if (queuedNow > 0) {
+                advanceDt = Math.min(rawFrameDt, Math.max(dt, Math.ceil(queuedNow / 10)));
+            }
+        }
+        _hb.virtualX += advanceDt * liveRatePx;
     }
 
     // Lay down queued mempool-tx bricks once per frame (RAF-driven), spreading

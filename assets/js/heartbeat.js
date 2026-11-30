@@ -10,7 +10,7 @@ import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
     hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips,
-    drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns,
+    drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns, reservePendingBlockSlot,
     registerBlipInSeg, txidSkylineOffset, buildBlip, updateBlipMetadata,
     rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch
 } from './heartbeat-sse.js';
@@ -167,6 +167,7 @@ window.initHeartbeat = function(canvasId) {
         _removedTxids: new Set(),
         _exactConfirmedByHash: new Map(),
         _deferredDetails: new Map(),
+        _hiddenPendingBlocks: new Map(),
         _pendingCarryByTxid: null,
 
         // Connection overlay state
@@ -1401,6 +1402,7 @@ window.destroyHeartbeat = function() {
     if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
     _hb._pendingCarry = null;
     _hb._pendingCarryByTxid = null;
+    if (_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks.clear();
     if (_hb._sse) {
         try { _hb._sse.close(); } catch(e) {}
     }
@@ -1445,6 +1447,7 @@ function replayQueuedBlock(qb) {
         hash: qb.hash || null,
         height: qb.height,
         timestamp: qb.timestamp || Math.floor(Date.now() / 1000),
+        observed_at: qb.observed_at || 0,
         tx_count: qb.tx_count || qb.confirmed_count || 0,
         total_fees: qb.total_fees || 0,
         size: qb.size || 0,
@@ -1621,6 +1624,43 @@ function _recoverTimelineInner(_hb, gapSecs) {
             + (_hb._txBatchQueue ? _hb._txBatchQueue.length : 0);
     };
 
+    var flushHiddenPendingSlots = function() {
+        if (!_hb._hiddenPendingBlocks || _hb._hiddenPendingBlocks.size === 0) return;
+        var unresolved = [];
+        _hb._hiddenPendingBlocks.forEach(function(pb) {
+            if (pb && pb.hash) unresolved.push(pb);
+        });
+        _hb._hiddenPendingBlocks.clear();
+        unresolved.sort(function(a, b) { return (a.observed_at || 0) - (b.observed_at || 0); });
+        for (var upi = 0; upi < unresolved.length; upi++) {
+            reservePendingBlockSlot(_hb, unresolved[upi].hash, unresolved[upi].observed_at);
+        }
+    };
+
+    var computeCompactGapAnchor = function() {
+        var curTail = _hb.timeline && _hb.timeline.length > 0 ? _hb.timeline[_hb.timeline.length - 1] : null;
+        if (!curTail || curTail.type !== 'flatline' || curTail.x_end !== null) return _hb.virtualX;
+        var minTailGx = Math.ceil(curTail.x_start / 5) * 5;
+        var lastGx = -1;
+        if (curTail._colHeights) {
+            for (var ck in curTail._colHeights) {
+                if (curTail._colHeights[ck] > 0) {
+                    var gxN = Number(ck);
+                    if (gxN >= minTailGx && gxN > lastGx) lastGx = gxN;
+                }
+            }
+        }
+        if (typeof curTail._carryEndX === 'number' && curTail._carryEndX > lastGx) {
+            lastGx = curTail._carryEndX;
+        }
+        // If trailing empty void already exists past the rightmost brick, backfill it
+        // instead of carving a second empty desert past virtualX.
+        if (lastGx >= minTailGx && (_hb.virtualX - lastGx) > 25) {
+            return lastGx + 5;
+        }
+        return _hb.virtualX;
+    };
+
     if (newQueued.length > 0) {
         // Partition _hiddenTxMap BEFORE calling catchUpBlocks:
         // - pre-block txs (first_seen > 0 && first_seen < newestQueuedTs) are dropped if
@@ -1663,7 +1703,7 @@ function _recoverTimelineInner(_hb, gapSecs) {
         // only by real elapsed time since the newest block (or volume width if
         // many txs arrived) and map timestamps over the ACTUAL post-block window.
         var newestBlockTs = catchUpBlocks(newQueued, preBlockHidden);
-        var gapStart = _hb.virtualX;
+        var gapStart = computeCompactGapAnchor();
         var actualPostElapsed = newestBlockTs > 0 ? Math.max(0, now - newestBlockTs) : Math.max(0, gapSecs);
         var postBuffered = countBufferedHidden();
         var postSpanPx;
@@ -1675,15 +1715,16 @@ function _recoverTimelineInner(_hb, gapSecs) {
             postSpanPx = Math.min(actualPostElapsed, 15) * (FLATLINE_PX_PER_SEC * 0.22);
         }
         if (postSpanPx > 0) {
-            _hb.virtualX += postSpanPx;
+            _hb.virtualX = gapStart + postSpanPx;
         }
         var winStart = newestBlockTs > 0 ? newestBlockTs : (now - actualPostElapsed);
         drainHiddenTxsAcrossGap(gapStart, Math.max(gapStart, _hb.virtualX - 5), winStart, now);
+        flushHiddenPendingSlots();
     } else {
         // No blocks while away: advance the live head proportionally to buffered
         // arrivals so quiet background tabs never carve a 1,500px sparse desert
         // while busy tabs still spread smoothly across the actual elapsed window.
-        var gapStartNoBlk = _hb.virtualX;
+        var gapStartNoBlk = computeCompactGapAnchor();
         var actualGap = gapSecs > 0 ? gapSecs : 0;
         var noBlkBuffered = countBufferedHidden();
         var spanPx;
@@ -1695,9 +1736,10 @@ function _recoverTimelineInner(_hb, gapSecs) {
             spanPx = Math.min(actualGap, 15) * (FLATLINE_PX_PER_SEC * 0.22);
         }
         if (spanPx > 0) {
-            _hb.virtualX += spanPx;
+            _hb.virtualX = gapStartNoBlk + spanPx;
         }
         drainHiddenTxsAcrossGap(gapStartNoBlk, Math.max(gapStartNoBlk, _hb.virtualX - 5), now - actualGap, now);
+        flushHiddenPendingSlots();
     }
 
     if (!_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width > 0 && _hb.zoom > 0) {

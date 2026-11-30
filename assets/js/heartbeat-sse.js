@@ -719,6 +719,7 @@ function purgeInFlightTxids(_hb, txids) {
 // ── Snapshot installation & keyed reconciliation (v2) ────────────────────
 
 function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
+    var missedCount = 0;
     if (!_hb._exactConfirmedByHash) _hb._exactConfirmedByHash = new Map();
     if (Array.isArray(payload.recent_confirmations)) {
         for (var ci = 0; ci < payload.recent_confirmations.length; ci++) {
@@ -771,10 +772,17 @@ function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
                 if ((sorted[mi].height || 0) > maxH) missed.push(sorted[mi]);
             }
             if (missed.length > 0) {
+                missedCount = missed.length;
+                // Cancel any in-flight chunked carry before advancing across missed blocks;
+                // on resync, _hbV2InstallSnapshotInner immediately installs the authoritative
+                // mempool onto the final live flatline so intermediate carries are unnecessary.
+                if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
+                _hb._pendingCarry = null;
+                _hb._pendingCarryByTxid = null;
                 var prevSuppress = _hb._suppressAnnounce;
                 _hb._suppressAnnounce = true;
                 for (var k = 0; k < missed.length; k++) {
-                    _hb._harvestLive = true;
+                    _hb._harvestLive = !isResync;
                     _hb._revealPending = false;
                     window.pushHeartbeatBlocks(JSON.stringify([{
                         hash: missed[k].hash || null,
@@ -834,6 +842,7 @@ function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
             mergeAdjacentFlatlines(_hb, oi, oWidth, oEnd);
         }
     }
+    return missedCount;
 }
 
 export function hbV2InstallSnapshot(payloadJson, isResync) {
@@ -872,15 +881,24 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     // Sync confirmations and recent blocks before placing mempool txs; on initial load
     // with pending_blocks, reserve the pending_block slot AFTER placing pre-block txs so
     // the waiting mempool sits to the LEFT of the pending slot ready to absorb into it.
-    syncBlocksFromSnapshot(_hb, payload, !!isResync, deferPendingForInitial);
+    var missedBlocksCount = syncBlocksFromSnapshot(_hb, payload, !!isResync, deferPendingForInitial);
 
     var liveSeg = getLiveFlatline(_hb);
     if (!liveSeg) return;
 
-    // Cancel any in-flight chunked snapshot placement and clear transient queues.
+    // Cancel any in-flight chunked snapshot/carry placement and clear transient queues.
+    // Leaving _carryRaf/_pendingCarry alive across a snapshot resync (after clearing
+    // _removedTxids) would resurrect already-confirmed bricks once rAF resumes.
     if (_hb._historyRaf) { cancelAnimationFrame(_hb._historyRaf); _hb._historyRaf = null; }
+    _hb._pendingSnapshot = null;
+    if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
+    _hb._pendingCarry = null;
+    _hb._pendingCarryByTxid = null;
     if (!_hb._pendingAdds) _hb._pendingAdds = new Map();
     else _hb._pendingAdds.clear();
+    if (_hb._hiddenTxMap) _hb._hiddenTxMap.clear();
+    if (_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks.clear();
+    if (Array.isArray(_hb._blockQueue) && _hb._blockQueue.length > 0) _hb._blockQueue = [];
     _hb._txBatchQueue = [];
     if (!_hb._removedTxids) _hb._removedTxids = new Set();
     else _hb._removedTxids.clear();
@@ -889,6 +907,12 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     var rawTxs = Array.isArray(payload.transactions) ? payload.transactions : [];
     var maxStack = (_hb.height || 400) * 0.35;
     var nowSec = Date.now() / 1000;
+    var isHiddenNow = typeof document !== 'undefined' && document.hidden;
+    // Anchor hidden-tab recovery to the authoritative resync timestamp so waking up
+    // hours later does not replay an 8-hour empty gap across already-synced state.
+    if (isHiddenNow && _hb._hiddenSince > 0) {
+        _hb._hiddenSince = nowSec;
+    }
 
     // ── Non-destructive keyed reconciliation on resync ──
     var activeFlatlines = getActiveFlatlines(_hb);
@@ -896,7 +920,38 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     for (var afc = 0; afc < activeFlatlines.length; afc++) {
         totalActiveBlips += activeFlatlines[afc]._blipsByTxid.size;
     }
-    if (isResync && totalActiveBlips > 0) {
+
+    // Use a clean deterministic re-layout on heavy resyncs (missed blocks, hidden tab,
+    // massive churn > 500 txs, or an already distorted live flatline) while keeping
+    // small visible resyncs non-destructive in place so nothing shifts under the cursor.
+    var forceCleanRelayout = !isResync || totalActiveBlips === 0 || missedBlocksCount > 0 || isHiddenNow;
+    if (!forceCleanRelayout && activeFlatlines.length === 1) {
+        var incomingQuickSet = new Set();
+        for (var qi0 = 0; qi0 < rawTxs.length; qi0++) {
+            var qtx0 = rawTxs[qi0];
+            var qid0 = Array.isArray(qtx0) ? qtx0[0] : (qtx0 && qtx0.txid);
+            if (qid0) incomingQuickSet.add(qid0);
+        }
+        var estRemoved = 0;
+        liveSeg._blipsByTxid.forEach(function(_, k) {
+            if (!incomingQuickSet.has(k)) estRemoved++;
+        });
+        var estAdded = 0;
+        incomingQuickSet.forEach(function(k) {
+            if (!liveSeg._blipsByTxid.has(k)) estAdded++;
+        });
+        var hasSkyscraper = false;
+        if (liveSeg._colHeights) {
+            for (var hck in liveSeg._colHeights) {
+                if (liveSeg._colHeights[hck] > 220) { hasSkyscraper = true; break; }
+            }
+        }
+        if (estAdded > 500 || estRemoved > 500 || hasSkyscraper) {
+            forceCleanRelayout = true;
+        }
+    }
+
+    if (isResync && !forceCleanRelayout && totalActiveBlips > 0) {
         liveSeg._loadFillCount = 0;
         var incomingMap = new Map();
         var incomingOrder = [];
@@ -1076,16 +1131,19 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         return;
     }
 
-    // ── Initial ordered backlog placement ──
-    // If empty-live resync arrived while pending_block slot(s) were already reserved
-    // on the empty tail, unwind those empty tail slots so bucket 0 lands LEFT of the
-    // earliest pending slot and slots are re-reserved cleanly between buckets.
+    // ── Initial ordered backlog placement (and clean full resync re-layout) ──
+    // If a clean full re-layout is running while pending_block slot(s) exist on the
+    // tail, unwind them so bucket 0 lands LEFT of the earliest pending slot and slots
+    // are re-reserved cleanly between pre-pending and post-pending buckets.
+    if (isResync && Array.isArray(payload.pending_blocks) && payload.pending_blocks.length > 0) {
+        deferPendingForInitial = true;
+    }
     if (deferPendingForInitial) {
         while (_hb.timeline.length >= 3) {
             var tailF = _hb.timeline[_hb.timeline.length - 1];
             var prevP = _hb.timeline[_hb.timeline.length - 2];
             if (tailF.type === 'flatline' && tailF.x_end === null
-                && (!tailF.blips || tailF.blips.length === 0)
+                && (isResync || !tailF.blips || tailF.blips.length === 0)
                 && prevP.type === 'pending_block') {
                 _hb.timeline.pop(); // empty post-flatline
                 var poppedP = _hb.timeline.pop(); // pending_block
@@ -1168,11 +1226,21 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     parsedTxs.length = parsedCount;
 
     var elapsedSinceBlock = _hb.lastBlockTime > 0 ? Math.max(0, nowSec - _hb.lastBlockTime) : 0;
-    var timeWidth = elapsedSinceBlock * FLATLINE_PX_PER_SEC;
     var volumeCols = Math.max(1, Math.ceil(totalBrickH / TARGET_COL_H));
     var volumeWidth = volumeCols * 5;
+    // Cap elapsed-time stretch so a long slow block with a light mempool never
+    // smears the snapshot into a 2px dust ribbon across tens of thousands of pixels.
+    var rawTimeWidth = Math.min(elapsedSinceBlock, 300) * FLATLINE_PX_PER_SEC;
+    var timeWidth = Math.min(rawTimeWidth, Math.max(volumeWidth * 2, 1500));
     var neededX = liveSeg.x_start + Math.max(30, timeWidth, volumeWidth + 15);
-    if (neededX > _hb.virtualX) {
+    if (isResync) {
+        // Compact away any pre-resync empty void or bloated live flatline.
+        _hb.virtualX = neededX;
+        liveSeg._carryEndX = undefined;
+        if (!_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width > 0 && _hb.zoom > 0) {
+            _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
+        }
+    } else if (neededX > _hb.virtualX) {
         _hb.virtualX = neededX;
     }
     var flatlineSpan = _hb.virtualX - liveSeg.x_start;
@@ -1329,7 +1397,9 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         ensureSegMaps(curSeg);
         var chunkStartMs = nowPerfMs();
         var budgetMs = (s.width && s.width < 640) ? 5 : 10;
-        var end = Math.min(idx + CHUNK_SIZE, planned.length);
+        // On resyncs (including hidden-tab reconnects where rAF is paused), finish in
+        // one synchronous pass so the canvas is immediately complete with zero partial seam.
+        var end = isResync ? planned.length : Math.min(idx + CHUNK_SIZE, planned.length);
         var span = Math.max(1, usableSpan);
         var chunkStartGridX = Math.ceil(curSeg.x_start / 5) * 5;
         var chunkDone = 0;
@@ -1743,12 +1813,25 @@ function _hbV2ApplyEffectInner(_hb, effect) {
 
         case 'block_observed': {
             if (!effect.hash) return;
+            if (isHidden) {
+                if (!_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks = new Map();
+                if (!_hb._hiddenPendingBlocks.has(effect.hash)) {
+                    _hb._hiddenPendingBlocks.set(effect.hash, {
+                        hash: effect.hash,
+                        observed_at: effect.observed_at || Math.floor(Date.now() / 1000)
+                    });
+                }
+                return;
+            }
             reservePendingBlockSlot(_hb, effect.hash, effect.observed_at);
             return;
         }
 
         case 'block_details': {
             if (!effect.height) return;
+            if (effect.hash && _hb._hiddenPendingBlocks) {
+                _hb._hiddenPendingBlocks.delete(effect.hash);
+            }
             var cueKey = effect.hash || ('h:' + effect.height);
             playBlockCue(cueKey);
             if (typeof document !== 'undefined' && document.hidden) {
@@ -1952,6 +2035,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
 
         case 'block_disconnected': {
             if (!effect.hash) return;
+            if (_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks.delete(effect.hash);
             if (_hb._reveal && _hb._reveal.hash === effect.hash && window._hbEndReveal) {
                 window._hbEndReveal();
             }
@@ -2617,23 +2701,31 @@ export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, window
     var maxStack = (_hb.height || 400) * 0.35;
     var nowSec = Date.now() / 1000;
 
-    // Position by each tx's actual first_seen timestamp anchored to the real
-    // elapsed gap window [windowStartSec, windowEndSec] so one outlier older
-    // timestamp can never squish all recent arrivals into the rightmost column.
+    // Position by each tx's actual first_seen timestamp within [windowStartSec, windowEndSec],
+    // tightening the active span to the actual buffered arrivals whenever windowStartSec is
+    // hours older than the earliest arrival (otherwise all recent txs cram into the rightmost
+    // 2% of columns and carve a wide empty desert to their left).
     var hasTimeSpan = typeof windowStartSec === 'number' && typeof windowEndSec === 'number'
         && windowEndSec > windowStartSec;
-    var minTs = hasTimeSpan ? windowStartSec : Infinity;
-    var maxTs = hasTimeSpan ? windowEndSec : 0;
+    var minTs = Infinity;
+    var maxTs = 0;
     if (hasTimeSpan) {
-        // Allow up to 5m of slack before windowStartSec (covers future-skewed miner
-        // block headers like +4m44s) without letting a single 25m-old rebroadcast
-        // stretch tsSpan and carve an empty void on the left of the gap.
-        var floorTs = Math.max(maxTs - 1800, windowStartSec - 300);
+        var floorTs = Math.max(windowEndSec - 1800, windowStartSec - 300);
+        var earliestInWin = Infinity;
+        var latestInWin = 0;
         for (var ti0 = 0; ti0 < buffered.length; ti0++) {
             var fts0 = buffered[ti0].first_seen || 0;
-            if (fts0 > floorTs && fts0 < minTs) {
-                minTs = fts0;
+            if (fts0 > floorTs && fts0 <= windowEndSec + 60) {
+                if (fts0 < earliestInWin) earliestInWin = fts0;
+                if (fts0 > latestInWin) latestInWin = fts0;
             }
+        }
+        if (earliestInWin < Infinity) {
+            minTs = Math.max(floorTs, earliestInWin);
+            maxTs = Math.max(minTs + 1, Math.min(windowEndSec, latestInWin > minTs ? latestInWin : windowEndSec));
+        } else {
+            minTs = windowStartSec;
+            maxTs = windowEndSec;
         }
     } else {
         for (var ti = 0; ti < buffered.length; ti++) {
@@ -2645,7 +2737,7 @@ export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, window
         }
         hasTimeSpan = minTs < Infinity && maxTs > minTs;
     }
-    var tsSpan = hasTimeSpan ? (maxTs - minTs) : 1;
+    var tsSpan = hasTimeSpan ? Math.max(1, maxTs - minTs) : 1;
 
     for (var i = 0; i < buffered.length; i++) {
         var tx = buffered[i];
@@ -2761,14 +2853,12 @@ export function flushTxBatch(nowMsOverride) {
             _hb._backlogSpreadPx = 0;
         }
     }
-    // virtualX is advanced ONLY by drawFrame (single smooth 60fps clock) during
-    // normal live streaming so bursts never hitch or jump the camera forward.
-    // Allow rightward overflow only on massive (>200-tx) sleep/wake dumps OR when
-    // a narrow post-carry pinch (<60px past _carryEndX) would otherwise stack bricks
-    // into a 30-brick skyscraper because only 2-3 columns exist.
+    // virtualX is normally advanced by drawFrame's 60fps clock; however, if sustained
+    // bursts, throttled 1fps rAF on an occluded/screen-off window, or a tight post-carry
+    // pinch saturate every column within searchCols past liveHardMax, allow graceful
+    // rightward 1-column overflow instead of piling unbounded 500px+ skyscraper towers.
     var isMassiveWakeDump = batch.length > 200;
-    var tightPostCarry = !!(liveSeg._carryEndX && (headGridX - liveMinX) < 60);
-    var allowFlushExtend = isMassiveWakeDump || tightPostCarry;
+    var allowFlushExtend = true;
     if (isMassiveWakeDump) {
         var neededBatchSpan = Math.ceil(batch.length / 8) * 5;
         if (headGridX - liveMinX < neededBatchSpan) {
@@ -2782,7 +2872,7 @@ export function flushTxBatch(nowMsOverride) {
     var spreadCols = Math.max(1, Math.floor(spread / 5));
     var removedSet = _hb._removedTxids;
     var liveSoftMax = Math.min(maxStack, 130);
-    var liveHardMax = Math.min(maxStack, 140);
+    var liveHardMax = Math.min(maxStack, 155);
 
     for (var i = 0; i < batch.length; i++) {
         var tx = batch[i];
@@ -2799,8 +2889,9 @@ export function flushTxBatch(nowMsOverride) {
         }
 
         // If Chrome held SSE deltas while a background tab or sleeping screen was
-        // throttled, back-place aged catch-up txs across the elapsed stretch
-        // instead of piling >5m wake-up txs into a skyscraper at headGridX.
+        // throttled, back-place moderately aged catch-up txs behind headGridX.
+        // For heavily aged/rebroadcast arrivals (>30s), fan across the trailing window
+        // instead of clamping every old tx onto a single boundary column.
         var ageSec = (tx.first_seen > 0) ? (nowSec - tx.first_seen) : 0;
         var gridX;
         var animateDrop = true;
@@ -2811,9 +2902,16 @@ export function flushTxBatch(nowMsOverride) {
             var trOff = Math.floor(txidJitter(tx.txid) * trSpread);
             gridX = Math.max(liveMinX, headGridX - trOff * 5);
             animateDrop = true;
+        } else if (ageSec > 30) {
+            var agedSpanCols = Math.max(1, Math.min(
+                Math.max(1, Math.floor((headGridX - liveMinX) / 5)),
+                Math.max(spreadCols, 60)
+            ));
+            var agedOff = Math.floor(txidJitter(tx.txid) * agedSpanCols);
+            gridX = Math.max(liveMinX, headGridX - agedOff * 5);
+            animateDrop = false;
         } else if (ageSec > 2.5) {
-            var clampedAge = Math.min(ageSec, 300);
-            var ageCols = Math.round((clampedAge * FLATLINE_PX_PER_SEC) / 5);
+            var ageCols = Math.round((ageSec * FLATLINE_PX_PER_SEC) / 5);
             var catchJit = Math.round(txidSkylineOffset(tx.txid) * Math.max(2, Math.min(12, spreadCols * 0.25)));
             gridX = Math.max(liveMinX, Math.min(headGridX, headGridX - (ageCols + catchJit) * 5));
             animateDrop = ageSec < 4.0;

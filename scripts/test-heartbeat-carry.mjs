@@ -1897,6 +1897,167 @@ runScenario('20. Disconnected virtualX freeze, resync gap backfill & quiet recov
     assert(!timeline.blipMatchesSpotlight(bRunesLow, 3, 1 << 7), '<1 sat/vB Runes tx must not match band 3 + Runes');
 });
 
+// ── Scenario 21: Overnight soak (throttled rAF, aged clamping, hidden resync ghost/desert) ──
+runScenario('21. Overnight soak (1fps throttled bursts, aged clamping, 8h hidden resync, unresolved hidden pending)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const segStats = (seg) => {
+        const entries = Object.entries(seg._colHeights || {})
+            .filter(([, h]) => h > 0)
+            .map(([x, h]) => [Number(x), h])
+            .sort((a, b) => a[0] - b[0]);
+        let maxH = 0;
+        let maxGapPx = 0;
+        for (let i = 0; i < entries.length; i++) {
+            if (entries[i][1] > maxH) maxH = entries[i][1];
+            if (i > 0) maxGapPx = Math.max(maxGapPx, entries[i][0] - entries[i - 1][0] - 5);
+        }
+        return { count: seg._blipsByTxid.size, maxH, maxGapPx };
+    };
+
+    // 21a. Sustained 1fps / 0.5Hz occluded-window batches (<=200 txs/frame) must NOT stack skyscrapers (>190px)
+    resetState({
+        virtualX: 1000, zoom: 1.0, width: 1440, height: 600,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 600,
+    });
+    let s = state.getState();
+    s.timeline[0]._carryEndX = 900;
+    for (let b = 0; b < 15; b++) {
+        s.virtualX += 2.5; // 1fps clamped dt=0.5s * 5px/s
+        for (let i = 0; i < 120; i++) {
+            const id = txid(940000 + b * 120 + i);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: nowSec }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, nowSec, 400, 200, 50000, 0, '', 0] }));
+        }
+        sse.flushTxBatch(Date.now() + 500);
+    }
+    const st21a = segStats(s.timeline[s.timeline.length - 1]);
+    assert(st21a.count === 1800, `21a expected 1800 bricks, got ${st21a.count}`);
+    assert(st21a.maxH <= 190, `21a throttled 1fps burst built skyscraper! maxH=${Math.round(st21a.maxH)}px`);
+
+    // 21b. Heavily aged/rebroadcast txs (>30s old) must fan cleanly without piling a tower on liveMinX
+    resetState({
+        virtualX: 800, zoom: 1.0, width: 1440, height: 600,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 600,
+    });
+    s = state.getState();
+    s.timeline[0]._carryEndX = 500;
+    for (let b = 0; b < 8; b++) {
+        for (let i = 0; i < 150; i++) {
+            const id = txid(950000 + b * 150 + i);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: nowSec - 600 }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, nowSec - 600, 400, 200, 50000, 0, '', 0] }));
+        }
+        sse.flushTxBatch(Date.now() + 500);
+    }
+    const st21b = segStats(s.timeline[s.timeline.length - 1]);
+    assert(st21b.count === 1200, `21b expected 1200 aged bricks, got ${st21b.count}`);
+    assert(st21b.maxH <= 190, `21b aged txs built boundary skyscraper! maxH=${Math.round(st21b.maxH)}px`);
+
+    // 21c. 8h hidden overnight soak: 10 blocks observed+details while hidden, hidden SSE resync with
+    //      6k turnover, post-resync hidden txs, then morning wake-up.
+    //      Verifies: zero pending bloat while hidden, zero _pendingCarry ghost resurrection,
+    //      zero 1,600px empty desert, and height <= 190px.
+    resetState({
+        virtualX: 1000, zoom: 1.0, width: 1440, height: 600,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 29000,
+    });
+    s = state.getState();
+    const init10k = [];
+    for (let i = 0; i < 10000; i++) {
+        init10k.push([txid(960000 + i), nowSec - 30000 + i, 200, 200, 50000, 0, '', i]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: init10k,
+        recent_blocks: [{
+            hash: 'a1'.repeat(32), height: 970000, timestamp: nowSec - 29000,
+            tx_count: 2000, total_fees: 5000000, size: 1500000, weight: 3900000,
+        }],
+        pending_blocks: [], recent_confirmations: [], coverage: { status: 'complete' },
+    }), false);
+    drainRafs();
+
+    document.hidden = true;
+    s._hiddenSince = (Date.now() / 1000) - 28800;
+    for (let k = 1; k <= 10; k++) {
+        const hk = (0xb0 + k).toString(16).padStart(2, '0').repeat(32);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: hk, observed_at: nowSec - 28800 + k * 600 }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: hk, height: 970000 + k, timestamp: nowSec - 28800 + k * 600,
+            tx_count: 2000, total_fees: 5000000, size: 1500000, weight: 3900000,
+        }));
+    }
+    assert(s.timeline.filter((g) => g.type === 'pending_block').length === 0,
+        '21c: block_observed while hidden must not accumulate pending_block slots on timeline');
+
+    const resyncBlocks = [];
+    for (let k = 1; k <= 10; k++) {
+        resyncBlocks.push({
+            hash: (0xb0 + k).toString(16).padStart(2, '0').repeat(32),
+            height: 970000 + k, timestamp: nowSec - 28800 + k * 600,
+            tx_count: 2000, total_fees: 5000000, size: 1500000, weight: 3900000,
+        });
+    }
+    const resyncTxs = init10k.slice(6000); // 4,000 survivors
+    for (let j = 0; j < 6000; j++) {
+        resyncTxs.push([txid(980000 + j), nowSec - 300 + (j % 300), 200, 200, 50000, 0, '', j]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: resyncTxs, recent_blocks: resyncBlocks,
+        pending_blocks: [], recent_confirmations: [], coverage: { status: 'complete' },
+    }), true);
+    assert(!s._pendingCarry && !s._carryRaf, '21c: resync must cancel any in-flight carry');
+    assert((s._blockQueue || []).length === 0, '21c: resync must clear stale hidden _blockQueue');
+    assert((s._hiddenTxMap ? s._hiddenTxMap.size : 0) === 0, '21c: resync must clear stale _hiddenTxMap');
+
+    for (let j = 0; j < 1500; j++) {
+        const id = txid(990000 + j);
+        const ts = nowSec - 60 + (j % 60);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: ts }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, ts, 200, 200, 50000, 0, '', j] }));
+    }
+    document.hidden = false;
+    window._hbRecoverTimeline(28800);
+    drainRafs();
+    const st21c = segStats(s.timeline[s.timeline.length - 1]);
+    assert(st21c.count === 11500, `21c expected exact 11500 bricks (0 ghosts), got ${st21c.count}`);
+    assert(st21c.maxH <= 190, `21c overnight hidden resync + wake built skyscraper! maxH=${Math.round(st21c.maxH)}px`);
+    assert(st21c.maxGapPx <= 150, `21c overnight hidden resync + wake left empty desert! maxGapPx=${Math.round(st21c.maxGapPx)}px`);
+
+    // 21d. Unresolved block_observed while hidden is cleanly reserved as pending_block on wake-up
+    const H_PEND = 'e9'.repeat(32);
+    document.hidden = true;
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: H_PEND, observed_at: nowSec - 5 }));
+    assert(!s.timeline.some((g) => g.type === 'pending_block' && g.hash === H_PEND),
+        '21d: pending slot deferred while hidden');
+    document.hidden = false;
+    window._hbRecoverTimeline(10);
+    assert(s.timeline.some((g) => g.type === 'pending_block' && g.hash === H_PEND),
+        '21d: unresolved hidden block_observed must reserve pending_block slot on wake-up');
+
+    // 21e. Resync with missed blocks AND an active pending_block places pre-pending txs LEFT of the pending slot
+    const H_PEND2 = 'ea'.repeat(32);
+    const resyncPrePost = [];
+    for (let p = 0; p < 50; p++) resyncPrePost.push([txid(995000 + p), nowSec - 120 + p, 300, 200, 50000, 0, '', p]);
+    for (let q = 0; q < 10; q++) resyncPrePost.push([txid(996000 + q), nowSec - 2, 300, 200, 50000, 0, '', 100 + q]);
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: resyncPrePost,
+        recent_blocks: resyncBlocks.concat([{
+            hash: 'c1'.repeat(32), height: 970011, timestamp: nowSec - 150,
+            tx_count: 2000, total_fees: 5000000, size: 1500000, weight: 3900000,
+        }]),
+        pending_blocks: [{ hash: H_PEND2, observed_at: nowSec - 10, height: null }],
+        recent_confirmations: [], coverage: { status: 'complete' },
+    }), true);
+    const pIdx2 = s.timeline.findIndex((g) => g.type === 'pending_block' && g.hash === H_PEND2);
+    assert(pIdx2 > 0, '21e: pending_block reserved after missed block resync');
+    const preSeg2 = s.timeline[pIdx2 - 1];
+    const postSeg2 = s.timeline[pIdx2 + 1];
+    assert(preSeg2 && preSeg2._blipsByTxid.size === 50,
+        `21e: expected 50 pre-pending bricks LEFT of pending slot, got ${preSeg2 ? preSeg2._blipsByTxid.size : 0}`);
+    assert(postSeg2 && postSeg2._blipsByTxid.size === 10,
+        `21e: expected 10 post-pending bricks RIGHT of pending slot, got ${postSeg2 ? postSeg2._blipsByTxid.size : 0}`);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);
