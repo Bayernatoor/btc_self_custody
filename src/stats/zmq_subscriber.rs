@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, mpsc, Semaphore};
 use zeromq::{Socket, SocketRecv, SubSocket};
 
 use super::api::StatsState;
@@ -171,6 +171,12 @@ pub fn spawn(
     zmq_tx_url: String,
     zmq_block_url: String,
 ) {
+    // Dedicated batched SQLite persistence worker shared across rawtx
+    // reconnects so 10-150 tx/s ZMQ arrivals collapse into <= 10 batched
+    // IMMEDIATE SQLite transactions/sec instead of 1 spawn_blocking + 1
+    // auto-commit transaction per tx.
+    let persist_tx = spawn_sqlite_persist_worker(Arc::clone(&state));
+
     // rawtx subscriber (port 28333). Re-broadcast/duplicate txs are
     // de-duplicated inside the task via a local seen-txid set (see SeenTxids)
     //: no cross-task state needed.
@@ -178,10 +184,11 @@ pub fn spawn(
         let state = Arc::clone(&state);
         let sender = tx_sender.clone();
         let url = zmq_tx_url.clone();
+        let persist_tx = persist_tx.clone();
         tokio::spawn(async move {
             loop {
                 tracing::info!("ZMQ: connecting to rawtx at {url}");
-                match subscribe_txs(&state, &sender, &url).await {
+                match subscribe_txs(&state, &sender, &persist_tx, &url).await {
                     Ok(()) => tracing::warn!(
                         "ZMQ rawtx stream ended, reconnecting..."
                     ),
@@ -219,10 +226,12 @@ pub fn spawn(
     );
 }
 
-/// Subscribe to the `rawtx` topic and broadcast each new mempool tx.
+/// Subscribe to the `rawtx` topic, micro-batch `getmempoolentry` RPCs, and
+/// broadcast each enriched mempool tx.
 async fn subscribe_txs(
     state: &Arc<StatsState>,
     sender: &broadcast::Sender<HeartbeatEvent>,
+    persist_tx: &mpsc::Sender<PersistTxJob>,
     url: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut socket = SubSocket::new();
@@ -243,42 +252,114 @@ async fn subscribe_txs(
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    // Each incoming rawtx needs one `getmempoolentry` RPC (for the fee, the
-    // only field not derivable from the raw bytes). Over the WireGuard tunnel
-    // that round-trip dominates, so doing it inline in the recv loop caps
-    // throughput at ~1/latency and drops txs under load. Instead the recv loop
-    // only parses + filters, then hands each tx to a bounded pool of workers.
-    // The semaphore both bounds concurrent RPCs and applies backpressure:
-    // when all permits are out, `acquire_owned().await` parks the recv loop
-    // (ZMQ buffers) until a worker finishes.
-    let sem = Arc::new(Semaphore::new(RAWTX_CONCURRENCY));
+    // Each incoming rawtx needs `getmempoolentry` RPC metadata (fee/vsize).
+    // Over WireGuard, individual HTTP round-trips cap throughput and load
+    // Bitcoin Core's RPC workers. Micro-batching up to `RAWTX_RPC_BATCH_MAX`
+    // (32) txs within `RAWTX_RPC_BATCH_WAIT_MS` (35ms — well under the client's
+    // 120ms pending-add grace window) cuts RPC HTTP round-trips by 5x-25x while
+    // keeping concurrent batches bounded by `RAWTX_BATCH_CONCURRENCY`.
+    let sem = Arc::new(Semaphore::new(RAWTX_BATCH_CONCURRENCY));
     let tx_count = Arc::new(AtomicU64::new(0));
     let rpc_fail = Arc::new(AtomicU64::new(0));
+    let persist_dropped = Arc::new(AtomicU64::new(0));
     let mut parse_fail = 0u64;
     // De-dup recently broadcast txids. Bitcoin Core re-emits a block's txs on
     // rawtx after confirmation, and ZMQ can deliver duplicates; skipping repeats
     // here means no worker/RPC is spent on them. Bounded, task-local, replaces
     // the old cross-task block_txids mutex.
     let mut seen = SeenTxids::new(SEEN_TXID_CAP);
+    let mut pending_batch: Vec<(ParsedTx, u64)> =
+        Vec::with_capacity(RAWTX_RPC_BATCH_MAX);
+    let mut batch_deadline: Option<tokio::time::Instant> = None;
+    let mut last_msg_at = Instant::now();
+
+    let dispatch_batch =
+        |batch: Vec<(ParsedTx, u64)>,
+         sem: &Arc<Semaphore>,
+         state: &Arc<StatsState>,
+         sender: &broadcast::Sender<HeartbeatEvent>,
+         persist_tx: &mpsc::Sender<PersistTxJob>,
+         tx_count: &Arc<AtomicU64>,
+         rpc_fail: &Arc<AtomicU64>,
+         persist_dropped: &Arc<AtomicU64>| {
+            let sem = Arc::clone(sem);
+            let state = Arc::clone(state);
+            let sender = sender.clone();
+            let persist_tx = persist_tx.clone();
+            let tx_count = Arc::clone(tx_count);
+            let rpc_fail = Arc::clone(rpc_fail);
+            let persist_dropped = Arc::clone(persist_dropped);
+            async move {
+                let Ok(permit) = sem.acquire_owned().await else {
+                    return false;
+                };
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    process_rawtx_batch(
+                        &state,
+                        &sender,
+                        &persist_tx,
+                        batch,
+                        &tx_count,
+                        &rpc_fail,
+                        &persist_dropped,
+                    )
+                    .await;
+                });
+                true
+            }
+        };
 
     loop {
-        // Inactivity watchdog: a half-dead TCP connection leaves recv() parked
-        // forever with no error. Bounding it means we return (and the outer loop
-        // reconnects) instead of silently going stale.
-        let msg = match tokio::time::timeout(
-            Duration::from_secs(RAWTX_RECV_TIMEOUT_SECS),
-            socket.recv(),
-        )
-        .await
-        {
-            Ok(r) => r?,
-            Err(_) => {
+        let msg = if let Some(deadline) = batch_deadline {
+            match tokio::time::timeout_at(deadline, socket.recv()).await {
+                Ok(r) => r?,
+                Err(_) => {
+                    // Coalesce window elapsed: flush buffered batch immediately.
+                    let batch = std::mem::replace(
+                        &mut pending_batch,
+                        Vec::with_capacity(RAWTX_RPC_BATCH_MAX),
+                    );
+                    batch_deadline = None;
+                    if !batch.is_empty()
+                        && !dispatch_batch(
+                            batch,
+                            &sem,
+                            state,
+                            sender,
+                            persist_tx,
+                            &tx_count,
+                            &rpc_fail,
+                            &persist_dropped,
+                        )
+                        .await
+                    {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            let watchdog_left = Duration::from_secs(RAWTX_RECV_TIMEOUT_SECS)
+                .saturating_sub(last_msg_at.elapsed());
+            if watchdog_left.is_zero() {
                 return Err(format!(
                     "ZMQ rawtx: no message in {RAWTX_RECV_TIMEOUT_SECS}s — connection likely dead"
                 )
-                .into())
+                .into());
+            }
+            match tokio::time::timeout(watchdog_left, socket.recv()).await {
+                Ok(r) => r?,
+                Err(_) => {
+                    return Err(format!(
+                        "ZMQ rawtx: no message in {RAWTX_RECV_TIMEOUT_SECS}s — connection likely dead"
+                    )
+                    .into());
+                }
             }
         };
+
+        last_msg_at = Instant::now();
         let frames: Vec<_> = msg.into_vec();
         if frames.len() < 2 {
             continue;
@@ -325,29 +406,69 @@ async fn subscribe_txs(
             continue;
         }
 
-        // Dispatch to a worker. `acquire_owned` parks here (backpressure) when
-        // RAWTX_CONCURRENCY lookups are already in flight.
-        let permit = match Arc::clone(&sem).acquire_owned().await {
-            Ok(p) => p,
-            Err(_) => break, // semaphore closed — shouldn't happen
-        };
-        let state = Arc::clone(state);
-        let sender = sender.clone();
-        let tx_count = Arc::clone(&tx_count);
-        let rpc_fail = Arc::clone(&rpc_fail);
-        tokio::spawn(async move {
-            let _permit = permit; // released when the worker returns
-            process_rawtx(&state, &sender, parsed, now, &tx_count, &rpc_fail)
-                .await;
-        });
+        if pending_batch.is_empty() {
+            batch_deadline = Some(
+                tokio::time::Instant::now()
+                    + Duration::from_millis(RAWTX_RPC_BATCH_WAIT_MS),
+            );
+        }
+        pending_batch.push((parsed, now));
+
+        if pending_batch.len() >= RAWTX_RPC_BATCH_MAX {
+            let batch = std::mem::replace(
+                &mut pending_batch,
+                Vec::with_capacity(RAWTX_RPC_BATCH_MAX),
+            );
+            batch_deadline = None;
+            if !dispatch_batch(
+                batch,
+                &sem,
+                state,
+                sender,
+                persist_tx,
+                &tx_count,
+                &rpc_fail,
+                &persist_dropped,
+            )
+            .await
+            {
+                break;
+            }
+        }
+    }
+
+    if !pending_batch.is_empty() {
+        let _ = dispatch_batch(
+            pending_batch,
+            &sem,
+            state,
+            sender,
+            persist_tx,
+            &tx_count,
+            &rpc_fail,
+            &persist_dropped,
+        )
+        .await;
     }
 
     Ok(())
 }
 
-/// Number of concurrent `getmempoolentry` lookups in flight. Bounds RPC load
-/// on the node and applies backpressure to the recv loop when saturated.
-const RAWTX_CONCURRENCY: usize = 16;
+/// Maximum transactions coalesced into one `getmempoolentry` JSON-RPC batch.
+const RAWTX_RPC_BATCH_MAX: usize = 32;
+
+/// Maximum coalesce wait before flushing a partial `rawtx` RPC batch. Keeps
+/// per-tx enrichment latency well inside the client's 120ms grace window.
+const RAWTX_RPC_BATCH_WAIT_MS: u64 = 35;
+
+/// Concurrent in-flight `getmempoolentry` batch workers (4 × 32 = 128 txs in
+/// flight max, with ~8x fewer HTTP round-trips than single-tx dispatch).
+const RAWTX_BATCH_CONCURRENCY: usize = 4;
+
+/// Dedicated SQLite persistence batch size and flush cadence for live ZMQ txs.
+const SQLITE_PERSIST_BATCH_MAX: usize = 64;
+const SQLITE_PERSIST_FLUSH_MS: u64 = 100;
+const SQLITE_PERSIST_CHANNEL_CAP: usize = 2_048;
 
 /// Inactivity watchdog for the rawtx recv loop. Txs flow constantly even in a
 /// quiet mempool, so this much silence means a half-dead TCP connection (the
@@ -511,33 +632,278 @@ fn enrich_tx_with_context(
     }
 }
 
-/// Process one rawtx: fetch its fee, enrich candidate whales with exact
-/// `gettxout` prevout scripts, broadcast to SSE, then persist. Runs in a
-/// spawned task under a semaphore permit. Even if `getmempoolentry` fails
-/// (already confirmed or evicted), the 6 non-fee Lookout categories are still
-/// evaluated using the raw-computed vsize.
-async fn process_rawtx(
-    state: &Arc<StatsState>,
-    sender: &broadcast::Sender<HeartbeatEvent>,
-    mut parsed: ParsedTx,
+struct PersistTxJob {
+    txid: String,
+    mempool_meta: Option<(u64, u32)>,
+    fee_opt: Option<u64>,
+    vsize: u32,
+    value: u64,
     now: u64,
-    tx_count: &AtomicU64,
-    rpc_fail: &AtomicU64,
-) {
-    let mempool_meta = match state.rpc.get_mempool_entry(&parsed.txid).await {
-        Ok(entry) => Some((entry.fee, entry.vsize)),
-        Err(_) => {
-            let n = rpc_fail.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 5 {
-                tracing::debug!(
-                    "ZMQ: getmempoolentry failed for {} (evaluating non-fee categories)",
-                    parsed.txid
+    input_count: u64,
+    output_count: u64,
+    max_output_value: u64,
+    witness_bytes: u64,
+    max_inscription_bytes: u64,
+    inscription_mime: Option<String>,
+    op_return_text: Option<String>,
+    notable_type: Option<&'static str>,
+    is_notable: bool,
+    value_usd: f64,
+    effective_value: u64,
+    effective_value_usd: f64,
+    matched_output_value: u64,
+    notable_flags_bits: u32,
+    tx_flags: u32,
+    detected_rbf_replacements: Vec<super::notable::DetectedRbfReplacement>,
+    superseded_fee_txids: Vec<String>,
+}
+
+fn spawn_sqlite_persist_worker(
+    state: Arc<StatsState>,
+) -> mpsc::Sender<PersistTxJob> {
+    let (tx, mut rx) =
+        mpsc::channel::<PersistTxJob>(SQLITE_PERSIST_CHANNEL_CAP);
+    tokio::spawn(async move {
+        let mut batch = Vec::with_capacity(SQLITE_PERSIST_BATCH_MAX);
+        loop {
+            let Some(first) = rx.recv().await else {
+                break;
+            };
+            batch.push(first);
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(SQLITE_PERSIST_FLUSH_MS);
+            while batch.len() < SQLITE_PERSIST_BATCH_MAX {
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
+                    Ok(Some(job)) => batch.push(job),
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            let to_write = std::mem::replace(
+                &mut batch,
+                Vec::with_capacity(SQLITE_PERSIST_BATCH_MAX),
+            );
+            let db = state.db.clone();
+            let tx_detail_cache = Arc::clone(&state.tx_detail_cache);
+            let _ = tokio::task::spawn_blocking(move || {
+                let Ok(mut conn) = db.get() else {
+                    return;
+                };
+                if let Err(e) =
+                    flush_persist_batch(&mut conn, &tx_detail_cache, &to_write)
+                {
+                    tracing::warn!(
+                        batch_len = to_write.len(),
+                        "ZMQ SQLite batch persist failed: {e}"
+                    );
+                }
+            })
+            .await;
+        }
+    });
+    tx
+}
+
+/// Write a batch of live ZMQ transactions inside a single `IMMEDIATE` SQLite
+/// transaction and invalidate `tx_detail_cache` for any RBF chains *after*
+/// commit so concurrent API lookups never cache a pre-insert or truncated chain.
+fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
+    conn: &mut rusqlite::Connection,
+    tx_detail_cache: &super::cache::Cache<String, V>,
+    batch: &[PersistTxJob],
+) -> rusqlite::Result<usize> {
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let db_tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut rbf_to_invalidate: Vec<(String, Vec<String>)> = Vec::new();
+    let mut written = 0usize;
+
+    for job in batch {
+        if let Some((fee, vsize)) = job.mempool_meta {
+            let value_usd_opt =
+                if job.is_notable && job.effective_value_usd > 0.0 {
+                    Some(job.effective_value_usd)
+                } else {
+                    None
+                };
+            let _ = db::insert_mempool_tx(
+                &db_tx,
+                &db::MempoolTxInsert {
+                    txid: &job.txid,
+                    fee,
+                    vsize,
+                    value: job.value,
+                    first_seen: job.now,
+                    notable_type: job.notable_type,
+                    value_usd: value_usd_opt,
+                    input_count: job.input_count,
+                    output_count: job.output_count,
+                    op_return_text: job.op_return_text.as_deref(),
+                    tx_flags: job.tx_flags,
+                },
+            );
+            written += 1;
+            for rep in &job.detected_rbf_replacements {
+                let _ = db::insert_rbf_replacement(
+                    &db_tx,
+                    &db::RbfReplacementInsert {
+                        replaced_txid: &rep.replaced_txid,
+                        replacing_txid: &job.txid,
+                        replaced_fee: Some(rep.replaced_fee),
+                        replaced_vsize: Some(rep.replaced_vsize),
+                        replacing_fee: Some(fee),
+                        replacing_vsize: Some(vsize),
+                        replaced_first_seen: rep.replaced_first_seen,
+                        replaced_at: job.now,
+                    },
                 );
             }
-            None
+            if !job.detected_rbf_replacements.is_empty() {
+                rbf_to_invalidate.push((
+                    job.txid.clone(),
+                    job.detected_rbf_replacements
+                        .iter()
+                        .map(|r| r.replaced_txid.clone())
+                        .collect(),
+                ));
+            }
         }
-    };
 
+        for old_txid in &job.superseded_fee_txids {
+            let _ = db::delete_unconfirmed_notable_tx(&db_tx, old_txid);
+        }
+
+        if job.is_notable {
+            let _ = db::insert_notable_tx(
+                &db_tx,
+                &db::NotableTxInsert {
+                    txid: &job.txid,
+                    notable_type: job.notable_type.unwrap_or(""),
+                    flags: job.notable_flags_bits,
+                    fee: job.fee_opt.unwrap_or(0),
+                    vsize: job.vsize,
+                    value: job.value,
+                    max_output_value: job.max_output_value,
+                    value_usd: job.value_usd,
+                    effective_value: job.effective_value,
+                    effective_value_usd: job.effective_value_usd,
+                    matched_output_value: job.matched_output_value,
+                    input_count: job.input_count,
+                    output_count: job.output_count,
+                    witness_bytes: job.witness_bytes,
+                    inscription_bytes: job.max_inscription_bytes,
+                    inscription_mime: job.inscription_mime.as_deref(),
+                    op_return_text: job.op_return_text.as_deref(),
+                    first_seen: job.now,
+                    confirmed_height: None,
+                    confirmed_at: None,
+                    confirmed_hash: None,
+                    classifier_version: 0,
+                },
+            );
+        }
+    }
+
+    db_tx.commit()?;
+
+    // Invalidate cached `/api/stats/tx/{txid}` payloads *after* commit so no
+    // concurrent lookup caches a pre-insert or truncated RBF timeline.
+    for (replacing_txid, replaced_txids) in rbf_to_invalidate {
+        let mut keys: Vec<String> =
+            Vec::with_capacity(1 + replaced_txids.len());
+        keys.push(replacing_txid.clone());
+        keys.extend(replaced_txids);
+        if let Ok(Some(chain)) = db::query_rbf_chain(conn, &replacing_txid) {
+            for hop in chain.timeline {
+                keys.push(hop.txid);
+            }
+        }
+        tx_detail_cache.invalidate_keys(keys.iter().map(String::as_str));
+    }
+
+    Ok(written)
+}
+
+/// Process a micro-batch of rawtx messages with a single `getmempoolentry`
+/// JSON-RPC batch round-trip, then finalize each tx into HeartbeatStore and
+/// enqueue it for batched SQLite persistence.
+async fn process_rawtx_batch(
+    state: &Arc<StatsState>,
+    sender: &broadcast::Sender<HeartbeatEvent>,
+    persist_tx: &mpsc::Sender<PersistTxJob>,
+    batch: Vec<(ParsedTx, u64)>,
+    tx_count: &AtomicU64,
+    rpc_fail: &AtomicU64,
+    persist_dropped: &AtomicU64,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let txids: Vec<String> =
+        batch.iter().map(|(p, _)| p.txid.clone()).collect();
+    let rpc_results: Vec<Option<(u64, u32)>> =
+        match state.rpc.get_mempool_entries_batch(&txids).await {
+            Ok(entries) if entries.len() == batch.len() => entries
+                .into_iter()
+                .map(|(txid, opt)| match opt {
+                    Some(entry) => Some((entry.fee, entry.vsize)),
+                    None => {
+                        let n = rpc_fail.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 5 {
+                            tracing::debug!(
+                                "ZMQ: getmempoolentry failed for {txid} (evaluating non-fee categories)"
+                            );
+                        }
+                        None
+                    }
+                })
+                .collect(),
+            _ => {
+                let n = rpc_fail
+                    .fetch_add(batch.len() as u64, Ordering::Relaxed)
+                    + batch.len() as u64;
+                if n <= 5 {
+                    tracing::debug!(
+                        batch_len = batch.len(),
+                        "ZMQ: getmempoolentry batch failed (evaluating non-fee categories)"
+                    );
+                }
+                vec![None; batch.len()]
+            }
+        };
+
+    for ((parsed, now), mempool_meta) in batch.into_iter().zip(rpc_results) {
+        finalize_rawtx(
+            state,
+            sender,
+            persist_tx,
+            parsed,
+            now,
+            mempool_meta,
+            tx_count,
+            rpc_fail,
+            persist_dropped,
+        )
+        .await;
+    }
+}
+
+/// Finalize one rawtx after its batched `getmempoolentry` metadata has arrived:
+/// enrich rare whale/fee-outlier candidates, update HeartbeatStore & SSE, track
+/// RBF replacements, and enqueue onto the batched SQLite writer.
+#[allow(clippy::too_many_arguments)]
+async fn finalize_rawtx(
+    state: &Arc<StatsState>,
+    sender: &broadcast::Sender<HeartbeatEvent>,
+    persist_tx: &mpsc::Sender<PersistTxJob>,
+    mut parsed: ParsedTx,
+    now: u64,
+    mempool_meta: Option<(u64, u32)>,
+    tx_count: &AtomicU64,
+    rpc_fail: &AtomicU64,
+    persist_dropped: &AtomicU64,
+) {
     let (fee_opt, vsize) = match mempool_meta {
         Some((f, v)) => (Some(f), v),
         None => (None, parsed.computed_vsize),
@@ -641,7 +1007,9 @@ async fn process_rawtx(
             parsed.op_return_text.clone(),
         );
 
-        let _ = sender.send(enriched.event);
+        if sender.receiver_count() > 0 {
+            let _ = sender.send(enriched.event);
+        }
 
         let n = tx_count.fetch_add(1, Ordering::Relaxed) + 1;
         if n == 1 {
@@ -724,115 +1092,42 @@ async fn process_rawtx(
         }
     }
 
-    // Persist off the hot path.
-    let db = state.db.clone();
-    let tx_detail_cache = Arc::clone(&state.tx_detail_cache);
-    let notable_type = enriched.notable_type;
-    let is_notable = enriched.is_notable;
-    let value_usd = enriched.value_usd;
-    let effective_value = enriched.effective_value;
-    let effective_value_usd = enriched.effective_value_usd;
-    let matched_output_value = enriched.matched_output_value;
-    let notable_flags_bits = enriched.notable_flags_bits;
-    let tx_flags = enriched.flags_bits;
-    tokio::task::spawn_blocking(move || {
-        let conn = match db.get() {
-            Ok(c) => c,
-            Err(_) => return,
-        };
-        if let Some((fee, vsize)) = mempool_meta {
-            let value_usd_opt = if is_notable && effective_value_usd > 0.0 {
-                Some(effective_value_usd)
-            } else {
-                None
-            };
-            let _ = db::insert_mempool_tx(
-                &conn,
-                &db::MempoolTxInsert {
-                    txid: &parsed.txid,
-                    fee,
-                    vsize,
-                    value: parsed.value,
-                    first_seen: now,
-                    notable_type,
-                    value_usd: value_usd_opt,
-                    input_count: parsed.input_count,
-                    output_count: parsed.output_count,
-                    op_return_text: parsed.op_return_text.as_deref(),
-                    tx_flags,
-                },
-            );
-            for rep in &detected_rbf_replacements {
-                let _ = db::insert_rbf_replacement(
-                    &conn,
-                    &db::RbfReplacementInsert {
-                        replaced_txid: &rep.replaced_txid,
-                        replacing_txid: &parsed.txid,
-                        replaced_fee: Some(rep.replaced_fee),
-                        replaced_vsize: Some(rep.replaced_vsize),
-                        replacing_fee: Some(fee),
-                        replacing_vsize: Some(vsize),
-                        replaced_first_seen: rep.replaced_first_seen,
-                        replaced_at: now,
-                    },
-                );
-            }
-            // Invalidate cached `/api/stats/tx/{txid}` payloads *after* the DB
-            // rows land (including earlier hops in multi-bump chains) so no
-            // concurrent lookup caches a pre-insert or truncated timeline.
-            if !detected_rbf_replacements.is_empty() {
-                tx_detail_cache.invalidate_key(&parsed.txid);
-                for rep in &detected_rbf_replacements {
-                    tx_detail_cache.invalidate_key(&rep.replaced_txid);
-                }
-                if let Ok(Some(chain)) =
-                    db::query_rbf_chain(&conn, &parsed.txid)
-                {
-                    for hop in &chain.timeline {
-                        tx_detail_cache.invalidate_key(&hop.txid);
-                    }
-                }
-            }
-        }
-
-        for old_txid in &superseded_fee_txids {
-            let _ = db::delete_unconfirmed_notable_tx(&conn, old_txid);
-        }
-
-        // Persist tentative notable tx (canonical block reconciliation will
-        // upsert/promote or delete it once confirmed).
-        if is_notable {
-            let _ = db::insert_notable_tx(
-                &conn,
-                &db::NotableTxInsert {
-                    txid: &parsed.txid,
-                    notable_type: notable_type.unwrap_or(""),
-                    flags: notable_flags_bits,
-                    fee: fee_opt.unwrap_or(0),
-                    vsize,
-                    value: parsed.value,
-                    max_output_value: parsed.max_output_value,
-                    value_usd,
-                    effective_value,
-                    effective_value_usd,
-                    matched_output_value,
-                    input_count: parsed.input_count,
-                    output_count: parsed.output_count,
-                    witness_bytes: parsed.witness_bytes,
-                    inscription_bytes: parsed.max_inscription_bytes,
-                    inscription_mime: parsed.inscription_mime.as_deref(),
-                    op_return_text: parsed.op_return_text.as_deref(),
-                    first_seen: now,
-                    confirmed_height: None,
-                    confirmed_at: None,
-                    confirmed_hash: None,
-                    // Tentative unconfirmed row; canonical confirmed-block
-                    // reconciliation stamps CLASSIFIER_VERSION (2).
-                    classifier_version: 0,
-                },
+    // Enqueue onto the dedicated batched SQLite writer without blocking live
+    // ZMQ/SSE fan-out during a SQLite WAL checkpoint.
+    let job = PersistTxJob {
+        txid: parsed.txid,
+        mempool_meta,
+        fee_opt,
+        vsize,
+        value: parsed.value,
+        now,
+        input_count: parsed.input_count,
+        output_count: parsed.output_count,
+        max_output_value: parsed.max_output_value,
+        witness_bytes: parsed.witness_bytes,
+        max_inscription_bytes: parsed.max_inscription_bytes,
+        inscription_mime: parsed.inscription_mime,
+        op_return_text: parsed.op_return_text,
+        notable_type: enriched.notable_type,
+        is_notable: enriched.is_notable,
+        value_usd: enriched.value_usd,
+        effective_value: enriched.effective_value,
+        effective_value_usd: enriched.effective_value_usd,
+        matched_output_value: enriched.matched_output_value,
+        notable_flags_bits: enriched.notable_flags_bits,
+        tx_flags: enriched.flags_bits,
+        detected_rbf_replacements,
+        superseded_fee_txids,
+    };
+    if persist_tx.try_send(job).is_err() {
+        let dropped = persist_dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        if dropped == 1 || dropped.is_multiple_of(100) {
+            tracing::warn!(
+                dropped,
+                "ZMQ SQLite persist queue full; skipping disk persistence to keep live stream responsive"
             );
         }
-    });
+    }
 }
 
 /// Forward hash observations without parking the receive loop on a block RPC.
@@ -2089,5 +2384,99 @@ mod tests {
         fake_script.extend_from_slice(&[0xae; 33]);
         fake_script.push(0xac);
         assert!(!script_has_opcode(&fake_script, &[0xae, 0xaf]));
+    }
+
+    #[test]
+    fn flush_persist_batch_writes_mempool_rbf_notables_and_invalidates_cache() {
+        let mut conn =
+            rusqlite::Connection::open_in_memory().expect("in-mem db");
+        db::init_schema(&conn).expect("init schema");
+
+        let cache = super::super::cache::Cache::<String, String>::new(
+            "test_tx_detail",
+            Duration::from_secs(60),
+        );
+        let tx_a = "aa".repeat(32);
+        let tx_b = "bb".repeat(32);
+        let tx_c = "cc".repeat(32);
+        cache.insert(tx_a.clone(), "cached-a".to_string());
+        cache.insert(tx_b.clone(), "cached-b".to_string());
+        cache.insert(tx_c.clone(), "cached-c".to_string());
+
+        let batch = vec![
+            PersistTxJob {
+                txid: tx_a.clone(),
+                mempool_meta: Some((1_000, 200)),
+                fee_opt: Some(1_000),
+                vsize: 200,
+                value: 50_000,
+                now: 1_700_000_000,
+                input_count: 1,
+                output_count: 2,
+                max_output_value: 40_000,
+                witness_bytes: 100,
+                max_inscription_bytes: 0,
+                inscription_mime: None,
+                op_return_text: None,
+                notable_type: None,
+                is_notable: false,
+                value_usd: 0.0,
+                effective_value: 0,
+                effective_value_usd: 0.0,
+                matched_output_value: 0,
+                notable_flags_bits: 0,
+                tx_flags: 0x03,
+                detected_rbf_replacements: Vec::new(),
+                superseded_fee_txids: Vec::new(),
+            },
+            PersistTxJob {
+                txid: tx_b.clone(),
+                mempool_meta: Some((3_000, 200)),
+                fee_opt: Some(3_000),
+                vsize: 200,
+                value: 50_000,
+                now: 1_700_000_005,
+                input_count: 1,
+                output_count: 2,
+                max_output_value: 40_000,
+                witness_bytes: 100,
+                max_inscription_bytes: 0,
+                inscription_mime: None,
+                op_return_text: None,
+                notable_type: Some("whale"),
+                is_notable: true,
+                value_usd: 2_000_000.0,
+                effective_value: 50_000,
+                effective_value_usd: 2_000_000.0,
+                matched_output_value: 50_000,
+                notable_flags_bits: 1,
+                tx_flags: 0x07,
+                detected_rbf_replacements: vec![
+                    super::super::notable::DetectedRbfReplacement {
+                        replaced_txid: tx_a.clone(),
+                        replaced_fee: 1_000,
+                        replaced_vsize: 200,
+                        replaced_first_seen: 1_700_000_000,
+                    },
+                ],
+                superseded_fee_txids: Vec::new(),
+            },
+        ];
+
+        let written = flush_persist_batch(&mut conn, &cache, &batch)
+            .expect("flush batch");
+        assert_eq!(written, 2);
+
+        let rows = db::query_unconfirmed_txids(&conn, 100).expect("query");
+        assert!(rows.contains(&tx_a) && rows.contains(&tx_b));
+        let chain = db::query_rbf_chain(&conn, &tx_b)
+            .expect("rbf chain")
+            .expect("chain present");
+        assert_eq!(chain.timeline.len(), 2);
+
+        // RBF-involved keys invalidated post-commit; unrelated tx_c kept cached.
+        assert!(cache.get(&tx_a).is_none());
+        assert!(cache.get(&tx_b).is_none());
+        assert_eq!(cache.get(&tx_c).as_deref(), Some("cached-c"));
     }
 }

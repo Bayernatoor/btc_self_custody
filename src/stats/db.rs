@@ -3395,7 +3395,7 @@ pub fn insert_mempool_tx(
     conn: &Connection,
     tx: &MempoolTxInsert<'_>,
 ) -> rusqlite::Result<()> {
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO mempool_txs
              (txid, fee, vsize, value, first_seen, notable_type, value_usd,
               input_count, output_count, op_return_text, tx_flags)
@@ -3406,20 +3406,20 @@ pub fn insert_mempool_tx(
                  ELSE awaiting_readmission
              END,
              tx_flags = tx_flags | excluded.tx_flags",
-        params![
-            tx.txid,
-            tx.fee,
-            tx.vsize,
-            tx.value,
-            tx.first_seen,
-            tx.notable_type,
-            tx.value_usd,
-            tx.input_count,
-            tx.output_count,
-            tx.op_return_text,
-            tx.tx_flags
-        ],
     )?;
+    stmt.execute(params![
+        tx.txid,
+        tx.fee,
+        tx.vsize,
+        tx.value,
+        tx.first_seen,
+        tx.notable_type,
+        tx.value_usd,
+        tx.input_count,
+        tx.output_count,
+        tx.op_return_text,
+        tx.tx_flags
+    ])?;
     Ok(())
 }
 
