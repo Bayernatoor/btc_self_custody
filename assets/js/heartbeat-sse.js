@@ -579,9 +579,6 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
         isDrop: !!isDrop,
         fadeStart: 0,
         bobPhase: jitter * Math.PI * 2,
-        bobSpeed: isNotable ? 0.6 : 1.2 + feeNorm * 0.8,
-        lane: Math.floor(jitter * 5) - 2,
-        feeRatio: feeRate != null ? feeRate / 5 : 1,
         whale: flags.whale,
         feeOutlier: flags.feeOutlier,
         notableType: notableType,
@@ -626,8 +623,6 @@ export function updateBlipMetadata(blip, tx) {
     blip.brickW = newW;
     blip.brickH = newH;
     blip.height = (blip.stackY || 0) + newH;
-    blip.bobSpeed = isNotable ? 0.6 : 1.2 + feeNorm * 0.8;
-    blip.feeRatio = feeRate != null ? feeRate / 5 : 1;
     blip.whale = flags.whale;
     blip.feeOutlier = flags.feeOutlier;
     blip.notableType = style ? style.type : null;
@@ -682,14 +677,14 @@ function findInFlightBlip(_hb, txid) {
     return null;
 }
 
-// Clear the removal tombstone set once no chunked fill, carry, reveal, or queue
-// can still resurrect a removed txid.
+// Clear the removal tombstone set once no chunked fill, carry, reveal, or hidden
+// buffer can still resurrect a removed txid. Live _pendingAdds and _txBatchQueue
+// are purged synchronously on every removal, so they must not pin _removedTxids
+// forever under sustained >8 tx/s traffic.
 export function maybeClearRemovedTxids(_hb, minSize) {
     if (!_hb || !_hb._removedTxids || _hb._removedTxids.size === 0) return;
     if (minSize && _hb._removedTxids.size <= minSize) return;
     if (_hb._historyRaf || _hb._carryRaf || _hb._reveal || _hb._pendingReveal) return;
-    if (_hb._pendingAdds && _hb._pendingAdds.size > 0) return;
-    if (_hb._txBatchQueue && _hb._txBatchQueue.length > 0) return;
     if (_hb._hiddenTxMap && _hb._hiddenTxMap.size > 0) return;
     _hb._removedTxids.clear();
 }
@@ -799,10 +794,13 @@ function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
             }
             window.pushHeartbeatBlocks(JSON.stringify(replayList), true);
         } else if (hasBlocks && typeof window.pushHeartbeatBlocks === 'function') {
-            // Append only blocks newer than our current timeline tip without hijacking camera.
+            // Append blocks newer than our current tip, plus any out-of-order block
+            // that matches a reserved pending_block slot so it converts cleanly.
             var missed = [];
             for (var mi = 0; mi < sorted.length; mi++) {
-                if ((sorted[mi].height || 0) > maxH) missed.push(sorted[mi]);
+                var mb = sorted[mi];
+                var matchesPending = mb.hash && findPendingBlockIndex(_hb, mb.hash) >= 0;
+                if ((mb.height || 0) > maxH || matchesPending) missed.push(mb);
             }
             if (missed.length > 0) {
                 missedCount = missed.length;
@@ -852,8 +850,9 @@ function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
         }
     }
 
-    // Remove any orphaned pending_block slot at the tail that is in neither
-    // payload.pending_blocks nor payload.recent_blocks.
+    // Remove any orphaned pending_block slot at the tail that is no longer in
+    // payload.pending_blocks (confirmed blocks in recent_blocks were already
+    // promoted above, so any remaining pending_block not in pending_blocks is stale).
     var validHashes = new Set();
     if (Array.isArray(payload.pending_blocks)) {
         for (var vp = 0; vp < payload.pending_blocks.length; vp++) {
@@ -861,9 +860,6 @@ function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
                 validHashes.add(payload.pending_blocks[vp].hash);
             }
         }
-    }
-    for (var vr = 0; vr < recent.length; vr++) {
-        if (recent[vr] && recent[vr].hash) validHashes.add(recent[vr].hash);
     }
     for (var oi = _hb.timeline.length - 1; oi >= Math.max(0, _hb.timeline.length - 64); oi--) {
         var oSeg = _hb.timeline[oi];
@@ -919,9 +915,16 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     var liveSeg = getLiveFlatline(_hb);
     if (!liveSeg) return;
 
-    // Cancel any in-flight chunked snapshot/carry placement and clear transient queues.
-    // Leaving _carryRaf/_pendingCarry alive across a snapshot resync (after clearing
-    // _removedTxids) would resurrect already-confirmed bricks once rAF resumes.
+    // Cancel any in-flight reveal or chunked snapshot/carry placement and clear
+    // transient queues. Leaving _reveal/_carryRaf alive across a resync snapshot
+    // (after clearing _removedTxids) would resurrect already-confirmed bricks once
+    // rAF resumes or the reveal lays stale leftovers.
+    if (_hb._reveal) {
+        if (_hb._reveal.oldSeg) _hb._reveal.oldSeg._revealFade = undefined;
+        if (_hb._reveal.newSeg) _hb._reveal.newSeg._revealLineEnd = undefined;
+        _hb._reveal = null;
+    }
+    _hb._pendingReveal = null;
     if (_hb._historyRaf) { cancelAnimationFrame(_hb._historyRaf); _hb._historyRaf = null; }
     _hb._pendingSnapshot = null;
     if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
@@ -1931,13 +1934,34 @@ function _hbV2ApplyEffectInner(_hb, effect) {
             );
             if (sameReveal && !_hb._reveal.harvested) {
                 applyExactHarvest(_hb._reveal, confSet);
+                var rvOld = _hb._reveal.oldSeg;
+                var rvDirtyBySeg = new Map();
                 for (var ci0 = 0; ci0 < effect.confirmed_txids.length; ci0++) {
                     var ctxid0 = effect.confirmed_txids[ci0];
                     if (!ctxid0) continue;
+                    _hb._removedTxids.add(ctxid0);
                     _hb._pendingAdds.delete(ctxid0);
                     if (_hb._hiddenTxMap) _hb._hiddenTxMap.delete(ctxid0);
                     if (_hb._deferredDetails) _hb._deferredDetails.delete(ctxid0);
+                    // Remove any duplicate already sitting on post-spike flatlines
+                    for (var af0 = 0; af0 < activeFlatlines.length; af0++) {
+                        var f0Seg = activeFlatlines[af0];
+                        if (f0Seg === rvOld) continue;
+                        if (f0Seg._blipsByTxid && f0Seg._blipsByTxid.has(ctxid0)) {
+                            var ghost0 = f0Seg._blipsByTxid.get(ctxid0);
+                            f0Seg._blipsByTxid.delete(ctxid0);
+                            ghost0._removed = true;
+                            if (_hb.hoveredBlip === ghost0) _hb.hoveredBlip = null;
+                            if (_hb._pinnedBlip === ghost0) _hb._pinnedBlip = null;
+                            var d0 = rvDirtyBySeg.get(f0Seg);
+                            if (!d0) { d0 = new Set(); rvDirtyBySeg.set(f0Seg, d0); }
+                            if (ghost0.gridX !== undefined) d0.add(ghost0.gridX);
+                        }
+                    }
                 }
+                rvDirtyBySeg.forEach(function(cols, seg) {
+                    if (cols.size > 0) restackColumns(seg, cols);
+                });
                 if (_hb._txBatchQueue.length > 0) {
                     _hb._txBatchQueue = _hb._txBatchQueue.filter(function(qtx) {
                         return !qtx || !confSet.has(qtx.txid);
@@ -2105,8 +2129,32 @@ function _hbV2ApplyEffectInner(_hb, effect) {
         case 'block_disconnected': {
             if (!effect.hash) return;
             if (_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks.delete(effect.hash);
-            if (_hb._reveal && _hb._reveal.hash === effect.hash && window._hbEndReveal) {
-                window._hbEndReveal();
+            if (_hb._lastRevealKey === effect.hash || (effect.height && _hb._lastRevealKey === String(effect.height))) {
+                _hb._lastRevealKey = null;
+            }
+            // If a reveal is still running for THIS orphaned block, cancel it WITHOUT
+            // shattering confirmed bricks into the orphaned spike — restore them cleanly
+            // onto oldSeg so mergeAdjacentFlatlines folds them back into the live mempool.
+            if (_hb._reveal && _hb._reveal.hash === effect.hash) {
+                var orphRev = _hb._reveal;
+                _hb._reveal = null;
+                if (orphRev.oldSeg) {
+                    orphRev.oldSeg._revealFade = undefined;
+                    ensureSegMaps(orphRev.oldSeg);
+                    var restorePool = (orphRev.confirmed || []).concat(orphRev.leftovers || []);
+                    for (var ori = 0; ori < restorePool.length; ori++) {
+                        var ob = restorePool[ori];
+                        if (!ob || ob._removed) continue;
+                        ob.fadeStart = 0;
+                        ob.particles = null;
+                        ob._pendingInclusionHash = null;
+                        ob._confirmedHeight = 0;
+                        if (ob.txid && !orphRev.oldSeg._blipsByTxid.has(ob.txid)) {
+                            registerBlipInSeg(orphRev.oldSeg, ob);
+                        }
+                    }
+                }
+                if (orphRev.newSeg) orphRev.newSeg._revealLineEnd = undefined;
             }
             _hb._exactConfirmedByHash.delete(effect.hash);
             for (var dfi2 = 0; dfi2 < activeFlatlines.length; dfi2++) {
@@ -2653,7 +2701,14 @@ function setupBlockReveal(_hb, pr) {
     var spikeSeg = pr.spikeSeg;
     if (!spikeSeg || !spikeSeg.points) return;
     var revealKey = spikeSeg.hash || String(spikeSeg.height);
-    if (_hb._lastRevealKey === revealKey) return;
+    if (_hb._lastRevealKey === revealKey) {
+        // Duplicate reveal (e.g. re-fired after a reorg): still place carried
+        // leftovers immediately so the live mempool is never wiped to 0 bricks.
+        if (pr.leftovers && pr.leftovers.length > 0 && window._hbPlaceCarried) {
+            window._hbPlaceCarried(pr.leftovers, 0);
+        }
+        return;
+    }
     _hb._lastRevealKey = revealKey;
 
     var peakIdx = 0, peakY = 0;

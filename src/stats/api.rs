@@ -1500,25 +1500,36 @@ pub async fn get_tx_detail(
             // Confirmation status & block height (Core verbosity 1/2 returns
             // `blockhash` rather than `blockheight`, so resolve from our
             // indexed `blocks.hash` table when absent).
-            let confirmations = tx["confirmations"].as_u64().unwrap_or(0);
-            let block_hash = tx["blockhash"].as_str().unwrap_or("").to_string();
-            let block_height = match tx["blockheight"].as_u64() {
-                Some(h) => Some(h),
-                None if !block_hash.is_empty() => {
-                    let db = state_for_fetch.db.clone();
-                    let bh = block_hash.clone();
-                    tokio::task::spawn_blocking(move || {
-                        db.get().ok().and_then(|conn| {
-                            db::query_block_height_by_hash(&conn, &bh)
-                                .ok()
-                                .flatten()
+            let confirmations = tx["confirmations"]
+                .as_i64()
+                .map(|c| c.max(0) as u64)
+                .unwrap_or(0);
+            let block_hash = if confirmations > 0 {
+                tx["blockhash"].as_str().unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
+            let block_height = if confirmations > 0 {
+                match tx["blockheight"].as_u64() {
+                    Some(h) => Some(h),
+                    None if !block_hash.is_empty() => {
+                        let db = state_for_fetch.db.clone();
+                        let bh = block_hash.clone();
+                        tokio::task::spawn_blocking(move || {
+                            db.get().ok().and_then(|conn| {
+                                db::query_block_height_by_hash(&conn, &bh)
+                                    .ok()
+                                    .flatten()
+                            })
                         })
-                    })
-                    .await
-                    .ok()
-                    .flatten()
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                    None => None,
                 }
-                None => None,
+            } else {
+                None
             };
             let block_time =
                 tx["blocktime"].as_u64().or_else(|| tx["time"].as_u64());

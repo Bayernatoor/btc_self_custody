@@ -21,10 +21,11 @@ export function computeHeartRate() {
     var newest = blocks[blocks.length - 1].timestamp;
     var oldest = blocks[0].timestamp;
     var spanSec = newest - oldest;
-    if (spanSec <= 0) return { bpm: 1.0, label: 'Normal', color: COLORS.healthy };
+    if (!isFinite(spanSec) || spanSec <= 0) return { bpm: 1.0, label: 'Normal', color: COLORS.healthy };
 
     // blocks per 600 seconds (10 minutes)
     var bpm = ((blocks.length - 1) / spanSec) * 600;
+    if (!isFinite(bpm)) return { bpm: 1.0, label: 'Normal', color: COLORS.healthy };
     var label, color;
     if (bpm < 0.7) {
         label = 'Bradycardia'; color = COLORS.steady;
@@ -38,6 +39,7 @@ export function computeHeartRate() {
 
 // Body temperature from mempool fullness
 export function computeTemperature(mempoolMB) {
+    if (!isFinite(mempoolMB) || mempoolMB < 0) mempoolMB = 0;
     // 10 vMB = 36.5C (healthy), 150+ vMB = 39+ (fever)
     // Linear mapping: 0-10 = 36.0-36.5, 10-150 = 36.5-39.5, 150+ = 39.5+
     var temp;
@@ -63,6 +65,7 @@ export function computeTemperature(mempoolMB) {
 
 // Immune system (hashrate)
 export function computeImmune(hashrateEH) {
+    if (!isFinite(hashrateEH) || hashrateEH < 0) hashrateEH = 0;
     var label, color;
     if (hashrateEH >= 900) {
         label = 'Excellent'; color = COLORS.healthy;
@@ -78,8 +81,8 @@ export function computeImmune(hashrateEH) {
 
 // Blood pressure: systolic = next block fee, diastolic = mempool min fee
 export function computeBloodPressure(nextBlockFee, mempoolMinFee) {
-    var systolic = nextBlockFee || 0;
-    var diastolic = mempoolMinFee || 1;
+    var systolic = (isFinite(nextBlockFee) && nextBlockFee >= 0) ? nextBlockFee : 0;
+    var diastolic = (isFinite(mempoolMinFee) && mempoolMinFee > 0) ? mempoolMinFee : 1;
     var label, color;
     var avg = (systolic + diastolic) / 2;
     if (avg < 10) {
@@ -507,7 +510,8 @@ export function heartbeatPulse() {
     var card = document.getElementById('heartbeat-card');
     if (!card) return;
     card.style.transition = 'box-shadow 0.3s ease-in';
-    var color = (_hb && _hb.currentColor) ? _hb.currentColor : COLORS.healthy;
+    var color = (_hb && (_hb._preFlashColor || _hb.currentColor)) || COLORS.healthy;
+    if (color === '#ffffff') color = COLORS.healthy;
     card.style.boxShadow = '0 0 30px ' + color + '40, inset 0 0 15px ' + color + '15';
     setTimeout(function() {
         card.style.transition = 'box-shadow 1.2s ease-out';
@@ -520,25 +524,32 @@ export function heartbeatPulse() {
 export function heartbeatFlash() {
     var _hb = getState();
     if (!_hb) return;
-    _hb._preFlashColor = _hb.currentColor; // preserve for flatline stamping
-    _hb._flashColor = _hb.currentColor;
+    // Preserve the true non-white color across back-to-back double flashes so
+    // a second block during an active flash never seals the EKG line white.
+    if (!_hb._flashColor && _hb.currentColor && _hb.currentColor !== '#ffffff') {
+        _hb._preFlashColor = _hb.currentColor; // preserve for flatline stamping
+        _hb._flashColor = _hb.currentColor;
+    }
     _hb.currentColor = '#ffffff';
     _hb.prevColor = '#ffffff';
     _hb.colorLerp = 1;
     if (_hb._flashTimer) clearTimeout(_hb._flashTimer);
     _hb._flashTimer = setTimeout(function() {
-        if (_hb && _hb._flashColor) {
-            // Skip the lerp: just snap to the correct color.
-            // The gradual white-to-color fade looked good in theory but
-            // caused the line to stay white when computeColor triggered
-            // a target change mid-lerp (prevColor was still '#ffffff').
-            _hb.currentColor = _hb._flashColor;
-            _hb.prevColor = _hb._flashColor;
-            _hb.targetColor = _hb._flashColor;
-            _hb.colorLerp = 1;
-            _hb._flashColor = null;
-            _hb._preFlashColor = null;
-        }
+        if (!_hb) return;
+        _hb._flashTimer = null;
+        var elapsed = _hb.lastBlockTime > 0 ? Math.max(0, Date.now() / 1000 - _hb.lastBlockTime) : 0;
+        var liveTarget = computeColor(elapsed, _hb.nextBlockFee || 0, _hb.mempoolMB || 0);
+        var restored = (liveTarget && liveTarget !== '#ffffff')
+            ? liveTarget
+            : (_hb._flashColor && _hb._flashColor !== '#ffffff' ? _hb._flashColor : COLORS.healthy);
+        // Snap directly to the live post-block color so the line never stays white
+        // or reverts to a stale pre-block wait color.
+        _hb.currentColor = restored;
+        _hb.prevColor = restored;
+        _hb.targetColor = restored;
+        _hb.colorLerp = 1;
+        _hb._flashColor = null;
+        _hb._preFlashColor = null;
     }, 200);
 }
 

@@ -350,6 +350,9 @@ impl BlockJobs {
             }
             let hash = &job.hash;
             state.rpc.invalidate_tip_caches(info.height);
+            state
+                .tx_detail_cache
+                .invalidate_keys(info.txids.iter().map(String::as_str));
             state.heartbeat_store.apply_block_inclusion(
                 hash.clone(),
                 info.height,
@@ -387,6 +390,8 @@ impl BlockJobs {
 /// Publish D immediately and retire the matching durable claims, including
 /// hashes no longer in the bounded job cache (or confirmed before restart).
 pub(crate) fn retire_block(state: &Arc<StatsState>, hash: &str) {
+    use crate::stats::cache::CacheCell;
+    state.tx_detail_cache.invalidate();
     state.heartbeat_blocks.retire_with_store(
         hash,
         &state.db,

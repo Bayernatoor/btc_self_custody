@@ -2,7 +2,7 @@
 // timeline segments in the Block Heartbeat engine.
 
 import { getState } from './heartbeat-state.js';
-import { cellRadiusForVsize, brickHeightScale } from './heartbeat-timeline.js';
+import { brickHeightScale } from './heartbeat-timeline.js';
 
 // Binary-search the first timeline segment whose effective end is >= vx.
 // Segments are strictly ordered left-to-right by x_start/x_end.
@@ -163,7 +163,7 @@ export function blipAtVirtualX(vx, hitRadius) {
     return best;
 }
 
-// 2D hit test: find which brick/cell the cursor is inside (canvas coords).
+// 2D hit test: find which brick the cursor is inside (canvas coords).
 // Optional `padPx` adds a tight pixel tolerance around each brick's actual
 // bounding box for lower-zoom hover or finger taps without ever matching
 // empty sky above a stack.
@@ -172,7 +172,6 @@ export function blipAtCanvasXY(cx, cy, baseline, padPx) {
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
     var zoom = _hb.zoom;
     var pad = padPx > 0 ? padPx : 0;
-    var isBs = _hb.renderMode === 'bloodstream';
     var heightScale = brickHeightScale(zoom);
     var viewLeft = _hb.viewOffset;
     var viewRight = _hb.viewOffset + _hb.width / zoom;
@@ -189,9 +188,7 @@ export function blipAtCanvasXY(cx, cy, baseline, padPx) {
     var endIdx = lo - 1;
 
     var cursorVx = canvasToVirtual(cx);
-    var reachVx = isBs
-        ? Math.max(10, (14 + pad) / Math.max(zoom, 0.1))
-        : Math.max(8, (pad + 4) / Math.max(zoom, 0.1));
+    var reachVx = Math.max(8, (pad + 4) / Math.max(zoom, 0.1));
     var minCol = Math.floor((cursorVx - reachVx) / 5) * 5;
     var maxCol = Math.ceil((cursorVx + reachVx) / 5) * 5;
     var probeCols = Math.floor((maxCol - minCol) / 5) + 1;
@@ -202,19 +199,6 @@ export function blipAtCanvasXY(cx, cy, baseline, padPx) {
         if (bvx < viewLeft || bvx > viewRight) return false;
         var bx = virtualToCanvas(bvx);
         if (Math.abs(bx - cx) > (blip.brickW || 8) * zoom + pad) return false;
-        if (isBs) {
-            var vs = blip.vsize || 200;
-            var bR = cellRadiusForVsize(vs);
-            var cellR = bR * Math.max(zoom * 0.4, 0.8);
-            var tubeH = Math.max(30, cellR * 2.5);
-            var bobPhase = blip.bobPhase || 0;
-            var colHash = ((blip.gridX || 0) * 0.6180339887) % 1;
-            var tubePos = ((bobPhase + colHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
-            var cellCY = baseline - tubePos * tubeH;
-            var dx = cx - bx, dy = cy - cellCY;
-            var r = cellR + pad;
-            return dx * dx + dy * dy <= r * r;
-        }
         var bw = (blip.brickW || 4) * zoom;
         var bh = (blip.brickH || 10) * heightScale;
         var sy = (blip.stackY || 0) * heightScale;

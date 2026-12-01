@@ -147,7 +147,6 @@ function resetState(overrides = {}) {
         paused: false,
         isDragging: false,
         _pinching: false,
-        renderMode: 'bricks',
         lastBlockTime: Math.floor(Date.now() / 1000) - 300,
         recentBlocks: [],
         currentColor: '#00e676',
@@ -2330,6 +2329,129 @@ runScenario('24. Fast 60fps TX bursts never hitch virtualX while scaling advance
         rateQuiet < state.FLATLINE_PX_PER_SEC * 0.5,
         `24: expected calm idle advance rate < 2.5 px/s, got ${rateQuiet}`,
     );
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 25: Reliability pass invariants (pinch 1-finger lift, touchcancel,
+//              mid-reveal resync abort, double-flash color guard, _removedTxids)
+// ---------------------------------------------------------------------------
+runScenario('25. Reliability invariants (pinch re-anchor, touchcancel, mid-reveal resync, double-flash, _removedTxids)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 25a. Pinch 1-finger lift re-anchors remaining finger instead of snapping to pre-pinch offset
+    const s = resetState({ width: 400, height: 600, virtualX: 500, zoom: 1.0, viewOffset: 100 });
+    const canvasListeners = {};
+    const origAdd = window.addEventListener;
+    const origRem = window.removeEventListener;
+    window.addEventListener = () => {};
+    window.removeEventListener = () => {};
+    const fakeCanvas = {
+        style: {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 600 }),
+        addEventListener: (evt, fn) => { canvasListeners[evt] = fn; },
+        removeEventListener: () => {},
+    };
+    try {
+        interaction.setupInputHandlers(fakeCanvas);
+        // Single finger down at x=100 -> sets dragStartOffset=100
+        canvasListeners.touchstart({ touches: [{ clientX: 100, clientY: 200 }] });
+        // Second finger down -> pinch zooms and shifts viewOffset to 260
+        canvasListeners.touchstart({ touches: [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }] });
+        canvasListeners.touchmove({
+            preventDefault: () => {},
+            touches: [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }],
+        });
+        const postPinchOffset = s.viewOffset;
+        // Lift 1 finger (1 touch remains at clientX=50)
+        canvasListeners.touchend({ touches: [{ clientX: 50, clientY: 200 }], changedTouches: [{ clientX: 250, clientY: 200 }] });
+        // Move remaining finger 2px -> must stay near postPinchOffset, NOT snap back toward 100!
+        canvasListeners.touchmove({
+            preventDefault: () => {},
+            touches: [{ clientX: 52, clientY: 200 }],
+        });
+        assert(
+            Math.abs(s.viewOffset - postPinchOffset) < 5,
+            `25a: 1-finger lift after pinch teleported viewOffset from ${postPinchOffset} to ${s.viewOffset}`,
+        );
+        // touchcancel must cleanly clear dragging & pinching
+        canvasListeners.touchcancel({});
+        assert(!s.isDragging && !s._pinching, '25a: touchcancel must reset drag/pinch flags');
+    } finally {
+        window.addEventListener = origAdd;
+        window.removeEventListener = origRem;
+    }
+
+    // 25b. Overlapping AND sequential heartbeatFlash calls always restore live green
+    const sf = resetState({
+        currentColor: '#facc15',
+        prevColor: '#facc15',
+        lastBlockTime: Math.floor(Date.now() / 1000) - 2,
+        nextBlockFee: 2,
+        mempoolMB: 5,
+    });
+    const scheduledFlashes = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    let fakeTimerSeq = 1;
+    globalThis.setTimeout = (fn) => {
+        const id = fakeTimerSeq++;
+        scheduledFlashes.push({ id, fn, cleared: false });
+        return id;
+    };
+    globalThis.clearTimeout = (id) => {
+        const entry = scheduledFlashes.find((e) => e.id === id);
+        if (entry) entry.cleared = true;
+    };
+    try {
+        // Overlapping double flash on Block #1
+        vitals.heartbeatFlash();
+        assert(sf._flashColor === '#facc15' && sf.currentColor === '#ffffff', '25b: first flash should save pre-flash color and flash white');
+        vitals.heartbeatFlash();
+        assert(sf._flashColor === '#facc15' && sf._preFlashColor === '#facc15',
+            `25b: overlapping flash overwrote saved color with ${sf._flashColor}`);
+        // Fire active 200ms callback -> must clear _flashTimer and snap to fresh green (#00e676)
+        const active1 = scheduledFlashes.filter((e) => !e.cleared);
+        assert(active1.length === 1, `25b: expected 1 active timer, got ${active1.length}`);
+        active1[0].fn();
+        assert(sf._flashTimer === null, '25b: flash callback must clear _flashTimer');
+        assert(sf.currentColor === '#00e676' && sf.prevColor === '#00e676' && sf.targetColor === '#00e676',
+            `25b: post-block flash should restore live green #00e676, got ${sf.currentColor}`);
+
+        // Sequential Block #2 flash AFTER Block #1 timer finished
+        vitals.heartbeatFlash();
+        assert(sf._flashColor === '#00e676' && sf.currentColor === '#ffffff',
+            `25b: sequential second block flash must re-arm _flashColor, got ${sf._flashColor}`);
+        const active2 = scheduledFlashes.slice(2).filter((e) => !e.cleared);
+        assert(active2.length === 1, `25b: expected 1 timer for sequential flash, got ${active2.length}`);
+        active2[0].fn();
+        assert(sf._flashTimer === null && sf.currentColor === '#00e676',
+            `25b: sequential second block flash stayed stuck at ${sf.currentColor}`);
+    } finally {
+        globalThis.setTimeout = origSetTimeout;
+        globalThis.clearTimeout = origClearTimeout;
+    }
+
+    // 25c. maybeClearRemovedTxids clears even while _pendingAdds has live txs
+    const sr = resetState({});
+    sr._pendingAdds.set(txid(1), { tx: { txid: txid(1) }, queuedAtMs: Date.now() });
+    sr._removedTxids.add(txid(2));
+    sse.maybeClearRemovedTxids(sr);
+    assert(sr._removedTxids.size === 0, '25c: _removedTxids must clear when no async chunk/reveal is active');
+
+    // 25d. Mid-reveal resync snapshot aborts _hb._reveal so stale leftovers never resurrect
+    const sv = resetState({ virtualX: 300, width: 800, height: 500 });
+    sv._reveal = { phase: 'harvest', oldSeg: sv.timeline[0], newSeg: sv.timeline[0], leftovers: [{ txid: txid(999) }] };
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        recent_blocks: [],
+        transactions: [[txid(500), nowSec - 5, 500, 200, 10000, 0, '', 1]],
+    }), true);
+    assert(state.getState()._reveal === null, '25d: resync snapshot must abort active _reveal');
+
+    // 25e. NaN vitals safely fall back instead of reporting Critical / Tachycardia
+    const tNan = vitals.computeTemperature(NaN);
+    assert(tNan.label === 'Healthy', `25e: NaN temperature should fall back to Healthy, got ${tNan.label}`);
+    const bpNan = vitals.computeBloodPressure(NaN, NaN);
+    assert(bpNan.label === 'Normal', `25e: NaN BP should fall back to Normal, got ${bpNan.label}`);
 });
 
 if (failures.length > 0) {

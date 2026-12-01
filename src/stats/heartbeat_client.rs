@@ -187,6 +187,10 @@ pub struct RawTxDetailResponse {
     #[serde(default)]
     pub fee: Option<u64>,
     #[serde(default)]
+    pub fee_known: Option<bool>,
+    #[serde(default)]
+    pub is_coinbase: Option<bool>,
+    #[serde(default)]
     pub total_output: Option<u64>,
     #[serde(default)]
     pub confirmed: Option<bool>,
@@ -617,7 +621,10 @@ pub fn apply_deep_details(
             rbf: raw.rbf.clone(),
         });
     }
-    if pinned.fee.is_none() {
+    if pinned.fee.is_none()
+        && raw.fee_known != Some(false)
+        && raw.is_coinbase != Some(true)
+    {
         pinned.fee = raw.fee;
     }
     if pinned.vsize.is_none() {
@@ -1336,13 +1343,9 @@ mod client {
             }
         }
 
-        fn invalidate_unconfirmed_tx_details(&mut self) {
-            if self.tx_detail_cache.is_empty() {
-                return;
-            }
-            self.tx_detail_cache.retain(|_, v| v.is_confirmed);
-            let cache = &self.tx_detail_cache;
-            self.tx_detail_cache_order.retain(|k| cache.contains_key(k));
+        fn invalidate_all_tx_details(&mut self) {
+            self.tx_detail_cache.clear();
+            self.tx_detail_cache_order.clear();
         }
 
         /// On block confirmation, evict newly confirmed txids and mark remaining
@@ -2134,7 +2137,9 @@ mod client {
                     }
                     let (cs, note) = {
                         let mut st = open_client.inner.state.borrow_mut();
-                        st.retry_count = 0;
+                        // Keep retry_count until an actual healthy delta arrives so a
+                        // slow client stuck in an open -> resync_required loop still
+                        // backs off exponentially instead of spinning infinitely.
                         st.connected = true;
                         st.resume_attempted = false;
                         // Reset the rolling arrival-rate window on every SSE open/resume
@@ -2194,7 +2199,8 @@ mod client {
                     delta_client.handle_delta(delta, mount_gen, cycle_gen);
                 });
 
-            // 3. resync_required: immediately close EventSource and fetch fresh snapshot.
+            // 3. resync_required: close EventSource and schedule jittered/backed-off
+            //    snapshot resync so thundering herds and slow mobile loops throttle cleanly.
             let resync_client = self.downgrade();
             let on_resync =
                 Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
@@ -2206,7 +2212,10 @@ mod client {
                         return;
                     }
                     resync_client.close_event_source();
-                    resync_client.fetch_and_connect(true);
+                    resync_client.inner.state.borrow_mut().resume_attempted =
+                        true;
+                    resync_client.set_conn_state("syncing");
+                    resync_client.schedule_retry(mount_gen, cycle_gen);
                 });
 
             // 4. error: immediately close EventSource and schedule exponential backoff retry.
@@ -2381,7 +2390,9 @@ mod client {
                                 );
                             }
                             ApplyEffect::BlockDisconnected { .. } => {
-                                st.invalidate_unconfirmed_tx_details();
+                                // A reorg can invalidate previously cached confirmed
+                                // tx details as well as unconfirmed lineage.
+                                st.invalidate_all_tx_details();
                             }
                             ApplyEffect::MembershipRemove { txids } => {
                                 for removed_id in txids {
@@ -2390,8 +2401,15 @@ mod client {
                             }
                             _ => {}
                         }
+                        // Healthy delta applied: reset backoff retry counter.
+                        st.retry_count = 0;
                         let now_ms = client_now_ms();
-                        if matches!(eff, ApplyEffect::MembershipAdd { .. }) {
+                        // Only count genuine live arrivals (first_seen > 0) so
+                        // checkpoint backfills (first_seen == 0) never spike tx/s.
+                        if matches!(
+                            eff,
+                            ApplyEffect::MembershipAdd { first_seen, .. } if first_seen > 0
+                        ) {
                             st.arrival_tracker.record(now_ms);
                         }
                         let bands_elapsed_ok = now_ms
@@ -2508,7 +2526,9 @@ mod client {
                 Step::Ignore => {}
                 Step::Resync => {
                     self.close_event_source();
-                    self.fetch_and_connect(true);
+                    self.inner.state.borrow_mut().resume_attempted = true;
+                    self.set_conn_state("syncing");
+                    self.schedule_retry(mount_gen, cycle_gen);
                 }
                 Step::Apply(applied) => {
                     let AppliedStep {
@@ -4336,6 +4356,8 @@ mod tests {
             vsize: Some(110),
             weight: Some(440),
             fee: Some(0),
+            fee_known: Some(true),
+            is_coinbase: Some(false),
             total_output: Some(0),
             confirmed: Some(false),
             confirmations: Some(0),
@@ -4369,6 +4391,35 @@ mod tests {
         assert_eq!(deep.input_items.len(), 1);
         assert_eq!(deep.output_items[0].label, "Anchor");
         assert_eq!(deep.features, vec!["Taproot", "RBF"]);
+    }
+
+    #[test]
+    fn apply_deep_details_skips_fee_for_coinbase_and_unknown_fee() {
+        let mut cb =
+            pinned_from_compact(&CompactTx::pending(txid(0x56), 100), true);
+        let raw_cb = RawTxDetailResponse {
+            fee: Some(0),
+            fee_known: Some(false),
+            is_coinbase: Some(true),
+            vsize: Some(250),
+            ..Default::default()
+        };
+        apply_deep_details(&mut cb, &raw_cb);
+        assert_eq!(cb.fee, None);
+        assert_eq!(cb.fee_rate_sat_per_vb(), None);
+
+        let mut unk =
+            pinned_from_compact(&CompactTx::pending(txid(0x57), 100), true);
+        let raw_unk = RawTxDetailResponse {
+            fee: Some(0),
+            fee_known: Some(false),
+            is_coinbase: Some(false),
+            vsize: Some(250),
+            ..Default::default()
+        };
+        apply_deep_details(&mut unk, &raw_unk);
+        assert_eq!(unk.fee, None);
+        assert_eq!(unk.fee_rate_sat_per_vb(), None);
     }
 
     #[test]

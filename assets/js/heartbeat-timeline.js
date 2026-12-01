@@ -305,15 +305,6 @@ export function brickHeightScale(zoom) {
     return zoom > 4 ? 1 + (zoom - 4) * 0.38 : 1;
 }
 
-// Bloodstream cell radius based on transaction vsize
-export function cellRadiusForVsize(vs) {
-    if (vs < 200) return 2.0;
-    if (vs < 400) return 3.0;
-    if (vs < 800) return 4.0;
-    if (vs < 2000) return 5.0;
-    return 6.0;
-}
-
 // Progressive flatline width in virtual pixels for a completed (history/sealed) flatline.
 // Unknown/null uses a distinct neutral 60px width (never the 100px 10m measured width).
 export function historyFlatlineWidth(interBlockSeconds) {

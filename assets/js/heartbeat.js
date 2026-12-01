@@ -78,7 +78,6 @@ window.initHeartbeat = function(canvasId) {
         viewOffsetY: 0,
         autoFollow: true,
         paused: false,
-        renderMode: 'bricks',
         // Level-of-detail: when zoomed way out (<0.3x) with an extreme mempool
         // (>100k bricks), draw per-column density bars instead of every brick.
         // Toggle at runtime with window._hbToggleLod() (persisted in localStorage).
@@ -184,6 +183,12 @@ window.initHeartbeat = function(canvasId) {
 
     // Setup input handlers
     setupInputHandlers(canvas);
+    // Re-attach document/window lifecycle hooks on every initHeartbeat so SPA
+    // navigation (destroyHeartbeat -> return to Heartbeat) never strands them.
+    window.removeEventListener('beforeunload', _hbBeforeUnload);
+    window.addEventListener('beforeunload', _hbBeforeUnload);
+    document.removeEventListener('visibilitychange', _hbVisibilityChange);
+    document.addEventListener('visibilitychange', _hbVisibilityChange);
     // Paint the speaker icon from the stored preference: the markup ships in the off
     // state, so a returning visitor with sound on would otherwise see the wrong icon.
     initSoundButton();
@@ -1457,11 +1462,10 @@ window.destroyHeartbeat = function() {
     setState(null);
 };
 
-// Clean up on page unload
+// Clean up on page unload (attached per initHeartbeat, removed in destroyHeartbeat)
 function _hbBeforeUnload() {
     if (window.destroyHeartbeat) window.destroyHeartbeat();
 }
-window.addEventListener('beforeunload', _hbBeforeUnload);
 
 // When tab regains focus, preserve existing timeline and resume live flow.
 // If hidden for > 5 minutes, do a full reset instead of trying to reconcile
@@ -2427,7 +2431,6 @@ function _hbVisibilityChange() {
     _hb._hiddenSince = 0;
     recoverTimeline(gapSecs);
 }
-document.addEventListener('visibilitychange', _hbVisibilityChange);
 
 // ── Heartbeat v2 bridge entry points (called by Rust/WASM client) ────────
 

@@ -368,10 +368,25 @@ where
         }
     }
 
-    /// Clear the entry for `key` if present. No-op otherwise.
+    /// Clear the entry for `key` if present and bump the cache generation under
+    /// the same lock so an in-flight pre-invalidation fetch cannot overwrite it.
     pub fn invalidate_key(&self, key: &K) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.generation.fetch_add(1, Ordering::AcqRel);
         guard.remove(key);
+    }
+
+    /// Clear a batch of keys under a single lock acquisition and generation bump.
+    pub fn invalidate_keys<'a, Q>(&self, keys: impl IntoIterator<Item = &'a Q>)
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized + 'a,
+    {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        for key in keys {
+            guard.remove(key);
+        }
     }
 }
 
@@ -1106,5 +1121,37 @@ mod tests {
             10,
             "each distinct key gets its own fetcher invocation"
         );
+    }
+
+    #[tokio::test]
+    async fn invalidate_key_and_keys_bump_generation_and_evict_targets_only() {
+        let cache: Cache<String, &'static str> =
+            Cache::new("inv-keys", Duration::from_secs(60));
+        let g0 = cache.generation.load(Ordering::Acquire);
+        let _ = cache
+            .get_or_compute("a".to_string(), || async {
+                Ok::<_, std::convert::Infallible>("va")
+            })
+            .await;
+        let _ = cache
+            .get_or_compute("b".to_string(), || async {
+                Ok::<_, std::convert::Infallible>("vb")
+            })
+            .await;
+        let _ = cache
+            .get_or_compute("c".to_string(), || async {
+                Ok::<_, std::convert::Infallible>("vc")
+            })
+            .await;
+
+        cache.invalidate_key(&"a".to_string());
+        let g1 = cache.generation.load(Ordering::Acquire);
+        assert!(g1 > g0, "invalidate_key must bump generation");
+        assert_eq!(cache.stats().size, 2);
+
+        cache.invalidate_keys(["b", "missing"]);
+        let g2 = cache.generation.load(Ordering::Acquire);
+        assert!(g2 > g1, "invalidate_keys must bump generation");
+        assert_eq!(cache.stats().size, 1);
     }
 }

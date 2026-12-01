@@ -66,6 +66,18 @@ pub enum SubscribeResult {
     Resync(ResyncRequired),
 }
 
+const STAGED_ENRICHMENT_CAP: usize = 2_048;
+const STAGED_ENRICHMENT_TTL: Duration = Duration::from_secs(10);
+
+struct StagedEnrichment {
+    fee: u64,
+    vsize: u32,
+    value: u64,
+    flags: u32,
+    op_return_text: Option<String>,
+    staged_at: Instant,
+}
+
 struct ReplayEntry {
     delta: Arc<HeartbeatDelta>,
     approx_bytes: usize,
@@ -82,6 +94,11 @@ struct StoreInner {
     /// Rolling 60-second window of live ZMQ tx arrival instants for Readings tx/s.
     arrival_times: VecDeque<Instant>,
     first_arrival_at: Option<Instant>,
+    /// Bounded 10s staging buffer for `rawtx` enrichments that beat ZMQ
+    /// `sequence A` by a few milliseconds; consumed immediately on `observe_add`
+    /// without ever admitting or resurrecting non-members.
+    staged_enrichments: std::collections::HashMap<String, StagedEnrichment>,
+    staged_enrichment_order: VecDeque<String>,
 }
 
 /// Authoritative server-side owner of Heartbeat v2 state, replay buffer,
@@ -153,6 +170,8 @@ impl HeartbeatStore {
                 replay_bytes: 0,
                 arrival_times: VecDeque::new(),
                 first_arrival_at: None,
+                staged_enrichments: std::collections::HashMap::new(),
+                staged_enrichment_order: VecDeque::new(),
             }),
             snapshot_cache: RwLock::new(None),
             snapshot_build_lock: tokio::sync::Mutex::new(()),
@@ -451,11 +470,34 @@ impl HeartbeatStore {
         {
             inner.arrival_times.pop_front();
         }
+        let staged = inner.staged_enrichments.remove(&txid).filter(|s| {
+            now_inst.saturating_duration_since(s.staged_at)
+                <= STAGED_ENRICHMENT_TTL
+        });
         self.emit_delta_locked(
             &mut inner,
             first_seen,
-            DeltaKind::MembershipAdd { txid, first_seen },
+            DeltaKind::MembershipAdd {
+                txid: txid.clone(),
+                first_seen,
+            },
         );
+        if let Some(s) = staged {
+            let now = now_unix_secs();
+            self.emit_delta_locked(
+                &mut inner,
+                now,
+                DeltaKind::TxDetails {
+                    txid,
+                    fee: s.fee,
+                    vsize: s.vsize,
+                    value: Some(s.value),
+                    flags: s.flags,
+                    op_return_text: s.op_return_text,
+                    first_seen: None,
+                },
+            );
+        }
     }
 
     /// Live transaction arrival rate (tx/s) over the trailing 60-second window.
@@ -500,8 +542,10 @@ impl HeartbeatStore {
 
     /// Attach fee/vsize/value/notable details from ZMQ `rawtx`.
     ///
-    /// Strictly details-only: if `txid` is not currently a member, this is a
-    /// no-op so late or orphaned `rawtx` frames never admit or resurrect a tx.
+    /// Strictly details-only: if `txid` is not yet a member (e.g. `rawtx` beat
+    /// ZMQ `sequence A` by a few milliseconds), stage the enrichment in a tiny
+    /// bounded 10s buffer for `observe_add` to consume without ever admitting
+    /// or resurrecting non-members.
     pub fn enrich_tx(
         &self,
         txid: String,
@@ -513,6 +557,49 @@ impl HeartbeatStore {
     ) {
         let mut inner = self.write_inner();
         let Some(existing) = inner.mirror.get_tx(&txid) else {
+            let now_inst = Instant::now();
+            // Opportunistically evict expired front entries to keep the staging
+            // map tiny even during bursty traffic.
+            while let Some(front_id) = inner.staged_enrichment_order.front() {
+                let expired =
+                    inner.staged_enrichments.get(front_id).is_none_or(|e| {
+                        now_inst.saturating_duration_since(e.staged_at)
+                            > STAGED_ENRICHMENT_TTL
+                    });
+                if expired {
+                    if let Some(old_id) =
+                        inner.staged_enrichment_order.pop_front()
+                    {
+                        inner.staged_enrichments.remove(&old_id);
+                    }
+                } else {
+                    break;
+                }
+            }
+            let entry = StagedEnrichment {
+                fee,
+                vsize,
+                value,
+                flags,
+                op_return_text,
+                staged_at: now_inst,
+            };
+            if inner
+                .staged_enrichments
+                .insert(txid.clone(), entry)
+                .is_none()
+            {
+                inner.staged_enrichment_order.push_back(txid);
+                while inner.staged_enrichments.len() > STAGED_ENRICHMENT_CAP {
+                    if let Some(evicted) =
+                        inner.staged_enrichment_order.pop_front()
+                    {
+                        inner.staged_enrichments.remove(&evicted);
+                    } else {
+                        break;
+                    }
+                }
+            }
             return;
         };
         if existing.fee == Some(fee)
@@ -1870,5 +1957,39 @@ mod tests {
         // Once BlockInclusion arrives, height is populated and the hold clears immediately.
         store.apply_block_inclusion(block_hash, 900_000, vec![tx1]);
         assert!(!store.has_pending_inclusion(1_700_000_020, 90));
+    }
+
+    #[test]
+    fn enrich_tx_before_observe_add_is_staged_and_applied_without_admitting_non_members(
+    ) {
+        let store = HeartbeatStore::new();
+        let tx = hex_id(777);
+        // rawtx arrives milliseconds before ZMQ sequence A.
+        store.enrich_tx(
+            tx.clone(),
+            12_345,
+            250,
+            500_000_000,
+            0x81,
+            Some("hello".to_string()),
+        );
+        // Must NOT admit a non-member before observe_add.
+        assert!(matches!(
+            store.lookup_tx(&tx),
+            TxLookupStatus::Absent { .. }
+        ));
+
+        // Once sequence A admits membership, the staged enrichment applies immediately.
+        store.observe_add(tx.clone(), 1_700_000_123);
+        match store.lookup_tx(&tx) {
+            TxLookupStatus::Unconfirmed(m) => {
+                assert_eq!(m.fee, Some(12_345));
+                assert_eq!(m.vsize, Some(250));
+                assert_eq!(m.value, Some(500_000_000));
+                assert_eq!(m.flags & 0x81, 0x81);
+                assert_eq!(m.op_return_text.as_deref(), Some("hello"));
+            }
+            other => panic!("expected enriched unconfirmed tx, got {other:?}"),
+        }
     }
 }

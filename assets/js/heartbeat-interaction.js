@@ -48,14 +48,15 @@ export function clampViewOffsetY(_hb) {
     _hb.viewOffsetY = v;
 }
 
-// Momentum scrolling
+// Momentum scrolling (dt-normalized so 120Hz matches 60Hz, single rAF loop)
 export function startMomentum(velocity) {
     var _hb = getState();
     if (!_hb) return;
-    _hb._momentumVel = velocity * 15; // scale up for visible effect
-    _hb._momentumId = null;
+    stopMomentum();
+    _hb._momentumVel = Math.max(-60, Math.min(60, velocity)) * 15; // scale up for visible effect
+    var lastTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 
-    function tick() {
+    function tick(ts) {
         // Re-read state each tick (not the captured _hb): after destroyHeartbeat's
         // setState(null) the captured ref stays truthy, so a stale tick would
         // reschedule forever. getState() goes null on teardown → the loop stops.
@@ -65,11 +66,16 @@ export function startMomentum(velocity) {
             checkAutoFollow();
             return;
         }
-        s.viewOffset -= s._momentumVel / s.zoom;
-        s._momentumVel *= 0.92; // friction
+        var nowTs = typeof ts === 'number'
+            ? ts
+            : ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+        var dt60 = Math.max(0.25, Math.min(2.5, (nowTs - lastTs) / 16.6667));
+        lastTs = nowTs;
+        s.viewOffset -= (s._momentumVel * dt60) / s.zoom;
+        s._momentumVel *= Math.pow(0.92, dt60); // frame-rate-independent friction
         s._momentumId = requestAnimationFrame(tick);
     }
-    tick();
+    _hb._momentumId = requestAnimationFrame(tick);
 }
 
 export function stopMomentum() {
@@ -158,12 +164,8 @@ function handleCanvasTap(mx, my) {
     // Brick (blip) hit-test: strictly 2D against actual rendered brick bounds
     // (with a small finger-tap tolerance) so tapping empty sky above a stack
     // never picks a random brick from that column.
-    var isBsTap = _hb.renderMode === 'bloodstream';
-    var avgCellRTap = isBsTap ? 4.0 * Math.max(_hb.zoom * 0.4, 0.8) : 0;
-    var tubeZoneTap = isBsTap ? Math.max(30, avgCellRTap * 2.5) + avgCellRTap : 0;
-    var inTubeTap = isBsTap && Math.abs(my - baseline) < tubeZoneTap;
     var blip = null;
-    if ((my < baseline + 4 || inTubeTap) && _hb.zoom >= 0.8) {
+    if (my < baseline + 4 && _hb.zoom >= 0.8) {
         blip = blipAtCanvasXY(mx, my, baseline, 0);
         if (!blip) blip = blipAtCanvasXY(mx, my, baseline, 5);
     }
@@ -245,9 +247,9 @@ export function setupInputHandlers(canvas) {
     // Mouse wheel: zoom (centered on cursor). Shift+wheel: pan.
     listen(canvas, 'wheel', function(e) {
         if (!_hb) return;
-        // End an in-progress block reveal: a wheel-zoom doesn't flip
-        // isDragging/paused/pinching, so runBlockReveal wouldn't catch it otherwise.
+        // End an in-progress block reveal or first-load intro so wheel zoom owns the camera.
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
+        if (_hb._intro) _hb._intro = null;
         e.preventDefault();
 
         if (e.shiftKey) {
@@ -287,13 +289,13 @@ export function setupInputHandlers(canvas) {
         }
     }, { passive: false });
 
-    // Mouse drag: click and drag to pan
+    // Mouse drag: primary button click-and-drag to pan (ignore right/middle clicks)
     listen(canvas, 'mousedown', function(e) {
         if (!_hb) return;
+        if (typeof e.button === 'number' && e.button !== 0) return;
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(); // user takes over
+        if (_hb._intro) _hb._intro = null;
 
-        var rect = canvas.getBoundingClientRect();
-        var mx = e.clientX - rect.left, my = e.clientY - rect.top;
         stopMomentum();
         _hb.isDragging = true;
         _hb._focusedBlock = null;
@@ -306,6 +308,18 @@ export function setupInputHandlers(canvas) {
         _hb._lastDragTime = Date.now();
         _hb._dragVelocity = 0;
         canvas.style.cursor = 'grabbing';
+    });
+
+    listen(window, 'blur', function() {
+        if (!_hb) return;
+        if (_hb.isDragging || _hb._pinching) {
+            _hb.isDragging = false;
+            _hb._pinching = false;
+            _hb._touchLocked = null;
+            _hb._dragVelocity = 0;
+            canvas.style.cursor = 'default';
+            stopMomentum();
+        }
     });
 
     listen(window, 'mousemove', function(e) {
@@ -323,7 +337,7 @@ export function setupInputHandlers(canvas) {
             var dt = now - (_hb._lastDragTime || now);
             if (dt > 0) {
                 var rawVel = (e.clientX - (_hb._lastDragX || e.clientX)) / dt;
-                _hb._dragVelocity = Math.max(-500, Math.min(500, rawVel));
+                _hb._dragVelocity = Math.max(-60, Math.min(60, rawVel));
             }
             _hb._lastDragX = e.clientX;
             _hb._lastDragTime = now;
@@ -347,18 +361,11 @@ export function setupInputHandlers(canvas) {
                 _hb.hoveredFlatline = null;
 
                 if (!_hb.hoveredBlock && !_hb.hoveredPendingBlock) {
-                    // In bloodstream mode, cells exist above AND below the baseline.
-                    // Check the full tube zone for hits before falling back to flatline.
-                    var isBs = _hb.renderMode === 'bloodstream';
-                    var avgCellR = isBs ? 4.0 * Math.max(_hb.zoom * 0.4, 0.8) : 0;
-                    var tubeZone = isBs ? Math.max(30, avgCellR * 2.5) + avgCellR : 0;
-                    var inTube = isBs && Math.abs(my - baseline) < tubeZone;
-
                     // Strict 2D brick hit test across all interactive zoom levels
                     // (>= 0.8x): exact box first, with a 2px tolerance below 4x so
                     // slender bricks stay easy to hover while empty sky above a
                     // stack never triggers a random brick tooltip.
-                    if ((my < baseline + 2 || inTube) && _hb.zoom >= 0.8) {
+                    if (my < baseline + 2 && _hb.zoom >= 0.8) {
                         _hb.hoveredBlip = blipAtCanvasXY(mx, my, baseline, 0);
                         if (!_hb.hoveredBlip && _hb.zoom < 4) {
                             _hb.hoveredBlip = blipAtCanvasXY(mx, my, baseline, 2);
@@ -366,7 +373,7 @@ export function setupInputHandlers(canvas) {
                     }
                     // Flatline tooltip only when cursor sits directly on the EKG
                     // baseline wire itself, never in the empty space below it.
-                    if (!_hb.hoveredBlip && !inTube && Math.abs(my - baseline) <= 8) {
+                    if (!_hb.hoveredBlip && Math.abs(my - baseline) <= 8) {
                         _hb.hoveredFlatline = flatlineAtVirtualX(vx);
                     }
                 }
@@ -394,8 +401,9 @@ export function setupInputHandlers(canvas) {
         if (_hb.isDragging) {
             _hb.isDragging = false;
             canvas.style.cursor = 'default';
-            // Start momentum scrolling
-            var vel = _hb._dragVelocity || 0;
+            // Suppress fling after a stationary hold (> 80ms since last drag move)
+            var staleDrag = (Date.now() - (_hb._lastDragTime || 0)) > 80;
+            var vel = staleDrag ? 0 : (_hb._dragVelocity || 0);
             if (Math.abs(vel) > 0.1) {
                 startMomentum(vel);
             } else {
@@ -595,7 +603,7 @@ export function setupInputHandlers(canvas) {
             var dt = now - (_hb._lastDragTime || now);
             if (dt > 0) {
                 var rawVel = (e.touches[0].clientX - (_hb._lastDragX || e.touches[0].clientX)) / dt;
-                _hb._dragVelocity = Math.max(-500, Math.min(500, rawVel));
+                _hb._dragVelocity = Math.max(-60, Math.min(60, rawVel));
             }
             _hb._lastDragX = e.touches[0].clientX;
             _hb._lastDragTime = now;
@@ -611,14 +619,28 @@ export function setupInputHandlers(canvas) {
 
         if (_hb._pinching) {
             _hb._pinching = false;
+            // Re-anchor remaining single finger so lifting one pinch finger
+            // never teleports the viewport back to the stale pre-pinch offset.
+            if (e.touches && e.touches.length === 1) {
+                _hb._touchLocked = 'h';
+                _hb.isDragging = true;
+                _hb._touchStartX = e.touches[0].clientX;
+                _hb._touchStartY = e.touches[0].clientY;
+                _hb.dragStartX = e.touches[0].clientX;
+                _hb.dragStartOffset = _hb.viewOffset;
+                _hb._lastDragX = e.touches[0].clientX;
+                _hb._lastDragTime = Date.now();
+                _hb._dragVelocity = 0;
+            }
             checkAutoFollow();
             return;
         }
 
         if (wasDragging) {
             _hb.isDragging = false;
-            // Momentum
-            var vel = _hb._dragVelocity || 0;
+            // Momentum (suppressed after a stationary finger hold)
+            var staleTouch = (Date.now() - (_hb._lastDragTime || 0)) > 80;
+            var vel = staleTouch ? 0 : (_hb._dragVelocity || 0);
             if (Math.abs(vel) > 0.1) {
                 startMomentum(vel);
             } else {
@@ -642,6 +664,16 @@ export function setupInputHandlers(canvas) {
                 _hb._touchTapped = true; // suppress the synthetic click that follows
             }
         }
+    });
+
+    listen(canvas, 'touchcancel', function() {
+        if (!_hb) return;
+        _hb._pinching = false;
+        _hb._gestureWasPinch = false;
+        _hb.isDragging = false;
+        _hb._touchLocked = null;
+        _hb._dragVelocity = 0;
+        stopMomentum();
     });
 }
 
@@ -776,6 +808,7 @@ export function handleControlClick(id) {
                 break;
             }
             // Center viewport on the live head and reset vertical pan
+            _hb._liveHeadFrac = null;
             _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
             _hb.viewOffsetY = 0;
             break;
@@ -800,12 +833,14 @@ export function handleControlClick(id) {
                 _hb.hoveredBlip = null;
                 break;
             }
-            // Frame the whole current mempool (the live flatline span) and follow.
+            // Frame the whole current mempool inside [4%, HEAD_POSITION_FRAC] with no left clip.
             var fseg = _hb.timeline[_hb.timeline.length - 1];
             var fstart = (fseg && fseg.type === 'flatline' && fseg.x_end === null)
                 ? fseg.x_start : (_hb.virtualX - 100);
             var fspan = Math.max(50, _hb.virtualX - fstart);
-            _hb.zoom = Math.max(_hb.minZoom, Math.min((_hb.width * 0.8) / fspan, _hb.maxZoom));
+            _hb._liveHeadFrac = null;
+            var fitFrac = Math.max(0.4, HEAD_POSITION_FRAC - 0.04);
+            _hb.zoom = Math.max(_hb.minZoom, Math.min((_hb.width * fitFrac) / fspan, _hb.maxZoom));
             _hb.autoFollow = true;
             _hb.paused = false;
             _hb.viewOffsetY = 0;
@@ -819,9 +854,6 @@ export function handleControlClick(id) {
             if (typeof window.__hbClearPinnedTx === 'function') {
                 window.__hbClearPinnedTx();
             }
-            break;
-        case 'mode':
-            _hb.renderMode = _hb.renderMode === 'bricks' ? 'bloodstream' : 'bricks';
             break;
         case 'live':
             if (_hb._viewMode === 'history' && typeof window.hbV2ExitHistoryMode === 'function') {

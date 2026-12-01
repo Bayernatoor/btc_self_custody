@@ -1,14 +1,13 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, lerp, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, blipMatchesSpotlight, formatFeeRate, cellRadiusForVsize, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, blipMatchesSpotlight, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
 
 // ── Control bar constants ──────────────────────────────────────
 var CTRL_BTNS = [
-    { id: 'mode', label: '\u2B24', tip: 'Toggle cell/brick view' },
     { id: 'prev',    label: '\u23EE', tip: 'Previous block' },
     { id: 'pause',   label: '\u23F8', tip: 'Pause' },
     { id: 'zoomOut', label: '\u2212', tip: 'Zoom out' },
@@ -329,24 +328,9 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var blipColor = (blip.notableType && tooltipColors[blip.notableType])
         ? tooltipColors[blip.notableType]
         : (blip.color ? blip.color + '0.6)' : 'rgba(0,230,118,0.6)');
-    // Position tooltip above the blip
-    var tipY;
-    if (_hb.renderMode === 'bloodstream') {
-        // Match the actual cell rendering position (bobPhase + colHash + tubeH scaling)
-        var zoom = _hb.zoom;
-        var vs = blip.vsize || 200;
-        var bR = cellRadiusForVsize(vs);
-        var cellR = bR * Math.max(zoom * 0.4, 0.8);
-        var tubeH = Math.max(30, cellR * 2.5);
-        var bobPhase = blip.bobPhase || 0;
-        var colHash = ((blip.gridX || 0) * 0.6180339887) % 1;
-        var tubePos = ((bobPhase + colHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
-        var cellCY = baseline - tubePos * tubeH;
-        tipY = cellCY - cellR - 16;
-    } else {
-        var heightScale = brickHeightScale(_hb.zoom);
-        tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
-    }
+    // Position tooltip above the brick
+    var heightScale = brickHeightScale(_hb.zoom);
+    var tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
     tipY = Math.max(10, Math.min(tipY, _hb.height - 80));
     drawTooltipBox(ctx, lines, canvasX, tipY, blipColor, {
         padding: 6, lineH: 15, fontSize: '11px monospace', textColor: 'rgba(255, 255, 255, 0.9)'
@@ -439,10 +423,6 @@ export function drawControlBar(ctx, w, h) {
         var label = def.label;
         if (def.id === 'pause') {
             label = _hb.paused ? '\u25B6' : '\u23F8';
-        }
-        if (def.id === 'mode') {
-            label = _hb.renderMode === 'bricks' ? '\u25A0'      // square
-                  : '\u2B24';                                     // circle (bloodstream)
         }
 
         ctx.fillStyle = 'rgba(255,255,255,' + bgAlpha + ')';
@@ -1172,7 +1152,7 @@ export function drawFrame(frameTime) {
     // ── Draw pinned mempool lineage overlay (parents / children / arcs) ──
     // Drawn BEFORE hover tooltips so tooltips always remain legible on top of
     // arcs, rings, and role pills.
-    if (!isHistory && _hb.renderMode !== 'bloodstream' && _hb._pinnedLineage && _hb._pinnedTxid && _hb._pinnedLineage.pinned === _hb._pinnedTxid && _hb.timeline) {
+    if (!isHistory && _hb._pinnedLineage && _hb._pinnedTxid && _hb._pinnedLineage.pinned === _hb._pinnedTxid && _hb.timeline) {
         drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now);
     }
 
@@ -2011,7 +1991,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
     // 4. Absorbing block-inclusion shatter particles
     if (absorbing.length > 0) {
-        var spikeTopY = baseline - 80 * zoom;
+        var spikeTopY = baseline - 80;
         for (var ai = 0; ai < absorbing.length; ai++) {
             var ab = absorbing[ai];
             var fadeDt = nowSec - ab.fadeStart;
@@ -2109,56 +2089,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         ctx.globalAlpha = 1;
     }
 
-    // Vessel walls + atmosphere in bloodstream mode
-    if (_hb.renderMode === 'bloodstream') {
-        // Count visible cells for density-based effects
-        var cellCount = 0;
-        if (seg.blips) {
-            for (var vci = 0; vci < seg.blips.length; vci++) {
-                var vcb = seg.blips[vci];
-                if (vcb.fadeStart === 0 && vcb.x >= viewLeft && vcb.x <= viewRight) cellCount++;
-            }
-        }
-
-        // Vessel tube: centered on baseline, symmetric above/below
-        // Tube scales with zoom so vessel walls match cell spread
-        var avgR = 4.0 * Math.max(zoom * 0.4, 0.8);
-        var tubeH = Math.max(30, avgR * 2.5);
-        // Skip vessel rendering if values are non-finite (canvas resize race)
-        // but don't return: blips still need to render below
-        if (!isFinite(baseline) || !isFinite(tubeH)) tubeH = 30;
-        var underglowAlpha = 0.02 + Math.min(cellCount / 500, 0.04);
-        if (isLive) {
-            underglowAlpha *= 0.85 + 0.15 * Math.sin(nowSec * 1.2);
-        }
-        var grad = ctx.createLinearGradient(0, baseline - tubeH, 0, baseline + tubeH);
-        grad.addColorStop(0, 'rgba(180, 30, 50, 0)');
-        grad.addColorStop(0.15, 'rgba(180, 30, 50, ' + underglowAlpha + ')');
-        grad.addColorStop(0.5, 'rgba(180, 30, 50, ' + (underglowAlpha * 1.2) + ')');
-        grad.addColorStop(0.85, 'rgba(180, 30, 50, ' + underglowAlpha + ')');
-        grad.addColorStop(1, 'rgba(180, 30, 50, 0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(cx1, baseline - tubeH, cx2 - cx1, tubeH * 2);
-
-        // Vessel walls: symmetric tube boundary
-        var wallAlpha = 0.04 + Math.min(cellCount / 600, 0.04);
-        ctx.globalAlpha = wallAlpha;
-        ctx.strokeStyle = 'rgba(255, 180, 180, 0.25)';
-        ctx.lineWidth = 0.5;
-        ctx.beginPath();
-        ctx.moveTo(cx1, baseline - tubeH);
-        ctx.lineTo(cx2, baseline - tubeH);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(cx1, baseline + tubeH);
-        ctx.lineTo(cx2, baseline + tubeH);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-    }
+    var zoom = _hb.zoom || 1;
 
     // Draw blips
     if (seg.blips && seg.blips.length > 0) {
-        var zoom = _hb.zoom;
         // DEFAULT (2026-07-06): individual bricks are preferred; LOD only engages as
         // a performance safety valve above LOD_MIN_BLIPS (~the mempool size) AND when
         // zoomed out (bricks sub-pixel). Below that we always draw individual bricks
@@ -2169,7 +2103,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var lodCount = seg._loadFillCount || seg.blips.length;
         if (_hb._lodEnabled !== false && 5 * zoom < 1.5 && lodCount > LOD_MIN_BLIPS) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
-        } else if (_hb.renderMode !== 'bloodstream' && zoom <= 4) {
+        } else if (zoom <= 4) {
             drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else {
         // P3: for closed (immutable) segments, lazily sort blips by x once and
@@ -2240,75 +2174,6 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             var isAbsorbing = false;
             var absorbT = 0;
 
-
-            // Bloodstream mode: cells flow toward the waveform with deformation
-            if (_hb.renderMode === 'bloodstream' && blip.fadeStart > 0) {
-                var bsFadeDt = nowSec - blip.fadeStart;
-                var bsAnimDist = Math.abs(blip.absorbTargetX - blip.absorbOriginX);
-                var bsDuration = Math.max(1.5, Math.min(bsAnimDist / 40, 4.0));
-                var bsT = Math.min(bsFadeDt / bsDuration, 1.0);
-                if (bsT >= 1.0) continue;
-
-                // Cubic ease-in: slow start, accelerating rush
-                var bsEase = bsT * bsT * bsT;
-
-                // Position: slide from origin toward target
-                var bsVX = blip.absorbOriginX + (blip.absorbTargetX - blip.absorbOriginX) * bsEase;
-                var bsCX = virtualToCanvas(bsVX);
-
-                // Cell sizing (same tiers as normal rendering)
-                var bsVs = blip.vsize || 200;
-                var bsBaseR;
-                if (bsVs < 200) bsBaseR = 2.0;
-                else if (bsVs < 400) bsBaseR = 3.0;
-                else if (bsVs < 800) bsBaseR = 4.0;
-                else if (bsVs < 2000) bsBaseR = 5.0;
-                else bsBaseR = 6.0;
-                var bsCellR = bsBaseR * Math.max(zoom * 0.4, 0.8);
-
-                // Start from tube position, converge to baseline as cell approaches spike
-                // Use bobPhase + gridX hash (same as normal rendering)
-                var bsBobPhase = blip.bobPhase || 0;
-                var bsTubeH = Math.max(30, bsCellR * 2.5);
-                var bsColHash = ((blip.gridX || 0) * 0.6180339887) % 1;
-                var bsTubePos = ((bsBobPhase + bsColHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
-                var bsStartY = baseline - bsTubePos * bsTubeH;
-                // Converge to baseline
-                var bsCellCY = bsStartY + (baseline - bsStartY) * bsEase;
-
-                // Deformation: stretch horizontally as cell accelerates
-                var bsStretchX = 1 + bsEase * 0.6;
-                var bsStretchY = 1 - bsEase * 0.25;
-
-                // Color: brighten toward white (oxygenation metaphor)
-                var bsFeeRatio = (blip.feeRate || 1) / (_hb._wsMedianFee || 5);
-                var bsBaseColor;
-                if (bsFeeRatio < 0.5) bsBaseColor = [139, 34, 82];
-                else if (bsFeeRatio < 1.0) bsBaseColor = [220, 53, 69];
-                else if (bsFeeRatio < 2.0) bsBaseColor = [255, 71, 87];
-                else if (bsFeeRatio < 4.0) bsBaseColor = [255, 107, 129];
-                else bsBaseColor = [255, 224, 230];
-                var bsBright = Math.min(bsEase * 1.8, 1.0);
-                var bsR = Math.round(lerp(bsBaseColor[0], 255, bsBright));
-                var bsG = Math.round(lerp(bsBaseColor[1], 255, bsBright));
-                var bsB = Math.round(lerp(bsBaseColor[2], 255, bsBright));
-
-                // Opacity: bright until last 25%
-                var bsAlpha = bsT < 0.75 ? blip.opacity : blip.opacity * (1 - (bsT - 0.75) / 0.25);
-                bsAlpha = Math.max(0, bsAlpha);
-
-                // Draw deformed cell (ellipse)
-                ctx.save();
-                ctx.translate(bsCX, bsCellCY);
-                ctx.scale(bsStretchX, bsStretchY);
-                ctx.beginPath();
-                ctx.arc(0, 0, bsCellR, 0, Math.PI * 2);
-                ctx.fillStyle = 'rgba(' + bsR + ',' + bsG + ',' + bsB + ',' + bsAlpha + ')';
-                ctx.fill(); // no shadowBlur (see brick-rendering note)
-                ctx.restore();
-                continue;
-            }
-
             // Particle absorption: blip shatters into fragments sucked into the spike
             if (blip.fadeStart > 0 && blip.particles && blip.particles.length > 0) {
                 var fadeDt = nowSec - blip.fadeStart;
@@ -2340,7 +2205,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                                     if (tSeg.points[pp] < peakY) peakY = tSeg.points[pp];
                                 }
                             }
-                            seg._cachedSpikeTop = baseline + peakY * zoom * 0.7;
+                            seg._cachedSpikeTop = baseline + peakY * 0.7;
                             break;
                         }
                     }
@@ -2412,7 +2277,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                 var dropOffset = 0;
                 var trailAlpha = 0;
                 var landingFlash = 0;
-                if (fadeIn < 1 && _hb.renderMode !== 'bloodstream') {
+                if (fadeIn < 1) {
                     var inv = 1 - fadeIn;
                     var dropEase = Math.pow(inv, 2.2);
                     if (fadeIn > 0.78) {
@@ -2428,116 +2293,17 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         trailAlpha = Math.sin((fadeIn / 0.78) * Math.PI) * 0.38;
                     }
                     bOpacity *= Math.min(1, fadeIn / 0.18);
-                } else if (age >= fadeTime && age < fadeTime + 0.28 && _hb.renderMode !== 'bloodstream') {
+                } else if (age >= fadeTime && age < fadeTime + 0.28) {
                     landingFlash = 1 - (age - fadeTime) / 0.28;
                 }
                 // During a block reveal, the old segment's leftovers fade out
                 // (harvest beat) before re-laying on the new flatline.
                 if (seg._revealFade !== undefined) bOpacity *= seg._revealFade;
 
-                if (_hb.renderMode === 'bloodstream') {
-                    // ═══ Blood cell rendering (vein tube) ═══
-                    // Cells pack tightly in a tube centered on the flatline
-                    var vs = blip.vsize || 200;
-                    var baseR = cellRadiusForVsize(vs);
-                    // Scale with zoom: gentle at low zoom, grows with zoom at high
-                    var cellRadius = baseR * Math.max(zoom * 0.4, 0.8);
-                    var cellDiam = cellRadius * 2;
-
-                    // Tube distribution: each cell gets a unique Y position.
-                    // Tube scales with zoom so cells don't overlap at high zoom
-                    // (cellRadius grows with zoom but tube was fixed at ±30px).
-                    var tubeH = Math.max(30, cellRadius * 2.5);
-                    var bobPhase = blip.bobPhase || 0;
-                    var bobSpeed = blip.bobSpeed || 1.5;
-                    // Mix bobPhase with gridX to separate cells at the same column.
-                    // Golden ratio offset ensures even distribution across columns.
-                    var colHash = ((blip.gridX || 0) * 0.6180339887) % 1;
-                    var tubePos = ((bobPhase + colHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
-                    var cellCY = baseline - tubePos * tubeH - dropOffset;
-
-                    // Bobbing: visible organic drift within the tube
-                    var bobAmpY = Math.min(cellRadius * 0.8, 5);
-                    var bobAmpX = Math.min(cellRadius * 0.5, 3);
-                    cellCY += Math.sin(nowSec * bobSpeed + bobPhase) * bobAmpY;
-                    // X jitter for organic feel (not grid-locked)
-                    var cellCX = bx + Math.cos(bobPhase * 2.31) * cellRadius * 0.4
-                                       + Math.cos(nowSec * bobSpeed * 0.7 + bobPhase) * bobAmpX;
-
-                    // Cell color based on fee rate (warm circulatory palette)
-                    var feeRatio = blip.feeRatio || 1;
-                    var cellRGB;
-                    if (feeRatio < 0.5)      cellRGB = [139, 34, 82];   // deep maroon
-                    else if (feeRatio < 1.0)  cellRGB = [220, 53, 69];   // crimson
-                    else if (feeRatio < 2.0)  cellRGB = [255, 71, 87];   // bright red
-                    else if (feeRatio < 4.0)  cellRGB = [255, 107, 129]; // pink
-                    else                      cellRGB = [255, 224, 230]; // pale/white
-
-                    // Solid opacity
-                    var cellOpacity = Math.min(bOpacity * fadeIn + 0.15, 1.0);
-                    var cellColorStr = 'rgba(' + cellRGB[0] + ',' + cellRGB[1] + ',' + cellRGB[2] + ',';
-
-                    // Draw cell body
-                    if (zoom > 6 && cellRadius > 6) {
-                        // High zoom: radial gradient (3D sphere effect)
-                        var cGrad = ctx.createRadialGradient(
-                            cellCX - cellRadius * 0.25, cellCY - cellRadius * 0.25, cellRadius * 0.05,
-                            cellCX, cellCY, cellRadius
-                        );
-                        var coreR = Math.min(cellRGB[0] + 60, 255);
-                        var coreG = Math.min(cellRGB[1] + 50, 255);
-                        var coreB = Math.min(cellRGB[2] + 40, 255);
-                        cGrad.addColorStop(0, 'rgba(' + coreR + ',' + coreG + ',' + coreB + ',' + cellOpacity + ')');
-                        cGrad.addColorStop(0.6, cellColorStr + cellOpacity + ')');
-                        cGrad.addColorStop(1, cellColorStr + (cellOpacity * 0.8) + ')');
-                        ctx.beginPath();
-                        ctx.arc(cellCX, cellCY, cellRadius, 0, Math.PI * 2);
-                        ctx.fillStyle = cGrad;
-                        ctx.fill();
-                    } else {
-                        // Low zoom: solid filled circle
-                        ctx.beginPath();
-                        ctx.arc(cellCX, cellCY, cellRadius, 0, Math.PI * 2);
-                        ctx.fillStyle = cellColorStr + cellOpacity + ')';
-                        ctx.fill();
-                    }
-
-
-                    // Cell outline for separation at zoom > 3
-                    if (zoom > 3 && cellRadius > 3) {
-                        ctx.strokeStyle = 'rgba(8, 15, 30, 0.5)';
-                        ctx.lineWidth = zoom > 8 ? 1.5 : 0.8;
-                        ctx.beginPath();
-                        ctx.arc(cellCX, cellCY, cellRadius, 0, Math.PI * 2);
-                        ctx.stroke();
-                    }
-
-                    // Fee rate text inside large cells at very high zoom
-                    if (zoom > 14 && cellRadius > 8) {
-                        ctx.font = Math.round(cellRadius * 0.5) + 'px monospace';
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'middle';
-                        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-                        ctx.fillText(blip.feePending ? 'pending' : formatFeeRate(blip.feeRate), cellCX, cellCY);
-                    }
-
-                    // Persistent highlight ring around the pinned cell
-                    if (_hb._pinnedTxid && blip.txid === _hb._pinnedTxid) {
-                        ctx.save();
-                        ctx.strokeStyle = '#ffffff';
-                        ctx.lineWidth = Math.max(2, Math.min(3.5, zoom * 0.3));
-                        ctx.shadowColor = '#00e676';
-                        ctx.shadowBlur = 10;
-                        ctx.beginPath();
-                        ctx.arc(cellCX, cellCY, cellRadius + 3, 0, Math.PI * 2);
-                        ctx.stroke();
-                        ctx.restore();
-                    }
-                } else {
-                    // Brick rendering (original)
-                    var brickBaseColor = blip.feePending && !blip.notableType
-                        ? PENDING_FEE_COLOR
-                        : blipColor;
+                // Brick rendering
+                var brickBaseColor = blip.feePending && !blip.notableType
+                    ? PENDING_FEE_COLOR
+                    : blipColor;
                     // Draw filled rectangle with 1px gap for separation
                     // Gap scales with zoom so bricks stay visually separated.
                     // strokeRect bleeds half its lineWidth outside the rect,
@@ -2819,7 +2585,6 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         }
                         ctx.restore();
                     }
-                }
             }
             ctx.shadowBlur = 0;
         }
@@ -2834,6 +2599,40 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             || (_hb._reveal && _hb._reveal.oldSeg === seg)
             || (_hb._pendingReveal && _hb._pendingReveal.oldSeg === seg)
         );
+        // Prune expired absorbing blips + particle arrays on ANY segment once their
+        // max ~6.5s shatter flight has finished (prevents ~430k blips/day memory leak
+        // on sealed historical flatlines with < MAX_BLIPS_PER_SEGMENT bricks).
+        if (seg._hasAbsorbing) {
+            var stillAbsorbing = false;
+            var hasExpiredAbsorbing = false;
+            for (var abCheck = 0; abCheck < seg.blips.length; abCheck++) {
+                var abb = seg.blips[abCheck];
+                if (abb && abb.fadeStart > 0) {
+                    if ((nowSec - abb.fadeStart) < 6.5) {
+                        stillAbsorbing = true;
+                    } else {
+                        hasExpiredAbsorbing = true;
+                    }
+                }
+            }
+            if (hasExpiredAbsorbing) {
+                seg._sortedByX = false;
+                var keptAfterAbs = [];
+                for (var abKeep = 0; abKeep < seg.blips.length; abKeep++) {
+                    var abk = seg.blips[abKeep];
+                    if (abk && abk.fadeStart > 0 && (nowSec - abk.fadeStart) >= 6.5) {
+                        abk.particles = null;
+                        abk._removed = true;
+                        continue;
+                    }
+                    keptAfterAbs.push(abk);
+                }
+                seg.blips = keptAfterAbs;
+            }
+            if (!stillAbsorbing) {
+                seg._hasAbsorbing = false;
+            }
+        }
         if (!isLiveSeg && seg.blips.length > MAX_BLIPS_PER_SEGMENT) {
             // This block reassigns/reorders seg.blips (the concat below is not
             // x-ordered), so invalidate the P3 sort cache, the next draw will
