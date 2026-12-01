@@ -2922,12 +2922,14 @@ export function flushTxBatch(nowMsOverride) {
             _hb._backlogSpreadPx = 0;
         }
     }
-    // virtualX is normally advanced by drawFrame's 60fps clock; however, if sustained
-    // bursts, throttled 1fps rAF on an occluded/screen-off window, or a tight post-carry
-    // pinch saturate every column within searchCols past liveHardMax, allow graceful
-    // rightward 1-column overflow instead of piling unbounded 500px+ skyscraper towers.
+    // virtualX is advanced ONLY by drawFrame's smooth 60fps clock during normal
+    // live streaming so fast TX bursts never hitch or teleport the camera.
+    // Allow discrete rightward overflow only when rAF is browser-throttled
+    // (occluded/screen-off overnight window) or on massive wake dumps (>80 txs
+    // in a single flush), preventing 500px+ overnight skyscrapers.
     var isMassiveWakeDump = batch.length > 200;
-    var allowFlushExtend = true;
+    var isThrottledOrMegaFlush = (_hb._lastRawFrameDt > 0.35) || batch.length >= 80;
+    var allowFlushExtend = isMassiveWakeDump || isThrottledOrMegaFlush;
     if (isMassiveWakeDump) {
         var neededBatchSpan = Math.ceil(batch.length / 8) * 5;
         if (headGridX - liveMinX < neededBatchSpan) {

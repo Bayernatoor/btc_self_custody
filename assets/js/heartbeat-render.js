@@ -919,7 +919,11 @@ export function computeLiveAdvanceRate(_hb, liveSeg) {
     }
     var avgTipH = tipCols > 0 ? (tipSum / tipCols) : 0;
     var fillRatio = Math.min(1, avgTipH / 65);
-    return FLATLINE_PX_PER_SEC * (0.22 + 0.78 * fillRatio);
+    // Normal tip (65..120px) cruises at exact 1.0x (5.0 px/s). When a fast TX
+    // burst pushes tip columns past 120px, smoothly scale up to 2.0x (10.0 px/s)
+    // so fresh columns open continuously without discrete virtualX teleports.
+    var burstBoost = avgTipH > 120 ? Math.min(1.0, ((avgTipH - 120) / 80) * 1.0) : 0;
+    return FLATLINE_PX_PER_SEC * (0.22 + 0.78 * fillRatio + burstBoost);
 }
 
 export function drawFrame(frameTime) {
@@ -951,6 +955,7 @@ export function drawFrame(frameTime) {
     var rawFrameDt = _hb.lastFrameTime > 0 ? (now - _hb.lastFrameTime) : 0;
     var dt = rawFrameDt > 0.5 ? 0.5 : rawFrameDt; // clamp animations/easing to avoid huge jumps on tab switch
     _hb.lastFrameTime = now;
+    _hb._lastRawFrameDt = rawFrameDt;
 
     var isHistory = _hb._viewMode === 'history';
 
@@ -965,7 +970,20 @@ export function drawFrame(frameTime) {
 
     // ── Advance live flatline ──────────────────────────────
     var liveSeg = (!isHistory && _hb.timeline.length > 0) ? _hb.timeline[_hb.timeline.length - 1] : null;
-    var liveRatePx = computeLiveAdvanceRate(_hb, liveSeg);
+    var targetLiveRatePx = computeLiveAdvanceRate(_hb, liveSeg);
+    var liveRatePx;
+    if (targetLiveRatePx <= 0) {
+        _hb._smoothedLiveRate = 0;
+        liveRatePx = 0;
+    } else if (!_hb._smoothedLiveRate || _hb._smoothedLiveRate <= 0) {
+        _hb._smoothedLiveRate = targetLiveRatePx;
+        liveRatePx = targetLiveRatePx;
+    } else {
+        // Exponentially smooth advance speed (~0.4s time constant) so transitions
+        // between quiet, normal, and fast bursts glide without sudden lurches.
+        _hb._smoothedLiveRate += (targetLiveRatePx - _hb._smoothedLiveRate) * Math.min(1, dt * 2.5);
+        liveRatePx = _hb._smoothedLiveRate;
+    }
     if (liveRatePx > 0) {
         // When a visible tab is browser-throttled to ~0.5-2Hz (occluded/screen-off
         // window, rawFrameDt in 0.5..5s) while SSE keeps delivering txs, honour the

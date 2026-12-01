@@ -13,6 +13,7 @@ mod hall_of_fame_records;
 pub mod heartbeat_client;
 pub mod heartbeat_sync;
 pub mod horizon_data;
+pub mod lineage;
 pub mod server_fns;
 pub mod types;
 

@@ -166,7 +166,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (coverage_note, set_coverage_note) = signal(Option::<String>::None);
     let (pinned_tx, set_pinned_tx) = signal(Option::<PinnedTxView>::None);
     let (lineage_direct_only, set_lineage_direct_only) = signal(false);
-    let (show_lineage_info, set_show_lineage_info) = signal(false);
+    let (show_package_inspector, set_show_package_inspector) = signal(false);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (expecting_lineage_txid, set_expecting_lineage_txid) =
         signal(Option::<String>::None);
@@ -236,6 +236,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (arrival_rate, set_arrival_rate) = signal(Option::<f64>::None);
     let (io_expanded, set_io_expanded) = signal(false);
+    let (tx_panel_collapsed, set_tx_panel_collapsed) = signal(false);
     let (copied_io, set_copied_io) = signal(Option::<String>::None);
     let (last_io_txid, set_last_io_txid) = signal(Option::<String>::None);
     Effect::new(move || {
@@ -243,6 +244,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         if cur != last_io_txid.get_untracked() {
             set_last_io_txid.set(cur);
             set_io_expanded.set(false);
+            set_tx_panel_collapsed.set(false);
             set_copied_io.set(None);
         }
     });
@@ -1218,7 +1220,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }}
                     </Show>
 
-                    // In-place live Pinned Transaction Detail Panel (visible in fullscreen too)
+                    // Floating bottom-docked Pinned Transaction Detail Drawer (visible in fullscreen too).
+                    // Anchored with dedicated bottom clearance (`bottom-10 sm:bottom-12`) so users can still
+                    // grab and swipe/scroll along the bottom edge of the timeline canvas unobstructed.
                     <Show when=move || pinned_tx.get().is_some()>
                         {
                             move || {
@@ -1241,6 +1245,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 } else {
                                     band_label.to_string()
                                 };
+                                let fee_rate_short_bar = fee_rate_short.clone();
                                 let fee_rate_tip = format!("Fee band: {band_label}");
                                 let fee_paid_text = tx
                                     .fee
@@ -1295,23 +1300,55 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     .as_deref()
                                     .filter(|s| !s.is_empty())
                                     .map(str::to_string);
-                                let status_for_header = tx.status.clone();
-                                let status_for_footer = tx.status.clone();
+                                let status_for_badge = tx.status.clone();
+                                let status_for_actions = tx.status.clone();
+                                let status_for_col1 = tx.status.clone();
                                 let is_unconfirmed = matches!(tx.status, PinnedTxStatus::Unconfirmed);
                                 let deep = tx.deep.clone();
                                 let deep_loading = tx.deep_loading;
 
+                                let has_lineage = deep
+                                    .as_ref()
+                                    .and_then(|d| d.lineage.as_ref())
+                                    .is_some();
+                                let has_rbf = deep
+                                    .as_ref()
+                                    .and_then(|d| d.rbf.as_ref())
+                                    .is_some_and(|r| r.timeline.len() > 1);
+                                let has_op_return = op_return.is_some();
+                                let has_context_section = has_lineage || has_rbf || has_op_return;
+
+                                let io_counts = deep.as_ref().map(|d| {
+                                    let tin = d.inputs.unwrap_or(d.input_items.len() as u64);
+                                    let tout = d.outputs.unwrap_or(d.output_items.len() as u64);
+                                    let has_items = !d.input_items.is_empty() || !d.output_items.is_empty();
+                                    (tin, tout, has_items)
+                                });
+                                let deep_for_col3 = deep.clone();
+                                let deep_for_io = deep.clone();
+
                                 view! {
                                     <div
                                         id="heartbeat-pinned-tx-panel"
-                                        class="absolute inset-x-2 top-2 sm:inset-x-auto sm:top-3 sm:right-3 lg:top-4 lg:right-4 z-20 w-auto sm:w-[350px] lg:w-[400px] 2xl:w-[430px] bg-[#071320]/95 border border-white/15 rounded-xl shadow-2xl backdrop-blur-md text-xs lg:text-[13px] font-mono text-white/85 overflow-hidden max-h-[calc(100%-1rem)] sm:max-h-[calc(100%-1.5rem)] overflow-y-auto"
+                                        class=move || {
+                                            let height_cls = if tx_panel_collapsed.get() {
+                                                "max-h-14"
+                                            } else if io_expanded.get() {
+                                                "max-h-[72%] sm:max-h-[66%]"
+                                            } else {
+                                                "max-h-[54%] sm:max-h-[50%]"
+                                            };
+                                            format!(
+                                                "absolute inset-x-2 sm:inset-x-4 lg:inset-x-6 bottom-10 sm:bottom-12 z-20 mx-auto max-w-6xl bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {height_cls}"
+                                            )
+                                        }
                                     >
-                                        // Header: status pill + protocol feature chips + close button
-                                        <div class="flex items-start justify-between gap-2 px-3.5 py-2.5 border-b border-white/10 bg-white/[0.02]">
-                                            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                                                {match status_for_header {
+                                        // Slim Top Bar: status + inline TXID + quiet flags + actions + collapse/close
+                                        <div class="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 py-2.5 bg-white/[0.025] border-b border-white/[0.08]">
+                                            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                                                {match status_for_badge {
                                                     PinnedTxStatus::Unconfirmed => view! {
-                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] lg:text-[11px] font-bold tracking-wider bg-[#00e676]/15 border border-[#00e676]/40 text-[#00e676]">
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#00e676]/12 border border-[#00e676]/35 text-[#00e676] shrink-0">
                                                             <span class="w-1.5 h-1.5 rounded-full bg-[#00e676]"></span>
                                                             "IN MEMPOOL"
                                                         </span>
@@ -1326,141 +1363,83 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             "CONFIRMED".to_string()
                                                         };
                                                         view! {
-                                                            <div class="flex flex-wrap items-center gap-1.5">
-                                                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] lg:text-[11px] font-bold tracking-wider bg-[#f7931a]/15 border border-[#f7931a]/40 text-[#f7931a]">
-                                                                    <span class="w-1.5 h-1.5 rounded-full bg-[#00e676]"></span>
-                                                                    {badge_text}
-                                                                </span>
-                                                                {(block_height > 0).then(|| view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/40 text-[10px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
-                                                                        on:click=move |_| {
-                                                                            #[cfg(feature = "hydrate")]
-                                                                            {
-                                                                                let client = hb_client.try_with_value(|c| c.clone()).flatten();
-                                                                                if let Some(c) = client {
-                                                                                    c.view_block_height(block_height);
-                                                                                    return;
-                                                                                }
-                                                                            }
-                                                                            let _ = hb_v2_focus_block_height(block_height);
-                                                                        }
-                                                                    >
-                                                                        "View block"
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        class="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 border border-white/15 text-[10px] font-semibold text-white/80 cursor-pointer transition-colors"
-                                                                        on:click=move |_| show_block_detail_js(block_height)
-                                                                    >
-                                                                        "Details"
-                                                                    </button>
-                                                                })}
-                                                            </div>
-                                                        }.into_any()
-                                                    }
-                                                    PinnedTxStatus::Replaced { final_txid, final_status, final_block_height, .. } => {
-                                                        let final_jump_id = final_txid.clone();
-                                                        let sub_note = if final_status == "confirmed" {
-                                                            match final_block_height {
-                                                                Some(h) if h > 0 => format!(
-                                                                    "Replacement confirmed #{}",
-                                                                    super::helpers::format_number(h)
-                                                                ),
-                                                                _ => "Replacement confirmed".to_string(),
-                                                            }
-                                                        } else if final_status == "unconfirmed" {
-                                                            "Replacement active in mempool".to_string()
-                                                        } else {
-                                                            "Superseded via Replace-By-Fee".to_string()
-                                                        };
-                                                        view! {
-                                                            <div class="flex flex-col gap-1">
-                                                                <div class="flex flex-wrap items-center gap-1.5">
-                                                                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] lg:text-[11px] font-bold tracking-wider bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a]">
-                                                                        <span class="w-1.5 h-1.5 rounded-full bg-[#f7931a]"></span>
-                                                                        "RBF REPLACED"
-                                                                    </span>
-                                                                    {(!final_jump_id.is_empty()).then(|| {
-                                                                        let jump_id = final_jump_id.clone();
-                                                                        view! {
-                                                                            <button
-                                                                                type="button"
-                                                                                class="px-2 py-0.5 rounded bg-[#f7931a]/20 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[10px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
-                                                                                on:click=move |_| {
-                                                                                    #[cfg(feature = "hydrate")]
-                                                                                    {
-                                                                                        let client = hb_client.try_with_value(|c| c.clone()).flatten();
-                                                                                        if let Some(c) = client {
-                                                                                            c.search(&format!("tx:{jump_id}"));
-                                                                                        }
-                                                                                    }
-                                                                                    #[cfg(not(feature = "hydrate"))]
-                                                                                    let _ = &jump_id;
-                                                                                }
-                                                                            >
-                                                                                "View replacement \u{2192}"
-                                                                            </button>
-                                                                        }
-                                                                    })}
-                                                                </div>
-                                                                <span class="text-[10px] text-white/65">{sub_note}</span>
-                                                            </div>
-                                                        }.into_any()
-                                                    }
-                                                    PinnedTxStatus::Removed => view! {
-                                                        <div class="flex flex-col gap-0.5">
-                                                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] lg:text-[11px] font-bold tracking-wider bg-[#f44336]/15 border border-[#f44336]/35 text-[#ff8a80] w-fit">
-                                                                "REMOVED FROM MEMPOOL"
+                                                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#f7931a]/12 border border-[#f7931a]/35 text-[#f7931a] shrink-0">
+                                                                <span class="w-1.5 h-1.5 rounded-full bg-[#00e676]"></span>
+                                                                {badge_text}
                                                             </span>
-                                                            <span class="text-[10px] text-white/60">"Replaced or evicted"</span>
-                                                        </div>
+                                                        }.into_any()
+                                                    }
+                                                    PinnedTxStatus::Replaced { .. } => view! {
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#f7931a]/12 border border-[#f7931a]/40 text-[#f7931a] shrink-0">
+                                                            <span class="w-1.5 h-1.5 rounded-full bg-[#f7931a]"></span>
+                                                            "RBF REPLACED"
+                                                        </span>
+                                                    }.into_any(),
+                                                    PinnedTxStatus::Removed => view! {
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#f44336]/15 border border-[#f44336]/35 text-[#ff8a80] shrink-0">
+                                                            "REMOVED"
+                                                        </span>
                                                     }.into_any(),
                                                 }}
-                                                {header_features.into_iter().map(|feat| {
-                                                    let (fg, border, bg, tip) = match feat.as_str() {
-                                                        "RBF" => (
-                                                            "#f7931a",
-                                                            "rgba(247,147,26,0.4)",
-                                                            "rgba(247,147,26,0.12)",
-                                                            "Replace-By-Fee (BIP-125): sender can bump the fee before confirmation",
-                                                        ),
-                                                        "Taproot" => (
-                                                            "#c084fc",
-                                                            "rgba(192,132,252,0.4)",
-                                                            "rgba(192,132,252,0.12)",
-                                                            "Uses Taproot (SegWit v1 / P2TR) outputs",
-                                                        ),
-                                                        "SegWit" => (
-                                                            "#38bdf8",
-                                                            "rgba(56,189,248,0.4)",
-                                                            "rgba(56,189,248,0.12)",
-                                                            "Uses Segregated Witness (BIP-141) witness data",
-                                                        ),
-                                                        "Coinbase" => (
-                                                            "#ffd700",
-                                                            "rgba(255,215,0,0.4)",
-                                                            "rgba(255,215,0,0.12)",
-                                                            "Block reward coinbase transaction",
-                                                        ),
-                                                        _ => (
-                                                            "#cbd5e1",
-                                                            "rgba(203,213,225,0.3)",
-                                                            "rgba(203,213,225,0.10)",
-                                                            "Transaction script/protocol feature",
-                                                        ),
-                                                    };
-                                                    view! {
-                                                        <span
-                                                            data-tip=tip
-                                                            class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide border"
-                                                            style=format!("color:{fg};border-color:{border};background:{bg}")
-                                                        >
-                                                            {feat}
-                                                        </span>
+
+                                                // Click-to-copy TXID inline
+                                                <button
+                                                    type="button"
+                                                    data-tip=format!("Click to copy TXID: {txid_full}")
+                                                    class="group inline-flex items-center gap-1.5 text-white/95 hover:text-white cursor-pointer transition-colors min-w-0"
+                                                    on:click=move |_| {
+                                                        #[cfg(feature = "hydrate")]
+                                                        {
+                                                            if let Some(win) = leptos::web_sys::window() {
+                                                                let clipboard = win.navigator().clipboard();
+                                                                let _ = clipboard.write_text(&txid_copy);
+                                                                set_copied_txid.set(true);
+                                                                leptos::prelude::set_timeout(
+                                                                    move || {
+                                                                        let _ = set_copied_txid.try_set(false);
+                                                                    },
+                                                                    std::time::Duration::from_millis(1500),
+                                                                );
+                                                            }
+                                                        }
                                                     }
-                                                }).collect_view()}
+                                                >
+                                                    <span class="font-mono text-[11px] sm:text-xs font-semibold truncate">{txid_short}</span>
+                                                    {move || if copied_txid.get() {
+                                                        view! {
+                                                            <span class="text-[10px] text-[#00e676] font-semibold shrink-0">"Copied"</span>
+                                                        }.into_any()
+                                                    } else {
+                                                        view! {
+                                                            <svg class="w-3.5 h-3.5 shrink-0 text-white/80 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
+                                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                            </svg>
+                                                        }.into_any()
+                                                    }}
+                                                </button>
+
+                                                // Quiet inline script/protocol flags (no competing neon chips)
+                                                {(!header_features.is_empty()).then(|| view! {
+                                                    <span class="hidden sm:inline-flex items-center gap-1 text-[10px] text-white/70">
+                                                        <span class="text-white/35">"\u{b7}"</span>
+                                                        {header_features.into_iter().enumerate().map(|(i, feat)| {
+                                                            let tip = match feat.as_str() {
+                                                                "RBF" => "Replace-By-Fee (BIP-125): sender can bump the fee before confirmation",
+                                                                "Taproot" => "Uses Taproot (SegWit v1 / P2TR) outputs",
+                                                                "SegWit" => "Uses Segregated Witness (BIP-141) witness data",
+                                                                "Coinbase" => "Block reward coinbase transaction",
+                                                                _ => "Transaction script/protocol feature",
+                                                            };
+                                                            view! {
+                                                                {(i > 0).then(|| view! { <span class="text-white/35">"\u{b7}"</span> })}
+                                                                <span data-tip=tip class="text-white/80 hover:text-white transition-colors">{feat}</span>
+                                                            }
+                                                        }).collect_view()}
+                                                    </span>
+                                                })}
+
+                                                // Notable category link (only when flagged)
                                                 {notable.map(|(label, color)| {
                                                     let slug = match label {
                                                         "Whale" => "whale",
@@ -1477,695 +1456,31 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         <a
                                                             href=href
                                                             title="Browse this category in The Lookout"
-                                                            class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide border hover:brightness-125 transition-all"
-                                                            style=format!("color: {color}; border-color: {color}66; background-color: {color}1a")
+                                                            class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wide border hover:brightness-125 transition-all"
+                                                            style=format!("color: {color}; border-color: {color}55; background-color: {color}16")
                                                         >
                                                             {label}
                                                         </a>
                                                     }
                                                 })}
-                                            </div>
-                                            <button
-                                                type="button"
-                                                aria-label="Close transaction panel"
-                                                title="Close"
-                                                class="w-6 h-6 shrink-0 rounded-md bg-white/5 hover:bg-white/15 text-white/70 hover:text-white flex items-center justify-center text-sm cursor-pointer transition-colors"
-                                                on:click=move |_| {
-                                                    set_copied_txid.set(false);
-                                                    #[cfg(feature = "hydrate")]
-                                                    {
-                                                        let client = hb_client.try_with_value(|c| c.clone()).flatten();
-                                                        if let Some(c) = client {
-                                                            c.clear_pinned_tx();
-                                                            return;
-                                                        }
-                                                    }
-                                                    set_pinned_tx.set(None);
-                                                    hb_v2_set_pinned_tx(None);
-                                                }
-                                            >
-                                                "\u{00D7}"
-                                            </button>
-                                        </div>
 
-                                        // Body
-                                        <div class="px-3.5 py-3 space-y-3">
-                                            // Labeled TXID + Copy
-                                            <div class="pb-2 border-b border-white/10 space-y-1">
-                                                <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">
-                                                    "Transaction ID"
-                                                </div>
-                                                <div class="flex items-center justify-between gap-2">
-                                                    <span class="text-xs text-white font-medium truncate select-all" data-tip=txid_full.clone()>
-                                                        {txid_short}
+                                                // Inline fee rate when collapsed to 1-line ticker
+                                                {move || tx_panel_collapsed.get().then(|| view! {
+                                                    <span class="hidden sm:inline-flex items-center gap-1.5 font-mono text-[11px] text-white/85 tabular-nums pl-1">
+                                                        <span class="text-white/25">"\u{b7}"</span>
+                                                        <span class="w-1.5 h-1.5 rounded-full shrink-0" style=format!("background-color: {band_color}")></span>
+                                                        <span>{fee_rate_short_bar.clone()}</span>
                                                     </span>
-                                                    <button
-                                                        type="button"
-                                                        class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] text-white/95 cursor-pointer transition-colors shrink-0"
-                                                        on:click=move |_| {
-                                                            #[cfg(feature = "hydrate")]
-                                                            {
-                                                                if let Some(win) = leptos::web_sys::window() {
-                                                                    let clipboard = win.navigator().clipboard();
-                                                                    let _ = clipboard.write_text(&txid_copy);
-                                                                    set_copied_txid.set(true);
-                                                                    leptos::prelude::set_timeout(
-                                                                        move || {
-                                                                            let _ = set_copied_txid.try_set(false);
-                                                                        },
-                                                                        std::time::Duration::from_millis(1500),
-                                                                    );
-                                                                }
-                                                            }
-                                                        }
-                                                    >
-                                                        {move || if copied_txid.get() { "Copied" } else { "Copy" }}
-                                                    </button>
-                                                </div>
+                                                })}
                                             </div>
 
-                                            // Queue position hero readout while unconfirmed.
-                                            // Reads `pinned_queue` inside its own reactive scope so 2.5s
-                                            // queue refreshes update only these text nodes without remounting
-                                            // the panel, resetting I/O scroll, or detaching active tooltips.
-                                            {is_unconfirmed.then(|| {
-                                                let q_view = Signal::derive(move || {
-                                                    match pinned_queue.get() {
-                                                        Some(q) => format_queue_position(q),
-                                                        None => (
-                                                            "Awaiting fee details".to_string(),
-                                                            String::new(),
-                                                            "#e2e8f0",
-                                                        ),
-                                                    }
-                                                });
-                                                view! {
-                                                    <div
-                                                        class="rounded-lg bg-white/[0.05] border border-white/15 border-l-2 px-3 py-2"
-                                                        style=move || format!("border-left-color: {}", q_view.get().2)
-                                                        data-tip="Estimated from solo fee rate (sat/vB) across observed mempool transactions.\nCPFP packages and miner policy can move a transaction ahead or behind."
-                                                    >
-                                                        <div class="flex items-baseline justify-between gap-2">
-                                                            <span class="text-[10px] lg:text-[11px] text-white/85 font-medium tracking-wide uppercase">
-                                                                "Queue Position (est.)"
-                                                            </span>
-                                                            <span
-                                                                class="text-sm lg:text-[15px] font-bold tabular-nums"
-                                                                style=move || format!("color: {}", q_view.get().2)
-                                                            >
-                                                                {move || q_view.get().0}
-                                                            </span>
-                                                        </div>
-                                                        <div
-                                                            class=move || {
-                                                                if q_view.get().1.is_empty() {
-                                                                    "hidden"
-                                                                } else {
-                                                                    "text-[11px] text-white/90 tabular-nums mt-0.5"
-                                                                }
-                                                            }
-                                                        >
-                                                            {move || q_view.get().1}
-                                                        </div>
-                                                    </div>
-                                                }
-                                            })}
-
-                                            // Clean aligned 3x2 Key Metrics Grid
-                                            <div class="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs lg:text-[13px]">
-                                                <div data-tip=fee_rate_tip>
-                                                    <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">"Fee Rate"</div>
-                                                    <div class="flex items-center gap-1.5 text-white font-semibold tabular-nums mt-0.5">
-                                                        <span
-                                                            class="w-2 h-2 rounded-full shrink-0"
-                                                            style=format!("background-color: {band_color}")
-                                                        ></span>
-                                                        <span>{fee_rate_short}</span>
-                                                    </div>
-                                                </div>
-                                                <div>
-                                                    <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">"Fee Paid"</div>
-                                                    <div class="text-white font-semibold tabular-nums mt-0.5">{fee_paid_text}</div>
-                                                </div>
-                                                <div>
-                                                    <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">"Output Value"</div>
-                                                    <div class="text-white font-semibold tabular-nums mt-0.5">{value_text}</div>
-                                                </div>
-                                                <div>
-                                                    <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">"Size"</div>
-                                                    <div class="text-white font-semibold tabular-nums mt-0.5">{size_text}</div>
-                                                </div>
-                                                <div>
-                                                    <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">"First Observed"</div>
-                                                    <div class="text-white font-semibold tabular-nums mt-0.5">{first_seen_text}</div>
-                                                </div>
-                                                <div>
-                                                    <div class="text-[10px] lg:text-[11px] text-white/80 font-medium tracking-wide uppercase">"Weight"</div>
-                                                    <div class="text-white font-semibold tabular-nums mt-0.5">{weight_text}</div>
-                                                </div>
-                                            </div>
-
-                                            // OP_RETURN text (strictly text nodes, never inner_html)
-                                            {op_return.map(|msg| view! {
-                                                <div class="rounded-lg bg-white/[0.04] border border-[#ffa500]/30 px-2.5 py-2 space-y-1">
-                                                    <div class="text-[10px] lg:text-[11px] text-[#ffa500] uppercase font-semibold">"OP_RETURN Message"</div>
-                                                    <p class="text-[11px] lg:text-xs text-white/90 break-words whitespace-pre-wrap">{msg}</p>
-                                                </div>
-                                            })}
-
-                                            // RBF Replacement Timeline card (shown for both replaced txs and winning replacements)
-                                            {deep.as_ref().and_then(|d| d.rbf.clone()).filter(|r| r.timeline.len() > 1).map(|rbf| {
-                                                let total_hops = rbf.timeline.len();
-                                                let bump_badge = rbf
-                                                    .timeline
-                                                    .first()
-                                                    .and_then(|h| h.fee_rate_sat_per_vb())
-                                                    .zip(rbf.timeline.last().and_then(|h| h.fee_rate_sat_per_vb()))
-                                                    .filter(|(first_r, _)| *first_r > 0.0)
-                                                    .map(|(first_r, last_r)| {
-                                                        let pct = ((last_r - first_r) / first_r * 100.0).round() as i64;
-                                                        if pct >= 0 {
-                                                            format!("+{pct}% fee rate")
-                                                        } else {
-                                                            format!("{pct}% fee rate")
-                                                        }
-                                                    });
-                                                let final_status_for_rows = rbf.final_status.clone();
-                                                let final_height_for_rows = rbf.final_block_height;
-                                                let viewing_id = current_txid_for_rbf.clone();
-                                                let hops = rbf.timeline.clone();
-                                                view! {
-                                                    <div class="rounded-lg bg-[#f7931a]/[0.06] border border-[#f7931a]/30 p-2.5 space-y-2 text-[10px] lg:text-[11px] font-mono">
-                                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                                            <span class="text-[#f7931a] font-semibold uppercase tracking-wider text-[10px]">
-                                                                {format!("RBF Timeline ({total_hops} versions)")}
-                                                            </span>
-                                                            {bump_badge.map(|b| view! {
-                                                                <span class="px-1.5 py-0.5 rounded bg-[#f7931a]/15 border border-[#f7931a]/35 text-[9px] font-semibold text-[#f7931a]">
-                                                                    {b}
-                                                                </span>
-                                                            })}
-                                                        </div>
-                                                        <div class="space-y-1">
-                                                            {hops.into_iter().enumerate().map(|(idx, hop)| {
-                                                                let is_viewing = hop.txid.eq_ignore_ascii_case(&viewing_id);
-                                                                let is_last = idx + 1 == total_hops;
-                                                                let short = format!(
-                                                                    "{}\u{2026}{}",
-                                                                    hop.txid.get(..8).unwrap_or(&hop.txid),
-                                                                    hop.txid.get(hop.txid.len().saturating_sub(6)..).unwrap_or(""),
-                                                                );
-                                                                let rate_label = match hop.fee_rate_sat_per_vb() {
-                                                                    Some(r) if r < 1.0 => format!("{r:.2} sat/vB"),
-                                                                    Some(r) => format!("{r:.1} sat/vB"),
-                                                                    None => "--".to_string(),
-                                                                };
-                                                                let status_chip = if !is_last {
-                                                                    "Replaced".to_string()
-                                                                } else if final_status_for_rows == "confirmed" {
-                                                                    match final_height_for_rows {
-                                                                        Some(h) if h > 0 => format!("#{}", super::helpers::format_number(h)),
-                                                                        _ => "Confirmed".to_string(),
-                                                                    }
-                                                                } else if final_status_for_rows == "unconfirmed" {
-                                                                    "Active".to_string()
-                                                                } else {
-                                                                    "Latest".to_string()
-                                                                };
-                                                                let hop_txid = hop.txid.clone();
-                                                                let row_cls = if is_viewing {
-                                                                    "w-full flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#f7931a]/15 border border-[#f7931a]/45 text-white text-left"
-                                                                } else {
-                                                                    "w-full flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#0a1a2e]/70 hover:bg-[#f7931a]/12 border border-white/10 hover:border-[#f7931a]/35 text-white/80 hover:text-white cursor-pointer transition-colors text-left"
-                                                                };
-                                                                let chip_cls = if !is_last {
-                                                                    "text-[9px] text-white/50"
-                                                                } else if final_status_for_rows == "confirmed" || final_status_for_rows == "unconfirmed" {
-                                                                    "text-[9px] text-[#00e676] font-semibold"
-                                                                } else {
-                                                                    "text-[9px] text-[#f7931a]"
-                                                                };
-                                                                view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class=row_cls
-                                                                        title=format!("Inspect v{} ({})", idx + 1, hop_txid)
-                                                                        on:click=move |_| {
-                                                                            if is_viewing {
-                                                                                return;
-                                                                            }
-                                                                            #[cfg(feature = "hydrate")]
-                                                                            {
-                                                                                let client = hb_client.try_with_value(|c| c.clone()).flatten();
-                                                                                if let Some(c) = client {
-                                                                                    c.search(&format!("tx:{hop_txid}"));
-                                                                                }
-                                                                            }
-                                                                            #[cfg(not(feature = "hydrate"))]
-                                                                            let _ = &hop_txid;
-                                                                        }
-                                                                    >
-                                                                        <span class="inline-flex items-center gap-1.5 min-w-0">
-                                                                            <span class="text-[#f7931a] font-bold">{format!("v{}", idx + 1)}</span>
-                                                                            <span class="truncate">{short}</span>
-                                                                        </span>
-                                                                        <span class="inline-flex items-center gap-2 shrink-0">
-                                                                            <span class="text-white/90 font-semibold">{rate_label}</span>
-                                                                            <span class=chip_cls>{status_chip}</span>
-                                                                        </span>
-                                                                    </button>
-                                                                }
-                                                            }).collect_view()}
-                                                        </div>
-                                                    </div>
-                                                }
-                                            })}
-
-                                            // Mempool Package & Parent/Child Lineage card (unconfirmed chains / CPFP)
-                                            {deep.as_ref().and_then(|d| d.lineage.clone()).map(|lin| {
-                                                let pkg_vb = lin.ancestor_vsize.max(lin.descendant_vsize);
-                                                let pkg_summary = format!(
-                                                    "{} anc \u{b7} {} desc \u{b7} {} vB",
-                                                    lin.ancestor_count,
-                                                    lin.descendant_count,
-                                                    super::helpers::format_number(pkg_vb),
-                                                );
-                                                let parents_list = lin.parents.clone();
-                                                let children_list = lin.children.clone();
-                                                let cpfp_boosted = lin.cpfp_boosted;
-                                                let paying_for_parent = lin.paying_for_parent;
-                                                let has_deep_tree = lin.ancestors.len() > parents_list.len()
-                                                    || lin.descendants.len() > children_list.len();
-                                                let eff_rate_str = if lin.effective_fee_rate < 1.0 {
-                                                    format!("{:.2} sat/vB", lin.effective_fee_rate)
-                                                } else {
-                                                    format!("{:.1} sat/vB", lin.effective_fee_rate)
-                                                };
-                                                view! {
-                                                    <div class="rounded-lg bg-sky-500/[0.06] border border-sky-400/25 p-2.5 space-y-2 text-[10px] lg:text-[11px] font-mono">
-                                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                                            <div class="inline-flex items-center gap-1.5">
-                                                                <span class="text-sky-300 font-semibold uppercase tracking-wider text-[10px]">
-                                                                    "Mempool Package & Lineage"
-                                                                </span>
-                                                                <button
-                                                                    type="button"
-                                                                    aria-label="How mempool package and lineage work"
-                                                                    aria-expanded=move || if show_lineage_info.get() { "true" } else { "false" }
-                                                                    title="How mempool packages, CPFP, and parent/child arcs work"
-                                                                    on:click=move |_| set_show_lineage_info.update(|v| *v = !*v)
-                                                                    class=move || if show_lineage_info.get() {
-                                                                        "inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-sans font-bold bg-sky-400/25 text-sky-200 border border-sky-400/50 cursor-pointer transition-colors"
-                                                                    } else {
-                                                                        "inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-sans font-bold bg-white/10 hover:bg-sky-400/20 text-white/70 hover:text-sky-200 border border-white/15 cursor-pointer transition-colors"
-                                                                    }
-                                                                >"i"</button>
-                                                            </div>
-                                                            <div class="flex items-center gap-2">
-                                                                <span class="text-white/75">{pkg_summary}</span>
-                                                                {has_deep_tree.then(|| view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        aria-pressed=move || if lineage_direct_only.get() { "true" } else { "false" }
-                                                                        on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
-                                                                        class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-white/10 hover:bg-white/20 text-white/85 border border-white/15 cursor-pointer transition-colors"
-                                                                        title="Toggle between direct parents/children only and full ancestor/descendant tree"
-                                                                    >
-                                                                        {move || if lineage_direct_only.get() { "Direct only" } else { "Full tree" }}
-                                                                    </button>
-                                                                })}
-                                                            </div>
-                                                        </div>
-                                                        <div class=move || if show_lineage_info.get() {
-                                                            "font-sans text-[11px] leading-relaxed text-white/80 bg-[#0a1a2e]/90 border border-sky-400/25 rounded-md p-2.5 space-y-1.5"
-                                                        } else {
-                                                            "hidden"
-                                                        }>
-                                                            <p>
-                                                                "Unconfirmed transactions can spend outputs from other unconfirmed transactions, forming a parent-to-child chain waiting in the mempool."
-                                                            </p>
-                                                            <p>
-                                                                <strong class="text-white/95">"CPFP & Effective Mining Rate: "</strong>
-                                                                "Miners must include all unconfirmed parents before a child can confirm. A higher-fee child can boost a low-fee parent at their combined package rate (CPFP), while a child spending an unconfirmed parent is scored at its combined ancestor rate."
-                                                            </p>
-                                                            <p class="text-white/70">
-                                                                "On the canvas, cyan flows in from parents (-1) and emerald flows out to children (+1). Click any highlighted brick or tx pill to walk the chain."
-                                                            </p>
-                                                        </div>
-                                                        <div class="flex flex-wrap items-center justify-between gap-2 bg-[#0a1a2e]/70 rounded px-2 py-1 border border-white/10">
-                                                            <span class="text-white/75">"Effective Mining Rate"</span>
-                                                            <span class="inline-flex items-center gap-1.5">
-                                                                <span class="text-white font-bold">{eff_rate_str}</span>
-                                                                {cpfp_boosted.then(|| view! {
-                                                                    <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-semibold text-emerald-300">"CPFP boosted"</span>
-                                                                })}
-                                                                {(!cpfp_boosted && paying_for_parent).then(|| view! {
-                                                                    <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-semibold text-amber-300">"Paying for parent"</span>
-                                                                })}
-                                                            </span>
-                                                        </div>
-                                                        {(!parents_list.is_empty()).then(|| view! {
-                                                            <div class="space-y-1">
-                                                                <div class="text-[10px] text-sky-300/90 font-semibold uppercase tracking-wider">
-                                                                    {format!("Unconfirmed Parents ({})", parents_list.len())}
-                                                                </div>
-                                                                <div class="flex flex-wrap gap-1.5">
-                                                                    {parents_list.into_iter().map(|ptx| {
-                                                                        let short = short_io_label(&ptx);
-                                                                        let target = ptx.clone();
-                                                                        view! {
-                                                                            <button
-                                                                                type="button"
-                                                                                title=format!("Pin parent transaction {ptx}")
-                                                                                class="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 hover:text-white cursor-pointer transition-colors"
-                                                                                 on:click=move |_| {
-                                                                                    #[cfg(feature = "hydrate")]
-                                                                                    {
-                                                                                        set_expecting_lineage_txid.set(Some(target.clone()));
-                                                                                        if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
-                                                                                            c.search(&target);
-                                                                                        }
-                                                                                    }
-                                                                                    #[cfg(not(feature = "hydrate"))]
-                                                                                    {
-                                                                                        let _ = &target;
-                                                                                    }
-                                                                                }
-                                                                            >
-                                                                                "\u{2191} "{short}
-                                                                            </button>
-                                                                        }
-                                                                    }).collect_view()}
-                                                                </div>
-                                                            </div>
-                                                        })}
-                                                        {(!children_list.is_empty()).then(|| view! {
-                                                            <div class="space-y-1">
-                                                                <div class="text-[10px] text-emerald-300/90 font-semibold uppercase tracking-wider">
-                                                                    {format!("Unconfirmed Children ({})", children_list.len())}
-                                                                </div>
-                                                                <div class="flex flex-wrap gap-1.5">
-                                                                    {children_list.into_iter().map(|ctx| {
-                                                                        let short = short_io_label(&ctx);
-                                                                        let target = ctx.clone();
-                                                                        view! {
-                                                                            <button
-                                                                                type="button"
-                                                                                title=format!("Pin child transaction {ctx}")
-                                                                                class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 hover:text-white cursor-pointer transition-colors"
-                                                                                 on:click=move |_| {
-                                                                                    #[cfg(feature = "hydrate")]
-                                                                                    {
-                                                                                        set_expecting_lineage_txid.set(Some(target.clone()));
-                                                                                        if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
-                                                                                            c.search(&target);
-                                                                                        }
-                                                                                    }
-                                                                                    #[cfg(not(feature = "hydrate"))]
-                                                                                    {
-                                                                                        let _ = &target;
-                                                                                    }
-                                                                                }
-                                                                            >
-                                                                                "\u{2193} "{short}
-                                                                            </button>
-                                                                        }
-                                                                    }).collect_view()}
-                                                                </div>
-                                                            </div>
-                                                        })}
-                                                    </div>
-                                                }
-                                            })}
-
-                                            // Collapsible Inputs & Outputs disclosure (replaces redundant counts row)
-                                            {if let Some(d) = deep {
-                                                let total_in = d.inputs.unwrap_or(d.input_items.len() as u64);
-                                                let total_out = d.outputs.unwrap_or(d.output_items.len() as u64);
-                                                let has_io_items = !d.input_items.is_empty() || !d.output_items.is_empty();
-                                                let in_items = d.input_items.clone();
-                                                let out_items = d.output_items.clone();
-                                                let extra_in = total_in.saturating_sub(in_items.len() as u64);
-                                                let extra_out = total_out.saturating_sub(out_items.len() as u64);
-                                                let io_toggle_label = format!(
-                                                    "Inputs & Outputs ({} \u{2192} {})",
-                                                    super::helpers::format_number(total_in),
-                                                    super::helpers::format_number(total_out),
-                                                );
-                                                view! {
-                                                    <div>
-                                                        {has_io_items.then(|| {
-                                                            view! {
-                                                                <div class="rounded-lg bg-white/[0.04] border border-white/15 overflow-hidden">
-                                                                    <button
-                                                                        type="button"
-                                                                        aria-expanded=move || if io_expanded.get() { "true" } else { "false" }
-                                                                        class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-mono text-white/95 hover:text-white hover:bg-white/[0.06] cursor-pointer transition-colors"
-                                                                        on:click=move |_| set_io_expanded.update(|v| *v = !*v)
-                                                                    >
-                                                                        <span>{io_toggle_label}</span>
-                                                                        <span class="text-[10px] text-white/80">
-                                                                            {move || if io_expanded.get() { "\u{25BE}" } else { "\u{25B8}" }}
-                                                                        </span>
-                                                                    </button>
-                                                                    <div
-                                                                        class=move || {
-                                                                            if io_expanded.get() {
-                                                                                "px-2.5 pb-2.5 pt-1 border-t border-white/10 max-h-52 overflow-y-auto space-y-2.5 text-[10px] lg:text-[11px]"
-                                                                            } else {
-                                                                                "hidden"
-                                                                            }
-                                                                        }
-                                                                    >
-                                                                            {(!in_items.is_empty()).then(|| view! {
-                                                                                <div class="space-y-1">
-                                                                                    <div class="text-[10px] text-white/85 font-semibold uppercase tracking-wider">
-                                                                                        {format!("Inputs ({})", super::helpers::format_number(total_in))}
-                                                                                    </div>
-                                                                                    {in_items.iter().enumerate().map(|(idx, entry)| {
-                                                                                        let st_badge = entry.script_type.clone();
-                                                                                        let show_label = st_badge.as_deref() != Some(entry.label.as_str());
-                                                                                        let short_lbl = short_io_label(&entry.label);
-                                                                                        let amt = entry
-                                                                                            .value
-                                                                                            .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
-                                                                                            .unwrap_or_else(|| "--".to_string());
-                                                                                        let row_key = format!("in:{idx}");
-                                                                                        let copy_val = entry.copy.clone();
-                                                                                        let full_lbl = copy_val.clone().unwrap_or_else(|| entry.label.clone());
-                                                                                        view! {
-                                                                                            <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0">
-                                                                                                <div class="flex items-center gap-1.5 min-w-0">
-                                                                                                    {st_badge.map(|st| view! {
-                                                                                                        <span class="px-1.5 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] font-semibold text-white/80 tracking-tight shrink-0">{st}</span>
-                                                                                                    })}
-                                                                                                    {if let Some(copy_str) = copy_val {
-                                                                                                        let row_key_click = row_key.clone();
-                                                                                                        let row_key_view = row_key.clone();
-                                                                                                        let tip = format!("Click to copy: {full_lbl}");
-                                                                                                        view! {
-                                                                                                            <button
-                                                                                                                type="button"
-                                                                                                                data-tip=tip
-                                                                                                                class="group inline-flex items-center gap-1.5 text-left text-white/85 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
-                                                                                                                on:click=move |_| {
-                                                                                                                    #[cfg(feature = "hydrate")]
-                                                                                                                    {
-                                                                                                                        if let Some(win) = leptos::web_sys::window() {
-                                                                                                                            let _ = win.navigator().clipboard().write_text(&copy_str);
-                                                                                                                            let k = row_key_click.clone();
-                                                                                                                            set_copied_io.set(Some(k.clone()));
-                                                                                                                            set_timeout(
-                                                                                                                                move || {
-                                                                                                                                    let _ = set_copied_io.try_update(|cur| {
-                                                                                                                                        if cur.as_deref() == Some(k.as_str()) {
-                                                                                                                                            *cur = None;
-                                                                                                                                        }
-                                                                                                                                    });
-                                                                                                                                },
-                                                                                                                                std::time::Duration::from_millis(1500),
-                                                                                                                            );
-                                                                                                                        }
-                                                                                                                    }
-                                                                                                                    #[cfg(not(feature = "hydrate"))]
-                                                                                                                    {
-                                                                                                                        let _ = (&copy_str, &row_key_click);
-                                                                                                                    }
-                                                                                                                }
-                                                                                                            >
-                                                                                                                <span class="truncate">{short_lbl}</span>
-                                                                                                                {move || {
-                                                                                                                    if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
-                                                                                                                        view! {
-                                                                                                                            <span class="text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
-                                                                                                                        }.into_any()
-                                                                                                                    } else {
-                                                                                                                        view! {
-                                                                                                                            <svg class="w-3 h-3 shrink-0 text-white/65 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                                                                                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                                                                                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                                                                                                                            </svg>
-                                                                                                                        }.into_any()
-                                                                                                                    }
-                                                                                                                }}
-                                                                                                            </button>
-                                                                                                        }.into_any()
-                                                                                                    } else if show_label {
-                                                                                                        view! {
-                                                                                                            <span class="text-white/80 truncate min-w-0" title=full_lbl>{short_lbl}</span>
-                                                                                                        }.into_any()
-                                                                                                    } else {
-                                                                                                        view! { <span></span> }.into_any()
-                                                                                                    }}
-                                                                                                </div>
-                                                                                                <span class="text-white/95 font-medium tabular-nums shrink-0">{amt}</span>
-                                                                                            </div>
-                                                                                        }
-                                                                                    }).collect_view()}
-                                                                                    {(extra_in > 0).then(|| view! {
-                                                                                        <div class="text-[10px] text-white/55 pt-0.5">
-                                                                                            {format!("+ {} more inputs (see mempool.space)", super::helpers::format_number(extra_in))}
-                                                                                        </div>
-                                                                                    })}
-                                                                                </div>
-                                                                            })}
-                                                                            {(!out_items.is_empty()).then(|| view! {
-                                                                                <div class="space-y-1">
-                                                                                    <div class="text-[10px] text-white/85 font-semibold uppercase tracking-wider">
-                                                                                        {format!("Outputs ({})", super::helpers::format_number(total_out))}
-                                                                                    </div>
-                                                                                    {out_items.iter().enumerate().map(|(idx, entry)| {
-                                                                                        let st_badge = entry.script_type.clone();
-                                                                                        let show_label = st_badge.as_deref() != Some(entry.label.as_str());
-                                                                                        let short_lbl = short_io_label(&entry.label);
-                                                                                        let amt = entry
-                                                                                            .value
-                                                                                            .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
-                                                                                            .unwrap_or_else(|| "--".to_string());
-                                                                                        let row_key = format!("out:{idx}");
-                                                                                        let copy_val = entry.copy.clone();
-                                                                                        let full_lbl = copy_val.clone().unwrap_or_else(|| entry.label.clone());
-                                                                                        view! {
-                                                                                            <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0">
-                                                                                                <div class="flex items-center gap-1.5 min-w-0">
-                                                                                                    {st_badge.map(|st| view! {
-                                                                                                        <span class="px-1.5 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] font-semibold text-white/80 tracking-tight shrink-0">{st}</span>
-                                                                                                    })}
-                                                                                                    {if let Some(copy_str) = copy_val {
-                                                                                                        let row_key_click = row_key.clone();
-                                                                                                        let row_key_view = row_key.clone();
-                                                                                                        let tip = format!("Click to copy: {full_lbl}");
-                                                                                                        view! {
-                                                                                                            <button
-                                                                                                                type="button"
-                                                                                                                data-tip=tip
-                                                                                                                class="group inline-flex items-center gap-1.5 text-left text-white/85 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
-                                                                                                                on:click=move |_| {
-                                                                                                                    #[cfg(feature = "hydrate")]
-                                                                                                                    {
-                                                                                                                        if let Some(win) = leptos::web_sys::window() {
-                                                                                                                            let _ = win.navigator().clipboard().write_text(&copy_str);
-                                                                                                                            let k = row_key_click.clone();
-                                                                                                                            set_copied_io.set(Some(k.clone()));
-                                                                                                                            set_timeout(
-                                                                                                                                move || {
-                                                                                                                                    let _ = set_copied_io.try_update(|cur| {
-                                                                                                                                        if cur.as_deref() == Some(k.as_str()) {
-                                                                                                                                            *cur = None;
-                                                                                                                                        }
-                                                                                                                                    });
-                                                                                                                                },
-                                                                                                                                std::time::Duration::from_millis(1500),
-                                                                                                                            );
-                                                                                                                        }
-                                                                                                                    }
-                                                                                                                    #[cfg(not(feature = "hydrate"))]
-                                                                                                                    {
-                                                                                                                        let _ = (&copy_str, &row_key_click);
-                                                                                                                    }
-                                                                                                                }
-                                                                                                            >
-                                                                                                                <span class="truncate">{short_lbl}</span>
-                                                                                                                {move || {
-                                                                                                                    if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
-                                                                                                                        view! {
-                                                                                                                            <span class="text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
-                                                                                                                        }.into_any()
-                                                                                                                    } else {
-                                                                                                                        view! {
-                                                                                                                            <svg class="w-3 h-3 shrink-0 text-white/65 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                                                                                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                                                                                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                                                                                                                            </svg>
-                                                                                                                        }.into_any()
-                                                                                                                    }
-                                                                                                                }}
-                                                                                                            </button>
-                                                                                                        }.into_any()
-                                                                                                    } else if show_label {
-                                                                                                        view! {
-                                                                                                            <span class="text-white/80 truncate min-w-0" title=full_lbl>{short_lbl}</span>
-                                                                                                        }.into_any()
-                                                                                                    } else {
-                                                                                                        view! { <span></span> }.into_any()
-                                                                                                    }}
-                                                                                                </div>
-                                                                                                <span class="text-white/95 font-medium tabular-nums shrink-0">{amt}</span>
-                                                                                            </div>
-                                                                                        }
-                                                                                    }).collect_view()}
-                                                                                    {(extra_out > 0).then(|| view! {
-                                                                                        <div class="text-[10px] text-white/55 pt-0.5">
-                                                                                            {format!("+ {} more outputs (see mempool.space)", super::helpers::format_number(extra_out))}
-                                                                                        </div>
-                                                                                    })}
-                                                                                </div>
-                                                                            })}
-                                                                    </div>
-                                                                </div>
-                                                            }
-                                                        })}
-                                                    </div>
-                                                }.into_any()
-                                            } else if deep_loading {
-                                                let show_lineage_skeleton = is_unconfirmed
-                                                    && expecting_lineage_txid
-                                                        .get_untracked()
-                                                        .as_deref()
-                                                        == Some(tx.txid.as_str());
-                                                view! {
-                                                    <div class="space-y-2 pt-1">
-                                                        {show_lineage_skeleton.then(|| view! {
-                                                            <div class="rounded-lg bg-sky-500/[0.04] border border-sky-400/15 p-2.5 space-y-2 animate-pulse">
-                                                                <div class="flex items-center justify-between gap-2">
-                                                                    <div class="h-3 w-36 rounded bg-white/10"></div>
-                                                                    <div class="h-3 w-20 rounded bg-white/10"></div>
-                                                                </div>
-                                                                <div class="h-6 w-full rounded bg-white/[0.06]"></div>
-                                                                <div class="flex gap-1.5">
-                                                                    <div class="h-5 w-24 rounded bg-white/[0.07]"></div>
-                                                                    <div class="h-5 w-24 rounded bg-white/[0.07]"></div>
-                                                                </div>
-                                                            </div>
-                                                        })}
-                                                        <div class="rounded-lg bg-white/[0.03] border border-white/10 px-2.5 py-2 text-[10px] lg:text-[11px] font-mono text-white/60">
-                                                            "Loading inputs, outputs, weight..."
-                                                        </div>
-                                                    </div>
-                                                }.into_any()
-                                            } else {
-                                                view! { <div></div> }.into_any()
-                                            }}
-                                        </div>
-
-                                        // Footer actions
-                                        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 lg:px-4 lg:py-2.5 border-t border-white/10 bg-white/[0.02]">
-                                            <div class="flex items-center gap-2">
-                                                {match status_for_footer {
+                                            // Right action cluster
+                                            <div class="flex items-center gap-1.5 shrink-0">
+                                                {match status_for_actions {
                                                     PinnedTxStatus::Unconfirmed => view! {
                                                         <button
                                                             type="button"
-                                                            class="px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-md bg-[#00e676]/15 hover:bg-[#00e676]/25 border border-[#00e676]/40 text-[11px] lg:text-xs 2xl:text-sm font-semibold text-[#00e676] cursor-pointer transition-colors"
+                                                            class="px-2 py-0.5 rounded-md bg-[#00e676]/12 hover:bg-[#00e676]/22 border border-[#00e676]/35 text-[10px] sm:text-[11px] font-semibold text-[#00e676] cursor-pointer transition-colors"
                                                             on:click=move |_| {
                                                                 let focused = hb_v2_focus_tx(&txid_locate);
                                                                 if !focused {
@@ -2176,13 +1491,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 }
                                                             }
                                                         >
-                                                            "Locate brick"
+                                                            "Locate"
                                                         </button>
                                                     }.into_any(),
                                                     PinnedTxStatus::Confirmed { block_height, .. } if block_height > 0 => view! {
                                                         <button
                                                             type="button"
-                                                            class="px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/40 text-[11px] lg:text-xs 2xl:text-sm font-semibold text-[#f7931a] cursor-pointer transition-colors"
+                                                            class="px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/40 text-[10px] sm:text-[11px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
                                                             on:click=move |_| {
                                                                 #[cfg(feature = "hydrate")]
                                                                 {
@@ -2199,10 +1514,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         </button>
                                                         <button
                                                             type="button"
-                                                            class="px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-md bg-white/5 hover:bg-white/15 border border-white/15 text-[11px] lg:text-xs 2xl:text-sm font-semibold text-white/75 cursor-pointer transition-colors"
+                                                            class="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-white/[0.05] hover:bg-white/15 border border-white/12 text-[10px] sm:text-[11px] font-medium text-white/75 hover:text-white cursor-pointer transition-colors"
                                                             on:click=move |_| show_block_detail_js(block_height)
                                                         >
-                                                            "Details"
+                                                            "Block details"
                                                         </button>
                                                     }.into_any(),
                                                     PinnedTxStatus::Replaced { final_txid, .. } if !final_txid.is_empty() => {
@@ -2210,7 +1525,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         view! {
                                                             <button
                                                                 type="button"
-                                                                class="px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[11px] lg:text-xs 2xl:text-sm font-semibold text-[#f7931a] cursor-pointer transition-colors"
+                                                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/28 border border-[#f7931a]/45 text-[10px] sm:text-[11px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
                                                                 on:click=move |_| {
                                                                     #[cfg(feature = "hydrate")]
                                                                     {
@@ -2223,7 +1538,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     let _ = &jump_id;
                                                                 }
                                                             >
-                                                                "Jump to replacement \u{2192}"
+                                                                <span>"View replacement"</span>
+                                                                <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                    <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                </svg>
                                                             </button>
                                                         }.into_any()
                                                     }
@@ -2231,7 +1549,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 }}
                                                 <button
                                                     type="button"
-                                                    class="px-2.5 py-1 lg:px-3 lg:py-1.5 rounded-md bg-white/5 hover:bg-white/15 border border-white/15 text-[11px] lg:text-xs 2xl:text-sm font-semibold text-white/75 cursor-pointer transition-colors"
+                                                    class="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[10px] sm:text-[11px] text-white/85 hover:text-white cursor-pointer transition-colors"
                                                     on:click=move |_| {
                                                         #[cfg(feature = "hydrate")]
                                                         {
@@ -2253,40 +1571,845 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         }
                                                     }
                                                 >
-                                                    {move || if copied_tx_link.get() { "Link copied" } else { "Copy link" }}
+                                                    {move || if copied_tx_link.get() { "Copied" } else { "Link" }}
                                                 </button>
-                                            </div>
-                                            <div class="flex items-center gap-3">
-                                                {notable.map(|(label, _)| {
-                                                    let slug = match label {
-                                                        "Whale" => "whale",
-                                                        "Round #" => "round_number",
-                                                        "Large Inscription" => "large_inscription",
-                                                        "Consolidation" => "consolidation",
-                                                        "Fan-out" => "fan_out",
-                                                        "Fee Outlier" => "fee_outlier",
-                                                        "OP_RETURN Msg" => "op_return_msg",
-                                                        _ => "all",
-                                                    };
-                                                    let href = format!("/observatory/lookout?type={slug}");
-                                                    view! {
-                                                        <a
-                                                            href=href
-                                                            class="text-[11px] lg:text-xs text-[#f7931a]/90 hover:text-[#f7931a] font-medium transition-colors"
-                                                        >
-                                                            "The Lookout \u{2192}"
-                                                        </a>
-                                                    }
-                                                })}
                                                 <a
                                                     href=mempool_url
                                                     target="_blank"
                                                     rel="noopener noreferrer"
-                                                    class="text-[11px] lg:text-xs text-white/80 hover:text-[#f7931a] transition-colors"
+                                                    class="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[10px] sm:text-[11px] text-white/85 hover:text-[#f7931a] transition-colors"
                                                 >
-                                                    "mempool.space \u{2192}"
+                                                    <span>"mempool.space"</span>
+                                                    <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                        <path d="M7 17 17 7M9 7h8v8"/>
+                                                    </svg>
                                                 </a>
+                                                <button
+                                                    type="button"
+                                                    aria-label=move || if tx_panel_collapsed.get() { "Expand transaction drawer" } else { "Collapse transaction drawer" }
+                                                    title=move || if tx_panel_collapsed.get() { "Expand drawer" } else { "Collapse to ticker" }
+                                                    class="w-6 h-6 shrink-0 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white/90 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+                                                    on:click=move |_| set_tx_panel_collapsed.update(|v| *v = !*v)
+                                                >
+                                                    {move || if tx_panel_collapsed.get() {
+                                                        view! {
+                                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                <path d="m18 15-6-6-6 6"/>
+                                                            </svg>
+                                                        }.into_any()
+                                                    } else {
+                                                        view! {
+                                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                <path d="m6 9 6 6 6-6"/>
+                                                            </svg>
+                                                        }.into_any()
+                                                    }}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label="Close transaction panel"
+                                                    title="Close"
+                                                    class="w-6 h-6 shrink-0 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white/90 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+                                                    on:click=move |_| {
+                                                        set_copied_txid.set(false);
+                                                        #[cfg(feature = "hydrate")]
+                                                        {
+                                                            let client = hb_client.try_with_value(|c| c.clone()).flatten();
+                                                            if let Some(c) = client {
+                                                                c.clear_pinned_tx();
+                                                                return;
+                                                            }
+                                                        }
+                                                        set_pinned_tx.set(None);
+                                                        hb_v2_set_pinned_tx(None);
+                                                    }
+                                                >
+                                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                        <path d="M18 6 6 18M6 6l12 12"/>
+                                                    </svg>
+                                                </button>
                                             </div>
+                                        </div>
+
+                                        // Scrollable Drawer Body (hidden when collapsed to ticker)
+                                        <div class=move || if tx_panel_collapsed.get() { "hidden" } else { "flex-1 min-h-0 overflow-y-auto" }>
+                                            // Calm 3-column hairline grid (wider Col 3 for Package/RBF breathing room)
+                                            <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
+                                                // Column 1: Queue Position / Status + Fee
+                                                <div class="px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
+                                                    {if is_unconfirmed {
+                                                        // Reads `pinned_queue` inside its own reactive scope so 2.5s
+                                                        // refreshes update only these nodes without remounting the drawer.
+                                                        let q_view = Signal::derive(move || {
+                                                            match pinned_queue.get() {
+                                                                Some(q) => format_queue_position(q),
+                                                                None => (
+                                                                    "Awaiting fee details".to_string(),
+                                                                    String::new(),
+                                                                    "#e2e8f0",
+                                                                ),
+                                                            }
+                                                        });
+                                                        view! {
+                                                            <div
+                                                                class="border-l-2 pl-2.5 py-0.5"
+                                                                style=move || format!("border-left-color: {}", q_view.get().2)
+                                                                data-tip="Estimated from solo fee rate (sat/vB) across observed mempool transactions.\nCPFP packages and miner policy can move a transaction ahead or behind."
+                                                            >
+                                                                <div class="flex items-baseline justify-between gap-2">
+                                                                    <span class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Queue (est.)"</span>
+                                                                    <span
+                                                                        class="font-mono text-xs sm:text-sm font-bold tabular-nums"
+                                                                        style=move || format!("color: {}", q_view.get().2)
+                                                                    >
+                                                                        {move || q_view.get().0}
+                                                                    </span>
+                                                                </div>
+                                                                <div
+                                                                    class=move || if q_view.get().1.is_empty() {
+                                                                        "hidden"
+                                                                    } else {
+                                                                        "text-[11px] text-white/80 tabular-nums mt-0.5 truncate"
+                                                                    }
+                                                                >
+                                                                    {move || q_view.get().1}
+                                                                </div>
+                                                            </div>
+                                                        }.into_any()
+                                                    } else {
+                                                        let status_note = match status_for_col1 {
+                                                            PinnedTxStatus::Confirmed { block_height, .. } if block_height > 0 => format!(
+                                                                "Confirmed in block #{}",
+                                                                super::helpers::format_number(block_height)
+                                                            ),
+                                                            PinnedTxStatus::Confirmed { .. } => "Confirmed on chain".to_string(),
+                                                            PinnedTxStatus::Replaced { final_status, final_block_height, .. } => {
+                                                                if final_status == "confirmed" {
+                                                                    match final_block_height {
+                                                                        Some(h) if h > 0 => format!(
+                                                                            "Replacement confirmed #{}",
+                                                                            super::helpers::format_number(h)
+                                                                        ),
+                                                                        _ => "Replacement confirmed".to_string(),
+                                                                    }
+                                                                } else if final_status == "unconfirmed" {
+                                                                    "Replacement active in mempool".to_string()
+                                                                } else {
+                                                                    "Superseded via Replace-By-Fee".to_string()
+                                                                }
+                                                            }
+                                                            PinnedTxStatus::Removed => "Replaced or evicted from mempool".to_string(),
+                                                            PinnedTxStatus::Unconfirmed => String::new(),
+                                                        };
+                                                        view! {
+                                                            <div class="border-l-2 border-white/20 pl-2.5 py-0.5 text-[11px] text-white/75">
+                                                                {status_note}
+                                                            </div>
+                                                        }.into_any()
+                                                    }}
+
+                                                    <div class="grid grid-cols-2 gap-3 pt-1">
+                                                        <div data-tip=fee_rate_tip>
+                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Fee Rate"</div>
+                                                            <div class="flex items-center gap-1.5 font-mono text-white font-semibold tabular-nums mt-0.5">
+                                                                <span
+                                                                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                                                                    style=format!("background-color: {band_color}")
+                                                                ></span>
+                                                                <span class="truncate">{fee_rate_short}</span>
+                                                            </div>
+                                                        </div>
+                                                        <div>
+                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Fee Paid"</div>
+                                                            <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{fee_paid_text}</div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                // Column 2: Vitals & Upward I/O Toggle
+                                                <div class="px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
+                                                    <div class="grid grid-cols-2 gap-x-4 gap-y-3">
+                                                        <div>
+                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Output Value"</div>
+                                                            <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{value_text}</div>
+                                                        </div>
+                                                        <div>
+                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Size / Weight"</div>
+                                                            <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">
+                                                                <span>{size_text}</span>
+                                                                <span class="text-[10px] text-white/70 font-normal ml-1">{weight_text}</span>
+                                                            </div>
+                                                        </div>
+                                                        <div>
+                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"First Observed"</div>
+                                                            <div class="font-mono text-white/95 tabular-nums mt-0.5 truncate">{first_seen_text}</div>
+                                                        </div>
+                                                        <div>
+                                                            <div class="inline-flex items-center gap-1 text-[10px] text-white/80 font-semibold uppercase tracking-wider">
+                                                                <span>"Inputs"</span>
+                                                                <svg class="w-3 h-3 text-white/75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                    <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                </svg>
+                                                                <span>"Outputs"</span>
+                                                            </div>
+                                                            <div class="mt-0.5">
+                                                                {match io_counts {
+                                                                    Some((tin, tout, true)) => {
+                                                                        let tin_txt = super::helpers::format_number(tin);
+                                                                        let tout_txt = super::helpers::format_number(tout);
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-expanded=move || if io_expanded.get() { "true" } else { "false" }
+                                                                                class=move || if io_expanded.get() {
+                                                                                    "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded bg-white/12 border border-white/25 font-mono text-white font-semibold tabular-nums cursor-pointer transition-colors"
+                                                                                } else {
+                                                                                    "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded bg-white/[0.05] hover:bg-white/12 border border-white/15 font-mono text-white/95 hover:text-white font-semibold tabular-nums cursor-pointer transition-colors"
+                                                                                }
+                                                                                on:click=move |_| set_io_expanded.update(|v| *v = !*v)
+                                                                            >
+                                                                                <span>{tin_txt}</span>
+                                                                                <svg class="w-3 h-3 text-white/80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                    <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                                </svg>
+                                                                                <span>{tout_txt}</span>
+                                                                                <svg
+                                                                                    class=move || if io_expanded.get() {
+                                                                                        "w-3.5 h-3.5 text-white/90 shrink-0 rotate-90 transition-transform"
+                                                                                    } else {
+                                                                                        "w-3.5 h-3.5 text-white/85 shrink-0 transition-transform"
+                                                                                    }
+                                                                                    fill="none"
+                                                                                    stroke="currentColor"
+                                                                                    viewBox="0 0 24 24"
+                                                                                    stroke-width="2.5"
+                                                                                    stroke-linecap="round"
+                                                                                    stroke-linejoin="round"
+                                                                                    aria-hidden="true"
+                                                                                >
+                                                                                    <path d="m9 6 6 6-6 6"/>
+                                                                                </svg>
+                                                                            </button>
+                                                                        }.into_any()
+                                                                    }
+                                                                    Some((tin, tout, false)) => view! {
+                                                                        <span class="inline-flex items-center gap-1.5 font-mono text-white/90 font-semibold tabular-nums">
+                                                                            <span>{super::helpers::format_number(tin)}</span>
+                                                                            <svg class="w-3 h-3 text-white/80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                            </svg>
+                                                                            <span>{super::helpers::format_number(tout)}</span>
+                                                                        </span>
+                                                                    }.into_any(),
+                                                                    None if deep_loading => view! {
+                                                                        <span class="text-[11px] text-white/45 animate-pulse">"Loading..."</span>
+                                                                    }.into_any(),
+                                                                    None => view! {
+                                                                        <span class="text-white/50">"--"</span>
+                                                                    }.into_any(),
+                                                                }}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                // Column 3: Contextual Details (Package / RBF / OP_RETURN / Quick Flow Preview)
+                                                <div class="px-4 py-3.5 space-y-2.5 min-w-0">
+                                                    // 3a. Mempool Package & Lineage
+                                                    {deep_for_col3.as_ref().and_then(|d| d.lineage.clone()).map(|lin| {
+                                                        let parents_list = lin.parents.clone();
+                                                        let children_list = lin.children.clone();
+                                                        let cpfp_boosted = lin.cpfp_boosted;
+                                                        let paying_for_parent = lin.paying_for_parent;
+                                                        let has_deep_tree = lin.ancestors.len() > parents_list.len()
+                                                            || lin.descendants.len() > children_list.len();
+                                                        let eff_rate_str = if lin.effective_fee_rate < 1.0 {
+                                                            format!("{:.2} sat/vB", lin.effective_fee_rate)
+                                                        } else {
+                                                            format!("{:.1} sat/vB", lin.effective_fee_rate)
+                                                        };
+                                                        let shape_cls = super::package_inspector::shape_badge_classes(lin.shape);
+                                                        let shape_text = if lin.shape_label.is_empty() {
+                                                            lin.shape.badge_label().to_string()
+                                                        } else {
+                                                            lin.shape_label.clone()
+                                                        };
+                                                        let shape_tip = lin.shape_detail.clone();
+                                                        let total_pkg_txs = lin.total_reported_txs();
+                                                        let near_limit = lin.near_core_limit();
+                                                        let peak_count = lin.ancestor_count.max(lin.descendant_count);
+                                                        view! {
+                                                            <div class="space-y-2.5 text-[10px] sm:text-[11px]">
+                                                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                                                    <div class="inline-flex flex-wrap items-center gap-1.5 min-w-0">
+                                                                        <span class="text-white/80 font-semibold uppercase tracking-wider text-[10px]">"Package"</span>
+                                                                        <span
+                                                                            data-tip=shape_tip
+                                                                            tabindex="0"
+                                                                            class=format!("px-1.5 py-0.5 rounded border text-[10px] font-medium {}", shape_cls)
+                                                                        >
+                                                                            {shape_text}
+                                                                        </span>
+                                                                        <span
+                                                                            tabindex="0"
+                                                                            role="img"
+                                                                            aria-label="How mempool packages and lineage work"
+                                                                            data-tip="Miners must confirm all unconfirmed parents before a child can confirm. A higher-fee child can lift a low-fee parent at their combined package rate (CPFP).\n\nClick any parent or child pill below to walk the chain.\n\nCyan arcs: parents (-1)\nEmerald arcs: children (+1)"
+                                                                            class="inline-flex items-center justify-center w-[18px] h-[18px] rounded-full bg-white/[0.10] hover:bg-white/20 text-white/95 hover:text-white border-[1.5px] border-white/35 hover:border-white/55 transition-colors"
+                                                                        >
+                                                                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                <path d="M12 16v-5"/>
+                                                                                <path d="M12 7.5h.01"/>
+                                                                            </svg>
+                                                                        </span>
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-[11px] font-semibold text-[#fdba74] hover:text-white cursor-pointer transition-colors shrink-0"
+                                                                        title="Open topological package DAG, sortable hop table, and JSON/CSV/DOT/Mermaid export"
+                                                                        on:click=move |_| set_show_package_inspector.set(true)
+                                                                    >
+                                                                        <span>{format!("Inspect Tree ({total_pkg_txs})")}</span>
+                                                                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                            <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                        </svg>
+                                                                    </button>
+                                                                </div>
+
+                                                                <div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-white/75">
+                                                                    <span class="inline-flex flex-wrap items-center gap-1.5">
+                                                                        <span
+                                                                            tabindex="0"
+                                                                            data-tip="Fee rate miners see for this transaction after accounting for unconfirmed parents and any higher-fee child boosting it (CPFP)."
+                                                                        >
+                                                                            "Eff. "<strong class="font-mono text-white tabular-nums">{eff_rate_str}</strong>
+                                                                        </span>
+                                                                        {cpfp_boosted.then(|| view! {
+                                                                            <span
+                                                                                tabindex="0"
+                                                                                data-tip="Child-Pays-For-Parent: a higher-fee descendant is lifting this transaction's effective fee rate."
+                                                                                class="text-emerald-300 font-semibold"
+                                                                            >
+                                                                                "\u{b7} CPFP boost"
+                                                                            </span>
+                                                                        })}
+                                                                        {(!cpfp_boosted && paying_for_parent).then(|| view! {
+                                                                            <span
+                                                                                tabindex="0"
+                                                                                data-tip="This transaction spends a lower-fee unconfirmed parent, pulling its combined ancestor fee rate down."
+                                                                                class="text-amber-300 font-semibold"
+                                                                            >
+                                                                                "\u{b7} Paying for parent"
+                                                                            </span>
+                                                                        })}
+                                                                        {near_limit.then(|| view! {
+                                                                            <span
+                                                                                tabindex="0"
+                                                                                class="font-mono text-[10px] text-amber-300 tabular-nums"
+                                                                                data-tip="Bitcoin Core's default mempool relay limit is 25 transactions or 101 kvB per ancestor/descendant package."
+                                                                            >
+                                                                                {format!("\u{b7} {peak_count}/25 limit")}
+                                                                            </span>
+                                                                        })}
+                                                                    </span>
+                                                                    {has_deep_tree.then(|| view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            aria-pressed=move || if lineage_direct_only.get() { "true" } else { "false" }
+                                                                            on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
+                                                                            class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/[0.06] hover:bg-white/15 text-white/75 hover:text-white border border-white/12 cursor-pointer transition-colors"
+                                                                            title="Toggle between direct parents/children only and full ancestor/descendant tree on canvas"
+                                                                        >
+                                                                            {move || if lineage_direct_only.get() { "Direct only" } else { "Full tree" }}
+                                                                        </button>
+                                                                    })}
+                                                                </div>
+
+                                                                {(!parents_list.is_empty() || !children_list.is_empty()).then(|| view! {
+                                                                    <div class="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-0.5">
+                                                                        {parents_list.into_iter().map(|ptx| {
+                                                                            let short = short_io_label(&ptx);
+                                                                            let target = ptx.clone();
+                                                                            view! {
+                                                                                <button
+                                                                                    type="button"
+                                                                                    title=format!("Pin parent transaction {ptx}")
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/12 hover:bg-sky-500/25 border border-sky-400/35 font-mono text-[10px] text-sky-200 hover:text-white cursor-pointer transition-colors"
+                                                                                    on:click=move |_| {
+                                                                                        #[cfg(feature = "hydrate")]
+                                                                                        {
+                                                                                            set_expecting_lineage_txid.set(Some(target.clone()));
+                                                                                            if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
+                                                                                                c.search(&target);
+                                                                                            }
+                                                                                        }
+                                                                                        #[cfg(not(feature = "hydrate"))]
+                                                                                        let _ = &target;
+                                                                                    }
+                                                                                >
+                                                                                    <svg class="w-3 h-3 text-sky-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                        <path d="M12 19V5m-6 6 6-6 6 6"/>
+                                                                                    </svg>
+                                                                                    <span>{short}</span>
+                                                                                </button>
+                                                                            }
+                                                                        }).collect_view()}
+                                                                        {children_list.into_iter().map(|ctx| {
+                                                                            let short = short_io_label(&ctx);
+                                                                            let target = ctx.clone();
+                                                                            view! {
+                                                                                <button
+                                                                                    type="button"
+                                                                                    title=format!("Pin child transaction {ctx}")
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/12 hover:bg-emerald-500/25 border border-emerald-400/35 font-mono text-[10px] text-emerald-200 hover:text-white cursor-pointer transition-colors"
+                                                                                    on:click=move |_| {
+                                                                                        #[cfg(feature = "hydrate")]
+                                                                                        {
+                                                                                            set_expecting_lineage_txid.set(Some(target.clone()));
+                                                                                            if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
+                                                                                                c.search(&target);
+                                                                                            }
+                                                                                        }
+                                                                                        #[cfg(not(feature = "hydrate"))]
+                                                                                        let _ = &target;
+                                                                                    }
+                                                                                >
+                                                                                    <svg class="w-3 h-3 text-emerald-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                        <path d="M12 5v14m-6-6 6 6 6-6"/>
+                                                                                    </svg>
+                                                                                    <span>{short}</span>
+                                                                                </button>
+                                                                            }
+                                                                        }).collect_view()}
+                                                                    </div>
+                                                                })}
+                                                            </div>
+                                                        }
+                                                    })}
+
+                                                    // 3b. RBF Replacement Timeline
+                                                    {deep_for_col3.as_ref().and_then(|d| d.rbf.clone()).filter(|r| r.timeline.len() > 1).map(|rbf| {
+                                                        let total_hops = rbf.timeline.len();
+                                                        let bump_badge = rbf
+                                                            .timeline
+                                                            .first()
+                                                            .and_then(|h| h.fee_rate_sat_per_vb())
+                                                            .zip(rbf.timeline.last().and_then(|h| h.fee_rate_sat_per_vb()))
+                                                            .filter(|(first_r, _)| *first_r > 0.0)
+                                                            .map(|(first_r, last_r)| {
+                                                                let pct = ((last_r - first_r) / first_r * 100.0).round() as i64;
+                                                                if pct >= 0 {
+                                                                    format!("+{pct}% fee")
+                                                                } else {
+                                                                    format!("{pct}% fee")
+                                                                }
+                                                            });
+                                                        let final_status_for_rows = rbf.final_status.clone();
+                                                        let final_height_for_rows = rbf.final_block_height;
+                                                        let viewing_id = current_txid_for_rbf.clone();
+                                                        let hops = rbf.timeline.clone();
+                                                        let top_div = if has_lineage { "pt-2 border-t border-white/[0.07] space-y-1.5" } else { "space-y-1.5" };
+                                                        view! {
+                                                            <div class=top_div>
+                                                                <div class="flex items-center justify-between gap-2 text-[10px]">
+                                                                    <span class="text-[#f7931a] uppercase tracking-wider font-semibold">
+                                                                        {format!("RBF ({total_hops} versions)")}
+                                                                    </span>
+                                                                    {bump_badge.map(|b| view! {
+                                                                        <span class="font-mono text-[#fdba74] font-semibold tabular-nums">{b}</span>
+                                                                    })}
+                                                                </div>
+                                                                <div class="space-y-1 max-h-20 overflow-y-auto">
+                                                                    {hops.into_iter().enumerate().map(|(idx, hop)| {
+                                                                        let is_viewing = hop.txid.eq_ignore_ascii_case(&viewing_id);
+                                                                        let is_last = idx + 1 == total_hops;
+                                                                        let short = format!(
+                                                                            "{}\u{2026}{}",
+                                                                            hop.txid.get(..6).unwrap_or(&hop.txid),
+                                                                            hop.txid.get(hop.txid.len().saturating_sub(4)..).unwrap_or(""),
+                                                                        );
+                                                                        let rate_label = match hop.fee_rate_sat_per_vb() {
+                                                                            Some(r) if r < 1.0 => format!("{r:.2} sat/vB"),
+                                                                            Some(r) => format!("{r:.1} sat/vB"),
+                                                                            None => "--".to_string(),
+                                                                        };
+                                                                        let status_chip = if !is_last {
+                                                                            "Replaced".to_string()
+                                                                        } else if final_status_for_rows == "confirmed" {
+                                                                            match final_height_for_rows {
+                                                                                Some(h) if h > 0 => format!("#{}", super::helpers::format_number(h)),
+                                                                                _ => "Confirmed".to_string(),
+                                                                            }
+                                                                        } else if final_status_for_rows == "unconfirmed" {
+                                                                            "Active".to_string()
+                                                                        } else {
+                                                                            "Latest".to_string()
+                                                                        };
+                                                                        let hop_txid = hop.txid.clone();
+                                                                        let row_cls = if is_viewing {
+                                                                            "w-full flex items-center justify-between gap-2 px-2 py-0.5 rounded bg-[#f7931a]/15 border border-[#f7931a]/40 text-[10px] text-white text-left"
+                                                                        } else {
+                                                                            "w-full flex items-center justify-between gap-2 px-2 py-0.5 rounded bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-[10px] text-white/80 hover:text-white cursor-pointer transition-colors text-left"
+                                                                        };
+                                                                        let chip_cls = if !is_last {
+                                                                            "text-[9px] text-white/45"
+                                                                        } else if final_status_for_rows == "confirmed" || final_status_for_rows == "unconfirmed" {
+                                                                            "text-[9px] text-[#00e676] font-semibold"
+                                                                        } else {
+                                                                            "text-[9px] text-[#f7931a]"
+                                                                        };
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class=row_cls
+                                                                                title=format!("Inspect v{} ({})", idx + 1, hop_txid)
+                                                                                on:click=move |_| {
+                                                                                    if is_viewing {
+                                                                                        return;
+                                                                                    }
+                                                                                    #[cfg(feature = "hydrate")]
+                                                                                    {
+                                                                                        let client = hb_client.try_with_value(|c| c.clone()).flatten();
+                                                                                        if let Some(c) = client {
+                                                                                            c.search(&format!("tx:{hop_txid}"));
+                                                                                        }
+                                                                                    }
+                                                                                    #[cfg(not(feature = "hydrate"))]
+                                                                                    let _ = &hop_txid;
+                                                                                }
+                                                                            >
+                                                                                <span class="inline-flex items-center gap-1.5 font-mono min-w-0">
+                                                                                    <span class="text-[#f7931a] font-bold">{format!("v{}", idx + 1)}</span>
+                                                                                    <span class="truncate">{short}</span>
+                                                                                </span>
+                                                                                <span class="inline-flex items-center gap-1.5 shrink-0">
+                                                                                    <span class="font-mono text-white/90 font-semibold tabular-nums">{rate_label}</span>
+                                                                                    <span class=chip_cls>{status_chip}</span>
+                                                                                </span>
+                                                                            </button>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            </div>
+                                                        }
+                                                    })}
+
+                                                    // 3c. OP_RETURN message
+                                                    {op_return.map(|msg| {
+                                                        let top_div = if has_lineage || has_rbf { "pt-2 border-t border-white/[0.07] space-y-1" } else { "space-y-1" };
+                                                        view! {
+                                                            <div class=top_div>
+                                                                <div class="text-[10px] text-[#ffa500] uppercase tracking-wider font-semibold">"OP_RETURN"</div>
+                                                                <p class="font-mono text-[11px] text-white/85 break-words line-clamp-3 whitespace-pre-wrap">{msg}</p>
+                                                            </div>
+                                                        }
+                                                    })}
+
+                                                    // 3d. Standalone transaction fallback: compact output preview or loading skeleton
+                                                    {(!has_context_section).then(|| {
+                                                        if let Some(d) = deep_for_col3.as_ref() {
+                                                            let preview_outs: Vec<_> = d.output_items.iter().take(2).cloned().collect();
+                                                            let total_out = d.outputs.unwrap_or(d.output_items.len() as u64);
+                                                            let more_io = total_out > 2 || !d.input_items.is_empty();
+                                                            if !preview_outs.is_empty() {
+                                                                view! {
+                                                                    <div class="space-y-1.5">
+                                                                        <div class="flex items-center justify-between gap-2 text-[10px]">
+                                                                            <span class="text-white/80 font-semibold uppercase tracking-wider">"Top Outputs"</span>
+                                                                            {more_io.then(|| view! {
+                                                                                <button
+                                                                                    type="button"
+                                                                                    class="inline-flex items-center gap-1 text-white/85 hover:text-white font-medium cursor-pointer transition-colors"
+                                                                                    on:click=move |_| set_io_expanded.update(|v| *v = !*v)
+                                                                                >
+                                                                                    <span>{move || if io_expanded.get() { "Hide I/O" } else { "All I/O" }}</span>
+                                                                                    <svg
+                                                                                        class=move || if io_expanded.get() {
+                                                                                            "w-3 h-3 shrink-0 rotate-180 transition-transform"
+                                                                                        } else {
+                                                                                            "w-3 h-3 shrink-0 transition-transform"
+                                                                                        }
+                                                                                        fill="none"
+                                                                                        stroke="currentColor"
+                                                                                        viewBox="0 0 24 24"
+                                                                                        stroke-width="2.5"
+                                                                                        stroke-linecap="round"
+                                                                                        stroke-linejoin="round"
+                                                                                        aria-hidden="true"
+                                                                                    >
+                                                                                        <path d="m6 9 6 6 6-6"/>
+                                                                                    </svg>
+                                                                                </button>
+                                                                            })}
+                                                                        </div>
+                                                                        <div class="space-y-1 font-mono text-[10px]">
+                                                                            {preview_outs.into_iter().map(|entry| {
+                                                                                let st_badge = entry.script_type.clone();
+                                                                                let short_lbl = short_io_label(&entry.label);
+                                                                                let amt = entry
+                                                                                    .value
+                                                                                    .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
+                                                                                    .unwrap_or_else(|| "--".to_string());
+                                                                                view! {
+                                                                                    <div class="flex items-center justify-between gap-2">
+                                                                                        <span class="inline-flex items-center gap-1.5 min-w-0">
+                                                                                            {st_badge.map(|st| view! {
+                                                                                                <span class="px-1 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] text-white/85 shrink-0">{st}</span>
+                                                                                            })}
+                                                                                            <span class="text-white/85 truncate">{short_lbl}</span>
+                                                                                        </span>
+                                                                                        <span class="text-white font-medium tabular-nums shrink-0">{amt}</span>
+                                                                                    </div>
+                                                                                }
+                                                                            }).collect_view()}
+                                                                        </div>
+                                                                    </div>
+                                                                }.into_any()
+                                                            } else {
+                                                                view! {
+                                                                    <div class="text-[11px] text-white/70 leading-relaxed">
+                                                                        "Standalone transaction \u{b7} no unconfirmed package or RBF history."
+                                                                    </div>
+                                                                }.into_any()
+                                                            }
+                                                        } else if deep_loading {
+                                                            let show_lineage_skeleton = is_unconfirmed
+                                                                && expecting_lineage_txid
+                                                                    .get_untracked()
+                                                                    .as_deref()
+                                                                    == Some(tx.txid.as_str());
+                                                            view! {
+                                                                <div class="space-y-1.5 animate-pulse">
+                                                                    {show_lineage_skeleton.then(|| view! {
+                                                                        <div class="space-y-1.5">
+                                                                            <div class="h-3 w-32 rounded bg-white/10"></div>
+                                                                            <div class="h-4 w-48 rounded bg-white/[0.06]"></div>
+                                                                        </div>
+                                                                    })}
+                                                                    <div class="text-[10px] text-white/70">
+                                                                        "Loading package, scripts & I/O..."
+                                                                    </div>
+                                                                </div>
+                                                            }.into_any()
+                                                        } else {
+                                                            view! {
+                                                                <div class="text-[11px] text-white/70 leading-relaxed">
+                                                                    "Standalone transaction \u{b7} no unconfirmed package or RBF history."
+                                                                </div>
+                                                            }.into_any()
+                                                        }
+                                                    })}
+                                                </div>
+                                            </div>
+
+                                            // Upward-expanding side-by-side Inputs & Outputs Drawer
+                                            {deep_for_io.and_then(|d| {
+                                                let total_in = d.inputs.unwrap_or(d.input_items.len() as u64);
+                                                let total_out = d.outputs.unwrap_or(d.output_items.len() as u64);
+                                                let has_io_items = !d.input_items.is_empty() || !d.output_items.is_empty();
+                                                if !has_io_items {
+                                                    return None;
+                                                }
+                                                let in_items = d.input_items.clone();
+                                                let out_items = d.output_items.clone();
+                                                let extra_in = total_in.saturating_sub(in_items.len() as u64);
+                                                let extra_out = total_out.saturating_sub(out_items.len() as u64);
+                                                Some(view! {
+                                                    <div
+                                                        class=move || if io_expanded.get() {
+                                                            "border-t border-white/[0.08] bg-[#040c16]/85 px-3.5 py-2.5 max-h-48 overflow-y-auto"
+                                                        } else {
+                                                            "hidden"
+                                                        }
+                                                    >
+                                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[10px] sm:text-[11px]">
+                                                            // Inputs column
+                                                            <div class="space-y-1 min-w-0">
+                                                                <div class="text-[10px] text-white/85 font-semibold uppercase tracking-wider pb-0.5">
+                                                                    {format!("Inputs ({})", super::helpers::format_number(total_in))}
+                                                                </div>
+                                                                {in_items.iter().enumerate().map(|(idx, entry)| {
+                                                                    let st_badge = entry.script_type.clone();
+                                                                    let show_label = st_badge.as_deref() != Some(entry.label.as_str());
+                                                                    let short_lbl = short_io_label(&entry.label);
+                                                                    let amt = entry
+                                                                        .value
+                                                                        .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
+                                                                        .unwrap_or_else(|| "--".to_string());
+                                                                    let row_key = format!("in:{idx}");
+                                                                    let copy_val = entry.copy.clone();
+                                                                    let full_lbl = copy_val.clone().unwrap_or_else(|| entry.label.clone());
+                                                                    view! {
+                                                                        <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0 font-mono">
+                                                                            <div class="flex items-center gap-1.5 min-w-0">
+                                                                                {st_badge.map(|st| view! {
+                                                                                    <span class="px-1.5 py-[1px] rounded bg-white/[0.06] border border-white/12 text-[9px] font-medium text-white/75 tracking-tight shrink-0">{st}</span>
+                                                                                })}
+                                                                                {if let Some(copy_str) = copy_val {
+                                                                                    let row_key_click = row_key.clone();
+                                                                                    let row_key_view = row_key.clone();
+                                                                                    let tip = format!("Click to copy: {full_lbl}");
+                                                                                    view! {
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            data-tip=tip
+                                                                                            class="group inline-flex items-center gap-1.5 text-left text-white/80 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
+                                                                                            on:click=move |_| {
+                                                                                                #[cfg(feature = "hydrate")]
+                                                                                                {
+                                                                                                    if let Some(win) = leptos::web_sys::window() {
+                                                                                                        let _ = win.navigator().clipboard().write_text(&copy_str);
+                                                                                                        let k = row_key_click.clone();
+                                                                                                        set_copied_io.set(Some(k.clone()));
+                                                                                                        set_timeout(
+                                                                                                            move || {
+                                                                                                                let _ = set_copied_io.try_update(|cur| {
+                                                                                                                    if cur.as_deref() == Some(k.as_str()) {
+                                                                                                                        *cur = None;
+                                                                                                                    }
+                                                                                                                });
+                                                                                                            },
+                                                                                                            std::time::Duration::from_millis(1500),
+                                                                                                        );
+                                                                                                    }
+                                                                                                }
+                                                                                                #[cfg(not(feature = "hydrate"))]
+                                                                                                {
+                                                                                                    let _ = (&copy_str, &row_key_click);
+                                                                                                }
+                                                                                            }
+                                                                                        >
+                                                                                            <span class="truncate">{short_lbl}</span>
+                                                                                            {move || {
+                                                                                                if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
+                                                                                                    view! {
+                                                                                                        <span class="font-sans text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
+                                                                                                    }.into_any()
+                                                                                                } else {
+                                                                                                    view! {
+                                                                                                        <svg class="w-3.5 h-3.5 shrink-0 text-white/80 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
+                                                                                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                                                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                                                                        </svg>
+                                                                                                    }.into_any()
+                                                                                                }
+                                                                                            }}
+                                                                                        </button>
+                                                                                    }.into_any()
+                                                                                } else if show_label {
+                                                                                    view! {
+                                                                                        <span class="text-white/75 truncate min-w-0" title=full_lbl>{short_lbl}</span>
+                                                                                    }.into_any()
+                                                                                } else {
+                                                                                    view! { <span></span> }.into_any()
+                                                                                }}
+                                                                            </div>
+                                                                            <span class="text-white/90 font-medium tabular-nums shrink-0">{amt}</span>
+                                                                        </div>
+                                                                    }
+                                                                }).collect_view()}
+                                                                {(extra_in > 0).then(|| view! {
+                                                                    <div class="text-[10px] text-white/70 pt-0.5">
+                                                                        {format!("+ {} more inputs (see mempool.space)", super::helpers::format_number(extra_in))}
+                                                                    </div>
+                                                                })}
+                                                            </div>
+
+                                                            // Outputs column
+                                                            <div class="space-y-1 min-w-0">
+                                                                <div class="text-[10px] text-white/85 font-semibold uppercase tracking-wider pb-0.5">
+                                                                    {format!("Outputs ({})", super::helpers::format_number(total_out))}
+                                                                </div>
+                                                                {out_items.iter().enumerate().map(|(idx, entry)| {
+                                                                    let st_badge = entry.script_type.clone();
+                                                                    let show_label = st_badge.as_deref() != Some(entry.label.as_str());
+                                                                    let short_lbl = short_io_label(&entry.label);
+                                                                    let amt = entry
+                                                                        .value
+                                                                        .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
+                                                                        .unwrap_or_else(|| "--".to_string());
+                                                                    let row_key = format!("out:{idx}");
+                                                                    let copy_val = entry.copy.clone();
+                                                                    let full_lbl = copy_val.clone().unwrap_or_else(|| entry.label.clone());
+                                                                    view! {
+                                                                        <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0 font-mono">
+                                                                            <div class="flex items-center gap-1.5 min-w-0">
+                                                                                {st_badge.map(|st| view! {
+                                                                                    <span class="px-1.5 py-[1px] rounded bg-white/[0.06] border border-white/12 text-[9px] font-medium text-white/75 tracking-tight shrink-0">{st}</span>
+                                                                                })}
+                                                                                {if let Some(copy_str) = copy_val {
+                                                                                    let row_key_click = row_key.clone();
+                                                                                    let row_key_view = row_key.clone();
+                                                                                    let tip = format!("Click to copy: {full_lbl}");
+                                                                                    view! {
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            data-tip=tip
+                                                                                            class="group inline-flex items-center gap-1.5 text-left text-white/80 hover:text-white truncate min-w-0 cursor-pointer transition-colors"
+                                                                                            on:click=move |_| {
+                                                                                                #[cfg(feature = "hydrate")]
+                                                                                                {
+                                                                                                    if let Some(win) = leptos::web_sys::window() {
+                                                                                                        let _ = win.navigator().clipboard().write_text(&copy_str);
+                                                                                                        let k = row_key_click.clone();
+                                                                                                        set_copied_io.set(Some(k.clone()));
+                                                                                                        set_timeout(
+                                                                                                            move || {
+                                                                                                                let _ = set_copied_io.try_update(|cur| {
+                                                                                                                    if cur.as_deref() == Some(k.as_str()) {
+                                                                                                                        *cur = None;
+                                                                                                                    }
+                                                                                                                });
+                                                                                                            },
+                                                                                                            std::time::Duration::from_millis(1500),
+                                                                                                        );
+                                                                                                    }
+                                                                                                }
+                                                                                                #[cfg(not(feature = "hydrate"))]
+                                                                                                {
+                                                                                                    let _ = (&copy_str, &row_key_click);
+                                                                                                }
+                                                                                            }
+                                                                                        >
+                                                                                            <span class="truncate">{short_lbl}</span>
+                                                                                            {move || {
+                                                                                                if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
+                                                                                                    view! {
+                                                                                                        <span class="font-sans text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
+                                                                                                    }.into_any()
+                                                                                                } else {
+                                                                                                    view! {
+                                                                                                        <svg class="w-3.5 h-3.5 shrink-0 text-white/80 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
+                                                                                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                                                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                                                                        </svg>
+                                                                                                    }.into_any()
+                                                                                                }
+                                                                                            }}
+                                                                                        </button>
+                                                                                    }.into_any()
+                                                                                } else if show_label {
+                                                                                    view! {
+                                                                                        <span class="text-white/75 truncate min-w-0" title=full_lbl>{short_lbl}</span>
+                                                                                    }.into_any()
+                                                                                } else {
+                                                                                    view! { <span></span> }.into_any()
+                                                                                }}
+                                                                            </div>
+                                                                            <span class="text-white/90 font-medium tabular-nums shrink-0">{amt}</span>
+                                                                        </div>
+                                                                    }
+                                                                }).collect_view()}
+                                                                {(extra_out > 0).then(|| view! {
+                                                                    <div class="text-[10px] text-white/70 pt-0.5">
+                                                                        {format!("+ {} more outputs (see mempool.space)", super::helpers::format_number(extra_out))}
+                                                                    </div>
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                })
+                                            })}
                                         </div>
                                     </div>
                                 }.into_any()
@@ -3175,6 +3298,25 @@ pub fn HeartbeatPage() -> impl IntoView {
                         </div>
                     </div>
                 </Show>
+                <super::package_inspector::PackageTreeInspectorModal
+                    open=show_package_inspector
+                    set_open=set_show_package_inspector
+                    pinned_tx=pinned_tx
+                    on_jump_tx=Callback::new(move |target: String| {
+                        #[cfg(feature = "hydrate")]
+                        {
+                            set_expecting_lineage_txid.set(Some(target.clone()));
+                            if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
+                                c.search(&target);
+                            }
+                        }
+                        #[cfg(not(feature = "hydrate"))]
+                        {
+                            let _ = target;
+                        }
+                        set_show_package_inspector.set(false);
+                    })
+                />
             </Portal>
         </div>
     }

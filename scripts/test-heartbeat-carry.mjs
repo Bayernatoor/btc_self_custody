@@ -2191,6 +2191,147 @@ runScenario('22. Mobile foundation invariants (mid-snapshot stall recovery, pend
         `22d: live arrival hopped virtualX! before=${smoothVirtX}, after=${s.virtualX}`);
 });
 
+// ---------------------------------------------------------------------------
+// Scenario 23: Strict 2D hit-testing — empty sky above bricks, empty space
+//              below timeline, and HTML overlays never open stray tooltips
+// ---------------------------------------------------------------------------
+runScenario('23. Strict 2D hit-testing ignores empty sky, open bottom space & overlays', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ width: 900, height: 500, virtualX: 300, zoom: 1.5, viewOffset: 0 });
+    const baseY = s.height * 0.55; // 275px
+
+    // Add one block segment with a modest spike (R peak -60, S dip +25) and a flatline with a brick
+    const blkSeg = {
+        type: 'block',
+        height: 900100,
+        x_start: 40,
+        x_end: 90,
+        points: [0, -15, 10, -60, 25, 0, -10, 0],
+    };
+    const flatSeg = {
+        type: 'flatline',
+        x_start: 90,
+        x_end: null,
+        blips: [],
+    };
+    s.timeline = [blkSeg, flatSeg];
+    const brick = sse.buildBlip(
+        { txid: txid(9101), first_seen: nowSec - 10, fee: 500, vsize: 200, value: 10000 },
+        160, 160, 0, nowSec - 5, true,
+    );
+    brick.brickW = 4;
+    brick.brickH = 8;
+    brick.stackY = 0;
+    sse.registerBlipInSeg(flatSeg, brick);
+
+    // 23a. blockAtCanvasXY hits inside spike + #height label, misses empty sky / bottom space
+    const blkMidVx = 65;
+    assert(blips.blockAtCanvasXY(blkMidVx, baseY - 30, baseY, 10) === blkSeg,
+        '23a: blockAtCanvasXY missed PQRST spike');
+    assert(blips.blockAtCanvasXY(blkMidVx, baseY + 35, baseY, 10) === blkSeg,
+        '23a: blockAtCanvasXY missed #height label under spike');
+    assert(blips.blockAtCanvasXY(blkMidVx, 10, baseY, 10) === null,
+        '23a: blockAtCanvasXY matched empty sky far above spike');
+    assert(blips.blockAtCanvasXY(blkMidVx, baseY + 140, baseY, 10) === null,
+        '23a: blockAtCanvasXY matched empty space far below spike');
+
+    // 23b. Wire up fake canvas + window event listeners via setupInputHandlers
+    const canvasListeners = {};
+    const winListeners = {};
+    const origAdd = window.addEventListener;
+    const origRem = window.removeEventListener;
+    window.addEventListener = (evt, fn) => { winListeners[evt] = fn; };
+    window.removeEventListener = () => {};
+    const fakeCanvas = {
+        style: {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 500 }),
+        addEventListener: (evt, fn) => { canvasListeners[evt] = fn; },
+        removeEventListener: () => {},
+    };
+    try {
+        interaction.setupInputHandlers(fakeCanvas);
+        const fireMove = (x, y, target = fakeCanvas) => {
+            winListeners.mousemove({ clientX: x, clientY: y, target });
+        };
+        const brickCx = blips.virtualToCanvas(brick.gridX);
+
+        // Hover directly on brick at 1.5x zoom -> hits brick
+        fireMove(brickCx, baseY - 4);
+        assert(s.hoveredBlip === brick, '23b: hovering directly on brick should hit it');
+        assert(s.hoveredFlatline === null, '23b: hovering brick must not set hoveredFlatline');
+
+        // Hover empty sky 120px above the brick -> NO random brick tooltip!
+        fireMove(brickCx, baseY - 120);
+        assert(s.hoveredBlip === null, '23b: empty sky above brick must not trigger hoveredBlip');
+        assert(s.hoveredFlatline === null, '23b: empty sky must not trigger hoveredFlatline');
+
+        // Hover empty space 60px below timeline -> NO flatline tooltip!
+        fireMove(brickCx, baseY + 60);
+        assert(s.hoveredFlatline === null, '23b: open space below timeline must not trigger hoveredFlatline');
+        assert(s.hoveredBlip === null, '23b: open space below timeline must not trigger hoveredBlip');
+
+        // Hover directly on the EKG baseline wire -> DOES show flatline tooltip
+        fireMove(brickCx + 30, baseY + 2);
+        assert(s.hoveredFlatline && s.hoveredFlatline.segment === flatSeg,
+            '23b: hovering directly on EKG wire should still show flatline tooltip');
+
+        // Hover over an HTML overlay element (e.g. bottom TX drawer) -> clears canvas hover
+        fireMove(brickCx, baseY - 4, { id: 'heartbeat-pinned-tx-panel' });
+        assert(s.hoveredBlip === null && s.hoveredFlatline === null && s.hoveredBlock === null,
+            '23b: hovering over HTML overlay must clear canvas tooltips');
+    } finally {
+        window.addEventListener = origAdd;
+        window.removeEventListener = origRem;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 24: Fast 60fps TX bursts never teleport virtualX (no timeline hitch)
+// ---------------------------------------------------------------------------
+runScenario('24. Fast 60fps TX bursts never hitch virtualX while scaling advance rate smoothly', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({
+        virtualX: 915, zoom: 1.0, width: 1440, height: 600,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 20,
+        _lastRawFrameDt: 0.016,
+    });
+    const liveSeg = s.timeline[0];
+    liveSeg._carryEndX = 900; // tight 15px post-carry window
+
+    const rateQuiet = render.computeLiveAdvanceRate(s, liveSeg);
+    // Simulate 20 rapid 60fps frames with 12 txs arriving each frame (240 txs total)
+    for (let f = 0; f < 20; f++) {
+        const beforeVx = s.virtualX;
+        for (let i = 0; i < 12; i++) {
+            const id = txid(960000 + f * 12 + i);
+            sse.hbV2ApplyEffect(JSON.stringify({
+                type: 'membership_add',
+                txid: id,
+                first_seen: nowSec,
+            }));
+            sse.hbV2ApplyEffect(JSON.stringify({
+                type: 'tx_details',
+                tx: [id, nowSec, 400, 200, 50000, 0, '', 0],
+            }));
+        }
+        sse.flushTxBatch(Date.now() + 200);
+        assert(
+            s.virtualX === beforeVx,
+            `24: frame ${f} hitched virtualX from ${beforeVx} to ${s.virtualX} during 60fps live burst!`,
+        );
+    }
+    assert(liveSeg._blipsByTxid.size === 240, `24: expected 240 bricks placed, got ${liveSeg._blipsByTxid.size}`);
+    const rateBusy = render.computeLiveAdvanceRate(s, liveSeg);
+    assert(
+        rateBusy > state.FLATLINE_PX_PER_SEC && rateBusy <= state.FLATLINE_PX_PER_SEC * 2.01,
+        `24: expected smooth burst advance rate in (5, 10], got ${rateBusy}`,
+    );
+    assert(
+        rateQuiet < state.FLATLINE_PX_PER_SEC * 0.5,
+        `24: expected calm idle advance rate < 2.5 px/s, got ${rateQuiet}`,
+    );
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

@@ -824,3 +824,12 @@ a[data-tip]:not([data-tip=""]) {
   details.note::details-content { content-visibility: visible; }
   details.note > .note-body { display: block; }
 }
+
+/* Hide native scrollbars on drag/arrow-panned containers (e.g. Package DAG) */
+.hb-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.hb-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

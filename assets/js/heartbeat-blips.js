@@ -34,6 +34,29 @@ export function blockAtVirtualX(vx) {
     return null;
 }
 
+// 2D block hit test: requires cursor Y to sit within the block's rendered
+// PQRST spike envelope or its #height label below the baseline so clicking
+// empty sky or empty space far below the timeline does not trigger a tooltip.
+export function blockAtCanvasXY(vx, cy, baseline, padPx) {
+    var seg = blockAtVirtualX(vx);
+    if (!seg) return null;
+    var pad = padPx > 0 ? padPx : 0;
+    var minY = -24;
+    var maxY = 16;
+    if (seg.points && seg.points.length > 0) {
+        minY = 0;
+        maxY = 0;
+        for (var i = 0; i < seg.points.length; i++) {
+            var p = seg.points[i];
+            if (p < minY) minY = p;
+            if (p > maxY) maxY = p;
+        }
+    }
+    var topBound = baseline + minY - 12 - pad;
+    var bottomBound = baseline + Math.max(26, maxY + 14) + 14 + pad;
+    return (cy >= topBound && cy <= bottomBound) ? seg : null;
+}
+
 // Hit testing: find pending_block segment under a virtual x position
 export function pendingBlockAtVirtualX(vx) {
     var _hb = getState();
@@ -140,11 +163,15 @@ export function blipAtVirtualX(vx, hitRadius) {
     return best;
 }
 
-// 2D hit test: find which brick/cell the cursor is inside (canvas coords)
-export function blipAtCanvasXY(cx, cy, baseline) {
+// 2D hit test: find which brick/cell the cursor is inside (canvas coords).
+// Optional `padPx` adds a tight pixel tolerance around each brick's actual
+// bounding box for lower-zoom hover or finger taps without ever matching
+// empty sky above a stack.
+export function blipAtCanvasXY(cx, cy, baseline, padPx) {
     var _hb = getState();
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
     var zoom = _hb.zoom;
+    var pad = padPx > 0 ? padPx : 0;
     var isBs = _hb.renderMode === 'bloodstream';
     var heightScale = brickHeightScale(zoom);
     var viewLeft = _hb.viewOffset;
@@ -162,7 +189,9 @@ export function blipAtCanvasXY(cx, cy, baseline) {
     var endIdx = lo - 1;
 
     var cursorVx = canvasToVirtual(cx);
-    var reachVx = isBs ? Math.max(10, 14 / Math.max(zoom, 0.1)) : 8;
+    var reachVx = isBs
+        ? Math.max(10, (14 + pad) / Math.max(zoom, 0.1))
+        : Math.max(8, (pad + 4) / Math.max(zoom, 0.1));
     var minCol = Math.floor((cursorVx - reachVx) / 5) * 5;
     var maxCol = Math.ceil((cursorVx + reachVx) / 5) * 5;
     var probeCols = Math.floor((maxCol - minCol) / 5) + 1;
@@ -172,7 +201,7 @@ export function blipAtCanvasXY(cx, cy, baseline) {
         var bvx = blip.gridX !== undefined ? blip.gridX : blip.x;
         if (bvx < viewLeft || bvx > viewRight) return false;
         var bx = virtualToCanvas(bvx);
-        if (Math.abs(bx - cx) > (blip.brickW || 8) * zoom) return false;
+        if (Math.abs(bx - cx) > (blip.brickW || 8) * zoom + pad) return false;
         if (isBs) {
             var vs = blip.vsize || 200;
             var bR = cellRadiusForVsize(vs);
@@ -183,14 +212,15 @@ export function blipAtCanvasXY(cx, cy, baseline) {
             var tubePos = ((bobPhase + colHash * Math.PI * 2) % (Math.PI * 2)) / Math.PI - 1;
             var cellCY = baseline - tubePos * tubeH;
             var dx = cx - bx, dy = cy - cellCY;
-            return dx * dx + dy * dy <= cellR * cellR;
+            var r = cellR + pad;
+            return dx * dx + dy * dy <= r * r;
         }
         var bw = (blip.brickW || 4) * zoom;
         var bh = (blip.brickH || 10) * heightScale;
         var sy = (blip.stackY || 0) * heightScale;
         var left = bx - bw / 2;
         var top = baseline - sy - bh;
-        return cx >= left && cx <= left + bw && cy >= top && cy <= top + bh;
+        return cx >= left - pad && cx <= left + bw + pad && cy >= top - pad && cy <= top + bh + pad;
     };
 
     for (var i = endIdx; i >= startIdx; i--) {

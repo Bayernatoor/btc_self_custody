@@ -39,6 +39,7 @@ mod mining;
 mod network;
 mod on_this_day;
 mod overview;
+mod package_inspector;
 mod post_quantum;
 mod signaling;
 mod single_chart;

@@ -2506,3 +2506,16 @@ window.heartbeatPulse = function() { heartbeatPulse(); };
 window.heartbeatFlash = function() { heartbeatFlash(); };
 window.getOrganismStatus = function() { return getOrganismStatus(); };
 window.heartbeatDownloadCapture = function(json) { heartbeatDownloadCapture(json); };
+window.hbDownloadTextFile = function(filename, mime, content) {
+    try {
+        var blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement('a');
+        link.download = filename || 'export.txt';
+        link.href = url;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    } catch (_e) {}
+};

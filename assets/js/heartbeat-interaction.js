@@ -1,6 +1,6 @@
 // heartbeat-interaction.js: User input handling, momentum scrolling, control buttons
 import { getState, HEAD_POSITION_FRAC, FLATLINE_PX_PER_SEC } from './heartbeat-state.js';
-import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY, blipAtVirtualX } from './heartbeat-blips.js';
+import { canvasToVirtual, virtualToCanvas, blockAtCanvasXY, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { brickHeightScale } from './heartbeat-timeline.js';
 import { isSoundEnabled, toggleSound, unlockAudioOnGesture } from './heartbeat-audio.js';
 
@@ -155,12 +155,17 @@ function handleCanvasTap(mx, my) {
     var vx = canvasToVirtual(mx);
     var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
 
-    // Brick (blip) hit-test above the baseline: mirror the hover zoom thresholds:
-    // 2D at high zoom, x-only at moderate zoom, none when too dense/zoomed out.
+    // Brick (blip) hit-test: strictly 2D against actual rendered brick bounds
+    // (with a small finger-tap tolerance) so tapping empty sky above a stack
+    // never picks a random brick from that column.
+    var isBsTap = _hb.renderMode === 'bloodstream';
+    var avgCellRTap = isBsTap ? 4.0 * Math.max(_hb.zoom * 0.4, 0.8) : 0;
+    var tubeZoneTap = isBsTap ? Math.max(30, avgCellRTap * 2.5) + avgCellRTap : 0;
+    var inTubeTap = isBsTap && Math.abs(my - baseline) < tubeZoneTap;
     var blip = null;
-    if (my < baseline) {
-        if (_hb.zoom >= 4) blip = blipAtCanvasXY(mx, my, baseline);
-        if (!blip && _hb.zoom >= 0.8) blip = blipAtVirtualX(vx, 6 / _hb.zoom);
+    if ((my < baseline + 4 || inTubeTap) && _hb.zoom >= 0.8) {
+        blip = blipAtCanvasXY(mx, my, baseline, 0);
+        if (!blip) blip = blipAtCanvasXY(mx, my, baseline, 5);
     }
     if (blip && blip.txid) {
         if (typeof window.__hbSelectTx === 'function') {
@@ -187,8 +192,8 @@ function handleCanvasTap(mx, my) {
         return;
     }
 
-    // Block spike.
-    var tapped = blockAtVirtualX(vx);
+    // Block spike (2D: must touch the PQRST spike or its #height label).
+    var tapped = blockAtCanvasXY(vx, my, baseline, 10);
     if (tapped) {
         if (_hb.hoveredBlock === tapped) {
             // Second tap on the same spike -> open the block detail modal.
@@ -207,8 +212,8 @@ function handleCanvasTap(mx, my) {
         return;
     }
 
-    // Pending block reserved slot.
-    var tappedPending = pendingBlockAtVirtualX(vx);
+    // Pending block reserved slot (only near the baseline wire).
+    var tappedPending = Math.abs(my - baseline) <= 24 ? pendingBlockAtVirtualX(vx) : null;
     if (tappedPending) {
         _hb.hoveredPendingBlock = (_hb.hoveredPendingBlock === tappedPending) ? null : tappedPending;
         _hb.hoveredBlock = null;
@@ -324,16 +329,20 @@ export function setupInputHandlers(canvas) {
             _hb._lastDragTime = now;
             checkAutoFollow();
         } else {
-            // Hover detection
+            // Hover detection: ignore events whose target is an HTML overlay
+            // sitting above the canvas (such as the bottom TX drawer or banners)
+            // so ghost canvas tooltips never fire underneath UI chrome.
+            var overCanvas = (!e.target || e.target === canvas);
             var rect = canvas.getBoundingClientRect();
             var mx = e.clientX - rect.left;
             var my = e.clientY - rect.top;
-            if (mx >= 0 && mx <= _hb.width && my >= 0 && my <= _hb.height) {
+            if (overCanvas && mx >= 0 && mx <= _hb.width && my >= 0 && my <= _hb.height) {
                 var vx = canvasToVirtual(mx);
                 var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
                 _hb._focusedBlock = null;
-                _hb.hoveredBlock = blockAtVirtualX(vx);
-                _hb.hoveredPendingBlock = !_hb.hoveredBlock ? pendingBlockAtVirtualX(vx) : null;
+                _hb.hoveredBlock = blockAtCanvasXY(vx, my, baseline, 10);
+                _hb.hoveredPendingBlock = (!_hb.hoveredBlock && Math.abs(my - baseline) <= 24)
+                    ? pendingBlockAtVirtualX(vx) : null;
                 _hb.hoveredBlip = null;
                 _hb.hoveredFlatline = null;
 
@@ -345,17 +354,19 @@ export function setupInputHandlers(canvas) {
                     var tubeZone = isBs ? Math.max(30, avgCellR * 2.5) + avgCellR : 0;
                     var inTube = isBs && Math.abs(my - baseline) < tubeZone;
 
-                    // 2D hit test at zoom >= 4x (check both sides in bloodstream)
-                    if ((my < baseline || inTube) && _hb.zoom >= 4) {
-                        _hb.hoveredBlip = blipAtCanvasXY(mx, my, baseline);
+                    // Strict 2D brick hit test across all interactive zoom levels
+                    // (>= 0.8x): exact box first, with a 2px tolerance below 4x so
+                    // slender bricks stay easy to hover while empty sky above a
+                    // stack never triggers a random brick tooltip.
+                    if ((my < baseline + 2 || inTube) && _hb.zoom >= 0.8) {
+                        _hb.hoveredBlip = blipAtCanvasXY(mx, my, baseline, 0);
+                        if (!_hb.hoveredBlip && _hb.zoom < 4) {
+                            _hb.hoveredBlip = blipAtCanvasXY(mx, my, baseline, 2);
+                        }
                     }
-                    // Fallback to x-only match down to zoom >= 0.8x
-                    if (!_hb.hoveredBlip && (my < baseline || inTube) && _hb.zoom >= 0.8) {
-                        var hitR = (_hb.zoom < 1.5 ? 5 : 4) / _hb.zoom;
-                        _hb.hoveredBlip = blipAtVirtualX(vx, hitR);
-                    }
-                    // Flatline tooltip only when cursor is at/below baseline (not in brick area above)
-                    if (!_hb.hoveredBlip && !inTube && my >= baseline - 5) {
+                    // Flatline tooltip only when cursor sits directly on the EKG
+                    // baseline wire itself, never in the empty space below it.
+                    if (!_hb.hoveredBlip && !inTube && Math.abs(my - baseline) <= 8) {
                         _hb.hoveredFlatline = flatlineAtVirtualX(vx);
                     }
                 }

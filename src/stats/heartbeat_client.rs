@@ -50,41 +50,7 @@ pub struct TxIoEntry {
     pub copy: Option<String>,
 }
 
-/// Unconfirmed mempool ancestor/descendant package & CPFP lineage returned by
-/// `/api/stats/tx/{txid}` when a transaction has linked unconfirmed relatives.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TxLineage {
-    #[serde(default)]
-    pub parents: Vec<String>,
-    #[serde(default)]
-    pub children: Vec<String>,
-    #[serde(default)]
-    pub ancestors: Vec<String>,
-    #[serde(default)]
-    pub descendants: Vec<String>,
-    #[serde(default)]
-    pub edges: Vec<(String, String)>,
-    #[serde(default)]
-    pub ancestor_count: u64,
-    #[serde(default)]
-    pub ancestor_vsize: u64,
-    #[serde(default)]
-    pub ancestor_fee_sats: u64,
-    #[serde(default)]
-    pub ancestor_fee_rate: f64,
-    #[serde(default)]
-    pub effective_fee_rate: f64,
-    #[serde(default)]
-    pub cpfp_boosted: bool,
-    #[serde(default)]
-    pub paying_for_parent: bool,
-    #[serde(default)]
-    pub descendant_count: u64,
-    #[serde(default)]
-    pub descendant_vsize: u64,
-    #[serde(default)]
-    pub descendant_fee_sats: u64,
-}
+pub use super::lineage::{LineageNode, PackageShape, TxLineage};
 
 /// Deep node details fetched asynchronously from `/api/stats/tx/{txid}`.
 #[derive(Clone, Debug, PartialEq)]

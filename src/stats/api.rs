@@ -896,11 +896,12 @@ pub async fn get_signaling_periods(
 /// - `effective_fee_rate = max(own_effective, child_boost)`.
 async fn fetch_mempool_lineage(
     rpc: &super::rpc::BitcoinRpc,
+    store: &super::heartbeat_state::HeartbeatStore,
     root_txid: &str,
 ) -> Option<serde_json::Value> {
-    const MAX_PER_SIDE: usize = 25;
-    const MAX_SIDE_LOOKUPS: usize = 12;
-    const MAX_ROUNDS: usize = 4;
+    // Generous safety cap per side: covers 100% of Bitcoin Core's default
+    // 25-ancestor / 25-descendant policy while bounding custom-policy nodes.
+    const MAX_PER_SIDE: usize = 64;
 
     let root = rpc.get_mempool_entry_lineage(root_txid).await.ok()?;
     let has_family = !root.depends.is_empty()
@@ -910,6 +911,36 @@ async fn fetch_mempool_lineage(
     if !has_family {
         return None;
     }
+
+    let entry_to_raw = |entry: &super::rpc::MempoolEntry| {
+        let vsize = (entry.vsize > 0).then_some(entry.vsize);
+        let fee_sats =
+            Some((entry.fees.base.max(0.0) * 100_000_000.0).round() as u64);
+        let fee_rate = match (fee_sats, vsize) {
+            (Some(f), Some(v)) if v > 0 => Some(f as f64 / v as f64),
+            _ => None,
+        };
+        let ancestor_rate = if entry.ancestorsize > 0 {
+            let anc_sats =
+                (entry.fees.ancestor.max(0.0) * 100_000_000.0).round();
+            Some(anc_sats / entry.ancestorsize as f64)
+        } else {
+            fee_rate
+        };
+        super::lineage::RawLineageNodeInfo {
+            vsize,
+            fee_sats,
+            fee_rate,
+            ancestor_rate,
+            first_seen: (entry.time > 0).then_some(entry.time),
+        }
+    };
+
+    let mut node_info: std::collections::HashMap<
+        String,
+        super::lineage::RawLineageNodeInfo,
+    > = std::collections::HashMap::new();
+    node_info.insert(root_txid.to_string(), entry_to_raw(&root));
 
     let parents: Vec<String> =
         root.depends.iter().take(MAX_PER_SIDE).cloned().collect();
@@ -925,124 +956,174 @@ async fn fetch_mempool_lineage(
         }
     };
 
-    // Initialize upward (ancestor) and downward (descendant) BFS frontiers.
+    // Single-parent shortcut: when `root` has at most one unconfirmed ancestor
+    // (`ancestorcount <= 2`), derive the parent's exact fee/vsize directly from
+    // `root.fees.ancestor - root.fees.base` and skip `getmempoolancestors`.
+    let single_parent_shortcut =
+        root.ancestorcount <= 2 && root.depends.len() <= 1;
+    let need_anc = !root.depends.is_empty() && !single_parent_shortcut;
+    let need_desc = !root.spentby.is_empty();
+
+    let (anc_map, desc_map) = if need_anc || need_desc {
+        rpc.get_mempool_family_verbose(root_txid, need_anc, need_desc)
+            .await
+            .unwrap_or_default()
+    } else {
+        (
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        )
+    };
+
+    // Collect ancestors in BFS order from `root.depends` (closest hops first
+    // if a custom-policy node ever exceeds MAX_PER_SIDE).
     let mut ancestors: Vec<String> = Vec::new();
     let mut anc_seen: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     anc_seen.insert(root_txid.to_string());
-    let mut anc_frontier: Vec<String> = Vec::new();
+    let mut anc_queue: std::collections::VecDeque<String> =
+        std::collections::VecDeque::new();
     for p in &root.depends {
         if ancestors.len() < MAX_PER_SIDE && anc_seen.insert(p.clone()) {
             ancestors.push(p.clone());
-            anc_frontier.push(p.clone());
+            anc_queue.push_back(p.clone());
             push_edge(p.clone(), root_txid.to_string());
         }
     }
-    // When `root` has at most one unconfirmed ancestor (`ancestorcount <= 2`),
-    // `root.depends` already captures every ancestor node and edge with zero
-    // grandparents or parent-to-parent edges possible; skip the upward RPC.
-    if root.ancestorcount <= 2 && root.depends.len() <= 1 {
-        anc_frontier.clear();
+    if single_parent_shortcut {
+        if let Some(only_parent) = root.depends.first() {
+            let p_vsize = root.ancestorsize.saturating_sub(root.vsize);
+            let root_base_sats =
+                (root.fees.base.max(0.0) * 100_000_000.0).round() as u64;
+            let root_anc_sats =
+                (root.fees.ancestor.max(0.0) * 100_000_000.0).round() as u64;
+            if p_vsize > 0 && root_anc_sats >= root_base_sats {
+                let p_fee = root_anc_sats - root_base_sats;
+                let p_rate = p_fee as f64 / p_vsize as f64;
+                let p_seen =
+                    match store.lookup_tx(only_parent) {
+                        super::heartbeat_sync::TxLookupStatus::Unconfirmed(
+                            m,
+                        ) if m.first_seen > 0 => Some(m.first_seen),
+                        _ => None,
+                    };
+                node_info.insert(
+                    only_parent.clone(),
+                    super::lineage::RawLineageNodeInfo {
+                        vsize: Some(p_vsize),
+                        fee_sats: Some(p_fee),
+                        fee_rate: Some(p_rate),
+                        ancestor_rate: Some(p_rate),
+                        first_seen: p_seen,
+                    },
+                );
+            }
+        }
+    } else {
+        while let Some(cur) = anc_queue.pop_front() {
+            if let Some(entry) = anc_map.get(&cur) {
+                node_info.insert(cur.clone(), entry_to_raw(entry));
+                for gp in &entry.depends {
+                    if anc_seen.contains(gp) {
+                        push_edge(gp.clone(), cur.clone());
+                    } else if ancestors.len() < MAX_PER_SIDE {
+                        anc_seen.insert(gp.clone());
+                        ancestors.push(gp.clone());
+                        anc_queue.push_back(gp.clone());
+                        push_edge(gp.clone(), cur.clone());
+                    }
+                }
+            }
+        }
+        // Ensure all diamond / cross edges between kept ancestors are present.
+        for cur in &ancestors {
+            if let Some(entry) = anc_map.get(cur) {
+                for gp in &entry.depends {
+                    if anc_seen.contains(gp) {
+                        push_edge(gp.clone(), cur.clone());
+                    }
+                }
+            }
+        }
     }
 
+    // Compute exact CPFP booster ceiling across ALL returned descendants.
+    let mut max_desc_ancestor_rate = 0.0_f64;
+    for entry in desc_map.values() {
+        if entry.ancestorsize > 0 {
+            let anc_sats =
+                (entry.fees.ancestor.max(0.0) * 100_000_000.0).round();
+            let rate = anc_sats / entry.ancestorsize as f64;
+            if rate > max_desc_ancestor_rate {
+                max_desc_ancestor_rate = rate;
+            }
+        }
+    }
+
+    // Collect descendants in BFS order from `root.spentby`.
     let mut descendants: Vec<String> = Vec::new();
     let mut desc_seen: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     desc_seen.insert(root_txid.to_string());
-    let mut desc_frontier: Vec<String> = Vec::new();
+    let mut desc_queue: std::collections::VecDeque<String> =
+        std::collections::VecDeque::new();
     for ch in &root.spentby {
         if descendants.len() < MAX_PER_SIDE && desc_seen.insert(ch.clone()) {
             descendants.push(ch.clone());
-            desc_frontier.push(ch.clone());
+            desc_queue.push_back(ch.clone());
             push_edge(root_txid.to_string(), ch.clone());
         }
     }
-
-    // Step upward and downward BFS together in a single combined JSON-RPC batch
-    // per round (cuts WireGuard RTTs in half while keeping independent per-side
-    // budgets so deep ancestors can never starve descendant CPFP discovery).
-    let mut anc_budget = MAX_SIDE_LOOKUPS;
-    let mut desc_budget = MAX_SIDE_LOOKUPS;
-    let mut max_desc_ancestor_rate = 0.0_f64;
-    for _round in 0..MAX_ROUNDS {
-        let anc_batch: Vec<String> = if !anc_frontier.is_empty()
-            && anc_budget > 0
-            && ancestors.len() < MAX_PER_SIDE
-        {
-            let take_n = anc_frontier.len().min(anc_budget);
-            let ids: Vec<String> = anc_frontier.drain(..take_n).collect();
-            anc_budget -= ids.len();
-            ids
-        } else {
-            Vec::new()
-        };
-        let desc_batch: Vec<String> =
-            if !desc_frontier.is_empty() && desc_budget > 0 {
-                let take_n = desc_frontier.len().min(desc_budget);
-                let ids: Vec<String> = desc_frontier.drain(..take_n).collect();
-                desc_budget -= ids.len();
-                ids
-            } else {
-                Vec::new()
-            };
-        if anc_batch.is_empty() && desc_batch.is_empty() {
-            break;
-        }
-        let anc_len = anc_batch.len();
-        let mut combined_ids = Vec::with_capacity(anc_len + desc_batch.len());
-        combined_ids.extend(anc_batch);
-        combined_ids.extend(desc_batch);
-        let Ok(mut replies) =
-            rpc.get_mempool_entries_batch(&combined_ids).await
-        else {
-            break;
-        };
-        let desc_replies = if replies.len() > anc_len {
-            replies.split_off(anc_len)
-        } else {
-            Vec::new()
-        };
-        let mut next_anc_frontier = Vec::new();
-        for (cur, maybe_entry) in replies {
-            if let Some(entry) = maybe_entry {
-                for gp in entry.depends {
-                    if anc_seen.contains(&gp) {
-                        push_edge(gp, cur.clone());
-                    } else if ancestors.len() < MAX_PER_SIDE {
-                        anc_seen.insert(gp.clone());
-                        ancestors.push(gp.clone());
-                        next_anc_frontier.push(gp.clone());
-                        push_edge(gp, cur.clone());
-                    }
+    while let Some(cur) = desc_queue.pop_front() {
+        if let Some(entry) = desc_map.get(&cur) {
+            node_info.insert(cur.clone(), entry_to_raw(entry));
+            for gc in &entry.spentby {
+                if desc_seen.contains(gc) {
+                    push_edge(cur.clone(), gc.clone());
+                } else if descendants.len() < MAX_PER_SIDE {
+                    desc_seen.insert(gc.clone());
+                    descendants.push(gc.clone());
+                    desc_queue.push_back(gc.clone());
+                    push_edge(cur.clone(), gc.clone());
                 }
             }
         }
-        anc_frontier.extend(next_anc_frontier);
-
-        let mut next_desc_frontier = Vec::new();
-        for (cur, maybe_entry) in desc_replies {
-            if let Some(entry) = maybe_entry {
-                if entry.ancestorsize > 0 {
-                    let anc_sats =
-                        (entry.fees.ancestor.max(0.0) * 100_000_000.0).round();
-                    let rate = anc_sats / entry.ancestorsize as f64;
-                    if rate > max_desc_ancestor_rate {
-                        max_desc_ancestor_rate = rate;
-                    }
-                }
-                for gc in entry.spentby {
-                    if desc_seen.contains(&gc) {
-                        push_edge(cur.clone(), gc);
-                    } else if descendants.len() < MAX_PER_SIDE {
-                        desc_seen.insert(gc.clone());
-                        descendants.push(gc.clone());
-                        next_desc_frontier.push(gc.clone());
-                        push_edge(cur.clone(), gc);
-                    }
+    }
+    // Ensure all diamond / cross edges between kept descendants are present.
+    for cur in &descendants {
+        if let Some(entry) = desc_map.get(cur) {
+            for gc in &entry.spentby {
+                if desc_seen.contains(gc) {
+                    push_edge(cur.clone(), gc.clone());
                 }
             }
         }
-        desc_frontier.extend(next_desc_frontier);
+    }
+
+    // Backfill any missing metadata (e.g. if a relative confirmed mid-flight)
+    // from our in-memory Heartbeat mirror at zero RPC cost.
+    for id in ancestors.iter().chain(descendants.iter()) {
+        if !node_info.contains_key(id) {
+            if let super::heartbeat_sync::TxLookupStatus::Unconfirmed(m) =
+                store.lookup_tx(id)
+            {
+                let vsize = m.vsize.map(u64::from);
+                let fee_rate = match (m.fee, vsize) {
+                    (Some(f), Some(v)) if v > 0 => Some(f as f64 / v as f64),
+                    _ => None,
+                };
+                node_info.insert(
+                    id.clone(),
+                    super::lineage::RawLineageNodeInfo {
+                        vsize,
+                        fee_sats: m.fee,
+                        fee_rate,
+                        ancestor_rate: None,
+                        first_seen: (m.first_seen > 0).then_some(m.first_seen),
+                    },
+                );
+            }
+        }
     }
 
     let base_fee_sats =
@@ -1094,6 +1175,22 @@ async fn fetch_mempool_lineage(
     let paying_for_parent =
         root.ancestorcount > 1 && ancestor_rate < base_rate * 0.9;
 
+    let analysis = super::lineage::analyze_lineage(
+        root_txid,
+        &ancestors,
+        &descendants,
+        &raw_edges,
+        &node_info,
+        root.ancestorcount,
+        root.ancestorsize,
+        root.descendantcount,
+        root.descendantsize,
+        own_effective,
+        effective_rate,
+        cpfp_boosted,
+        paying_for_parent,
+    );
+
     Some(serde_json::json!({
         "parents": parents,
         "children": children,
@@ -1110,6 +1207,15 @@ async fn fetch_mempool_lineage(
         "descendant_count": root.descendantcount,
         "descendant_vsize": root.descendantsize,
         "descendant_fee_sats": descendant_fee_sats,
+        "nodes": analysis.nodes,
+        "shape": analysis.shape,
+        "shape_label": analysis.shape_label,
+        "shape_detail": analysis.shape_detail,
+        "bottleneck_txid": analysis.bottleneck_txid,
+        "bottleneck_fee_rate": analysis.bottleneck_fee_rate,
+        "booster_txid": analysis.booster_txid,
+        "booster_fee_rate": analysis.booster_fee_rate,
+        "truncated": analysis.truncated,
     }))
 }
 
@@ -1250,6 +1356,7 @@ pub async fn get_tx_detail(
                             std::time::Duration::from_secs(3),
                             fetch_mempool_lineage(
                                 &state_for_fetch.rpc,
+                                &state_for_fetch.heartbeat_store,
                                 &txid_for_fetch,
                             ),
                         ),
@@ -1633,6 +1740,7 @@ pub async fn get_tx_detail(
                         std::time::Duration::from_secs(3),
                         fetch_mempool_lineage(
                             &state_for_fetch.rpc,
+                            &state_for_fetch.heartbeat_store,
                             &txid_for_fetch,
                         ),
                     )

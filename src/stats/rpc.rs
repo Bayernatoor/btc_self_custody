@@ -622,6 +622,8 @@ pub struct MempoolEntry {
     #[serde(default)]
     pub vsize: u64,
     #[serde(default)]
+    pub time: u64,
+    #[serde(default)]
     pub fees: MempoolEntryFees,
     #[serde(default)]
     pub ancestorcount: u64,
@@ -2968,33 +2970,48 @@ impl BitcoinRpc {
         self.call_typed("getmempoolentry", &[json!(txid)]).await
     }
 
-    /// Fetch `getmempoolentry` for a batch of txids in a single JSON-RPC HTTP
-    /// round-trip (used by BFS lineage walking to avoid sequential RTTs over WireGuard).
-    pub async fn get_mempool_entries_batch(
+    /// Fetch the complete unconfirmed ancestor and/or descendant sets for `txid`
+    /// in a single JSON-RPC batch using Bitcoin Core's verbose
+    /// `getmempoolancestors(txid, true)` and `getmempooldescendants(txid, true)`.
+    ///
+    /// Replaces multi-round BFS `getmempoolentry` walks (up to 5 WireGuard RTTs)
+    /// with 1 single batch round-trip while capturing the full package (Core's
+    /// default policy caps packages at 25 ancestors / 25 descendants).
+    pub async fn get_mempool_family_verbose(
         &self,
-        txids: &[String],
-    ) -> Result<Vec<(String, Option<MempoolEntry>)>, StatsError> {
-        if txids.is_empty() {
-            return Ok(Vec::new());
+        txid: &str,
+        fetch_ancestors: bool,
+        fetch_descendants: bool,
+    ) -> Result<
+        (HashMap<String, MempoolEntry>, HashMap<String, MempoolEntry>),
+        StatsError,
+    > {
+        if !fetch_ancestors && !fetch_descendants {
+            return Ok((HashMap::new(), HashMap::new()));
         }
         #[derive(Deserialize)]
-        struct EntryReply {
+        struct FamilyReply {
             id: usize,
             #[serde(default)]
-            result: Option<MempoolEntry>,
+            result: Option<HashMap<String, MempoolEntry>>,
         }
-        let batch: Vec<Value> = txids
-            .iter()
-            .enumerate()
-            .map(|(i, txid)| {
-                json!({
-                    "jsonrpc": "1.0",
-                    "id": i,
-                    "method": "getmempoolentry",
-                    "params": [txid]
-                })
-            })
-            .collect();
+        let mut batch: Vec<Value> = Vec::with_capacity(2);
+        if fetch_ancestors {
+            batch.push(json!({
+                "jsonrpc": "1.0",
+                "id": 0usize,
+                "method": "getmempoolancestors",
+                "params": [txid, true]
+            }));
+        }
+        if fetch_descendants {
+            batch.push(json!({
+                "jsonrpc": "1.0",
+                "id": 1usize,
+                "method": "getmempooldescendants",
+                "params": [txid, true]
+            }));
+        }
         let mut response = self
             .client
             .post(&self.url)
@@ -3003,26 +3020,28 @@ impl BitcoinRpc {
             .send()
             .await?
             .error_for_status()?;
-        const LIMIT: usize = 2 * 1024 * 1024;
+        const LIMIT: usize = 4 * 1024 * 1024;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if bytes.len() + chunk.len() > LIMIT {
                 return Err(StatsError::Rpc(
-                    "getmempoolentry batch response exceeded 2 MiB".into(),
+                    "getmempool family batch response exceeded 4 MiB".into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
         }
-        let replies: Vec<EntryReply> = serde_json::from_slice(&bytes)
-            .map_err(|e| StatsError::Rpc(format!("batch parse: {e}")))?;
-        let mut out: Vec<(String, Option<MempoolEntry>)> =
-            txids.iter().map(|t| (t.clone(), None)).collect();
+        let replies: Vec<FamilyReply> = serde_json::from_slice(&bytes)
+            .map_err(|e| StatsError::Rpc(format!("family batch parse: {e}")))?;
+        let mut ancestors = HashMap::new();
+        let mut descendants = HashMap::new();
         for r in replies {
-            if r.id < out.len() {
-                out[r.id].1 = r.result;
+            match (r.id, r.result) {
+                (0, Some(map)) => ancestors = map,
+                (1, Some(map)) => descendants = map,
+                _ => {}
             }
         }
-        Ok(out)
+        Ok((ancestors, descendants))
     }
 
     /// Fetch raw hex bytes for a small batch of mempool transactions in a
