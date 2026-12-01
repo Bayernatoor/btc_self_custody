@@ -1289,6 +1289,9 @@ mod client {
         last_spotlight_match: Option<u64>,
         /// Rolling 60s arrival rate tracker fed by live `MembershipAdd` deltas.
         arrival_tracker: ArrivalRateTracker,
+        /// Last published arrival rate quantized to 0.1 tx/s (`None` = never sent)
+        /// so the 1s heartbeat timer skips no-op signal updates.
+        last_arrival_rate_tenths: Option<Option<u32>>,
         /// Short-lived client cache of `/api/stats/tx/{txid}` responses so walking
         /// back and forth between parent/child pills renders in 0ms without flicker.
         tx_detail_cache: HashMap<String, CachedTxDetail>,
@@ -2262,8 +2265,6 @@ mod client {
             if !self.is_cycle_live(mount_gen, cycle_gen) {
                 return;
             }
-            let existing_pinned =
-                self.inner.signals.pinned_tx.try_get_untracked().flatten();
 
             struct AppliedStep {
                 effect_json: String,
@@ -2455,57 +2456,103 @@ mod client {
                         } else {
                             (None, None, None)
                         };
-                        let (updated_pinned, queue_update) =
-                            match existing_pinned.as_ref() {
-                                Some(existing) => {
-                                    let mut pv = existing.clone();
-                                    if let Some(dhash) = disconnected_hash {
-                                        apply_block_disconnected_to_pinned(
-                                            &mut pv, dhash,
-                                        );
+                        let (updated_pinned, queue_update) = self
+                            .inner
+                            .signals
+                            .pinned_tx
+                            .try_with_untracked(|opt| {
+                                let Some(existing) = opt.as_ref() else {
+                                    return (None, None);
+                                };
+                                let delta_affects_pinned = match &eff {
+                                    ApplyEffect::MembershipAdd {
+                                        txid, ..
+                                    } => txid == &existing.txid,
+                                    ApplyEffect::TxDetails { tx } => {
+                                        tx.txid == existing.txid
                                     }
-                                    update_pinned_from_mirror(
-                                        &mut pv, &st.mirror,
-                                    );
-                                    let rate_or_status_changed = pv.fee
-                                        != existing.fee
-                                        || pv.vsize != existing.vsize
-                                        || pv.status != existing.status;
-                                    let elapsed_ok = now_ms
-                                        < st.last_queue_refresh_ms
-                                        || (now_ms - st.last_queue_refresh_ms)
-                                            >= 2_500.0;
-                                    let should_refresh_queue = !matches!(
-                                        pv.status,
+                                    ApplyEffect::MembershipRemove { txids } => {
+                                        txids
+                                            .iter()
+                                            .any(|id| id == &existing.txid)
+                                    }
+                                    ApplyEffect::BlockInclusion { .. }
+                                    | ApplyEffect::BlockDetails(_)
+                                    | ApplyEffect::BlockDisconnected {
+                                        ..
+                                    } => true,
+                                    _ => false,
+                                };
+                                let elapsed_ok = now_ms
+                                    < st.last_queue_refresh_ms
+                                    || (now_ms - st.last_queue_refresh_ms)
+                                        >= 2_500.0;
+                                if !delta_affects_pinned
+                                    && !force_queue_refresh
+                                    && !elapsed_ok
+                                {
+                                    return (None, None);
+                                }
+                                if !delta_affects_pinned {
+                                    // Unrelated mempool delta: refresh queue position by
+                                    // reference with zero PinnedTxView clones.
+                                    if matches!(
+                                        existing.status,
                                         PinnedTxStatus::Unconfirmed
-                                    )
-                                        || force_queue_refresh
-                                        || rate_or_status_changed
-                                        || elapsed_ok;
-                                    let qu = if should_refresh_queue {
-                                        if matches!(
-                                            pv.status,
-                                            PinnedTxStatus::Unconfirmed
-                                        ) {
-                                            st.last_queue_refresh_ms = now_ms;
-                                        }
-                                        let next_q =
-                                            compute_pinned_queue_position(
-                                                &pv, &st.mirror,
-                                            );
-                                        if next_q != st.last_pinned_queue {
-                                            st.last_pinned_queue = next_q;
-                                            Some(next_q)
-                                        } else {
-                                            None
-                                        }
+                                    ) {
+                                        st.last_queue_refresh_ms = now_ms;
+                                    }
+                                    let next_q = compute_pinned_queue_position(
+                                        existing, &st.mirror,
+                                    );
+                                    let qu = if next_q != st.last_pinned_queue {
+                                        st.last_pinned_queue = next_q;
+                                        Some(next_q)
                                     } else {
                                         None
                                     };
-                                    ((&pv != existing).then_some(pv), qu)
+                                    return (None, qu);
                                 }
-                                None => (None, None),
-                            };
+                                let mut pv = existing.clone();
+                                if let Some(dhash) = disconnected_hash {
+                                    apply_block_disconnected_to_pinned(
+                                        &mut pv, dhash,
+                                    );
+                                }
+                                update_pinned_from_mirror(&mut pv, &st.mirror);
+                                let rate_or_status_changed = pv.fee
+                                    != existing.fee
+                                    || pv.vsize != existing.vsize
+                                    || pv.status != existing.status;
+                                let should_refresh_queue = !matches!(
+                                    pv.status,
+                                    PinnedTxStatus::Unconfirmed
+                                )
+                                    || force_queue_refresh
+                                    || rate_or_status_changed
+                                    || elapsed_ok;
+                                let qu = if should_refresh_queue {
+                                    if matches!(
+                                        pv.status,
+                                        PinnedTxStatus::Unconfirmed
+                                    ) {
+                                        st.last_queue_refresh_ms = now_ms;
+                                    }
+                                    let next_q = compute_pinned_queue_position(
+                                        &pv, &st.mirror,
+                                    );
+                                    if next_q != st.last_pinned_queue {
+                                        st.last_pinned_queue = next_q;
+                                        Some(next_q)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                ((&pv != existing).then_some(pv), qu)
+                            })
+                            .unwrap_or((None, None));
                         Step::Apply(Box::new(AppliedStep {
                             effect_json,
                             block_update,
@@ -3007,18 +3054,26 @@ mod client {
         /// decay toward `0.0 tx/s` without allocating a second timer.
         pub fn refresh_arrival_rate(&self) {
             let now_ms = client_now_ms();
-            let rate = {
+            let next_rate = {
                 let mut st = self.inner.state.borrow_mut();
                 if st.destroyed {
                     return;
                 }
-                if !st.connected {
+                let rate = if !st.connected {
                     None
                 } else {
                     st.arrival_tracker.rate_tx_per_sec(now_ms)
+                };
+                let quantized = rate
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| (v * 10.0).round() as u32);
+                if st.last_arrival_rate_tenths == Some(quantized) {
+                    return;
                 }
+                st.last_arrival_rate_tenths = Some(quantized);
+                rate
             };
-            let _ = self.inner.signals.set_arrival_rate.try_set(rate);
+            let _ = self.inner.signals.set_arrival_rate.try_set(next_rate);
         }
 
         fn handle_local_tx_match(
@@ -3915,15 +3970,28 @@ mod client {
                             std::time::Duration::from_millis(900),
                         );
                     }
-                    let _ = ok_client.inner.signals.set_pinned_tx.try_update(
-                        |opt| {
-                            if let Some(p) = opt.as_mut() {
-                                if p.txid == txid_ok {
-                                    p.deep_loading = false;
-                                }
-                            }
-                        },
-                    );
+                    let needs_clear = ok_client
+                        .inner
+                        .signals
+                        .pinned_tx
+                        .try_with_untracked(|opt| {
+                            opt.as_ref().is_some_and(|p| {
+                                p.txid == txid_ok && p.deep_loading
+                            })
+                        })
+                        .unwrap_or(false);
+                    if needs_clear {
+                        let _ =
+                            ok_client.inner.signals.set_pinned_tx.try_update(
+                                |opt| {
+                                    if let Some(p) = opt.as_mut() {
+                                        if p.txid == txid_ok {
+                                            p.deep_loading = false;
+                                        }
+                                    }
+                                },
+                            );
+                    }
                 },
                 move |_err| {
                     let Some(err_client) = upgrade_client(&err_client) else {
@@ -3932,15 +4000,28 @@ mod client {
                     if !err_client.is_lookup_live(mount_gen, lookup_gen) {
                         return;
                     }
-                    let _ = err_client.inner.signals.set_pinned_tx.try_update(
-                        |opt| {
-                            if let Some(p) = opt.as_mut() {
-                                if p.txid == txid_err {
-                                    p.deep_loading = false;
-                                }
-                            }
-                        },
-                    );
+                    let needs_clear = err_client
+                        .inner
+                        .signals
+                        .pinned_tx
+                        .try_with_untracked(|opt| {
+                            opt.as_ref().is_some_and(|p| {
+                                p.txid == txid_err && p.deep_loading
+                            })
+                        })
+                        .unwrap_or(false);
+                    if needs_clear {
+                        let _ =
+                            err_client.inner.signals.set_pinned_tx.try_update(
+                                |opt| {
+                                    if let Some(p) = opt.as_mut() {
+                                        if p.txid == txid_err {
+                                            p.deep_loading = false;
+                                        }
+                                    }
+                                },
+                            );
+                    }
                 },
             );
         }
@@ -3969,6 +4050,28 @@ mod client {
         drop(listeners);
     }
 
+    #[wasm_bindgen]
+    extern "C" {
+        type JsPromise;
+
+        #[wasm_bindgen(method, js_name = "then")]
+        fn then_js(
+            this: &JsPromise,
+            on_fulfilled: &JsValue,
+            on_rejected: &JsValue,
+        ) -> js_sys::Promise;
+    }
+
+    fn promise_then2(
+        promise: &js_sys::Promise,
+        on_fulfilled: &JsValue,
+        on_rejected: &JsValue,
+    ) -> js_sys::Promise {
+        promise
+            .unchecked_ref::<JsPromise>()
+            .then_js(on_fulfilled, on_rejected)
+    }
+
     fn fetch_text_with_abort(
         url: &str,
         controller: &AbortController,
@@ -3984,14 +4087,16 @@ mod client {
         let promise = win.fetch_with_str_and_init(url, &init);
 
         // Hold both callbacks in one shared slot so whichever settlement path
-        // runs takes and drops both closures immediately instead of pinning
-        // captures on the uninvoked branch.
+        // runs takes and drops both closures immediately. Using
+        // `Closure::once_into_js` frees the invoked JS-bound closure on call
+        // and lets FinalizationRegistry reclaim the uninvoked sibling once the
+        // Promise settles (zero `.forget()` WASM slab leaks).
         let callbacks: Rc<RefCell<Option<FetchCallbacks>>> =
             Rc::new(RefCell::new(Some((Box::new(on_ok), Box::new(on_err)))));
         let cbs_resp = Rc::clone(&callbacks);
         let cbs_fetch_err = Rc::clone(&callbacks);
 
-        let on_resp = Closure::once(move |val: JsValue| {
+        let on_resp = Closure::once_into_js(move |val: JsValue| {
             let Ok(resp) = val.dyn_into::<Response>() else {
                 if let Some((_, on_err)) = cbs_resp.borrow_mut().take() {
                     on_err("invalid fetch response".to_string());
@@ -4003,24 +4108,25 @@ mod client {
                 Ok(text_promise) => {
                     let cbs_text_ok = Rc::clone(&cbs_resp);
                     let cbs_text_err = Rc::clone(&cbs_resp);
-                    let on_text_ok = Closure::once(move |txt: JsValue| {
-                        let body = txt.as_string().unwrap_or_default();
-                        if let Some((on_ok, _)) =
-                            cbs_text_ok.borrow_mut().take()
-                        {
-                            on_ok(status, body);
-                        }
-                    });
-                    let on_text_err = Closure::once(move |e: JsValue| {
-                        if let Some((_, on_err)) =
-                            cbs_text_err.borrow_mut().take()
-                        {
-                            on_err(format!("{e:?}"));
-                        }
-                    });
-                    let _ = text_promise.then2(&on_text_ok, &on_text_err);
-                    on_text_ok.forget();
-                    on_text_err.forget();
+                    let on_text_ok =
+                        Closure::once_into_js(move |txt: JsValue| {
+                            let body = txt.as_string().unwrap_or_default();
+                            if let Some((on_ok, _)) =
+                                cbs_text_ok.borrow_mut().take()
+                            {
+                                on_ok(status, body);
+                            }
+                        });
+                    let on_text_err =
+                        Closure::once_into_js(move |e: JsValue| {
+                            if let Some((_, on_err)) =
+                                cbs_text_err.borrow_mut().take()
+                            {
+                                on_err(format!("{e:?}"));
+                            }
+                        });
+                    let _ =
+                        promise_then2(&text_promise, &on_text_ok, &on_text_err);
                 }
                 Err(e) => {
                     if let Some((_, on_err)) = cbs_resp.borrow_mut().take() {
@@ -4030,15 +4136,13 @@ mod client {
             }
         });
 
-        let on_fetch_err = Closure::once(move |e: JsValue| {
+        let on_fetch_err = Closure::once_into_js(move |e: JsValue| {
             if let Some((_, on_err)) = cbs_fetch_err.borrow_mut().take() {
                 on_err(format!("{e:?}"));
             }
         });
 
-        let _ = promise.then2(&on_resp, &on_fetch_err);
-        on_resp.forget();
-        on_fetch_err.forget();
+        let _ = promise_then2(&promise, &on_resp, &on_fetch_err);
     }
 }
 

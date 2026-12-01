@@ -161,7 +161,7 @@ window.initHeartbeat = function(canvasId) {
         _v2ConnState: 'live',
         _coverage: { status: 'unknown' },
         _pendingAdds: new Map(),
-        _txBatchQueue: [],
+        _txBatchQueue: new Map(),
         _removedTxids: new Set(),
         _exactConfirmedByHash: new Map(),
         _deferredDetails: new Map(),
@@ -1657,7 +1657,7 @@ function _recoverTimelineInner(_hb, gapSecs) {
     var countBufferedHidden = function() {
         return (_hb._hiddenTxMap ? _hb._hiddenTxMap.size : 0)
             + (_hb._pendingAdds ? _hb._pendingAdds.size : 0)
-            + (_hb._txBatchQueue ? _hb._txBatchQueue.length : 0);
+            + (_hb._txBatchQueue ? _hb._txBatchQueue.size : 0);
     };
 
     var flushHiddenPendingSlots = function() {
@@ -2378,7 +2378,7 @@ window.hbV2ExitHistoryMode = function() {
     // horizontal room for all buffered live arrivals) before spreading them by
     // real first_seen timestamp, preventing a narrow skyscraper tower on Return to LIVE.
     var queuedDuringHistory = (_hb._pendingAdds ? _hb._pendingAdds.size : 0)
-        + (_hb._txBatchQueue ? _hb._txBatchQueue.length : 0)
+        + (_hb._txBatchQueue ? _hb._txBatchQueue.size : 0)
         + (_hb._hiddenTxMap ? _hb._hiddenTxMap.size : 0);
     var nowExitSec = Date.now() / 1000;
     var enteredAt = (backup && backup.enteredAt > 0) ? backup.enteredAt : nowExitSec;

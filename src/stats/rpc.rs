@@ -2599,12 +2599,10 @@ impl BitcoinRpc {
         self.get_block(&hash).await
     }
 
-    /// Get mempool entry for a specific txid. Returns fee (sats) and vsize.
-    pub async fn get_mempool_entry(
-        &self,
+    fn parse_mempool_entry(
         txid: &str,
+        result: &Value,
     ) -> Result<MempoolEntryInfo, StatsError> {
-        let result = self.call("getmempoolentry", &[json!(txid)]).await?;
         let fee_btc = result["fees"]["base"]
             .as_f64()
             .or_else(|| result["fee"].as_f64())
@@ -2625,6 +2623,82 @@ impl BitcoinRpc {
             is_rbf,
             is_segwit,
         })
+    }
+
+    /// Get mempool entry for a specific txid. Returns fee (sats) and vsize.
+    pub async fn get_mempool_entry(
+        &self,
+        txid: &str,
+    ) -> Result<MempoolEntryInfo, StatsError> {
+        let result = self.call("getmempoolentry", &[json!(txid)]).await?;
+        Self::parse_mempool_entry(txid, &result)
+    }
+
+    /// Fetch `getmempoolentry` metadata for a batch of txids in one JSON-RPC
+    /// HTTP round-trip. Missing/evicted txids return `None` in their slot.
+    pub(crate) async fn get_mempool_entries_batch(
+        &self,
+        txids: &[String],
+    ) -> Result<Vec<(String, Option<MempoolEntryInfo>)>, StatsError> {
+        if txids.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        struct EntryReply {
+            id: usize,
+            #[serde(default)]
+            result: Option<Value>,
+            #[serde(default)]
+            error: Option<Value>,
+        }
+        let batch: Vec<Value> = txids
+            .iter()
+            .enumerate()
+            .map(|(i, txid)| {
+                json!({
+                    "jsonrpc": "1.0",
+                    "id": i,
+                    "method": "getmempoolentry",
+                    "params": [txid]
+                })
+            })
+            .collect();
+        let mut response = self
+            .client
+            .post(&self.url)
+            .basic_auth(&self.user, Some(&self.password))
+            .json(&batch)
+            .send()
+            .await?
+            .error_for_status()?;
+        const LIMIT: usize = 4 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > LIMIT.saturating_sub(bytes.len()) {
+                return Err(StatsError::Rpc(
+                    "getmempoolentry batch response exceeded 4 MiB limit"
+                        .into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let replies: Vec<EntryReply> = serde_json::from_slice(&bytes)
+            .map_err(|e| StatsError::Rpc(e.to_string()))?;
+        let mut out: Vec<(String, Option<MempoolEntryInfo>)> =
+            txids.iter().map(|id| (id.clone(), None)).collect();
+        for reply in replies {
+            if reply.error.is_some() || reply.id >= out.len() {
+                continue;
+            }
+            if let Some(val) = reply.result {
+                if let Ok(parsed) =
+                    Self::parse_mempool_entry(&out[reply.id].0, &val)
+                {
+                    out[reply.id].1 = Some(parsed);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Get block metadata + txid list (verbosity=1, no full tx data).

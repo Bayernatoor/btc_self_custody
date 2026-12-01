@@ -207,139 +207,203 @@ export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
     canvas._rhythmBlocks = blocks;
 
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    var rect = canvas.getBoundingClientRect();
-    var w = rect.width || 600;
-    var h = rect.height || 80;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+    var firstBlk = blocks[0] || {};
+    var lastBlk = blocks[blocks.length - 1] || {};
+    var blocksKey = blocks.length + ':' + (firstBlk.height || 0) + ':' + (firstBlk.hash || '') + ':' + (lastBlk.height || 0) + ':' + (lastBlk.hash || '');
+
+    var w, h;
+    if (_skipSliderSync && canvas._rhythmCacheKey === blocksKey && canvas._rhythmCacheW > 0 && canvas._rhythmCacheH > 0) {
+        w = canvas._rhythmCacheW;
+        h = canvas._rhythmCacheH;
+    } else {
+        var rect = canvas.getBoundingClientRect();
+        w = rect.width || 600;
+        h = rect.height || 80;
+    }
+
+    var targetW = Math.round(w * dpr);
+    var targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
 
     var ctx = canvas.getContext('2d');
-    if (ctx) {
-        if (typeof ctx.scale === 'function') ctx.scale(dpr, dpr);
-        var baseline = h * 0.55;
-
-        // Fill background
-        ctx.fillStyle = BG_COLOR;
-        ctx.fillRect(0, 0, w, h);
-
-        // Subtle grid
-        ctx.strokeStyle = GRID_COLOR;
-        ctx.lineWidth = 0.5;
-        var gridH = 30;
-        for (var gy = 0; gy < h; gy += gridH) {
-            ctx.beginPath();
-            ctx.moveTo(0, gy);
-            ctx.lineTo(w, gy);
-            ctx.stroke();
-        }
-    }
-
-    // Generate all waveform data with exact inter-block seconds & progressive width
-    var waveforms = [];
-    var totalPoints = 0;
-    for (var i = 0; i < blocks.length; i++) {
-        var blk = blocks[i];
-        var rawInter = resolveInterBlockSeconds(blk);
-        if (rawInter === null && i > 0 && blk.timestamp && blocks[i - 1].timestamp) {
-            rawInter = blk.timestamp - blocks[i - 1].timestamp;
-        }
-        var pts = generatePQRST(rawInter === null ? blk : Object.assign({}, blk, { inter_block_seconds: rawInter }));
-        var flatPx = Math.max(2, Math.min(historyFlatlineWidth(rawInter) / 14, 115));
-        waveforms.push({ points: pts, flatline: flatPx, block: blk, interBlockSeconds: rawInter });
-        totalPoints += pts.length + flatPx;
-    }
-
-    // Scale to fit canvas width
-    var scale = totalPoints > 0 ? (w / totalPoints) : 1;
-    if (scale > 3) scale = 3; // cap individual point width
-
-    // Draw each block segment with progressive wait gradient on flatline and color on spike
-    var x = 0;
     var baselineY = h * 0.55;
-    var vScale = 0.4; // compress vertically
-    var hitRegions = [];
-    for (var wi = 0; wi < waveforms.length; wi++) {
-        var wf = waveforms[wi];
-        var rawInter2 = wf.interBlockSeconds;
-        var effInter = rawInter2 === null ? null : Math.max(0, rawInter2);
-        var wfVbytes = wf.block.weight > 0 ? (wf.block.weight / 4) : (wf.block.size > 0 ? wf.block.size : 1000000);
-        var feeRate = wf.block.total_fees ? (wf.block.total_fees / wfVbytes) : 0;
-        var segColor = rawInter2 === null ? UNKNOWN_INTERVAL_COLOR : computeColor(effInter, feeRate, 0);
+    var cacheValid = !!(
+        canvas._rhythmCacheCanvas &&
+        canvas._rhythmCacheKey === blocksKey &&
+        canvas._rhythmCacheW === w &&
+        canvas._rhythmCacheH === h &&
+        canvas._rhythmCacheDpr === dpr &&
+        canvas._rhythmHitRegions
+    );
 
-        var flatStart = x;
-        var flatEnd = x + wf.flatline * scale;
-        var waveStart = flatEnd;
-        x = flatEnd;
-
-        if (ctx) {
-            // Flatline leading into the spike: progressive wait color gradient (or neutral slate if unknown)
-            ctx.beginPath();
-            ctx.moveTo(flatStart, baselineY);
-            ctx.lineTo(flatEnd, baselineY);
-            ctx.strokeStyle = rawInter2 === null
-                ? UNKNOWN_INTERVAL_COLOR
-                : buildFlatlineGradient(ctx, flatStart, flatEnd, effInter);
-            ctx.lineWidth = 1;
-            ctx.shadowBlur = 3;
-            ctx.shadowColor = rawInter2 === null ? UNKNOWN_INTERVAL_COLOR : waitColor(effInter);
-            ctx.stroke();
-
-            // Waveform spike
-            ctx.beginPath();
-            ctx.moveTo(waveStart, baselineY);
-            for (var pi = 0; pi < wf.points.length; pi++) {
-                x += scale;
-                ctx.lineTo(x, baselineY + wf.points[pi] * vScale);
+    var hitRegions;
+    if (cacheValid) {
+        hitRegions = canvas._rhythmHitRegions;
+        if (ctx && typeof ctx.drawImage === 'function') {
+            if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.drawImage(canvas._rhythmCacheCanvas, 0, 0, w, h);
+        }
+    } else {
+        // Render static waveform + grid + UTC hour markers once into an offscreen
+        // cache canvas so slider drags blit in 1 drawImage call with zero shadowBlur
+        // or layout reflow overhead.
+        var offCanvas = null;
+        var drawCtx = ctx;
+        if (ctx && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof ctx.drawImage === 'function') {
+            offCanvas = canvas._rhythmCacheCanvas || document.createElement('canvas');
+            if (offCanvas && typeof offCanvas.getContext === 'function') {
+                offCanvas.width = targetW;
+                offCanvas.height = targetH;
+                var offCtx = offCanvas.getContext('2d');
+                if (offCtx) {
+                    drawCtx = offCtx;
+                } else {
+                    offCanvas = null;
+                }
+            } else {
+                offCanvas = null;
             }
-            ctx.strokeStyle = segColor;
-            ctx.lineWidth = 1;
-            ctx.shadowBlur = 4;
-            ctx.shadowColor = segColor;
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-        } else {
-            x += wf.points.length * scale;
         }
 
-        hitRegions.push({
-            x1: waveStart,
-            x2: x,
-            block: wf.block,
-            color: segColor,
-            interBlockSeconds: rawInter2
-        });
-    }
-
-    // Draw UTC hour markers interpolated between actual drawn block x-positions (A16)
-    if (ctx && hitRegions.length > 1) {
-        var firstTs = hitRegions[0].block.timestamp;
-        var lastTs = hitRegions[hitRegions.length - 1].block.timestamp;
-        var spanHrs = (lastTs - firstTs) / 3600;
-        if (firstTs && lastTs && spanHrs > 1) {
-            ctx.fillStyle = 'rgba(255,255,255,0.52)';
-            ctx.font = '10px monospace';
-            var interval = spanHrs > 12 ? 4 : 2;
-            var startHour = Math.ceil((firstTs / 3600)) * 3600;
-            for (var ts = startHour; ts < lastTs; ts += interval * 3600) {
-                var mx = null;
-                for (var hi = 0; hi < hitRegions.length - 1; hi++) {
-                    var r0 = hitRegions[hi];
-                    var r1 = hitRegions[hi + 1];
-                    var t0 = r0.block.timestamp;
-                    var t1 = r1.block.timestamp;
-                    if (t0 <= ts && t1 >= ts) {
-                        var x0 = (r0.x1 + r0.x2) / 2;
-                        var x1 = (r1.x1 + r1.x2) / 2;
-                        mx = t1 > t0 ? x0 + ((ts - t0) / (t1 - t0)) * (x1 - x0) : x0;
-                        break;
-                    }
-                }
-                if (mx === null) continue;
-                ctx.fillRect(mx, 0, 0.5, h);
-                var d = new Date(ts * 1000);
-                var hourLabel = d.getUTCHours() + ':00';
-                ctx.fillText(hourLabel, mx + 2, h - 3);
+        if (drawCtx) {
+            if (typeof drawCtx.setTransform === 'function') {
+                drawCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            } else if (typeof drawCtx.scale === 'function') {
+                drawCtx.scale(dpr, dpr);
             }
+            // Fill background
+            drawCtx.fillStyle = BG_COLOR;
+            drawCtx.fillRect(0, 0, w, h);
+
+            // Subtle grid
+            drawCtx.strokeStyle = GRID_COLOR;
+            drawCtx.lineWidth = 0.5;
+            var gridH = 30;
+            for (var gy = 0; gy < h; gy += gridH) {
+                drawCtx.beginPath();
+                drawCtx.moveTo(0, gy);
+                drawCtx.lineTo(w, gy);
+                drawCtx.stroke();
+            }
+        }
+
+        // Generate all waveform data with exact inter-block seconds & progressive width
+        var waveforms = [];
+        var totalPoints = 0;
+        for (var i = 0; i < blocks.length; i++) {
+            var blk = blocks[i];
+            var rawInter = resolveInterBlockSeconds(blk);
+            if (rawInter === null && i > 0 && blk.timestamp && blocks[i - 1].timestamp) {
+                rawInter = blk.timestamp - blocks[i - 1].timestamp;
+            }
+            var pts = generatePQRST(rawInter === null ? blk : Object.assign({}, blk, { inter_block_seconds: rawInter }));
+            var flatPx = Math.max(2, Math.min(historyFlatlineWidth(rawInter) / 14, 115));
+            waveforms.push({ points: pts, flatline: flatPx, block: blk, interBlockSeconds: rawInter });
+            totalPoints += pts.length + flatPx;
+        }
+
+        // Scale to fit canvas width
+        var scale = totalPoints > 0 ? (w / totalPoints) : 1;
+        if (scale > 3) scale = 3; // cap individual point width
+
+        // Draw each block segment with progressive wait gradient on flatline and color on spike
+        var x = 0;
+        var vScale = 0.4; // compress vertically
+        hitRegions = [];
+        for (var wi = 0; wi < waveforms.length; wi++) {
+            var wf = waveforms[wi];
+            var rawInter2 = wf.interBlockSeconds;
+            var effInter = rawInter2 === null ? null : Math.max(0, rawInter2);
+            var wfVbytes = wf.block.weight > 0 ? (wf.block.weight / 4) : (wf.block.size > 0 ? wf.block.size : 1000000);
+            var feeRate = wf.block.total_fees ? (wf.block.total_fees / wfVbytes) : 0;
+            var segColor = rawInter2 === null ? UNKNOWN_INTERVAL_COLOR : computeColor(effInter, feeRate, 0);
+
+            var flatStart = x;
+            var flatEnd = x + wf.flatline * scale;
+            var waveStart = flatEnd;
+            x = flatEnd;
+
+            if (drawCtx) {
+                // Flatline leading into the spike: progressive wait color gradient (or neutral slate if unknown)
+                drawCtx.beginPath();
+                drawCtx.moveTo(flatStart, baselineY);
+                drawCtx.lineTo(flatEnd, baselineY);
+                drawCtx.strokeStyle = rawInter2 === null
+                    ? UNKNOWN_INTERVAL_COLOR
+                    : buildFlatlineGradient(drawCtx, flatStart, flatEnd, effInter);
+                drawCtx.lineWidth = 1;
+                drawCtx.shadowBlur = 3;
+                drawCtx.shadowColor = rawInter2 === null ? UNKNOWN_INTERVAL_COLOR : waitColor(effInter);
+                drawCtx.stroke();
+
+                // Waveform spike
+                drawCtx.beginPath();
+                drawCtx.moveTo(waveStart, baselineY);
+                for (var pi = 0; pi < wf.points.length; pi++) {
+                    x += scale;
+                    drawCtx.lineTo(x, baselineY + wf.points[pi] * vScale);
+                }
+                drawCtx.strokeStyle = segColor;
+                drawCtx.lineWidth = 1;
+                drawCtx.shadowBlur = 4;
+                drawCtx.shadowColor = segColor;
+                drawCtx.stroke();
+                drawCtx.shadowBlur = 0;
+            } else {
+                x += wf.points.length * scale;
+            }
+
+            hitRegions.push({
+                x1: waveStart,
+                x2: x,
+                block: wf.block,
+                color: segColor,
+                interBlockSeconds: rawInter2
+            });
+        }
+
+        // Draw UTC hour markers interpolated between actual drawn block x-positions (A16)
+        if (drawCtx && hitRegions.length > 1) {
+            var firstTs = hitRegions[0].block.timestamp;
+            var lastTs = hitRegions[hitRegions.length - 1].block.timestamp;
+            var spanHrs = (lastTs - firstTs) / 3600;
+            if (firstTs && lastTs && spanHrs > 1) {
+                drawCtx.fillStyle = 'rgba(255,255,255,0.52)';
+                drawCtx.font = '10px monospace';
+                var interval = spanHrs > 12 ? 4 : 2;
+                var startHour = Math.ceil((firstTs / 3600)) * 3600;
+                for (var ts = startHour; ts < lastTs; ts += interval * 3600) {
+                    var mx = null;
+                    for (var hi = 0; hi < hitRegions.length - 1; hi++) {
+                        var r0 = hitRegions[hi];
+                        var r1 = hitRegions[hi + 1];
+                        var t0 = r0.block.timestamp;
+                        var t1 = r1.block.timestamp;
+                        if (t0 <= ts && t1 >= ts) {
+                            var x0 = (r0.x1 + r0.x2) / 2;
+                            var x1 = (r1.x1 + r1.x2) / 2;
+                            mx = t1 > t0 ? x0 + ((ts - t0) / (t1 - t0)) * (x1 - x0) : x0;
+                            break;
+                        }
+                    }
+                    if (mx === null) continue;
+                    drawCtx.fillRect(mx, 0, 0.5, h);
+                    var d = new Date(ts * 1000);
+                    var hourLabel = d.getUTCHours() + ':00';
+                    drawCtx.fillText(hourLabel, mx + 2, h - 3);
+                }
+            }
+        }
+
+        if (offCanvas && ctx) {
+            canvas._rhythmCacheCanvas = offCanvas;
+            canvas._rhythmCacheKey = blocksKey;
+            canvas._rhythmCacheW = w;
+            canvas._rhythmCacheH = h;
+            canvas._rhythmCacheDpr = dpr;
+            if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.drawImage(offCanvas, 0, 0, w, h);
         }
     }
 

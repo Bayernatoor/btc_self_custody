@@ -1545,19 +1545,18 @@ impl HeartbeatMirror {
             .collect()
     }
 
-    /// Export the mirror's current state as a [`HeartbeatSnapshot`] if
-    /// initialized.
-    pub fn to_snapshot(
+    /// Export the mirror's current state as a [`HeartbeatSnapshot`] without
+    /// sorting `transactions` so callers holding an in-memory read lock can
+    /// release it before running the `O(N log N)` canonical sort on a worker
+    /// thread.
+    pub fn to_snapshot_unsorted(
         &self,
         snapshot_id: String,
         generated_at: u64,
         node_observed_at: Option<u64>,
     ) -> Option<HeartbeatSnapshot> {
         let stream_epoch = self.epoch.clone()?;
-        let (pending_blocks, mut transactions) = if self
-            .pending_blocks
-            .is_empty()
-        {
+        let (pending_blocks, transactions) = if self.pending_blocks.is_empty() {
             (
                 Vec::new(),
                 self.members
@@ -1601,14 +1600,6 @@ impl HeartbeatMirror {
                 .collect::<Vec<_>>();
             (pending_blocks, transactions)
         };
-        // Canonical `(first_seen, txid)` ordering once on the server (cached across
-        // all clients) so WASM clients can forward the raw snapshot JSON straight to
-        // JS without re-sorting and re-serializing 50k+ transactions on mobile.
-        transactions.sort_by(|a, b| {
-            a.first_seen
-                .cmp(&b.first_seen)
-                .then_with(|| a.txid.cmp(&b.txid))
-        });
         let recent_confirmations = self.recent_confirmations();
 
         Some(HeartbeatSnapshot {
@@ -1625,6 +1616,30 @@ impl HeartbeatMirror {
             recent_confirmations,
             transactions,
         })
+    }
+
+    /// Export the mirror's current state as a canonically sorted
+    /// [`HeartbeatSnapshot`] if initialized.
+    pub fn to_snapshot(
+        &self,
+        snapshot_id: String,
+        generated_at: u64,
+        node_observed_at: Option<u64>,
+    ) -> Option<HeartbeatSnapshot> {
+        let mut snapshot = self.to_snapshot_unsorted(
+            snapshot_id,
+            generated_at,
+            node_observed_at,
+        )?;
+        // Canonical `(first_seen, txid)` ordering once on the server (cached across
+        // all clients) so WASM clients can forward the raw snapshot JSON straight to
+        // JS without re-sorting and re-serializing 50k+ transactions on mobile.
+        snapshot.transactions.sort_unstable_by(|a, b| {
+            a.first_seen
+                .cmp(&b.first_seen)
+                .then_with(|| a.txid.cmp(&b.txid))
+        });
+        Some(snapshot)
     }
 
     /// Estimate queue depth ahead of an unconfirmed mempool member using exact

@@ -361,12 +361,16 @@ impl BlockJobs {
             if let Ok(mut tracker) = state.rbf_tracker.lock() {
                 tracker.remove_confirmed_txids(&info.txids);
             }
-            let event = HeartbeatEvent::BlockTxids {
-                hash: hash.clone(),
-                height: info.height,
-                txids: info.txids.clone(),
+            let receivers = if state.heartbeat_tx.receiver_count() > 0 {
+                let event = HeartbeatEvent::BlockTxids {
+                    hash: hash.clone(),
+                    height: info.height,
+                    txids: info.txids.clone(),
+                };
+                state.heartbeat_tx.send(event).unwrap_or(0)
+            } else {
+                0
             };
-            let receivers = state.heartbeat_tx.send(event).unwrap_or(0);
             tracing::info!(
                 stage = "block_txids",
                 %hash,
@@ -639,17 +643,21 @@ pub(crate) fn observe_block(
                     observed_at: job.observed_at,
                     miner,
                 });
-                let event = HeartbeatEvent::Block {
-                    height: info.height,
-                    hash: hash.clone(),
-                    timestamp: info.timestamp,
-                    tx_count: info.tx_count,
-                    size: info.size,
-                    weight: info.weight,
-                    total_fees,
-                    confirmed_count: 0,
+                let receivers = if state.heartbeat_tx.receiver_count() > 0 {
+                    let event = HeartbeatEvent::Block {
+                        height: info.height,
+                        hash: hash.clone(),
+                        timestamp: info.timestamp,
+                        tx_count: info.tx_count,
+                        size: info.size,
+                        weight: info.weight,
+                        total_fees,
+                        confirmed_count: 0,
+                    };
+                    state.heartbeat_tx.send(event).unwrap_or(0)
+                } else {
+                    0
                 };
-                let receivers = state.heartbeat_tx.send(event).unwrap_or(0);
                 tracing::info!(source, stage = "block", %hash, height = info.height, elapsed_ms = job.first_receipt.elapsed().as_millis(), receivers, "heartbeat_block");
                 job.block_sent.store(true, Ordering::Release);
             });

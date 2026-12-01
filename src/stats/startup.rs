@@ -941,26 +941,36 @@ pub fn spawn_background_tasks(
 
                 if !to_fetch.is_empty() {
                     let mut entries = Vec::with_capacity(to_fetch.len());
-                    for txid in to_fetch {
-                        match pending_state.rpc.get_mempool_entry(&txid).await {
-                            Ok(entry) if entry.vsize == 0 => {
-                                retry_after.insert(txid, now + 120);
+                    match pending_state
+                        .rpc
+                        .get_mempool_entries_batch(&to_fetch)
+                        .await
+                    {
+                        Ok(results) => {
+                            for (txid, opt_entry) in results {
+                                match opt_entry {
+                                    Some(entry) if entry.vsize > 0 => {
+                                        entries.push(TxMetadataHydration {
+                                            txid,
+                                            fee: Some(entry.fee),
+                                            vsize: Some(entry.vsize),
+                                            value: None,
+                                            flags: super::heartbeat_sync::TxFlags::from_mempool_meta(
+                                                entry.is_rbf,
+                                                entry.is_segwit,
+                                            ),
+                                            op_return_text: None,
+                                            first_seen: None,
+                                        });
+                                    }
+                                    _ => {
+                                        retry_after.insert(txid, now + 120);
+                                    }
+                                }
                             }
-                            Ok(entry) => {
-                                entries.push(TxMetadataHydration {
-                                    txid,
-                                    fee: Some(entry.fee),
-                                    vsize: Some(entry.vsize),
-                                    value: None,
-                                    flags: super::heartbeat_sync::TxFlags::from_mempool_meta(
-                                        entry.is_rbf,
-                                        entry.is_segwit,
-                                    ),
-                                    op_return_text: None,
-                                    first_seen: None,
-                                });
-                            }
-                            Err(_) => {
+                        }
+                        Err(_) => {
+                            for txid in to_fetch {
                                 retry_after.insert(txid, now + 120);
                             }
                         }

@@ -1945,8 +1945,9 @@ pub async fn get_heartbeat_v2_sse(
 
     enum V2Phase {
         Replay {
-            replay:
-                std::vec::IntoIter<Arc<super::heartbeat_sync::HeartbeatDelta>>,
+            replay: std::vec::IntoIter<
+                Arc<super::heartbeat_state::SerializedDelta>,
+            >,
             live_rx:
                 broadcast::Receiver<Arc<super::heartbeat_state::StoreEvent>>,
             last_replayed: u64,
@@ -2009,15 +2010,11 @@ pub async fn get_heartbeat_v2_sse(
                         last_replayed,
                     } => {
                         if let Some(delta) = replay.next() {
-                            let id =
-                                format!("{}:{}", delta.stream_epoch, delta.seq);
-                            let data = serde_json::to_string(delta.as_ref())
-                                .unwrap_or_default();
                             return Some((
                                 Ok(Event::default()
                                     .event("delta")
-                                    .id(id)
-                                    .data(data)),
+                                    .id(delta.sse_id.as_ref())
+                                    .data(delta.json.as_ref())),
                                 (
                                     V2Phase::Replay {
                                         replay,
@@ -2078,18 +2075,11 @@ pub async fn get_heartbeat_v2_sse(
                                     continue;
                                 }
                                 last_replayed = delta.seq;
-                                let id = format!(
-                                    "{}:{}",
-                                    delta.stream_epoch, delta.seq
-                                );
-                                let data =
-                                    serde_json::to_string(delta.as_ref())
-                                        .unwrap_or_default();
                                 return Some((
                                     Ok(Event::default()
                                         .event("delta")
-                                        .id(id)
-                                        .data(data)),
+                                        .id(delta.sse_id.as_ref())
+                                        .data(delta.json.as_ref())),
                                     (
                                         V2Phase::Live {
                                             live_rx,
@@ -2104,13 +2094,10 @@ pub async fn get_heartbeat_v2_sse(
                             super::heartbeat_state::StoreEvent::Resync(
                                 resync,
                             ) => {
-                                let data =
-                                    serde_json::to_string(resync.as_ref())
-                                        .unwrap_or_else(|_| "{}".to_string());
                                 return Some((
                                     Ok(Event::default()
                                         .event("resync_required")
-                                        .data(data)),
+                                        .data(resync.json.as_ref())),
                                     (
                                         V2Phase::Done,
                                         guard,

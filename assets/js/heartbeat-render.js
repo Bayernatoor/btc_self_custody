@@ -18,6 +18,16 @@ var CTRL_BTNS = [
 var CTRL_BTN_SIZE = 32;
 var CTRL_BTN_GAP = 6;
 
+var NOTABLE_OUTLINE_COLORS = {
+    'whale': 'rgba(255, 215, 0, 0.8)',
+    'fee_outlier': 'rgba(255, 68, 68, 0.7)',
+    'consolidation': 'rgba(168, 85, 247, 0.7)',
+    'fan_out': 'rgba(0, 210, 255, 0.7)',
+    'large_inscription': 'rgba(255, 0, 200, 0.7)',
+    'round_number': 'rgba(144, 238, 144, 0.8)',
+    'op_return_msg': 'rgba(255, 165, 0, 0.7)'
+};
+
 // Cache prefers-reduced-motion once so the 60 FPS canvas loop never calls matchMedia every frame.
 var _prefersReducedMotion = false;
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
@@ -337,6 +347,31 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     });
 }
 
+// O(1) active-tx count for flatline tooltips (uses _blipsByTxid when maintained,
+// falling back to a short-lived cached count on synthetic segments without an index).
+function activeFlatlineTxCount(seg) {
+    if (!seg) return 0;
+    if (seg._blipsByTxid && seg._blipsByTxid.size > 0) {
+        return seg._blipsByTxid.size;
+    }
+    if (!seg.blips || seg.blips.length === 0) return 0;
+    var nowMs = Date.now();
+    if (seg._tipCountCacheLen === seg.blips.length && seg._tipCountCacheTs && (nowMs - seg._tipCountCacheTs) < 500) {
+        return seg._tipCountCacheVal;
+    }
+    var count = 0;
+    for (var i = 0; i < seg.blips.length; i++) {
+        var b = seg.blips[i];
+        if (b && !b._removed && b.fadeStart === 0) {
+            count += b.txCount || 1;
+        }
+    }
+    seg._tipCountCacheLen = seg.blips.length;
+    seg._tipCountCacheTs = nowMs;
+    seg._tipCountCacheVal = count;
+    return count;
+}
+
 // Flatline tooltip: shows interval between surrounding blocks
 export function drawFlatlineTooltip(ctx, info, canvasX, baseline) {
     var lines = [];
@@ -345,14 +380,7 @@ export function drawFlatlineTooltip(ctx, info, canvasX, baseline) {
             lines.push('After block #' + info.prevBlock.height);
         }
         lines.push('Pending block \u00b7 fetching details');
-        var pendingTxs = 0;
-        if (info.segment.blips) {
-            for (var pt = 0; pt < info.segment.blips.length; pt++) {
-                if (!info.segment.blips[pt]._removed && info.segment.blips[pt].fadeStart === 0) {
-                    pendingTxs += info.segment.blips[pt].txCount || 1;
-                }
-            }
-        }
+        var pendingTxs = activeFlatlineTxCount(info.segment);
         if (pendingTxs > 0) lines.push('~' + pendingTxs.toLocaleString() + ' txs in pre-block mempool');
     } else if (info.prevBlock && info.nextBlock) {
         var interval = (info.prevBlock.timestamp && info.nextBlock.timestamp)
@@ -364,14 +392,7 @@ export function drawFlatlineTooltip(ctx, info, canvasX, baseline) {
         var elapsed = info.prevBlock.timestamp
             ? Math.max(0, Math.floor(Date.now() / 1000 - info.prevBlock.timestamp))
             : null;
-        var totalTxs = 0;
-        if (info.segment.blips) {
-            for (var t = 0; t < info.segment.blips.length; t++) {
-                if (!info.segment.blips[t]._removed && info.segment.blips[t].fadeStart === 0) {
-                    totalTxs += info.segment.blips[t].txCount || 1;
-                }
-            }
-        }
+        var totalTxs = activeFlatlineTxCount(info.segment);
         lines.push('After block #' + info.prevBlock.height);
         lines.push('Waiting: ' + formatDuration(elapsed));
         if (totalTxs > 0) lines.push('~' + totalTxs.toLocaleString() + ' new txs in mempool');
@@ -971,7 +992,7 @@ export function drawFrame(frameTime) {
         // normal column spacing instead of stacking onto half a column.
         var advanceDt = dt;
         if (rawFrameDt > 0.5 && rawFrameDt <= GAP_RECOVERY_SECS) {
-            var queuedNow = (_hb._txBatchQueue ? _hb._txBatchQueue.length : 0)
+            var queuedNow = (_hb._txBatchQueue ? _hb._txBatchQueue.size : 0)
                 + (_hb._pendingAdds ? _hb._pendingAdds.size : 0);
             if (queuedNow > 0) {
                 advanceDt = Math.min(rawFrameDt, Math.max(dt, Math.ceil(queuedNow / 10)));
@@ -2334,7 +2355,8 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         ctx.fillRect(rx + rw * 0.15, trailTop, rw * 0.7, trailH);
                     }
 
-                    // At zoom >= 5, use a subtle top-bevel vertical gradient for crisp tile depth
+                    // Solid fill + lightweight top/bottom bevel strips at zoom >= 5
+                    // (zero per-brick createLinearGradient allocations at 60 FPS).
                     var isPinnedZoom = !!(_hb._pinnedTxid && blip.txid === _hb._pinnedTxid);
                     var inLinZoom = !!(linFamZoom && blip.txid && linFamZoom.has(blip.txid));
                     var dimmedZoom = (!!linFamZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom));
@@ -2342,24 +2364,14 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     if (dimmedZoom) {
                         drawAlpha = Math.max(0.06, drawAlpha * 0.14);
                     }
-                    if (zoom >= 5 && rh > 5) {
+                    if (isHoveredBlip && zoom >= 5) {
                         var rgbParsed = parseRgbPrefix(brickBaseColor);
                         if (rgbParsed) {
-                            var bR = rgbParsed[0];
-                            var bG = rgbParsed[1];
-                            var bB = rgbParsed[2];
-                            var hoverBoost = isHoveredBlip ? 24 : 0;
-                            var topR = Math.min(bR + 28 + hoverBoost, 255);
-                            var topG = Math.min(bG + 22 + hoverBoost, 255);
-                            var topB = Math.min(bB + 18 + hoverBoost, 255);
-                            var botR = Math.max(bR - 26 + Math.floor(hoverBoost * 0.5), 0);
-                            var botG = Math.max(bG - 22 + Math.floor(hoverBoost * 0.5), 0);
-                            var botB = Math.max(bB - 18 + Math.floor(hoverBoost * 0.5), 0);
-                            var bGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
-                            bGrad.addColorStop(0, 'rgba(' + topR + ',' + topG + ',' + topB + ',' + drawAlpha + ')');
-                            bGrad.addColorStop(0.45, 'rgba(' + Math.min(bR + hoverBoost, 255) + ',' + Math.min(bG + hoverBoost, 255) + ',' + Math.min(bB + hoverBoost, 255) + ',' + drawAlpha + ')');
-                            bGrad.addColorStop(1, 'rgba(' + botR + ',' + botG + ',' + botB + ',' + drawAlpha + ')');
-                            ctx.fillStyle = bGrad;
+                            ctx.fillStyle = 'rgba('
+                                + Math.min(rgbParsed[0] + 24, 255) + ','
+                                + Math.min(rgbParsed[1] + 24, 255) + ','
+                                + Math.min(rgbParsed[2] + 24, 255) + ','
+                                + drawAlpha + ')';
                         } else {
                             ctx.fillStyle = brickBaseColor + drawAlpha + ')';
                         }
@@ -2379,9 +2391,20 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     } else {
                         ctx.fillRect(rx, ry, rw, rh);
                     }
+                    if (zoom >= 5 && rh > 6 && rw > 5 && !dimmedZoom) {
+                        var bevPad = useRound ? Math.max(1, cornerR * 0.65) : 0;
+                        var bevW = rw - bevPad * 2;
+                        if (bevW > 1) {
+                            ctx.fillStyle = 'rgba(255, 255, 255, ' + (0.16 * drawAlpha).toFixed(3) + ')';
+                            ctx.fillRect(rx + bevPad, ry + 0.5, bevW, 1.25);
+                            ctx.fillStyle = 'rgba(0, 0, 0, ' + (0.20 * drawAlpha).toFixed(3) + ')';
+                            ctx.fillRect(rx + bevPad, ry + rh - 1.75, bevW, 1.25);
+                        }
+                    }
                     // Notable txs: draw a second pass for stronger glow + bright outline
                     if (blip.notableType && !dimmedZoom) {
                         // Second glow pass (doubles the bloom)
+                        ctx.fillStyle = brickBaseColor + drawAlpha + ')';
                         if (useRound) {
                             ctx.beginPath();
                             roundRect(ctx, rx, ry, rw, rh, cornerR);
@@ -2391,16 +2414,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         }
                         // Bright colored outline at all zoom levels
                         ctx.shadowBlur = 0;
-                        var outlineColors = {
-                            'whale': 'rgba(255, 215, 0, 0.8)',
-                            'fee_outlier': 'rgba(255, 68, 68, 0.7)',
-                            'consolidation': 'rgba(168, 85, 247, 0.7)',
-                            'fan_out': 'rgba(0, 210, 255, 0.7)',
-                            'large_inscription': 'rgba(255, 0, 200, 0.7)',
-                            'round_number': 'rgba(144, 238, 144, 0.8)',
-                            'op_return_msg': 'rgba(255, 165, 0, 0.7)'
-                        };
-                        ctx.strokeStyle = outlineColors[blip.notableType] || 'rgba(255, 255, 255, 0.5)';
+                        ctx.strokeStyle = NOTABLE_OUTLINE_COLORS[blip.notableType] || 'rgba(255, 255, 255, 0.5)';
                         // Slightly heavier than before to keep notables prominent
                         // now that the glow halo is gone.
                         ctx.lineWidth = Math.max(1.5, zoom * 0.5);
@@ -2493,16 +2507,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         ctx.restore();
                     }
 
-                    // At zoom >= 5: show fee rate + value on brick face (clipped to brick)
+                    // At zoom >= 5: show fee rate + value on brick face (sized to fit +
+                    // maxWidth clamp instead of per-brick ctx.clip() stencil masks).
                     if (!dimmedZoom && zoom >= 5 && rw > 20 && rh > 11) {
-                        ctx.save();
-                        ctx.beginPath();
-                        if (useRound) {
-                            roundRect(ctx, rx, ry, rw, rh, cornerR);
-                        } else {
-                            ctx.rect(rx, ry, rw, rh);
-                        }
-                        ctx.clip();
                         var padX = Math.max(3, Math.min(6, rw * 0.07));
                         var padY = Math.max(3, rh * 0.11);
                         var availW = Math.max(4, rw - padX * 2);
@@ -2520,9 +2527,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                             var textY = ry + padY;
                             // Dark text shadow for readability on any color
                             ctx.fillStyle = 'rgba(0,0,0,0.55)';
-                            ctx.fillText(feeStr, rx + padX + 1, textY + 1);
+                            ctx.fillText(feeStr, rx + padX + 1, textY + 1, availW);
                             ctx.fillStyle = blip.feePending ? 'rgba(226,232,240,0.85)' : 'rgba(255,255,255,0.95)';
-                            ctx.fillText(feeStr, rx + padX, textY);
+                            ctx.fillText(feeStr, rx + padX, textY, availW);
 
                             // Value text (second line)
                             if (rh > 23 && fs >= 6) {
@@ -2541,18 +2548,18 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                                 if (valText) {
                                     var maxValFs = Math.floor(availW / (valText.length * 0.64));
                                     var valFs = Math.min(fs - 1, maxValFs);
-                                    if (valFs >= 5) {
+                                    if (valFs >= 5 && (textY + fs + Math.max(3, rh * 0.08) + valFs) <= (ry + rh - 1)) {
                                         ctx.font = valFs + 'px monospace';
                                         var valY = textY + fs + Math.max(3, rh * 0.08);
                                         ctx.fillStyle = 'rgba(0,0,0,0.45)';
-                                        ctx.fillText(valText, rx + padX + 1, valY + 1);
+                                        ctx.fillText(valText, rx + padX + 1, valY + 1, availW);
                                         ctx.fillStyle = 'rgba(255,255,255,0.8)';
-                                        ctx.fillText(valText, rx + padX, valY);
+                                        ctx.fillText(valText, rx + padX, valY, availW);
                                     }
                                 }
                             }
+                            ctx.textBaseline = 'alphabetic';
                         }
-                        ctx.restore();
                     }
 
                     // Persistent highlight outline/ring around the currently pinned brick
@@ -2715,16 +2722,33 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     var lin = _hb._pinnedLineage;
     if (!lin || !lin.hasRelatives) return;
 
+    // Collect only the active tail flatlines once per frame (live + any pending/reveal
+    // flatlines, capped to the last 8 flatlines) instead of scanning up to 12,000
+    // historical segments per missing relative txid every frame.
+    var activeFlatlines = [];
+    for (var ti = _hb.timeline.length - 1; ti >= 0 && activeFlatlines.length < 8; ti--) {
+        var tseg = _hb.timeline[ti];
+        if (tseg.type !== 'flatline') continue;
+        if (tseg._blipsByTxid && tseg._blipsByTxid.size > 0) {
+            activeFlatlines.push(tseg);
+        }
+        // Once we've passed the open live flatline, any pending_block flatline,
+        // and any active reveal's oldSeg, older sealed segments hold no live mempool txs.
+        var isActiveTail = tseg.x_end === null
+            || !!tseg._pendingForHash
+            || (_hb._reveal && _hb._reveal.oldSeg === tseg)
+            || (_hb._pendingReveal && _hb._pendingReveal.oldSeg === tseg);
+        if (!isActiveTail && activeFlatlines.length > 0) break;
+    }
+
+    var hs = brickHeightScale(_hb.zoom);
     var findBlipPos = function(txid) {
-        for (var ti = _hb.timeline.length - 1; ti >= 0; ti--) {
-            var tseg = _hb.timeline[ti];
-            if (tseg.type !== 'flatline' || !tseg._blipsByTxid) continue;
-            var bl = tseg._blipsByTxid.get(txid);
+        for (var ai = 0; ai < activeFlatlines.length; ai++) {
+            var bl = activeFlatlines[ai]._blipsByTxid.get(txid);
             if (bl && !bl._removed && bl.fadeStart === 0 && (bl.timestamp == null || now >= bl.timestamp)) {
                 var vx = bl.gridX !== undefined ? bl.gridX : bl.x;
                 if (vx === undefined) return null;
                 var cx = (vx - _hb.viewOffset) * _hb.zoom;
-                var hs = brickHeightScale(_hb.zoom);
                 var bw = Math.max(4, (bl.brickW || 4) * _hb.zoom);
                 var bh = Math.max(4, (bl.brickH || bl.height || 6) * hs);
                 var sy = (bl.stackY || 0) * hs;
@@ -2787,17 +2811,18 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
                     arcColor = isDescEdge ? 'rgba(52, 211, 153, 0.24)' : 'rgba(56, 189, 248, 0.24)';
                 }
 
-                ctx.strokeStyle = arcColor;
-                ctx.lineWidth = isPrimary ? 2.2 : 1.0;
-                if (isPrimary) {
-                    ctx.shadowColor = isDescEdge ? 'rgba(52, 211, 153, 0.55)' : 'rgba(56, 189, 248, 0.55)';
-                    ctx.shadowBlur = 6;
-                }
+                // Crisp double-stroke glow (zero ctx.shadowBlur offscreen passes)
                 ctx.beginPath();
                 ctx.moveTo(pPos.cx, pPos.cy);
                 ctx.quadraticCurveTo(midX, midY, cPos.cx, cPos.cy);
+                if (isPrimary) {
+                    ctx.strokeStyle = isDescEdge ? 'rgba(52, 211, 153, 0.22)' : 'rgba(56, 189, 248, 0.22)';
+                    ctx.lineWidth = 6.0;
+                    ctx.stroke();
+                }
+                ctx.strokeStyle = arcColor;
+                ctx.lineWidth = isPrimary ? 2.2 : 1.0;
                 ctx.stroke();
-                ctx.shadowBlur = 0;
 
                 // Animated directional pulse traveling parent (t=0) -> child (t=1)
                 var t = (pulsePhase + (ei * 0.17)) % 1;
@@ -2812,9 +2837,11 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
                     ctx.save();
                     ctx.translate(px, py);
                     ctx.rotate(ang);
+                    ctx.fillStyle = isDescEdge ? 'rgba(52, 211, 153, 0.28)' : 'rgba(56, 189, 248, 0.28)';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+                    ctx.fill();
                     ctx.fillStyle = isDescEdge ? '#6ee7b7' : '#7dd3fc';
-                    ctx.shadowColor = isDescEdge ? 'rgba(52, 211, 153, 0.9)' : 'rgba(56, 189, 248, 0.9)';
-                    ctx.shadowBlur = 8;
                     ctx.beginPath();
                     ctx.moveTo(5.5, 0);
                     ctx.lineTo(-3.5, -3.5);
@@ -2852,14 +2879,20 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     }
 
     // 2. Highlight rings & role micro-pills around visible family members
+    // Double-stroke halo avoids per-ring GPU shadowBlur passes across large packages.
     var drawRing = function(pos, strokeColor, glowColor, lineW, blur) {
         if (!pos || pos.cx < -20 || pos.cx > w + 20) return;
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = blur;
+        if (blur > 0) {
+            ctx.save();
+            ctx.globalAlpha = 0.24;
+            ctx.strokeStyle = glowColor;
+            ctx.lineWidth = lineW + Math.min(6, blur * 0.55);
+            ctx.strokeRect(pos.x - 2.5, pos.y - 2.5, pos.w + 5, pos.h + 5);
+            ctx.restore();
+        }
         ctx.strokeStyle = strokeColor;
         ctx.lineWidth = lineW;
         ctx.strokeRect(pos.x - 2.5, pos.y - 2.5, pos.w + 5, pos.h + 5);
-        ctx.shadowBlur = 0;
     };
     var drawRolePill = function(pos, label, bgColor, borderColor, textColor) {
         if (!pos || pos.cx < 16 || pos.cx > w - 16) return;

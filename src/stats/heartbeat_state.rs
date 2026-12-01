@@ -38,11 +38,53 @@ pub const CHECKPOINT_RESET_DIFF_THRESHOLD: usize = 1_000;
 /// the replay window.
 pub const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(2);
 
+/// Pre-serialized SSE delta shared across the replay buffer and every connected
+/// `/heartbeat/v2` SSE subscriber so JSON encoding and SSE ID formatting happen
+/// once per delta instead of once per client.
+#[derive(Clone, Debug)]
+pub struct SerializedDelta {
+    pub delta: HeartbeatDelta,
+    pub sse_id: Arc<str>,
+    pub json: Arc<str>,
+}
+
+impl std::ops::Deref for SerializedDelta {
+    type Target = HeartbeatDelta;
+
+    fn deref(&self) -> &Self::Target {
+        &self.delta
+    }
+}
+
+/// Pre-serialized `resync_required` SSE payload shared across live subscribers.
+#[derive(Clone, Debug)]
+pub struct SerializedResync {
+    pub resync: ResyncRequired,
+    pub json: Arc<str>,
+}
+
+impl std::ops::Deref for SerializedResync {
+    type Target = ResyncRequired;
+
+    fn deref(&self) -> &Self::Target {
+        &self.resync
+    }
+}
+
+impl SerializedResync {
+    fn new(resync: ResyncRequired) -> Arc<Self> {
+        let json: Arc<str> = serde_json::to_string(&resync)
+            .unwrap_or_else(|_| "{}".to_string())
+            .into();
+        Arc::new(Self { resync, json })
+    }
+}
+
 /// Event fanned out to connected `/heartbeat/v2` SSE streams.
 #[derive(Clone, Debug)]
 pub enum StoreEvent {
-    Delta(Arc<HeartbeatDelta>),
-    Resync(Arc<ResyncRequired>),
+    Delta(Arc<SerializedDelta>),
+    Resync(Arc<SerializedResync>),
 }
 
 /// Immutable serialized snapshot payload shared across concurrent visitors.
@@ -59,7 +101,7 @@ pub struct SerializedSnapshot {
 #[derive(Debug)]
 pub enum SubscribeResult {
     Stream {
-        replay: Vec<Arc<HeartbeatDelta>>,
+        replay: Vec<Arc<SerializedDelta>>,
         live_rx: broadcast::Receiver<Arc<StoreEvent>>,
         last_replayed: u64,
     },
@@ -79,7 +121,7 @@ struct StagedEnrichment {
 }
 
 struct ReplayEntry {
-    delta: Arc<HeartbeatDelta>,
+    delta: Arc<SerializedDelta>,
     approx_bytes: usize,
 }
 
@@ -280,7 +322,7 @@ impl HeartbeatStore {
         let inner = self.read_inner();
         inner
             .mirror
-            .to_snapshot(
+            .to_snapshot_unsorted(
                 Uuid::new_v4().to_string(),
                 now_unix_secs(),
                 inner.node_observed_at,
@@ -289,8 +331,15 @@ impl HeartbeatStore {
     }
 
     fn serialize_snapshot(
-        snapshot: HeartbeatSnapshot,
+        mut snapshot: HeartbeatSnapshot,
     ) -> Arc<SerializedSnapshot> {
+        // Canonical `(first_seen, txid)` sort runs off-lock (inside `spawn_blocking`
+        // for async callers) so ZMQ writers never stall behind a 50k-tx sort.
+        snapshot.transactions.sort_unstable_by(|a, b| {
+            a.first_seen
+                .cmp(&b.first_seen)
+                .then_with(|| a.txid.cmp(&b.txid))
+        });
         let json_vec = serde_json::to_vec(&snapshot)
             .expect("HeartbeatSnapshot serialization is infallible");
         Arc::new(SerializedSnapshot {
@@ -434,7 +483,7 @@ impl HeartbeatStore {
         }
 
         let start_idx = (first_needed - front.delta.seq) as usize;
-        let replay: Vec<Arc<HeartbeatDelta>> = inner
+        let replay: Vec<Arc<SerializedDelta>> = inner
             .replay
             .iter()
             .skip(start_idx)
@@ -848,7 +897,7 @@ impl HeartbeatStore {
 
             *self.write_snapshot_cache() = None;
 
-            let resync = Arc::new(ResyncRequired {
+            let resync = SerializedResync::new(ResyncRequired {
                 protocol_version: PROTOCOL_VERSION,
                 stream_epoch: new_epoch,
                 reason: if was_initial {
@@ -1031,7 +1080,9 @@ impl HeartbeatStore {
                     }
                 }
             }
-            *self.write_snapshot_cache() = None;
+            // Keep `snapshot_cache` valid: every updated member was emitted as a
+            // sequenced `TxDetails` delta into `replay`, so clients downloading
+            // the cached snapshot catch up seamlessly via `/heartbeat/v2` replay.
             return updated_count;
         }
 
@@ -1044,7 +1095,7 @@ impl HeartbeatStore {
             inner.replay.clear();
             inner.replay_bytes = 0;
 
-            let resync = Arc::new(ResyncRequired {
+            let resync = SerializedResync::new(ResyncRequired {
                 protocol_version: PROTOCOL_VERSION,
                 stream_epoch: new_epoch,
                 reason: "metadata_hydrated".to_string(),
@@ -1083,8 +1134,18 @@ impl HeartbeatStore {
         );
         inner.seq = next_seq;
 
-        let approx_bytes = estimate_delta_bytes(&delta);
-        let arc_delta = Arc::new(delta);
+        let sse_id: Arc<str> =
+            format!("{}:{}", delta.stream_epoch, delta.seq).into();
+        let json: Arc<str> = serde_json::to_string(&delta)
+            .expect("HeartbeatDelta serialization is infallible")
+            .into();
+        let approx_bytes =
+            estimate_delta_bytes(&delta) + sse_id.len() + json.len();
+        let arc_delta = Arc::new(SerializedDelta {
+            delta,
+            sse_id,
+            json,
+        });
 
         inner.replay.push_back(ReplayEntry {
             delta: Arc::clone(&arc_delta),
@@ -1693,8 +1754,23 @@ mod tests {
             )),
             other => panic!("expected TxDetails delta, got {other:?}"),
         }
+        // Small delta-emitting hydration keeps snapshot_cache reusable because
+        // both TxDetails deltas live in the replay window after snap_before.seq.
         let snap_mid = store.snapshot();
-        assert!(!Arc::ptr_eq(&snap_before, &snap_mid));
+        assert!(Arc::ptr_eq(&snap_before, &snap_mid));
+        match store
+            .subscribe_from(Some(&snap_mid.stream_epoch), Some(snap_mid.seq))
+        {
+            SubscribeResult::Stream { replay, .. } => {
+                assert_eq!(replay.len(), 2);
+                assert!(replay
+                    .iter()
+                    .all(|d| !d.json.is_empty() && !d.sse_id.is_empty()));
+            }
+            other => {
+                panic!("expected replay from cached snapshot, got {other:?}")
+            }
+        }
 
         // Bulk hydration (> 256 members) updates in place, clears snapshot_cache,
         // and ALWAYS rotates stream_epoch + resets seq = 1 + emits ResyncRequired.

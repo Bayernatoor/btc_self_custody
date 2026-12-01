@@ -153,7 +153,7 @@ function resetState(overrides = {}) {
         _v2ConnState: 'live',
         _lastSseEventTs: Date.now() / 1000,
         _pendingAdds: new Map(),
-        _txBatchQueue: [],
+        _txBatchQueue: new Map(),
         _removedTxids: new Set(),
         _exactConfirmedByHash: new Map(),
         _hiddenTxMap: new Map(),
@@ -442,7 +442,7 @@ runScenario('5. LIVE reveal window (form & harvest beats) with membership_remove
 
     // Queue a post-block arrival during the reveal to also test _carryEndX separation.
     const postBlockTx = txid(999);
-    s._txBatchQueue.push({
+    s._txBatchQueue.set(postBlockTx, {
         txid: postBlockTx,
         first_seen: nowTs - 10,
         fee: 2000,
@@ -2452,6 +2452,114 @@ runScenario('25. Reliability invariants (pinch re-anchor, touchcancel, mid-revea
     assert(tNan.label === 'Healthy', `25e: NaN temperature should fall back to Healthy, got ${tNan.label}`);
     const bpNan = vitals.computeBloodPressure(NaN, NaN);
     assert(bpNan.label === 'Normal', `25e: NaN BP should fall back to Normal, got ${bpNan.label}`);
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 26: Pass 1 performance invariants (_txBatchQueue Map O(1) upgrades
+// & deletes, reveal trickle FIFO ordering, Rhythm Strip offscreen cache blit)
+// ---------------------------------------------------------------------------
+runScenario('26. Pass 1 perf invariants (Map _txBatchQueue, trickle order, Rhythm Strip offscreen cache)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ virtualX: 400, width: 800, height: 500 });
+    const id1 = txid(2601);
+    const id2 = txid(2602);
+    const id3 = txid(2603);
+
+    // Put id1 & id2 into _txBatchQueue Map, upgrade id1 in place via tx_details,
+    // delete id2 via membership_remove, and verify O(1) Map behavior.
+    s._txBatchQueue.set(id1, { txid: id1, first_seen: nowSec - 3, fee: null, vsize: null, value: 12345 });
+    s._txBatchQueue.set(id2, { txid: id2, first_seen: nowSec - 2, fee: 400, vsize: 200, value: 50000 });
+    s._txBatchQueue.set(id3, { txid: id3, first_seen: nowSec - 1, fee: 800, vsize: 200, value: 60000 });
+
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'tx_details',
+        tx: [id1, 0, 1000, 200, null, 0, ''],
+    }));
+    const upgraded = s._txBatchQueue.get(id1);
+    assert(upgraded && upgraded.fee === 1000 && upgraded.value === 12345 && upgraded.first_seen === nowSec - 3,
+        '26a: Map _txBatchQueue must upgrade tx_details in place while preserving value & first_seen');
+
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'membership_remove',
+        txids: [id2],
+    }));
+    assert(!s._txBatchQueue.has(id2) && s._txBatchQueue.size === 2,
+        `26b: membership_remove must delete id2 from Map _txBatchQueue (size=${s._txBatchQueue.size})`);
+
+    sse.flushTxBatch(Date.now());
+    const liveSeg = s.timeline[s.timeline.length - 1];
+    assert(liveSeg._blipsByTxid.has(id1) && !liveSeg._blipsByTxid.has(id2) && liveSeg._blipsByTxid.has(id3),
+        '26c: flushTxBatch must place id1 & id3 from Map queue and skip removed id2');
+    assert(s._txBatchQueue.size === 0, '26d: flushTxBatch must drain Map queue');
+
+    // 26e. Rhythm strip offscreen canvas caching: slider scrub reuses cached
+    // waveform via drawImage without calling getBoundingClientRect or resizing.
+    let drawImageCalls = 0;
+    let strokeCallsMain = 0;
+    let strokeCallsOff = 0;
+    let rectCalls = 0;
+    const makeCtx = (isOff) => ({
+        setTransform() {},
+        scale() {},
+        fillRect() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        stroke() { if (isOff) strokeCallsOff++; else strokeCallsMain++; },
+        fillText() {},
+        createLinearGradient() { return { addColorStop() {} }; },
+        drawImage() { drawImageCalls++; },
+    });
+    const mockCanvas = {
+        width: 0,
+        height: 0,
+        style: {},
+        getBoundingClientRect() { rectCalls++; return { width: 600, height: 80, left: 0, top: 0 }; },
+        getContext() { return makeCtx(false); },
+        addEventListener() {},
+    };
+    const mockSlider = { max: '0', value: '0', oninput: null };
+    const mockDetail = {
+        children: [],
+        textContent: '',
+        replaceChildren(...nodes) { this.children = nodes; },
+        appendChild(n) { this.children.push(n); },
+    };
+    const origGetById = document.getElementById;
+    const origCreateEl = document.createElement;
+    document.getElementById = (id) => {
+        if (id === 'rhythm-perf-canvas') return mockCanvas;
+        if (id === 'rhythm-strip-slider') return mockSlider;
+        if (id === 'rhythm-strip-detail') return mockDetail;
+        return origGetById ? origGetById(id) : null;
+    };
+    document.createElement = (tag) => {
+        if (tag === 'canvas') {
+            return { width: 0, height: 0, getContext() { return makeCtx(true); } };
+        }
+        return origCreateEl ? origCreateEl(tag) : { className: '', style: {}, textContent: '', addEventListener() {}, appendChild() {} };
+    };
+    try {
+        const blocks = [
+            { height: 900100, hash: 'aa'.repeat(32), timestamp: nowSec - 1200, tx_count: 1000, total_fees: 5000000, weight: 2000000, size: 800000, inter_block_seconds: 600 },
+            { height: 900101, hash: 'bb'.repeat(32), timestamp: nowSec - 600, tx_count: 1200, total_fees: 6000000, weight: 2400000, size: 900000, inter_block_seconds: 600 },
+            { height: 900102, hash: 'cc'.repeat(32), timestamp: nowSec, tx_count: 1400, total_fees: 7000000, weight: 2800000, size: 1000000, inter_block_seconds: 600 },
+        ];
+        vitals.renderRhythmStrip('rhythm-perf-canvas', blocks, false);
+        assert(rectCalls === 1 && drawImageCalls === 1 && strokeCallsOff > 0,
+            `26e: initial render should build offscreen cache (rect=${rectCalls}, drawImage=${drawImageCalls}, offStrokes=${strokeCallsOff})`);
+        const offStrokesAfterInit = strokeCallsOff;
+        // Scrub slider -> must hit cache, 0 extra getBoundingClientRect calls, 0 offscreen redraws!
+        mockSlider.value = '1';
+        mockSlider.oninput();
+        assert(rectCalls === 1, `26e: slider scrub must skip getBoundingClientRect on cache hit (rect=${rectCalls})`);
+        assert(strokeCallsOff === offStrokesAfterInit, '26e: slider scrub must not redraw static waveform');
+        assert(drawImageCalls === 2 && strokeCallsMain >= 2,
+            `26e: slider scrub must blit cached waveform via drawImage (drawImage=${drawImageCalls}, mainStrokes=${strokeCallsMain})`);
+    } finally {
+        document.getElementById = origGetById;
+        document.createElement = origCreateEl;
+    }
 });
 
 if (failures.length > 0) {

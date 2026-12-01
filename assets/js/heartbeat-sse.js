@@ -935,7 +935,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     if (_hb._hiddenTxMap) _hb._hiddenTxMap.clear();
     if (_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks.clear();
     if (Array.isArray(_hb._blockQueue) && _hb._blockQueue.length > 0) _hb._blockQueue = [];
-    _hb._txBatchQueue = [];
+    if (_hb._txBatchQueue && typeof _hb._txBatchQueue.clear === 'function') _hb._txBatchQueue.clear();
+    else _hb._txBatchQueue = new Map();
     if (!_hb._removedTxids) _hb._removedTxids = new Set();
     else _hb._removedTxids.clear();
     _hb._deferredDetails = new Map();
@@ -1711,7 +1712,7 @@ export function hbV2ApplyEffect(effectJson) {
 function _hbV2ApplyEffectInner(_hb, effect) {
     if (!_hb._pendingAdds) _hb._pendingAdds = new Map();
     if (!_hb._hiddenTxMap) _hb._hiddenTxMap = new Map();
-    if (!_hb._txBatchQueue) _hb._txBatchQueue = [];
+    if (!_hb._txBatchQueue || !(_hb._txBatchQueue instanceof Map)) _hb._txBatchQueue = new Map();
     if (!_hb._removedTxids) _hb._removedTxids = new Set();
     if (!_hb._exactConfirmedByHash) _hb._exactConfirmedByHash = new Map();
 
@@ -1787,7 +1788,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 if (isHidden) {
                     _hb._hiddenTxMap.set(dtx.txid, dtx);
                 } else {
-                    _hb._txBatchQueue.push(dtx);
+                    _hb._txBatchQueue.set(dtx.txid, dtx);
                 }
                 return;
             }
@@ -1808,15 +1809,13 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 }
             }
 
-            // 3. Waiting in the RAF batch queue (drained after 120ms, before RAF ran) -> upgrade in place.
-            for (var qi = _hb._txBatchQueue.length - 1; qi >= 0; qi--) {
-                if (_hb._txBatchQueue[qi] && _hb._txBatchQueue[qi].txid === dtx.txid) {
-                    var prevQ = _hb._txBatchQueue[qi];
-                    if (!dtx.first_seen && prevQ.first_seen) dtx.first_seen = prevQ.first_seen;
-                    if (dtx.value == null && prevQ.value != null) dtx.value = prevQ.value;
-                    _hb._txBatchQueue[qi] = dtx;
-                    return;
-                }
+            // 3. Waiting in the RAF batch queue (drained after 120ms, before RAF ran) -> O(1) upgrade in place.
+            if (_hb._txBatchQueue.has(dtx.txid)) {
+                var prevQ = _hb._txBatchQueue.get(dtx.txid);
+                if (!dtx.first_seen && prevQ && prevQ.first_seen) dtx.first_seen = prevQ.first_seen;
+                if (dtx.value == null && prevQ && prevQ.value != null) dtx.value = prevQ.value;
+                _hb._txBatchQueue.set(dtx.txid, dtx);
+                return;
             }
 
             // 4. In-flight inside chunked post-block carry, pending reveal, or active reveal -> upgrade in place.
@@ -1848,6 +1847,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 if (!rtxid) continue;
                 _hb._removedTxids.add(rtxid);
                 _hb._pendingAdds.delete(rtxid);
+                _hb._txBatchQueue.delete(rtxid);
                 if (_hb._hiddenTxMap) _hb._hiddenTxMap.delete(rtxid);
                 if (_hb._deferredDetails) _hb._deferredDetails.delete(rtxid);
 
@@ -1868,12 +1868,6 @@ function _hbV2ApplyEffectInner(_hb, effect) {
             }
 
             purgeInFlightTxids(_hb, remTxids);
-
-            if (_hb._txBatchQueue.length > 0) {
-                _hb._txBatchQueue = _hb._txBatchQueue.filter(function(qtx) {
-                    return !qtx || !remSet.has(qtx.txid);
-                });
-            }
 
             dirtyBySeg.forEach(function(cols, seg) {
                 if (cols.size > 0) restackColumns(seg, cols);
@@ -1941,6 +1935,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     if (!ctxid0) continue;
                     _hb._removedTxids.add(ctxid0);
                     _hb._pendingAdds.delete(ctxid0);
+                    _hb._txBatchQueue.delete(ctxid0);
                     if (_hb._hiddenTxMap) _hb._hiddenTxMap.delete(ctxid0);
                     if (_hb._deferredDetails) _hb._deferredDetails.delete(ctxid0);
                     // Remove any duplicate already sitting on post-spike flatlines
@@ -1962,11 +1957,6 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 rvDirtyBySeg.forEach(function(cols, seg) {
                     if (cols.size > 0) restackColumns(seg, cols);
                 });
-                if (_hb._txBatchQueue.length > 0) {
-                    _hb._txBatchQueue = _hb._txBatchQueue.filter(function(qtx) {
-                        return !qtx || !confSet.has(qtx.txid);
-                    });
-                }
                 return;
             }
 
@@ -1982,6 +1972,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     if (!rctxid) continue;
                     _hb._removedTxids.add(rctxid);
                     _hb._pendingAdds.delete(rctxid);
+                    _hb._txBatchQueue.delete(rctxid);
                     if (_hb._hiddenTxMap) _hb._hiddenTxMap.delete(rctxid);
                     if (_hb._deferredDetails) _hb._deferredDetails.delete(rctxid);
                     var rvBlip = rv._revealByTxid ? rv._revealByTxid.get(rctxid) : null;
@@ -2012,11 +2003,6 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     });
                     rebuildRevealIndex(rv);
                 }
-                if (_hb._txBatchQueue.length > 0) {
-                    _hb._txBatchQueue = _hb._txBatchQueue.filter(function(qtx) {
-                        return !qtx || !confSet.has(qtx.txid);
-                    });
-                }
                 return;
             }
 
@@ -2035,6 +2021,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     var pctxid = effect.confirmed_txids[pci];
                     if (!pctxid) continue;
                     _hb._pendingAdds.delete(pctxid);
+                    _hb._txBatchQueue.delete(pctxid);
                     if (_hb._hiddenTxMap) _hb._hiddenTxMap.delete(pctxid);
                     if (_hb._deferredDetails) _hb._deferredDetails.delete(pctxid);
 
@@ -2050,11 +2037,6 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                         pBlip._pendingInclusionHash = effect.hash;
                         pBlip._confirmedHeight = effect.height || 0;
                     }
-                }
-                if (_hb._txBatchQueue.length > 0) {
-                    _hb._txBatchQueue = _hb._txBatchQueue.filter(function(qtx) {
-                        return !qtx || !confSet.has(qtx.txid);
-                    });
                 }
                 return;
             }
@@ -2077,6 +2059,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 if (!ctxid) continue;
                 _hb._removedTxids.add(ctxid);
                 _hb._pendingAdds.delete(ctxid);
+                _hb._txBatchQueue.delete(ctxid);
                 if (_hb._hiddenTxMap) _hb._hiddenTxMap.delete(ctxid);
                 if (_hb._deferredDetails) _hb._deferredDetails.delete(ctxid);
 
@@ -2113,12 +2096,6 @@ function _hbV2ApplyEffectInner(_hb, effect) {
             }
 
             purgeInFlightTxids(_hb, effect.confirmed_txids);
-
-            if (_hb._txBatchQueue.length > 0) {
-                _hb._txBatchQueue = _hb._txBatchQueue.filter(function(qtx) {
-                    return !qtx || !confSet.has(qtx.txid);
-                });
-            }
 
             incDirtyBySeg.forEach(function(cols, seg) {
                 if (cols.size > 0) restackColumns(seg, cols);
@@ -2802,11 +2779,9 @@ export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, window
         });
         _hb._pendingAdds.clear();
     }
-    if (_hb._txBatchQueue && _hb._txBatchQueue.length > 0) {
-        for (var qi = 0; qi < _hb._txBatchQueue.length; qi++) {
-            pushUnique(_hb._txBatchQueue[qi]);
-        }
-        _hb._txBatchQueue = [];
+    if (_hb._txBatchQueue && _hb._txBatchQueue.size > 0) {
+        _hb._txBatchQueue.forEach(function(tx) { pushUnique(tx); });
+        _hb._txBatchQueue.clear();
     }
 
     if (buffered.length === 0) return;
@@ -2910,7 +2885,7 @@ export function flushTxBatch(nowMsOverride) {
     // as a pending-fee slate brick so live drops never stall if getmempoolentry lags.
     var nowMs = nowMsOverride !== undefined ? nowMsOverride : nowPerfMs();
     if (_hb._pendingAdds && _hb._pendingAdds.size > 0) {
-        if (!_hb._txBatchQueue) _hb._txBatchQueue = [];
+        if (!_hb._txBatchQueue || !(_hb._txBatchQueue instanceof Map)) _hb._txBatchQueue = new Map();
         var expired = [];
         _hb._pendingAdds.forEach(function(entry, txid) {
             if (nowMs - entry.queuedAtMs >= PENDING_GRACE_MS) {
@@ -2921,13 +2896,13 @@ export function flushTxBatch(nowMsOverride) {
             var etxid = expired[ei];
             var ent = _hb._pendingAdds.get(etxid);
             _hb._pendingAdds.delete(etxid);
-            if (ent && ent.tx) {
-                _hb._txBatchQueue.push(ent.tx);
+            if (ent && ent.tx && ent.tx.txid) {
+                _hb._txBatchQueue.set(ent.tx.txid, ent.tx);
             }
         }
     }
 
-    if (!_hb._txBatchQueue || _hb._txBatchQueue.length === 0) {
+    if (!_hb._txBatchQueue || _hb._txBatchQueue.size === 0) {
         maybeClearRemovedTxids(_hb, 5000);
         return;
     }
@@ -2946,13 +2921,19 @@ export function flushTxBatch(nowMsOverride) {
             || (_hb._postRevealTrickleUntil > 0 && nowSec < _hb._postRevealTrickleUntil);
     }
 
-    var batch;
-    if (revealTrickle && _hb._txBatchQueue.length > 6) {
-        var take = Math.max(4, Math.min(18, Math.ceil(_hb._txBatchQueue.length / 18)));
-        batch = _hb._txBatchQueue.splice(0, take);
+    var batch = [];
+    if (revealTrickle && _hb._txBatchQueue.size > 6) {
+        var take = Math.max(4, Math.min(18, Math.ceil(_hb._txBatchQueue.size / 18)));
+        var iter = _hb._txBatchQueue.entries();
+        for (var ti = 0; ti < take; ti++) {
+            var nextEnt = iter.next();
+            if (nextEnt.done) break;
+            batch.push(nextEnt.value[1]);
+            _hb._txBatchQueue.delete(nextEnt.value[0]);
+        }
     } else {
-        batch = _hb._txBatchQueue;
-        _hb._txBatchQueue = [];
+        _hb._txBatchQueue.forEach(function(tx) { batch.push(tx); });
+        _hb._txBatchQueue.clear();
     }
 
     // virtualX is advanced ONLY by drawFrame (single smooth 60fps clock).
@@ -3068,7 +3049,10 @@ export function flushTxBatch(nowMsOverride) {
 
     // Memory backstop: evict oldest (leftmost) non-notable, non-pinned bricks while
     // keeping _blipsByTxid, _colHeights, and _colBlips strictly in sync.
-    if (liveSeg.blips.length > CULL_THRESHOLD) {
+    // Hysteresis (`_nextCullAt`) prevents thrashing a 220k-element rebuild every
+    // frame if protected bricks keep the live segment near the threshold.
+    var cullLimit = liveSeg._nextCullAt || CULL_THRESHOLD;
+    if (liveSeg.blips.length > cullLimit) {
         var over = liveSeg.blips.length - CULL_TARGET;
         var flatW = Math.max(1, _hb.virtualX - liveSeg.x_start);
         var cutoffX = liveSeg.x_start + Math.min(0.95, (over / liveSeg.blips.length) * 1.15) * flatW;
@@ -3108,6 +3092,9 @@ export function flushTxBatch(nowMsOverride) {
             col.push(cb);
         }
         liveSeg.blips = kept;
+        liveSeg._nextCullAt = kept.length > CULL_TARGET
+            ? Math.max(CULL_THRESHOLD, kept.length + 5000)
+            : CULL_THRESHOLD;
         if (_hb._pinnedTxid) {
             _hb._pinnedBlip = liveSeg._blipsByTxid.get(_hb._pinnedTxid) || null;
         }

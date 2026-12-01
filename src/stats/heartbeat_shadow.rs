@@ -381,8 +381,13 @@ fn flush_removals(
         state.heartbeat_store.observe_remove(txids);
     }
     if !legacy_removed.is_empty() {
-        let txids: Vec<String> = legacy_removed.drain().collect();
-        let _ = state.heartbeat_tx.send(HeartbeatEvent::TxRemoved { txids });
+        if state.heartbeat_tx.receiver_count() > 0 {
+            let txids: Vec<String> = legacy_removed.drain().collect();
+            let _ =
+                state.heartbeat_tx.send(HeartbeatEvent::TxRemoved { txids });
+        } else {
+            legacy_removed.clear();
+        }
     }
 }
 
