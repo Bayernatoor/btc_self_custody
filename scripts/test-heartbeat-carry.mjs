@@ -2562,6 +2562,92 @@ runScenario('26. Pass 1 perf invariants (Map _txBatchQueue, trickle order, Rhyth
     }
 });
 
+// ---------------------------------------------------------------------------
+// Scenario 27: Pass 2 canvas perf invariants (zero-GC pooled brick batching,
+// alpha-bucketed shatter particles, column-cached multi-band LOD & invalidation)
+// ---------------------------------------------------------------------------
+runScenario('27. Pass 2 canvas LOD & pooled zero-GC renderer (multi-band runs, cache invalidation, batched particles)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ virtualX: 600, width: 800, height: 500, zoom: 0.2, viewOffset: 0 });
+    const liveSeg = s.timeline[s.timeline.length - 1];
+    liveSeg.x_start = 0;
+
+    // Populate a column at gridX=100 with two distinct fee bands (low blue + high red)
+    // plus a whale notable brick, and an absorbing brick with 40 shatter particles.
+    const lowTx = txid(2701);
+    const highTx = txid(2702);
+    const whaleTx = txid(2703);
+    const b1 = sse.buildBlip({ txid: lowTx, fee: 200, vsize: 200, value: 10000, first_seen: nowSec - 10, flags: 0 }, 100, 100, 0, nowSec - 10, false);
+    const b2 = sse.buildBlip({ txid: highTx, fee: 20000, vsize: 200, value: 10000, first_seen: nowSec - 10, flags: 0 }, 100, 100, b1.brickH, nowSec - 10, false);
+    const b3 = sse.buildBlip({ txid: whaleTx, fee: 5000, vsize: 200, value: 2500000000, first_seen: nowSec - 10, flags: 1 }, 100, 100, b1.brickH + b2.brickH, nowSec - 10, false);
+    sse.registerBlipInSeg(liveSeg, b1);
+    sse.registerBlipInSeg(liveSeg, b2);
+    sse.registerBlipInSeg(liveSeg, b3);
+
+    // Add 40 absorbing blips (each 3 particles = 120 particles) sharing 1 color
+    liveSeg._hasAbsorbing = true;
+    for (let i = 0; i < 40; i++) {
+        const ab = sse.buildBlip({ txid: txid(2800 + i), fee: 1000, vsize: 200, value: 5000, first_seen: nowSec - 20, flags: 0 }, 150, 150, i * 4, nowSec - 20, false);
+        ab.fadeStart = nowSec - 0.5;
+        ab.absorbOriginX = 150;
+        ab.absorbTargetX = 300;
+        ab.particles = [
+            { offsetX: 1, offsetY: 4, speed: 1.0, arcHeight: 30, delay: 0, size: 2 },
+            { offsetX: -1, offsetY: 6, speed: 1.1, arcHeight: 40, delay: 0.05, size: 2 },
+            { offsetX: 0, offsetY: 8, speed: 0.9, arcHeight: 50, delay: 0.1, size: 2 },
+        ];
+        liveSeg.blips.push(ab);
+    }
+
+    const makeSpyCtx = () => {
+        const stateObj = { fillCalls: 0, rectCalls: 0, fillRectCalls: 0, fillStyles: new Set() };
+        return {
+            stateObj,
+            _fillStyle: '',
+            set fillStyle(v) { this._fillStyle = v; stateObj.fillStyles.add(v); },
+            get fillStyle() { return this._fillStyle; },
+            beginPath() {},
+            moveTo() {},
+            lineTo() {},
+            rect() { stateObj.rectCalls++; },
+            fill() { stateObj.fillCalls++; },
+            stroke() {},
+            fillRect() { stateObj.fillRectCalls++; },
+            strokeRect() {},
+            save() {},
+            restore() {},
+        };
+    };
+
+    // 27a. Column-cached multi-band LOD preserves multiple fee-band color runs AND batches draws
+    const lodSpy = makeSpyCtx();
+    render.drawFlatlineBlipsLOD(lodSpy, liveSeg, -50000, 50000, 300, 0.2, nowSec);
+    const col100 = liveSeg._colBlips.get(100);
+    assert(col100 && col100._lod && col100._lod.runs.length >= 6,
+        `27a: col._lod should cache >= 2 multi-band vertical runs (6 flat entries), got ${col100 && col100._lod ? col100._lod.runs.length : 'null'}`);
+    assert(col100._lod.notableRuns.length === 3,
+        `27a: col._lod should preserve whale notable run, got ${col100._lod.notableRuns.length}`);
+    assert(lodSpy.stateObj.fillRectCalls === 0 && lodSpy.stateObj.fillCalls > 0 && lodSpy.stateObj.fillCalls <= 12,
+        `27a: LOD + 120 shatter particles must batch via rect()+fill() with <=12 fills and 0 unbatched fillRects (fills=${lodSpy.stateObj.fillCalls}, fillRects=${lodSpy.stateObj.fillRectCalls})`);
+
+    // 27b. Mutating a column via tx_details or registerBlipInSeg invalidates col._lod
+    const cachedRef = col100._lod;
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'tx_details',
+        tx: [lowTx, nowSec - 10, 40000, 200, 10000, 0, ''],
+    }));
+    const col100After = liveSeg._colBlips.get(100);
+    assert(col100After._lod !== cachedRef, '27b: tx_details must invalidate col._lod cache');
+
+    // 27c. Batched renderer (zoom=1.0) batches all 120 shatter particles via pooled rect()+fill()
+    s.zoom = 1.0;
+    const batchSpy = makeSpyCtx();
+    render.drawFlatlineSegment(batchSpy, liveSeg, 600, 0, 600, 300, '#00e676', true, nowSec, 60, false);
+    // Floor glow uses 2 fillRects; zero per-particle fillRects (120 particles batched into <=4 alpha tiers!)
+    assert(batchSpy.stateObj.fillRectCalls <= 2 && batchSpy.stateObj.rectCalls >= 120 && batchSpy.stateObj.fillCalls <= 12,
+        `27c: drawFlatlineBricksBatched must batch 120 particles into <=12 fills (fills=${batchSpy.stateObj.fillCalls}, rects=${batchSpy.stateObj.rectCalls}, fillRects=${batchSpy.stateObj.fillRectCalls})`);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

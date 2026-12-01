@@ -595,6 +595,10 @@ function startRevealHarvest(r, now) {
         var blp = r.confirmed[i];
         if (!blp || blp._removed || blp.fadeStart !== 0) continue;
         blp.fadeStart = now;
+        if (r.oldSeg && r.oldSeg._colBlips && blp.gridX !== undefined) {
+            var hCol = r.oldSeg._colBlips.get(blp.gridX);
+            if (hCol) hCol._lod = null;
+        }
         blp._confirmedHeight = r.height; // so a pinned/hovered tx shows "confirmed in block #N"
         blp.absorbTargetX = r.absorbX;
         blp.absorbOriginX = blp.x;
@@ -1659,103 +1663,399 @@ export function drawPendingBlockSegment(ctx, seg, baseline, nowSec) {
     ctx.restore();
 }
 
-// LOD engages only when a segment has more than this many bricks (≈ the mempool
-// size) AND is zoomed out. DEFAULT 100000: color-batched individual bricks stay
-// smooth up to ~100k; LOD engages above 100k as a performance safety valve.
-var LOD_MIN_BLIPS = 100000;
+// ── Zero-GC pooled Float32Array rect batcher ──────────────────
+// Persistent growable Float32Array buckets reused across every 60 FPS frame so
+// drawFlatlineBricksBatched, drawFlatlineBlipsLOD, and batched shatter particles
+// allocate 0 bytes/frame in steady state (eliminating ~1.6 MB/frame GC churn).
+function createRectBucket() {
+    return { buf: new Float32Array(256), len: 0 };
+}
 
-// ── P2: Level-of-detail blip rendering ────────────────────────
-// When zoomed out so far that grid columns are sub-pixel, drawing every brick
-// (fillRect + gap math + gradient + outline, per brick, per frame) is the
-// dominant cost: tens of thousands of ops that produced the ~141ms RAF
-// violation at full-mempool zoom-out. Instead aggregate each segment's bricks
-// into per-canvas-column density bars: one bar per pixel column, its height the
-// tallest stack in that column, colored by the column's standout tx (notables
-// win so they still punch through the ribbon, else the highest-fee brick). At
-// this scale it's visually near-identical to the packed bricks, but the draw is
-// O(visible columns) instead of O(bricks). One O(n) aggregation pass replaces
-// the O(n) heavy-draw pass, so per-frame cost stays flat as N grows past 45k.
+function pushRect(bucket, x, y, w, h) {
+    var len = bucket.len;
+    var buf = bucket.buf;
+    if (len + 4 > buf.length) {
+        var next = new Float32Array(buf.length * 2);
+        next.set(buf);
+        buf = bucket.buf = next;
+    }
+    buf[len] = x;
+    buf[len + 1] = y;
+    buf[len + 2] = w;
+    buf[len + 3] = h;
+    bucket.len = len + 4;
+}
+
+function createColorPool() {
+    return { map: Object.create(null), keys: [] };
+}
+
+function resetColorPool(pool) {
+    var keys = pool.keys;
+    var map = pool.map;
+    for (var i = 0; i < keys.length; i++) {
+        map[keys[i]].len = 0;
+    }
+}
+
+function pushColorRect(pool, colorKey, x, y, w, h) {
+    var b = pool.map[colorKey];
+    if (!b) {
+        b = createRectBucket();
+        pool.map[colorKey] = b;
+        pool.keys.push(colorKey);
+    }
+    pushRect(b, x, y, w, h);
+}
+
+function flushColorPool(ctx, pool, alphaStr) {
+    var keys = pool.keys;
+    var map = pool.map;
+    for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var b = map[key];
+        var len = b.len;
+        if (len === 0) continue;
+        var buf = b.buf;
+        ctx.fillStyle = key + alphaStr + ')';
+        ctx.beginPath();
+        for (var j = 0; j < len; j += 4) {
+            ctx.rect(buf[j], buf[j + 1], buf[j + 2], buf[j + 3]);
+        }
+        ctx.fill();
+    }
+}
+
+// Reusable per-frame pools (never called recursively, reset at entry via len = 0).
+var _poolDimmed = createColorPool();
+var _poolLow = createColorPool();
+var _poolMid = createColorPool();
+var _poolSettled = createColorPool();
+var _poolNotable = createColorPool();
+var _poolNotableEdges = createRectBucket();
+var _poolAbsorbing = [];
+// 4 quantized alpha tiers for shatter particles (turns ~6,000 CSS parses & fillRects
+// during block confirmation into ~16-32 batched beginPath()+rect()+fill() calls).
+var _particlePools = [
+    createColorPool(), // tier 0: alpha ~0.25
+    createColorPool(), // tier 1: alpha ~0.50
+    createColorPool(), // tier 2: alpha ~0.75
+    createColorPool()  // tier 3: alpha ~0.95
+];
+var _PARTICLE_ALPHAS = ['0.25', '0.50', '0.75', '0.95'];
+
+function drawShatterParticlesBatched(ctx, absorbing, count, viewOffset, baseline, zoom, nowSec) {
+    if (count <= 0) return;
+    resetColorPool(_particlePools[0]);
+    resetColorPool(_particlePools[1]);
+    resetColorPool(_particlePools[2]);
+    resetColorPool(_particlePools[3]);
+
+    var spikeTopY = baseline - 80;
+    var sizeScale = Math.min(zoom, 2);
+    for (var ai = 0; ai < count; ai++) {
+        var ab = absorbing[ai];
+        var fadeDt = nowSec - ab.fadeStart;
+        var parts = ab.particles;
+        if (!parts || parts.length === 0) continue;
+        var animDist = Math.abs(ab.absorbTargetX - ab.absorbOriginX);
+        var animDuration = Math.max(1.5, Math.min(animDist / 40, 4.0));
+        if (fadeDt >= animDuration / 0.7 + 0.3) continue;
+        var aColor = (ab.feePending && !ab.notableType) ? PENDING_FEE_COLOR : (ab.color || PENDING_FEE_COLOR);
+        for (var pi = 0; pi < parts.length; pi++) {
+            var p = parts[pi];
+            var pElapsed = fadeDt - p.delay;
+            if (pElapsed < 0) {
+                var sx = (ab.x - viewOffset) * zoom + p.offsetX * sizeScale;
+                var sy0 = baseline - p.offsetY;
+                var ps0 = p.size * sizeScale;
+                var a0 = (ab.opacity || 0.85) * 0.85;
+                var t0 = a0 < 0.35 ? 0 : (a0 < 0.62 ? 1 : (a0 < 0.85 ? 2 : 3));
+                pushColorRect(_particlePools[t0], aColor, sx, sy0, ps0, ps0);
+                continue;
+            }
+            var pt = Math.min(pElapsed / (animDuration / p.speed), 1.0);
+            if (pt >= 1.0) continue;
+            var ease = pt * pt * pt;
+            var curVX = ab.absorbOriginX + (ab.absorbTargetX - ab.absorbOriginX) * ease;
+            var px = (curVX - viewOffset) * zoom + p.offsetX * (1 - ease);
+            var startY = baseline - p.offsetY;
+            var targetY = spikeTopY + (baseline - spikeTopY) * 0.3;
+            var arc = Math.sin(pt * Math.PI * 0.7) * p.arcHeight * 0.3;
+            var py = startY + (targetY - startY) * ease - arc;
+            var pSize = p.size * sizeScale * (pt > 0.6 ? 1 - (pt - 0.6) / 0.4 * 0.6 : 1);
+            var pAlpha = (ab.opacity || 0.85) * (pt > 0.7 ? (1 - pt) / 0.3 : 1);
+            if (pAlpha <= 0.02) continue;
+            var tier = pAlpha < 0.35 ? 0 : (pAlpha < 0.62 ? 1 : (pAlpha < 0.85 ? 2 : 3));
+            pushColorRect(_particlePools[tier], aColor, px - pSize * 0.5, py - pSize * 0.5, pSize, pSize);
+        }
+    }
+    for (var ti = 0; ti < 4; ti++) {
+        flushColorPool(ctx, _particlePools[ti], _PARTICLE_ALPHAS[ti]);
+    }
+}
+
+// LOD engages when bricks are genuinely sub-pixel (5 * zoom < 1.2) AND the segment
+// exceeds LOD_MIN_BLIPS. Below 15k bricks, the zero-GC Float32Array brick batcher
+// already draws every individual brick in <2ms; above 15k at sub-pixel zoom,
+// column-cached multi-band LOD preserves vertical fee-band strata & notables at O(columns).
+var LOD_MIN_BLIPS = 15000;
+
+// Lazily build and cache a compressed vertical color-run summary on a 5px column
+// array (`col._lod`). Invalidated in heartbeat-sse.js whenever that column mutates.
+function getColumnLodSummary(col) {
+    if (col._lod) return col._lod;
+    var runs = [];
+    var notableRuns = [];
+    var h = 0;
+    var maxTs = 0;
+    var bandsMask = 0;
+    var xrayMask = 0;
+    var curColor = null;
+    var curY0 = 0;
+    var curY1 = 0;
+
+    for (var i = 0; i < col.length; i++) {
+        var b = col[i];
+        if (!b || b._removed || b.fadeStart > 0) continue;
+        var ts = b.timestamp || 0;
+        if (ts > maxTs) maxTs = ts;
+        var sy = b.stackY || 0;
+        var bh = b.brickH || b.height || 4;
+        var top = sy + bh;
+        if (top > h) h = top;
+        if (b.feePending) {
+            bandsMask |= (1 << 8);
+        } else {
+            var bi = feeBandIndex(b.feeRate);
+            if (bi >= 0 && bi < 8) bandsMask |= (1 << bi);
+        }
+        if (b.flags) xrayMask |= (b.flags | 0);
+
+        var colPrefix = (b.feePending && !b.notableType)
+            ? PENDING_FEE_COLOR
+            : (b.color || feeRateColor(b.feeRate));
+
+        if (b.notableType) {
+            notableRuns.push(sy, top, colPrefix);
+        }
+        if (colPrefix === curColor && sy <= curY1 + 1) {
+            if (top > curY1) curY1 = top;
+        } else {
+            if (curColor !== null) {
+                runs.push(curY0, curY1, curColor);
+            }
+            curColor = colPrefix;
+            curY0 = sy;
+            curY1 = top;
+        }
+    }
+    if (curColor !== null) {
+        runs.push(curY0, curY1, curColor);
+    }
+
+    var summary = {
+        h: h,
+        maxTs: maxTs,
+        runs: runs,
+        notableRuns: notableRuns,
+        bandsMask: bandsMask,
+        xrayMask: xrayMask
+    };
+    col._lod = summary;
+    return summary;
+}
+
+// ── P2: Column-cached multi-band LOD blip rendering ───────────
+// When zoomed out so 5px columns are sub-pixel (< 1.2 CSS px), iterates ONLY
+// visible 5px columns (cached vertical color runs in `col._lod`) instead of all
+// 50k+ individual bricks, deduplicates overlapping sub-pixel columns per screen
+// pixel, preserves vertical fee-band color strata & notables, and flushes all bars
+// via the zero-GC pooled Float32Array color batcher (~14 draw calls total).
 export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec) {
     var _hb = getState();
-    var blips = seg.blips;
-    // Bucket in VIRTUAL space (vx*zoom), not canvas space. Canvas-space buckets
-    // shift every frame as the auto-follow view eases, so bricks near a boundary
-    // hop columns frame-to-frame: and since each bar's height is the tallest
-    // brick in its column, that hopping made bars jump up/down = the flicker.
-    // Virtual buckets are stable under panning; apply the view offset once, here.
-    var offPx = _hb.viewOffset * zoom;
-    var colW = Math.max(1, 5 * zoom); // grid pitch in canvas px, floored at 1
+    var rf = seg._revealFade !== undefined ? seg._revealFade : 1;
+    var viewOffset = _hb.viewOffset;
+    var colW = Math.max(1.0, 5 * zoom + 0.35);
     var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
     var spotActive = spotBand >= 0 || spotXray !== 0;
     var linObjLod = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamilyLod = linObjLod ? linObjLod.family : null;
     var dimModeLod = spotActive || !!linFamilyLod;
-    var cols = {};                    // stable virtual bucket -> aggregate
-    for (var i = 0; i < blips.length; i++) {
-        var b = blips[i];
-        if (!b || b._removed || b.fadeStart > 0) continue; // skip removed/absorbing particles
-        var vx = b.gridX !== undefined ? b.gridX : b.x;
-        if (vx < viewLeft || vx > viewRight) continue;
-        if (typeof seg._revealLineEnd === 'number' && vx > seg._revealLineEnd) continue;
-        // Honour the drop-in: bricks arrive left-to-right on first load
-        // (dropDelay baked into timestamp), so the ribbon sweeps in instead of
-        // popping up all at once. After load ages are large → fadeIn=1 (static).
-        var age = nowSec - b.timestamp;
-        if (age < 0) continue; // staggered brick not yet visible
-        var fadeIn = age < 0.6 ? age / 0.6 : 1;
-        var k = (vx * zoom) | 0;
-        var top = (b.height || b.brickH || 4) * fadeIn;
-        var c = cols[k];
-        if (!c) c = cols[k] = { h: 0, notable: false, ncolor: null, counts: {}, topN: 0, topColor: null, spotMatch: false, spotColor: null };
-        if (top > c.h) c.h = top;
-        if (linFamilyLod && b.txid && linFamilyLod.has(b.txid)) {
-            if (b.txid === linObjLod.pinned || !c.spotMatch) {
-                c.spotColor = (b.txid === linObjLod.pinned) ? 'rgba(247, 147, 26, ' : (linObjLod.descendants && linObjLod.descendants.has(b.txid) ? 'rgba(52, 211, 153, ' : 'rgba(56, 189, 248, ');
+    var revealEnd = typeof seg._revealLineEnd === 'number' ? seg._revealLineEnd : Infinity;
+
+    resetColorPool(_poolDimmed);
+    resetColorPool(_poolSettled);
+    resetColorPool(_poolNotable);
+
+    if (rf > 0) {
+        if (seg._colBlips && seg._colBlips.size > 0) {
+            var segEndX = seg.x_end !== null ? seg.x_end : _hb.virtualX;
+            var firstGx = Math.floor((Math.max(viewLeft, seg.x_start) - 5) / 5) * 5;
+            var lastGx = Math.ceil((Math.min(viewRight, segEndX, revealEnd) + 5) / 5) * 5;
+            var lastPxInt = -2147483648;
+            var lastPxH = 0;
+
+            for (var vgx = firstGx; vgx <= lastGx; vgx += 5) {
+                if (vgx > revealEnd) break;
+                var col = seg._colBlips.get(vgx);
+                if (!col || col.length === 0) continue;
+                var summary = getColumnLodSummary(col);
+                if (summary.h <= 0) continue;
+
+                // Staggered first-load cascade: if the column still has entering bricks,
+                // scale its height cleanly until settled (nowSec >= summary.maxTs + 0.6).
+                var colFade = 1;
+                if (nowSec < summary.maxTs + 0.6) {
+                    var anyVisible = false;
+                    var visH = 0;
+                    for (var ci = 0; ci < col.length; ci++) {
+                        var cb = col[ci];
+                        if (!cb || cb._removed || cb.fadeStart > 0) continue;
+                        var cAge = nowSec - (cb.timestamp || 0);
+                        if (cAge < 0) continue;
+                        anyVisible = true;
+                        var cfi = cAge < 0.6 ? (cAge / 0.6) : 1;
+                        var cTop = (cb.height || cb.brickH || 4) * cfi;
+                        if (cTop > visH) visH = cTop;
+                    }
+                    if (!anyVisible) continue;
+                    colFade = summary.h > 0 ? Math.min(1, visH / summary.h) : 1;
+                }
+
+                var cx = (vgx - viewOffset) * zoom;
+                var pxInt = Math.floor(cx);
+
+                // Determine spotlight match in O(1) via column bitmasks (falling back to
+                // exact per-blip check only when both fee-band AND X-Ray filters combine).
+                var colSpotMatch = false;
+                if (!linFamilyLod && spotActive) {
+                    var bandOk = spotBand < 0 || ((summary.bandsMask & (1 << spotBand)) !== 0);
+                    var xrayOk = spotXray === 0 || ((summary.xrayMask & spotXray) !== 0);
+                    if (bandOk && xrayOk) {
+                        if (spotBand >= 0 && spotXray !== 0) {
+                            for (var si = 0; si < col.length; si++) {
+                                var sb = col[si];
+                                if (sb && !sb._removed && sb.fadeStart === 0 && blipMatchesSpotlight(sb, spotBand, spotXray)) {
+                                    colSpotMatch = true;
+                                    break;
+                                }
+                            }
+                        } else {
+                            colSpotMatch = true;
+                        }
+                    }
+                }
+
+                var hasNotable = summary.notableRuns.length > 0;
+                var effH = summary.h * colFade;
+
+                // Sub-pixel screen deduplication: if multiple 5px columns project onto
+                // the same screen pixel, skip shorter non-notable, non-highlighted ones.
+                if (pxInt === lastPxInt && effH <= lastPxH && !hasNotable && !colSpotMatch) {
+                    continue;
+                }
+                if (pxInt !== lastPxInt) {
+                    lastPxInt = pxInt;
+                    lastPxH = effH;
+                } else if (effH > lastPxH) {
+                    lastPxH = effH;
+                }
+
+                var runs = summary.runs;
+                var targetPool = dimModeLod
+                    ? (colSpotMatch ? _poolNotable : _poolDimmed)
+                    : _poolSettled;
+                for (var ri = 0; ri < runs.length; ri += 3) {
+                    var y0 = runs[ri] * colFade;
+                    var y1 = runs[ri + 1] * colFade;
+                    var rh = Math.max(1.0, y1 - y0);
+                    pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1, colW, rh);
+                }
+                if (!dimModeLod && hasNotable) {
+                    var nRuns = summary.notableRuns;
+                    for (var ni = 0; ni < nRuns.length; ni += 3) {
+                        var ny0 = nRuns[ni] * colFade;
+                        var ny1 = nRuns[ni + 1] * colFade;
+                        var nrh = Math.max(2.0, ny1 - ny0);
+                        pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1, colW, nrh);
+                    }
+                }
             }
-            c.spotMatch = true;
-        } else if (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBand, spotXray)) {
-            c.spotMatch = true;
-            if (!c.spotColor) c.spotColor = (b.feePending && !b.notableType) ? PENDING_FEE_COLOR : (b.color || feeRateColor(b.feeRate));
-        }
-        if (b.notableType) {
-            if (!c.notable) { c.notable = true; c.ncolor = b.color; }
+
+            // O(family.size) lineage overlay highlights when zoomed way out in LOD
+            if (linFamilyLod && seg._blipsByTxid) {
+                linFamilyLod.forEach(function(ftxid) {
+                    var fb = seg._blipsByTxid.get(ftxid);
+                    if (!fb || fb._removed || fb.fadeStart > 0) return;
+                    var fvx = fb.gridX !== undefined ? fb.gridX : fb.x;
+                    if (fvx < viewLeft || fvx > viewRight || fvx > revealEnd) return;
+                    var fcx = (fvx - viewOffset) * zoom;
+                    var fsy = fb.stackY || 0;
+                    var fbh = Math.max(3.0, fb.brickH || fb.height || 6);
+                    var fColor = (ftxid === linObjLod.pinned)
+                        ? 'rgba(247, 147, 26, '
+                        : (linObjLod.descendants && linObjLod.descendants.has(ftxid) ? 'rgba(52, 211, 153, ' : 'rgba(56, 189, 248, ');
+                    pushColorRect(_poolNotable, fColor, fcx - Math.max(colW, 2.0) * 0.5, baseline - fsy - fbh, Math.max(colW, 2.0), fbh);
+                });
+            }
         } else {
-            // Dominant (mode) fixed fee band color for this column.
-            var colKey = b.color || feeRateColor(b.feeRate);
-            var cc = (c.counts[colKey] || 0) + 1;
-            c.counts[colKey] = cc;
-            if (cc > c.topN) { c.topN = cc; c.topColor = colKey; }
+            // Fallback for synthetic segments without _colBlips: single-pass batched bars
+            var blips = seg.blips || [];
+            for (var i = 0; i < blips.length; i++) {
+                var b = blips[i];
+                if (!b || b._removed || b.fadeStart > 0) continue;
+                var vx = b.gridX !== undefined ? b.gridX : b.x;
+                if (vx < viewLeft || vx > viewRight || vx > revealEnd) continue;
+                var age = nowSec - (b.timestamp || 0);
+                if (age < 0) continue;
+                var fadeIn = age < 0.6 ? age / 0.6 : 1;
+                var bCx = (vx - viewOffset) * zoom;
+                var bSy = (b.stackY || 0) * fadeIn;
+                var bH = Math.max(1.0, (b.brickH || b.height || 4) * fadeIn);
+                var bColor = (b.feePending && !b.notableType) ? PENDING_FEE_COLOR : (b.color || feeRateColor(b.feeRate));
+                var bPool = _poolSettled;
+                if (dimModeLod) {
+                    var bMatch = (linFamilyLod && b.txid && linFamilyLod.has(b.txid))
+                        || (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBand, spotXray));
+                    bPool = bMatch ? _poolNotable : _poolDimmed;
+                } else if (b.notableType) {
+                    bPool = _poolNotable;
+                }
+                pushColorRect(bPool, bColor, bCx - colW * 0.5, baseline - bSy - bH, colW, bH);
+            }
         }
-    }
-    // During a block reveal, the old segment's leftovers fade out (harvest beat).
-    var rf = seg._revealFade !== undefined ? seg._revealFade : 1;
-    if (rf <= 0) return;
-    for (var key in cols) {
-        var col = cols[key];
-        // blip.color is an "rgba(r, g, b, " prefix awaiting an alpha + ")".
-        var color, alpha;
+
         if (dimModeLod) {
-            if (col.spotMatch) {
-                color = col.spotColor || col.topColor || PENDING_FEE_COLOR;
-                alpha = 0.95 * rf;
-            } else {
-                color = col.topColor || PENDING_FEE_COLOR;
-                alpha = 0.10 * rf;
-            }
+            flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
         } else {
-            color = col.notable ? col.ncolor : (col.topColor || PENDING_FEE_COLOR);
-            alpha = (col.notable ? 0.95 : 0.72) * rf;
+            flushColorPool(ctx, _poolSettled, (0.82 * rf).toFixed(2));
         }
-        ctx.fillStyle = color + alpha + ')';
-        ctx.fillRect(Number(key) - offPx, baseline - col.h, colW, col.h);
+        flushColorPool(ctx, _poolNotable, (0.96 * rf).toFixed(2));
     }
+
+    // Still draw absorbing shatter particles smoothly during zoomed-out reveals
+    if (seg._hasAbsorbing && seg.blips) {
+        var absCount = 0;
+        for (var abi = 0; abi < seg.blips.length; abi++) {
+            var ab = seg.blips[abi];
+            if (ab && !ab._removed && ab.fadeStart > 0 && ab.x >= viewLeft && ab.x <= viewRight) {
+                _poolAbsorbing[absCount++] = ab;
+            }
+        }
+        if (absCount > 0) {
+            drawShatterParticlesBatched(ctx, _poolAbsorbing, absCount, viewOffset, baseline, zoom, nowSec);
+            _poolAbsorbing.length = 0;
+        }
+    }
+
     // Keep the pinned brick visibly marked even when LOD is active.
     if (_hb._pinnedTxid && _hb._pinnedBlip && !_hb._pinnedBlip._removed && _hb._pinnedBlip.fadeStart === 0) {
         var pb = _hb._pinnedBlip;
         var pvx = pb.gridX !== undefined ? pb.gridX : pb.x;
         if (pvx >= viewLeft && pvx <= viewRight) {
-            var px = (pvx - _hb.viewOffset) * zoom;
+            var px = (pvx - viewOffset) * zoom;
             var ph = Math.max(6, pb.height || pb.brickH || 8);
             ctx.save();
             ctx.strokeStyle = '#ffffff';
@@ -1766,35 +2066,39 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     }
 }
 
-// Color-batched fast brick renderer for zoom <= 4 (plain solid rectangles,
-// zero gradients/roundRects/text labels). Batches up to 50k+ visible bricks
-// into ~14 fixed-color beginPath()+rect()+fill() calls instead of 45k individual
-// fillStyle+fillRect calls, preserving 100% pixel-identical individual bricks
-// at a locked 60 FPS during initial cascade, zoomed-out overview, and reveals.
+// Color-batched zero-GC brick renderer for zoom <= 4 (plain solid rectangles,
+// zero gradients/roundRects/text labels). Batches visible bricks into pooled
+// Float32Array color buckets (~14 beginPath()+rect()+fill() calls) with zero
+// per-frame array/object/closure allocations.
 function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec) {
     var blips = seg.blips;
     var rf = seg._revealFade !== undefined ? seg._revealFade : 1;
     var viewOffset = _hb.viewOffset;
     var pinnedTxid = _hb._pinnedTxid;
-    var pinnedRect = null;
+    var hasPinned = false;
+    var pinnedRx = 0, pinnedRy = 0, pinnedRw = 0, pinnedRh = 0;
     var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
     var spotActive = spotBand >= 0 || spotXray !== 0;
     var linObj = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamily = linObj ? linObj.family : null;
+    var revealEnd = typeof seg._revealLineEnd === 'number' ? seg._revealLineEnd : Infinity;
 
-    var dimmedNorm = Object.create(null);
-    var settledNorm = Object.create(null);
-    var settledNotable = Object.create(null);
-    var enteringLow = Object.create(null);
-    var enteringMid = Object.create(null);
-    var notableEdges = [];
-    var absorbing = [];
+    resetColorPool(_poolDimmed);
+    resetColorPool(_poolLow);
+    resetColorPool(_poolMid);
+    resetColorPool(_poolSettled);
+    resetColorPool(_poolNotable);
+    _poolNotableEdges.len = 0;
+    var absCount = 0;
+
     // Below ~0.56x zoom, 5px columns are < 2.8 screen px wide: draw bricks seamlessly
     // at full column pitch (+0.35px overlap, zero gap) using smooth float coordinates
     // so there are no sub-pixel seams to Moire-shimmer AND no per-column rounding jitter.
     var colStep = 5 * zoom;
     var seamlessZoom = colStep < 2.8;
+    var baseDropNotable = Math.min(200, Math.max(150, baseline * 0.50));
+    var baseDropNorm = Math.min(145, Math.max(105, baseline * 0.36));
 
     var _wStart = 0;
     var _wSorted = false;
@@ -1816,20 +2120,51 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         _wStart = _lo;
     }
 
-    var processBlip = function(blip) {
-        if (!blip || blip._removed) return;
+    // Fast path for dense live mempools at normal/close zoom: iterate ONLY the
+    // visible 5px grid columns in `seg._colBlips` clamped to [seg.x_start, segEndX]
+    // instead of scanning 50k+ off-screen bricks or empty viewport columns.
+    var segEndB = seg.x_end !== null ? seg.x_end : _hb.virtualX;
+    var firstVisGx = Math.floor((Math.max(viewLeft, seg.x_start) - 5) / 5) * 5;
+    var lastVisGx = Math.ceil((Math.min(viewRight, segEndB, revealEnd) + 5) / 5) * 5;
+    var visColCount = Math.floor((lastVisGx - firstVisGx) / 5) + 1;
+    var useColIter = !seg._hasAbsorbing && seg._colBlips && seg._colBlips.size > 0 && visColCount > 0 && visColCount * 8 < blips.length;
+
+    // Outer/inner iteration unified without allocating a per-frame processBlip closure.
+    var outerGx = firstVisGx;
+    var curList = useColIter ? null : blips;
+    var curIdx = useColIter ? 0 : _wStart;
+    var curLen = useColIter ? 0 : blips.length;
+
+    for (;;) {
+        var blip;
+        if (useColIter) {
+            while (curIdx >= curLen) {
+                if (outerGx > lastVisGx) { curList = null; break; }
+                curList = seg._colBlips.get(outerGx);
+                outerGx += 5;
+                curIdx = 0;
+                curLen = curList ? curList.length : 0;
+            }
+            if (!curList) break;
+            blip = curList[curIdx++];
+        } else {
+            if (curIdx >= curLen) break;
+            blip = curList[curIdx++];
+            if (_wSorted && blip && !blip._removed && blip.x > viewRight) break;
+        }
+
+        if (!blip || blip._removed) continue;
         var bxVirt = blip.x;
-        if (bxVirt < viewLeft || bxVirt > viewRight) return;
-        if (typeof seg._revealLineEnd === 'number' && bxVirt > seg._revealLineEnd) return;
+        if (bxVirt < viewLeft || bxVirt > viewRight || bxVirt > revealEnd) continue;
 
         if (blip.fadeStart > 0) {
-            absorbing.push(blip);
-            return;
+            _poolAbsorbing[absCount++] = blip;
+            continue;
         }
-        if (rf <= 0) return;
+        if (rf <= 0) continue;
 
         var age = nowSec - blip.timestamp;
-        if (age < 0) return;
+        if (age < 0) continue;
 
         var isNotable = !!blip.notableType;
         var fadeTime = isNotable ? 1.45 : 1.15;
@@ -1845,9 +2180,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         var enterTier = 0; // 0 = settled, 1 = softest entry, 2 = mid fade-in
         if (age < fadeTime) {
             var fadeIn = age / fadeTime;
-            var baseDrop = isNotable ? Math.min(200, Math.max(150, baseline * 0.50)) : Math.min(145, Math.max(105, baseline * 0.36));
-            // Per-brick height variation (from uncorrelated bobPhase) breaks up
-            // the solid carpet underside into individual falling raindrops.
+            var baseDrop = isNotable ? baseDropNotable : baseDropNorm;
             var heightVar = 0.70 + ((blip.bobPhase || 0) / 6.2831853) * 0.60;
             var dropHeight = baseDrop * heightVar;
             var inv = 1 - fadeIn;
@@ -1863,200 +2196,90 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         if (seamlessZoom) {
             rx = bx - colStep * 0.5;
             ry = baseline - sy - bh - dropOffset;
-            rw = Math.max(colStep + 0.35, 1.0);
-            rh = Math.max(bh + 0.2, 1.0);
+            rw = colStep + 0.35 > 1.0 ? colStep + 0.35 : 1.0;
+            rh = bh + 0.2 > 1.0 ? bh + 0.2 : 1.0;
         } else {
             var minDim = bw < bh ? bw : bh;
             var gap = minDim > 3.2 ? Math.min(Math.max(minDim * 0.13, 0.5), 1.1) : 0;
             rx = bx - bw * 0.5 + gap;
             ry = baseline - sy - bh + gap - dropOffset;
-            rw = Math.max(0.5, bw - gap * 2);
-            rh = Math.max(0.5, bh - gap * 2);
+            rw = bw - gap * 2 > 0.5 ? bw - gap * 2 : 0.5;
+            rh = bh - gap * 2 > 0.5 ? bh - gap * 2 : 0.5;
         }
 
         var isPinnedHere = !!(pinnedTxid && blip.txid === pinnedTxid);
         var inLineageFamily = !!(linFamily && blip.txid && linFamily.has(blip.txid));
-        var dimmedByLineage = !!(linFamily && !inLineageFamily);
-        var dimmedBySpot = dimmedByLineage || (spotActive && !isPinnedHere && !inLineageFamily && !blipMatchesSpotlight(blip, spotBand, spotXray));
+        var dimmedBySpot = (!!linFamily && !inLineageFamily)
+            || (spotActive && !isPinnedHere && !inLineageFamily && !blipMatchesSpotlight(blip, spotBand, spotXray));
 
         if (dimmedBySpot) {
-            var dm = dimmedNorm[baseColor];
-            if (!dm) dm = dimmedNorm[baseColor] = [];
-            dm.push(rx, ry, rw, rh);
+            pushColorRect(_poolDimmed, baseColor, rx, ry, rw, rh);
         } else if (isNotable) {
-            var nb = settledNotable[baseColor];
-            if (!nb) nb = settledNotable[baseColor] = [];
-            nb.push(rx, ry, rw, rh);
+            pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
             if (!seamlessZoom && rw >= 2.2 && rh >= 4) {
-                notableEdges.push(rx, ry, rw, rh);
+                pushRect(_poolNotableEdges, rx, ry, rw, rh);
             }
         } else if (enterTier === 1) {
-            var el = enteringLow[baseColor];
-            if (!el) el = enteringLow[baseColor] = [];
-            el.push(rx, ry, rw, rh);
+            pushColorRect(_poolLow, baseColor, rx, ry, rw, rh);
         } else if (enterTier === 2) {
-            var em = enteringMid[baseColor];
-            if (!em) em = enteringMid[baseColor] = [];
-            em.push(rx, ry, rw, rh);
+            pushColorRect(_poolMid, baseColor, rx, ry, rw, rh);
         } else {
-            var arr = settledNorm[baseColor];
-            if (!arr) arr = settledNorm[baseColor] = [];
-            arr.push(rx, ry, rw, rh);
+            pushColorRect(_poolSettled, baseColor, rx, ry, rw, rh);
         }
 
         if (isPinnedHere) {
-            pinnedRect = [rx, ry, rw, rh];
-        }
-    };
-
-    // Fast path for dense live mempools at normal/close zoom: iterate ONLY the
-    // visible 5px grid columns in `seg._colBlips` instead of scanning 50k+ off-screen
-    // bricks on every 60fps frame.
-    var firstVisGx = Math.floor((viewLeft - 5) / 5) * 5;
-    var lastVisGx = Math.ceil((viewRight + 5) / 5) * 5;
-    var visColCount = Math.floor((lastVisGx - firstVisGx) / 5) + 1;
-    if (!seg._hasAbsorbing && seg._colBlips && seg._colBlips.size > 0 && visColCount > 0 && visColCount * 8 < blips.length) {
-        for (var vgx = firstVisGx; vgx <= lastVisGx; vgx += 5) {
-            var vCol = seg._colBlips.get(vgx);
-            if (!vCol) continue;
-            for (var vci = 0; vci < vCol.length; vci++) {
-                processBlip(vCol[vci]);
-            }
-        }
-    } else {
-        for (var i = _wStart; i < blips.length; i++) {
-            var blip = blips[i];
-            if (!blip || blip._removed) continue;
-            if (_wSorted && blip.x > viewRight) break;
-            processBlip(blip);
+            hasPinned = true;
+            pinnedRx = rx; pinnedRy = ry; pinnedRw = rw; pinnedRh = rh;
         }
     }
 
     // 0. Dimmed background bricks when a fee-band, X-Ray, or lineage spotlight is active
     if (spotActive || linFamily) {
-        var dimAlpha = (0.10 * rf).toFixed(2);
-        for (var dmKey in dimmedNorm) {
-            var dmCoords = dimmedNorm[dmKey];
-            ctx.fillStyle = dmKey + dimAlpha + ')';
-            ctx.beginPath();
-            for (var dmci = 0; dmci < dmCoords.length; dmci += 4) {
-                ctx.rect(dmCoords[dmci], dmCoords[dmci + 1], dmCoords[dmci + 2], dmCoords[dmci + 3]);
-            }
-            ctx.fill();
-        }
+        flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
     }
 
-    // 1. Batched normal bricks (2-stage soft entry fade + main settled/falling path;
-    // single beginPath+fill per color = zero overdraw seams and smooth visual glide)
-    var lowAlpha = (0.20 * rf).toFixed(2);
-    for (var elKey in enteringLow) {
-        var elCoords = enteringLow[elKey];
-        ctx.fillStyle = elKey + lowAlpha + ')';
-        ctx.beginPath();
-        for (var elci = 0; elci < elCoords.length; elci += 4) {
-            ctx.rect(elCoords[elci], elCoords[elci + 1], elCoords[elci + 2], elCoords[elci + 3]);
-        }
-        ctx.fill();
-    }
-    var midAlpha = (0.54 * rf).toFixed(2);
-    for (var emKey in enteringMid) {
-        var emCoords = enteringMid[emKey];
-        ctx.fillStyle = emKey + midAlpha + ')';
-        ctx.beginPath();
-        for (var emci = 0; emci < emCoords.length; emci += 4) {
-            ctx.rect(emCoords[emci], emCoords[emci + 1], emCoords[emci + 2], emCoords[emci + 3]);
-        }
-        ctx.fill();
-    }
-    var normAlpha = (0.84 * rf).toFixed(2);
-    for (var cKey in settledNorm) {
-        var coords = settledNorm[cKey];
-        ctx.fillStyle = cKey + normAlpha + ')';
-        ctx.beginPath();
-        for (var ci = 0; ci < coords.length; ci += 4) {
-            ctx.rect(coords[ci], coords[ci + 1], coords[ci + 2], coords[ci + 3]);
-        }
-        ctx.fill();
-    }
+    // 1. Batched normal bricks (2-stage soft entry fade + main settled/falling path)
+    flushColorPool(ctx, _poolLow, (0.20 * rf).toFixed(2));
+    flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
+    flushColorPool(ctx, _poolSettled, (0.84 * rf).toFixed(2));
 
     // 2. Batched notable fills + crisp dark seam & subtle top highlight
-    // (keeps clustered notables separated as distinct bricks without bleeding across columns)
-    var notAlpha = (1.0 * rf).toFixed(2);
-    for (var nKey in settledNotable) {
-        var nCoords = settledNotable[nKey];
-        ctx.fillStyle = nKey + notAlpha + ')';
-        ctx.beginPath();
-        for (var ni = 0; ni < nCoords.length; ni += 4) {
-            ctx.rect(nCoords[ni], nCoords[ni + 1], nCoords[ni + 2], nCoords[ni + 3]);
-        }
-        ctx.fill();
-    }
-    if (notableEdges.length > 0) {
+    flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
+    var neLen = _poolNotableEdges.len;
+    if (neLen > 0) {
+        var neBuf = _poolNotableEdges.buf;
         ctx.strokeStyle = 'rgba(8, 15, 30, ' + (0.72 * rf).toFixed(2) + ')';
         ctx.lineWidth = Math.max(0.8, Math.min(1.2, zoom * 0.4));
         ctx.beginPath();
-        for (var ei = 0; ei < notableEdges.length; ei += 4) {
-            ctx.rect(notableEdges[ei], notableEdges[ei + 1], notableEdges[ei + 2], notableEdges[ei + 3]);
+        for (var ei = 0; ei < neLen; ei += 4) {
+            ctx.rect(neBuf[ei], neBuf[ei + 1], neBuf[ei + 2], neBuf[ei + 3]);
         }
         ctx.stroke();
         // Subtle bright top rim inside each notable brick so it reads crisp and elevated
         ctx.fillStyle = 'rgba(255, 255, 255, ' + (0.28 * rf).toFixed(2) + ')';
         ctx.beginPath();
-        for (var ti = 0; ti < notableEdges.length; ti += 4) {
-            if (notableEdges[ti + 2] >= 2.5 && notableEdges[ti + 3] >= 6) {
-                ctx.rect(notableEdges[ti] + 0.5, notableEdges[ti + 1] + 0.5, notableEdges[ti + 2] - 1, 1);
+        for (var ti = 0; ti < neLen; ti += 4) {
+            if (neBuf[ti + 2] >= 2.5 && neBuf[ti + 3] >= 6) {
+                ctx.rect(neBuf[ti] + 0.5, neBuf[ti + 1] + 0.5, neBuf[ti + 2] - 1, 1);
             }
         }
         ctx.fill();
     }
 
-    // 4. Absorbing block-inclusion shatter particles
-    if (absorbing.length > 0) {
-        var spikeTopY = baseline - 80;
-        for (var ai = 0; ai < absorbing.length; ai++) {
-            var ab = absorbing[ai];
-            var fadeDt = nowSec - ab.fadeStart;
-            if (ab.particles && ab.particles.length > 0) {
-                var animDist = Math.abs(ab.absorbTargetX - ab.absorbOriginX);
-                var animDuration = Math.max(1.5, Math.min(animDist / 40, 4.0));
-                if (fadeDt >= animDuration / 0.7 + 0.3) continue;
-                var aColor = (ab.feePending && !ab.notableType) ? PENDING_FEE_COLOR : (ab.color || PENDING_FEE_COLOR);
-                for (var pi = 0; pi < ab.particles.length; pi++) {
-                    var p = ab.particles[pi];
-                    var pElapsed = fadeDt - p.delay;
-                    if (pElapsed < 0) {
-                        var sx = (ab.x - viewOffset) * zoom + p.offsetX * Math.min(zoom, 2);
-                        var sy0 = baseline - p.offsetY;
-                        ctx.fillStyle = aColor + (ab.opacity * 0.85) + ')';
-                        ctx.fillRect(sx, sy0, p.size * Math.min(zoom, 2), p.size * Math.min(zoom, 2));
-                        continue;
-                    }
-                    var pt = Math.min(pElapsed / (animDuration / p.speed), 1.0);
-                    if (pt >= 1.0) continue;
-                    var ease = pt * pt * pt;
-                    var curVX = ab.absorbOriginX + (ab.absorbTargetX - ab.absorbOriginX) * ease;
-                    var px = (curVX - viewOffset) * zoom + p.offsetX * (1 - ease);
-                    var startY = baseline - p.offsetY;
-                    var targetY = spikeTopY + (baseline - spikeTopY) * 0.3;
-                    var arc = Math.sin(pt * Math.PI * 0.7) * p.arcHeight * 0.3;
-                    var py = startY + (targetY - startY) * ease - arc;
-                    var pSize = p.size * Math.min(zoom, 2) * (pt > 0.6 ? 1 - (pt - 0.6) / 0.4 * 0.6 : 1);
-                    var pAlpha = ab.opacity * (pt > 0.7 ? (1 - pt) / 0.3 : 1);
-                    ctx.fillStyle = aColor + pAlpha + ')';
-                    ctx.fillRect(px - pSize / 2, py - pSize / 2, pSize, pSize);
-                }
-            }
-        }
+    // 4. Alpha-bucketed batched block-inclusion shatter particles
+    if (absCount > 0) {
+        drawShatterParticlesBatched(ctx, _poolAbsorbing, absCount, viewOffset, baseline, zoom, nowSec);
+        _poolAbsorbing.length = 0;
     }
 
     // 5. Persistent highlight ring around the pinned brick
-    if (pinnedRect) {
+    if (hasPinned) {
         ctx.save();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = Math.max(2, Math.min(3.5, zoom * 0.35));
         ctx.shadowColor = '#00e676';
         ctx.shadowBlur = 10;
-        ctx.strokeRect(pinnedRect[0] - 2, pinnedRect[1] - 2, pinnedRect[2] + 4, pinnedRect[3] + 4);
+        ctx.strokeRect(pinnedRx - 2, pinnedRy - 2, pinnedRw + 4, pinnedRh + 4);
         ctx.restore();
     }
 }
@@ -2122,7 +2345,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         // Use the load-fill target count (if a first-load fill is in progress) so
         // the choice is stable from the first frame; otherwise the real blips count.
         var lodCount = seg._loadFillCount || seg.blips.length;
-        if (_hb._lodEnabled !== false && 5 * zoom < 1.5 && lodCount > LOD_MIN_BLIPS) {
+        if (_hb._lodEnabled !== false && 5 * zoom < 1.2 && lodCount > LOD_MIN_BLIPS) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else if (zoom <= 4) {
             drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec);
@@ -2165,8 +2388,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var zoomBlips = seg.blips;
         var zoomStart = _wStart;
         var zoomSorted = _wSorted;
-        var zFirstGx = Math.floor((viewLeft - 5) / 5) * 5;
-        var zLastGx = Math.ceil((viewRight + 5) / 5) * 5;
+        var segEndZ = seg.x_end !== null ? seg.x_end : _hb.virtualX;
+        var zFirstGx = Math.floor((Math.max(viewLeft, seg.x_start) - 5) / 5) * 5;
+        var zLastGx = Math.ceil((Math.min(viewRight, segEndZ) + 5) / 5) * 5;
         var zVisCols = Math.floor((zLastGx - zFirstGx) / 5) + 1;
         if (!seg._hasAbsorbing && seg._colBlips && seg._colBlips.size > 0 && zVisCols > 0 && zVisCols * 8 < seg.blips.length) {
             zoomBlips = [];

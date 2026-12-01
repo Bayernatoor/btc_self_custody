@@ -460,6 +460,7 @@ export function registerBlipInSeg(seg, blip) {
         seg._colBlips.set(gx, col);
     }
     col.push(blip);
+    col._lod = null;
     var colH = (blip.stackY || 0) + (blip.brickH || 0);
     seg._colHeights[gx] = colH;
     if (colH > (seg._maxColHeight || 0)) {
@@ -1801,6 +1802,9 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     var heightChanged = updateBlipMetadata(existingBlip, dtx);
                     if (heightChanged) {
                         restackColumns(aSeg, [existingBlip.gridX]);
+                    } else if (aSeg._colBlips) {
+                        var lodCol = aSeg._colBlips.get(existingBlip.gridX);
+                        if (lodCol) lodCol._lod = null;
                     }
                     if (anyNotable(notableFlags(dtx)) && window._notableFeed) {
                         window._notableFeed(dtx);
@@ -1977,7 +1981,13 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     if (_hb._deferredDetails) _hb._deferredDetails.delete(rctxid);
                     var rvBlip = rv._revealByTxid ? rv._revealByTxid.get(rctxid) : null;
                     if (rvBlip && !rvBlip._removed && rvBlip.fadeStart === 0) {
-                        if (rv.oldSeg) rv.oldSeg._hasAbsorbing = true;
+                        if (rv.oldSeg) {
+                            rv.oldSeg._hasAbsorbing = true;
+                            if (rv.oldSeg._colBlips && rvBlip.gridX !== undefined) {
+                                var rvhCol = rv.oldSeg._colBlips.get(rvBlip.gridX);
+                                if (rvhCol) rvhCol._lod = null;
+                            }
+                        }
                         rvBlip.fadeStart = rvNow;
                         rvBlip._confirmedHeight = rv.height || effect.height || 0;
                         rvBlip.absorbTargetX = rv.absorbX;

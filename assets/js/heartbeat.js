@@ -78,8 +78,8 @@ window.initHeartbeat = function(canvasId) {
         viewOffsetY: 0,
         autoFollow: true,
         paused: false,
-        // Level-of-detail: when zoomed way out (<0.3x) with an extreme mempool
-        // (>100k bricks), draw per-column density bars instead of every brick.
+        // Level-of-detail: when zoomed out to sub-pixel columns (5*zoom < 1.2)
+        // with a dense mempool (>15k bricks), draw column-cached multi-band bars.
         // Toggle at runtime with window._hbToggleLod() (persisted in localStorage).
         _lodEnabled: (function() { try { return localStorage.getItem('hb_lod') !== 'off'; } catch (e) { return true; } })(),
         // Cinematic block reveal (form->harvest->unfurl->hold->return). Off = instant
