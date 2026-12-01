@@ -2648,6 +2648,48 @@ runScenario('27. Pass 2 canvas LOD & pooled zero-GC renderer (multi-band runs, c
         `27c: drawFlatlineBricksBatched must batch 120 particles into <=12 fills (fills=${batchSpy.stateObj.fillCalls}, rects=${batchSpy.stateObj.rectCalls}, fillRects=${batchSpy.stateObj.fillRectCalls})`);
 });
 
+// ---------------------------------------------------------------------------
+// Scenario 28: Pass 3 non-blocking visible heavy resync (> 4,000 bricks chunks
+// across rAF when visible, stays synchronous when tab is hidden)
+// ---------------------------------------------------------------------------
+runScenario('28. Pass 3 heavy visible resync chunks across rAF while hidden resync finishes synchronously', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const bigTxs = [];
+    for (let i = 0; i < 4500; i++) {
+        bigTxs.push([txid(300000 + i), nowSec - 600 + (i % 500), 400, 200, 50000, 0, '', 0]);
+    }
+    const payload = JSON.stringify({
+        transactions: bigTxs,
+        recent_blocks: [],
+        pending_blocks: [],
+        recent_confirmations: [],
+        coverage: { status: 'complete' },
+    });
+
+    // 28a. Visible tab + 4,500 bricks -> yields after first CHUNK_SIZE (4,000), finishes on drainRafs()
+    document.hidden = false;
+    const sVis = resetState({ virtualX: 500, width: 1200, height: 500 });
+    sse.hbV2InstallSnapshot(payload, true);
+    const liveVis = sVis.timeline[sVis.timeline.length - 1];
+    assert(liveVis._blipsByTxid.size < 4500 && sVis._historyRaf !== null,
+        `28a: visible 4500-brick resync must yield via rAF (placed=${liveVis._blipsByTxid.size}, raf=${sVis._historyRaf})`);
+    drainRafs();
+    assert(liveVis._blipsByTxid.size === 4500 && sVis._historyRaf === null,
+        `28a: visible resync must place all 4500 bricks after rAF drain (placed=${liveVis._blipsByTxid.size})`);
+
+    // 28b. Hidden tab + 4,500 bricks -> completes synchronously in 1 pass (rAF paused in background)
+    document.hidden = true;
+    try {
+        const sHid = resetState({ virtualX: 500, width: 1200, height: 500 });
+        sse.hbV2InstallSnapshot(payload, true);
+        const liveHid = sHid.timeline[sHid.timeline.length - 1];
+        assert(liveHid._blipsByTxid.size === 4500 && sHid._historyRaf === null,
+            `28b: hidden 4500-brick resync must complete synchronously (placed=${liveHid._blipsByTxid.size})`);
+    } finally {
+        document.hidden = false;
+    }
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

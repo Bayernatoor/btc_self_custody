@@ -1884,16 +1884,60 @@ fn parse_heartbeat_v2_cursor(
     }
 }
 
+fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+    for val in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        for item in raw.split(',') {
+            let mut parts = item.split(';');
+            let coding = parts.next().unwrap_or("").trim();
+            if !(coding.eq_ignore_ascii_case("gzip")
+                || coding.eq_ignore_ascii_case("x-gzip"))
+            {
+                continue;
+            }
+            let mut allowed = true;
+            for param in parts {
+                let p = param.trim();
+                if let Some(q_raw) =
+                    p.strip_prefix("q=").or_else(|| p.strip_prefix("Q="))
+                {
+                    if let Ok(q) = q_raw.trim().parse::<f32>() {
+                        allowed = q > 0.0;
+                    }
+                }
+            }
+            if allowed {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// GET /api/stats/heartbeat/snapshot - shared immutable JSON snapshot of the
-/// Heartbeat v2 state mirror.
+/// Heartbeat v2 state mirror. Serves pre-compressed `gzip` bytes directly when
+/// accepted by the client so Tower's compression layer does zero per-request
+/// compression work.
 pub async fn get_heartbeat_snapshot(
     State(state): State<SharedStatsState>,
-) -> impl axum::response::IntoResponse {
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+
     let snap = state.heartbeat_store.snapshot_async().await;
-    (
+    let use_gzip = accepts_gzip(&headers) && !snap.gzip.is_empty();
+    let body = if use_gzip {
+        snap.gzip.clone()
+    } else {
+        snap.json.clone()
+    };
+    let mut resp = (
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::VARY, "Accept-Encoding".to_string()),
             (
                 header::HeaderName::from_static("x-heartbeat-epoch"),
                 snap.stream_epoch.clone(),
@@ -1903,8 +1947,16 @@ pub async fn get_heartbeat_snapshot(
                 snap.seq.to_string(),
             ),
         ],
-        snap.json.clone(),
+        body,
     )
+        .into_response();
+    if use_gzip {
+        resp.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            header::HeaderValue::from_static("gzip"),
+        );
+    }
+    resp
 }
 
 /// GET /api/stats/heartbeat/v2 - sequenced Heartbeat v2 SSE delta stream with
@@ -2514,5 +2566,41 @@ pub async fn get_heartbeat_block_range(
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod gzip_negotiation_tests {
+    use super::accepts_gzip;
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    #[test]
+    fn accepts_gzip_respects_q_values_and_tokens() {
+        let mut h = HeaderMap::new();
+        assert!(!accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip, deflate"),
+        );
+        assert!(accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip;q=0"),
+        );
+        assert!(!accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("x-gzip;q=0.5"),
+        );
+        assert!(accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        assert!(!accepts_gzip(&h));
     }
 }

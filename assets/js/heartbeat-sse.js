@@ -1457,14 +1457,18 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         ensureSegMaps(curSeg);
         var chunkStartMs = nowPerfMs();
         var budgetMs = (s.width && s.width < 640) ? 5 : 10;
-        // On resyncs (including hidden-tab reconnects where rAF is paused), finish in
-        // one synchronous pass so the canvas is immediately complete with zero partial seam.
-        var end = isResync ? planned.length : Math.min(idx + CHUNK_SIZE, planned.length);
+        // Finish synchronously when the tab is hidden (browsers pause rAF while
+        // hidden) or when the resync is small (<= CHUNK_SIZE). Heavy visible-tab
+        // resyncs (> 4,000 bricks) yield across rAF frames via budgetMs so a
+        // 50k-tx resync never freezes the main thread.
+        var hiddenNow = typeof document !== 'undefined' && document.hidden;
+        var syncPass = isResync && (hiddenNow || planned.length <= CHUNK_SIZE);
+        var end = syncPass ? planned.length : Math.min(idx + CHUNK_SIZE, planned.length);
         var span = Math.max(1, usableSpan);
         var chunkStartGridX = Math.ceil(curSeg.x_start / 5) * 5;
         var chunkDone = 0;
         for (; idx < end; idx++) {
-            if (!isResync && chunkDone > 0 && (chunkDone & 255) === 0 && (nowPerfMs() - chunkStartMs) >= budgetMs) {
+            if (!syncPass && chunkDone > 0 && (chunkDone & 255) === 0 && (nowPerfMs() - chunkStartMs) >= budgetMs) {
                 break;
             }
             chunkDone++;

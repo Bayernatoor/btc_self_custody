@@ -88,12 +88,17 @@ pub enum StoreEvent {
 }
 
 /// Immutable serialized snapshot payload shared across concurrent visitors.
+///
+/// Carries both raw UTF-8 JSON and a pre-compressed `gzip` copy built once on
+/// `spawn_blocking` so concurrent visitors and thundering-herd resyncs skip
+/// per-request Tower compression CPU completely.
 #[derive(Clone, Debug)]
 pub struct SerializedSnapshot {
     pub snapshot_id: String,
     pub stream_epoch: String,
     pub seq: u64,
     pub json: Bytes,
+    pub gzip: Bytes,
     pub built_at: Instant,
 }
 
@@ -333,6 +338,8 @@ impl HeartbeatStore {
     fn serialize_snapshot(
         mut snapshot: HeartbeatSnapshot,
     ) -> Arc<SerializedSnapshot> {
+        use std::io::Write as _;
+
         // Canonical `(first_seen, txid)` sort runs off-lock (inside `spawn_blocking`
         // for async callers) so ZMQ writers never stall behind a 50k-tx sort.
         snapshot.transactions.sort_unstable_by(|a, b| {
@@ -342,11 +349,21 @@ impl HeartbeatStore {
         });
         let json_vec = serde_json::to_vec(&snapshot)
             .expect("HeartbeatSnapshot serialization is infallible");
+        let mut gz = flate2::write::GzEncoder::new(
+            Vec::with_capacity(json_vec.len() / 3),
+            flate2::Compression::fast(),
+        );
+        let gzip = if gz.write_all(&json_vec).is_ok() {
+            gz.finish().map(Bytes::from).unwrap_or_default()
+        } else {
+            Bytes::new()
+        };
         Arc::new(SerializedSnapshot {
             snapshot_id: snapshot.snapshot_id,
             stream_epoch: snapshot.stream_epoch,
             seq: snapshot.seq,
             json: Bytes::from(json_vec),
+            gzip,
             built_at: Instant::now(),
         })
     }
@@ -2067,5 +2084,24 @@ mod tests {
             }
             other => panic!("expected enriched unconfirmed tx, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cached_snapshot_precompresses_valid_gzip_matching_raw_json() {
+        use std::io::Read as _;
+
+        let store = HeartbeatStore::new();
+        let tx1 = hex_id(1);
+        let tx2 = hex_id(2);
+        store.install_checkpoint(&[&tx1, &tx2], true, 1_700_000_000);
+        let snap = store.snapshot();
+        assert!(!snap.gzip.is_empty(), "gzip buffer must be populated");
+
+        let mut decoder = flate2::read::GzDecoder::new(snap.gzip.as_ref());
+        let mut decoded = Vec::new();
+        decoder
+            .read_to_end(&mut decoded)
+            .expect("gzip payload must decompress cleanly");
+        assert_eq!(decoded, snap.json.as_ref());
     }
 }

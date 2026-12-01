@@ -943,13 +943,159 @@ pub struct ObservableState {
     pub resync_reason: Option<String>,
 }
 
+/// Incrementally maintained O(1) aggregates over `HeartbeatMirror::members`.
+///
+/// Updated strictly via symmetric `add_tx` / `remove_tx` helpers on every
+/// member insertion, removal, and metadata mutation so `mempool_breakdown`,
+/// `fee_band_summary`, `known_vbytes`, `exact_vbytes`, `pending_details_count`,
+/// and single-axis spotlight queries run in O(1) instead of scanning 50k+ txs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MirrorStats {
+    fee_bands: FeeBandSummary,
+    xray: XRaySummary,
+    known_vbytes: u64,
+    known_vsize_count: usize,
+    pending_details_count: usize,
+    raw_rbf_count: u64,
+    raw_segwit_count: u64,
+}
+
+impl MirrorStats {
+    fn add_tx(&mut self, tx: &CompactTx) {
+        self.xray.total_txs += 1;
+        let idx = fee_band_index(tx.fee, tx.vsize);
+        self.fee_bands.bands[idx].tx_count += 1;
+        if let Some(v) = tx.vsize {
+            let v64 = u64::from(v);
+            self.fee_bands.bands[idx].vbytes =
+                self.fee_bands.bands[idx].vbytes.saturating_add(v64);
+            self.known_vbytes = self.known_vbytes.saturating_add(v64);
+            self.known_vsize_count += 1;
+        }
+        if !tx.has_details() {
+            self.pending_details_count += 1;
+        }
+        let f = tx.flags;
+        if (f & TxFlags::RBF) != 0 {
+            self.raw_rbf_count += 1;
+        }
+        if (f & TxFlags::SEGWIT) != 0 {
+            self.raw_segwit_count += 1;
+        }
+        if (f & TxFlags::META_KNOWN) != 0 {
+            self.xray.meta_known_txs += 1;
+            if (f & TxFlags::RBF) != 0 {
+                self.xray.counts[0] += 1;
+            }
+            if (f & TxFlags::SEGWIT) != 0 {
+                self.xray.counts[1] += 1;
+            } else {
+                self.xray.counts[2] += 1;
+            }
+        }
+        if (f & TxFlags::SCRIPT_PARSED) != 0 {
+            self.xray.script_parsed_txs += 1;
+        }
+        if (f & TxFlags::TAPROOT) != 0 {
+            self.xray.counts[3] += 1;
+        }
+        if (f & TxFlags::P2A) != 0 {
+            self.xray.counts[4] += 1;
+        }
+        if (f & TxFlags::V3_TRUC) != 0 {
+            self.xray.counts[5] += 1;
+        }
+        if (f & TxFlags::OP_RETURN) != 0 {
+            self.xray.counts[6] += 1;
+        }
+        if (f & TxFlags::RUNES) != 0 {
+            self.xray.counts[7] += 1;
+        }
+        if (f & TxFlags::INSCRIPTION) != 0 {
+            self.xray.counts[8] += 1;
+        }
+        if (f & TxFlags::MULTISIG) != 0 {
+            self.xray.counts[9] += 1;
+        }
+        if (f & TxFlags::NOTABLE_MASK) != 0 {
+            self.xray.counts[10] += 1;
+        }
+    }
+
+    fn remove_tx(&mut self, tx: &CompactTx) {
+        self.xray.total_txs = self.xray.total_txs.saturating_sub(1);
+        let idx = fee_band_index(tx.fee, tx.vsize);
+        self.fee_bands.bands[idx].tx_count =
+            self.fee_bands.bands[idx].tx_count.saturating_sub(1);
+        if let Some(v) = tx.vsize {
+            let v64 = u64::from(v);
+            self.fee_bands.bands[idx].vbytes =
+                self.fee_bands.bands[idx].vbytes.saturating_sub(v64);
+            self.known_vbytes = self.known_vbytes.saturating_sub(v64);
+            self.known_vsize_count = self.known_vsize_count.saturating_sub(1);
+        }
+        if !tx.has_details() {
+            self.pending_details_count =
+                self.pending_details_count.saturating_sub(1);
+        }
+        let f = tx.flags;
+        if (f & TxFlags::RBF) != 0 {
+            self.raw_rbf_count = self.raw_rbf_count.saturating_sub(1);
+        }
+        if (f & TxFlags::SEGWIT) != 0 {
+            self.raw_segwit_count = self.raw_segwit_count.saturating_sub(1);
+        }
+        if (f & TxFlags::META_KNOWN) != 0 {
+            self.xray.meta_known_txs =
+                self.xray.meta_known_txs.saturating_sub(1);
+            if (f & TxFlags::RBF) != 0 {
+                self.xray.counts[0] = self.xray.counts[0].saturating_sub(1);
+            }
+            if (f & TxFlags::SEGWIT) != 0 {
+                self.xray.counts[1] = self.xray.counts[1].saturating_sub(1);
+            } else {
+                self.xray.counts[2] = self.xray.counts[2].saturating_sub(1);
+            }
+        }
+        if (f & TxFlags::SCRIPT_PARSED) != 0 {
+            self.xray.script_parsed_txs =
+                self.xray.script_parsed_txs.saturating_sub(1);
+        }
+        if (f & TxFlags::TAPROOT) != 0 {
+            self.xray.counts[3] = self.xray.counts[3].saturating_sub(1);
+        }
+        if (f & TxFlags::P2A) != 0 {
+            self.xray.counts[4] = self.xray.counts[4].saturating_sub(1);
+        }
+        if (f & TxFlags::V3_TRUC) != 0 {
+            self.xray.counts[5] = self.xray.counts[5].saturating_sub(1);
+        }
+        if (f & TxFlags::OP_RETURN) != 0 {
+            self.xray.counts[6] = self.xray.counts[6].saturating_sub(1);
+        }
+        if (f & TxFlags::RUNES) != 0 {
+            self.xray.counts[7] = self.xray.counts[7].saturating_sub(1);
+        }
+        if (f & TxFlags::INSCRIPTION) != 0 {
+            self.xray.counts[8] = self.xray.counts[8].saturating_sub(1);
+        }
+        if (f & TxFlags::MULTISIG) != 0 {
+            self.xray.counts[9] = self.xray.counts[9].saturating_sub(1);
+        }
+        if (f & TxFlags::NOTABLE_MASK) != 0 {
+            self.xray.counts[10] = self.xray.counts[10].saturating_sub(1);
+        }
+    }
+}
+
 /// Pure, deterministic client/server mirror of the Heartbeat protocol stream.
 #[derive(Debug, Default)]
 pub struct HeartbeatMirror {
     epoch: Option<String>,
     seq: u64,
     clock: u64,
-    members: BTreeMap<String, MirrorTx>,
+    members: HashMap<String, MirrorTx>,
+    stats: MirrorStats,
     block_observed_order: HashMap<String, u64>,
     pending_blocks: Vec<PendingBlock>,
     recent_blocks: Vec<CanonicalBlock>,
@@ -980,18 +1126,22 @@ impl HeartbeatMirror {
         }
 
         let mut max_order = 0u64;
-        let mut members = BTreeMap::new();
+        let mut members = HashMap::with_capacity(snapshot.transactions.len());
+        let mut stats = MirrorStats::default();
         for mut tx in snapshot.transactions {
             let order = tx.observed_order;
             tx.observed_order = 0;
             max_order = max_order.max(order);
-            members.insert(
+            stats.add_tx(&tx);
+            if let Some(prev) = members.insert(
                 tx.txid.clone(),
                 MirrorTx {
                     tx,
                     observed_order: order,
                 },
-            );
+            ) {
+                stats.remove_tx(&prev.tx);
+            }
         }
 
         let mut recent_by_hash = HashMap::<String, CanonicalBlock>::new();
@@ -1034,6 +1184,7 @@ impl HeartbeatMirror {
         self.seq = snapshot.seq;
         self.clock = max_order;
         self.members = members;
+        self.stats = stats;
         self.block_observed_order = block_observed_order;
         self.pending_blocks = pending_blocks;
         self.recent_blocks = recent_blocks;
@@ -1128,13 +1279,18 @@ impl HeartbeatMirror {
                 // A transaction re-admitted to the mempool is no longer confirmed.
                 self.confirmed.remove(txid);
                 let mut inserted = false;
-                self.members.entry(txid.clone()).or_insert_with(|| {
+                if !self.members.contains_key(txid) {
+                    let pending = CompactTx::pending(txid.clone(), *first_seen);
+                    self.stats.add_tx(&pending);
+                    self.members.insert(
+                        txid.clone(),
+                        MirrorTx {
+                            tx: pending,
+                            observed_order: order,
+                        },
+                    );
                     inserted = true;
-                    MirrorTx {
-                        tx: CompactTx::pending(txid.clone(), *first_seen),
-                        observed_order: order,
-                    }
-                });
+                }
                 inserted.then(|| ApplyEffect::MembershipAdd {
                     txid: txid.clone(),
                     first_seen: *first_seen,
@@ -1143,7 +1299,8 @@ impl HeartbeatMirror {
             DeltaKind::MembershipRemove { txids } => {
                 let mut removed = Vec::new();
                 for txid in txids {
-                    if self.members.remove(txid).is_some() {
+                    if let Some(removed_tx) = self.members.remove(txid) {
+                        self.stats.remove_tx(&removed_tx.tx);
                         removed.push(txid.clone());
                     }
                 }
@@ -1159,6 +1316,7 @@ impl HeartbeatMirror {
                 first_seen,
             } => {
                 if let Some(member) = self.members.get_mut(txid) {
+                    self.stats.remove_tx(&member.tx);
                     member.tx.fee = Some(*fee);
                     member.tx.vsize = Some(*vsize);
                     if let Some(v) = value {
@@ -1173,6 +1331,7 @@ impl HeartbeatMirror {
                             member.tx.first_seen = ts;
                         }
                     }
+                    self.stats.add_tx(&member.tx);
                     Some(ApplyEffect::TxDetails {
                         tx: member.tx.clone(),
                     })
@@ -1241,7 +1400,9 @@ impl HeartbeatMirror {
                         .get(txid)
                         .is_some_and(|m| m.observed_order <= cutoff);
                     if eligible {
-                        self.members.remove(txid);
+                        if let Some(removed_tx) = self.members.remove(txid) {
+                            self.stats.remove_tx(&removed_tx.tx);
+                        }
                         self.record_confirmed(
                             txid.clone(),
                             hash.clone(),
@@ -1297,7 +1458,10 @@ impl HeartbeatMirror {
         let Some(member) = self.members.get_mut(&entry.txid) else {
             return false;
         };
-        member.tx.apply_hydration(entry)
+        self.stats.remove_tx(&member.tx);
+        let changed = member.tx.apply_hydration(entry);
+        self.stats.add_tx(&member.tx);
+        changed
     }
 
     /// Update the mirror's `(stream_epoch, seq)` revision in place without
@@ -1329,35 +1493,20 @@ impl HeartbeatMirror {
         if self.members.is_empty() {
             return Some(0);
         }
-        let mut sum = 0u64;
-        let mut any_known = false;
-        for member in self.members.values() {
-            if let Some(vsize) = member.tx.vsize {
-                any_known = true;
-                sum = sum.saturating_add(u64::from(vsize));
-            }
-        }
-        any_known.then_some(sum)
+        (self.stats.known_vsize_count > 0).then_some(self.stats.known_vbytes)
     }
 
     /// Exact sum of `vsize` across all tracked members, or `None` if
     /// uninitialized or any member still has `vsize: None`.
     pub fn exact_vbytes(&self) -> Option<u64> {
         self.epoch.as_ref()?;
-        let mut sum = 0u64;
-        for member in self.members.values() {
-            let vsize = member.tx.vsize?;
-            sum = sum.saturating_add(u64::from(vsize));
-        }
-        Some(sum)
+        (self.stats.known_vsize_count == self.members.len())
+            .then_some(self.stats.known_vbytes)
     }
 
     /// Number of tracked members still missing `fee`, `vsize`, or `value`.
     pub fn pending_details_count(&self) -> usize {
-        self.members
-            .values()
-            .filter(|m| !m.tx.has_details())
-            .count()
+        self.stats.pending_details_count
     }
 
     pub fn has_tx(&self, txid: &str) -> bool {
@@ -1451,12 +1600,16 @@ impl HeartbeatMirror {
             return None;
         }
 
-        if let Some((txid, member)) =
-            self.members.range(needle.clone()..).next()
-        {
-            if txid.starts_with(&needle) {
-                return Some(MirrorTxMatch::Unconfirmed(member.tx.clone()));
+        let mut best_member: Option<(&String, &MirrorTx)> = None;
+        for (txid, member) in &self.members {
+            if txid.starts_with(&needle)
+                && best_member.is_none_or(|(best_txid, _)| txid < best_txid)
+            {
+                best_member = Some((txid, member));
             }
+        }
+        if let Some((_, member)) = best_member {
+            return Some(MirrorTxMatch::Unconfirmed(member.tx.clone()));
         }
 
         let mut best: Option<(&String, &ConfirmedEntry)> = None;
@@ -1705,88 +1858,48 @@ impl HeartbeatMirror {
     }
 
     /// Aggregate live mempool transaction counts and virtual bytes into the 7
-    /// fixed canvas fee bands (`0 = Pending`, `1 = < 1`, ..., `6 = 50+`).
+    /// fixed canvas fee bands (`0 = Pending`, `1 = < 1`, ..., `6 = 50+`) in O(1).
     pub fn fee_band_summary(&self) -> FeeBandSummary {
-        let mut summary = FeeBandSummary::default();
-        for member in self.members.values() {
-            let idx = fee_band_index(member.tx.fee, member.tx.vsize);
-            summary.bands[idx].tx_count += 1;
-            if let Some(v) = member.tx.vsize {
-                summary.bands[idx].vbytes =
-                    summary.bands[idx].vbytes.saturating_add(u64::from(v));
-            }
-        }
-        summary
+        self.stats.fee_bands
     }
 
-    /// Aggregate both the 7 fee bands and the 11 Mempool X-Ray counts in a
-    /// single linear pass over the mirrored mempool.
+    /// Return both the 7 fee bands and the 11 Mempool X-Ray counts in O(1) from
+    /// incrementally maintained counters.
     pub fn mempool_breakdown(&self) -> (FeeBandSummary, XRaySummary) {
-        let mut bands = FeeBandSummary::default();
-        let mut xray = XRaySummary {
-            total_txs: self.members.len() as u64,
-            ..XRaySummary::default()
-        };
-        for member in self.members.values() {
-            let tx = &member.tx;
-            let idx = fee_band_index(tx.fee, tx.vsize);
-            bands.bands[idx].tx_count += 1;
-            if let Some(v) = tx.vsize {
-                bands.bands[idx].vbytes =
-                    bands.bands[idx].vbytes.saturating_add(u64::from(v));
-            }
-            let f = tx.flags;
-            if (f & TxFlags::META_KNOWN) != 0 {
-                xray.meta_known_txs += 1;
-                if (f & TxFlags::RBF) != 0 {
-                    xray.counts[0] += 1;
-                }
-                if (f & TxFlags::SEGWIT) != 0 {
-                    xray.counts[1] += 1;
-                } else {
-                    xray.counts[2] += 1;
-                }
-            }
-            if (f & TxFlags::SCRIPT_PARSED) != 0 {
-                xray.script_parsed_txs += 1;
-            }
-            if (f & TxFlags::TAPROOT) != 0 {
-                xray.counts[3] += 1;
-            }
-            if (f & TxFlags::P2A) != 0 {
-                xray.counts[4] += 1;
-            }
-            if (f & TxFlags::V3_TRUC) != 0 {
-                xray.counts[5] += 1;
-            }
-            if (f & TxFlags::OP_RETURN) != 0 {
-                xray.counts[6] += 1;
-            }
-            if (f & TxFlags::RUNES) != 0 {
-                xray.counts[7] += 1;
-            }
-            if (f & TxFlags::INSCRIPTION) != 0 {
-                xray.counts[8] += 1;
-            }
-            if (f & TxFlags::MULTISIG) != 0 {
-                xray.counts[9] += 1;
-            }
-            if (f & TxFlags::NOTABLE_MASK) != 0 {
-                xray.counts[10] += 1;
-            }
-        }
-        (bands, xray)
+        (self.stats.fee_bands, self.stats.xray)
     }
 
     /// Count transactions matching an optional Fee Band AND an X-Ray pill mask
     /// (multi-select AND intersection), used for the live spotlight pill readout.
+    ///
+    /// Single-axis queries (band-only or single X-Ray pill) resolve in O(1);
+    /// combined multi-axis intersections scan `self.members` directly.
     pub fn count_matching_spotlight(
         &self,
         band: Option<usize>,
         xray_mask: u32,
     ) -> u64 {
-        if band.is_none() && xray_mask == 0 {
+        let effective_mask = xray_mask & 0x7ff;
+        if band.is_none() && effective_mask == 0 {
             return self.members.len() as u64;
+        }
+        if let Some(b) = band {
+            if effective_mask == 0 {
+                return self
+                    .stats
+                    .fee_bands
+                    .bands
+                    .get(b)
+                    .map_or(0, |s| s.tx_count);
+            }
+        } else if effective_mask.count_ones() == 1 {
+            let pill = effective_mask.trailing_zeros() as usize;
+            return match pill {
+                0 => self.stats.raw_rbf_count,
+                1 => self.stats.raw_segwit_count,
+                2..=10 => self.stats.xray.counts[pill],
+                _ => self.members.len() as u64,
+            };
         }
         let mut count = 0u64;
         for member in self.members.values() {
@@ -1796,7 +1909,7 @@ impl HeartbeatMirror {
                     continue;
                 }
             }
-            if xray_matches(tx.flags, xray_mask) {
+            if xray_matches(tx.flags, effective_mask) {
                 count += 1;
             }
         }
@@ -4045,5 +4158,253 @@ mod tests {
                 (1_700_000_500, hex_id(0x01)),
             ]
         );
+    }
+
+    #[test]
+    fn incremental_mirror_stats_stay_in_exact_parity_across_all_mutations() {
+        let mut mirror = HeartbeatMirror::default();
+        let tx_dup = CompactTx {
+            txid: hex_id(1),
+            first_seen: 100,
+            fee: Some(100),
+            vsize: Some(200),
+            value: Some(10_000),
+            flags: TxFlags::META_KNOWN | TxFlags::RBF | TxFlags::SEGWIT,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let tx_dup_updated = CompactTx {
+            txid: hex_id(1),
+            first_seen: 100,
+            fee: Some(2_000),
+            vsize: Some(200),
+            value: Some(10_000),
+            flags: TxFlags::META_KNOWN
+                | TxFlags::TAPROOT
+                | TxFlags::SCRIPT_PARSED,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let tx2 = CompactTx::pending(hex_id(2), 101);
+        let tx3 = CompactTx {
+            txid: hex_id(3),
+            first_seen: 102,
+            fee: Some(20_000),
+            vsize: Some(200),
+            value: Some(50_000),
+            flags: TxFlags::RBF | TxFlags::WHALE, // RBF without META_KNOWN edge case
+            op_return_text: None,
+            observed_order: 0,
+        };
+
+        // Install snapshot containing a duplicate txid to prove no double-counting.
+        mirror
+            .install_snapshot(base_snapshot(
+                1,
+                vec![tx_dup, tx_dup_updated, tx2, tx3],
+            ))
+            .expect("install");
+
+        let assert_parity = |m: &HeartbeatMirror| {
+            let mut expected_bands = FeeBandSummary::default();
+            let mut expected_xray = XRaySummary {
+                total_txs: m.members.len() as u64,
+                ..XRaySummary::default()
+            };
+            let mut expected_vbytes = 0u64;
+            let mut expected_known_cnt = 0usize;
+            let mut expected_pending = 0usize;
+            for mem in m.members.values() {
+                let t = &mem.tx;
+                let bi = fee_band_index(t.fee, t.vsize);
+                expected_bands.bands[bi].tx_count += 1;
+                if let Some(v) = t.vsize {
+                    expected_bands.bands[bi].vbytes += u64::from(v);
+                    expected_vbytes += u64::from(v);
+                    expected_known_cnt += 1;
+                }
+                if !t.has_details() {
+                    expected_pending += 1;
+                }
+                let f = t.flags;
+                if (f & TxFlags::META_KNOWN) != 0 {
+                    expected_xray.meta_known_txs += 1;
+                    if (f & TxFlags::RBF) != 0 {
+                        expected_xray.counts[0] += 1;
+                    }
+                    if (f & TxFlags::SEGWIT) != 0 {
+                        expected_xray.counts[1] += 1;
+                    } else {
+                        expected_xray.counts[2] += 1;
+                    }
+                }
+                if (f & TxFlags::SCRIPT_PARSED) != 0 {
+                    expected_xray.script_parsed_txs += 1;
+                }
+                if (f & TxFlags::TAPROOT) != 0 {
+                    expected_xray.counts[3] += 1;
+                }
+                if (f & TxFlags::P2A) != 0 {
+                    expected_xray.counts[4] += 1;
+                }
+                if (f & TxFlags::V3_TRUC) != 0 {
+                    expected_xray.counts[5] += 1;
+                }
+                if (f & TxFlags::OP_RETURN) != 0 {
+                    expected_xray.counts[6] += 1;
+                }
+                if (f & TxFlags::RUNES) != 0 {
+                    expected_xray.counts[7] += 1;
+                }
+                if (f & TxFlags::INSCRIPTION) != 0 {
+                    expected_xray.counts[8] += 1;
+                }
+                if (f & TxFlags::MULTISIG) != 0 {
+                    expected_xray.counts[9] += 1;
+                }
+                if (f & TxFlags::NOTABLE_MASK) != 0 {
+                    expected_xray.counts[10] += 1;
+                }
+            }
+            assert_eq!(m.fee_band_summary(), expected_bands);
+            assert_eq!(m.mempool_breakdown(), (expected_bands, expected_xray));
+            assert_eq!(m.pending_details_count(), expected_pending);
+            assert_eq!(
+                m.known_vbytes(),
+                if m.members.is_empty() {
+                    Some(0)
+                } else {
+                    (expected_known_cnt > 0).then_some(expected_vbytes)
+                }
+            );
+            assert_eq!(
+                m.exact_vbytes(),
+                (expected_known_cnt == m.members.len())
+                    .then_some(expected_vbytes)
+            );
+            for band in 0..7 {
+                let brute = m
+                    .members
+                    .values()
+                    .filter(|mem| {
+                        fee_band_index(mem.tx.fee, mem.tx.vsize) == band
+                    })
+                    .count() as u64;
+                assert_eq!(m.count_matching_spotlight(Some(band), 0), brute);
+            }
+            for pill in 0..11 {
+                let mask = 1u32 << pill;
+                let brute = m
+                    .members
+                    .values()
+                    .filter(|mem| xray_matches(mem.tx.flags, mask))
+                    .count() as u64;
+                assert_eq!(m.count_matching_spotlight(None, mask), brute);
+            }
+        };
+
+        assert_parity(&mirror);
+        let epoch = mirror.revision().unwrap().0.to_string();
+
+        // MembershipAdd
+        assert_eq!(
+            mirror.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: epoch.clone(),
+                seq: 2,
+                observed_at: 105,
+                kind: DeltaKind::MembershipAdd {
+                    txid: hex_id(4),
+                    first_seen: 105,
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_parity(&mirror);
+
+        // TxDetails upgrade (Pending -> priced + flags)
+        assert_eq!(
+            mirror.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: epoch.clone(),
+                seq: 3,
+                observed_at: 106,
+                kind: DeltaKind::TxDetails {
+                    txid: hex_id(2),
+                    fee: 600,
+                    vsize: 150,
+                    value: Some(25_000),
+                    flags: TxFlags::META_KNOWN
+                        | TxFlags::SEGWIT
+                        | TxFlags::RUNES,
+                    op_return_text: None,
+                    first_seen: None,
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_parity(&mirror);
+
+        // hydrate_member_details in-place upgrade
+        assert!(mirror.hydrate_member_details(&TxMetadataHydration {
+            txid: hex_id(4),
+            first_seen: None,
+            fee: Some(300),
+            vsize: Some(300),
+            value: Some(1_000),
+            flags: TxFlags::META_KNOWN
+                | TxFlags::INSCRIPTION
+                | TxFlags::SCRIPT_PARSED,
+            op_return_text: None,
+        }));
+        assert_parity(&mirror);
+
+        // BlockObserved + BlockInclusion removes confirmed txids
+        assert_eq!(
+            mirror.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: epoch.clone(),
+                seq: 4,
+                observed_at: 110,
+                kind: DeltaKind::BlockObserved {
+                    hash: hex_id(90),
+                    observed_at: 110,
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            mirror.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: epoch.clone(),
+                seq: 5,
+                observed_at: 111,
+                kind: DeltaKind::BlockInclusion {
+                    hash: hex_id(90),
+                    height: 900_000,
+                    txids: vec![hex_id(1), hex_id(3)],
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_parity(&mirror);
+
+        // MembershipRemove drains remaining txids cleanly back to zero
+        assert_eq!(
+            mirror.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: epoch,
+                seq: 6,
+                observed_at: 112,
+                kind: DeltaKind::MembershipRemove {
+                    txids: vec![hex_id(2), hex_id(4)],
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_parity(&mirror);
+        assert_eq!(mirror.known_vbytes(), Some(0));
+        assert_eq!(mirror.exact_vbytes(), Some(0));
+        assert_eq!(mirror.pending_details_count(), 0);
     }
 }
