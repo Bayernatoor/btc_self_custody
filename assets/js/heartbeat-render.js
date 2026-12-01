@@ -547,8 +547,7 @@ var SPIKE_SHOCKWAVE_MAX_R = 130;  // ring max radius, screen px (zoom-independen
 // First-load fade: the whole timeline (grid + spikes + bricks) eases up from the
 // background over this window instead of hard-cutting in. Paired with the brick
 // drop-stagger, the structure fades in and the txs settle onto it.
-var LOAD_FADE_SECS = 2.5; // extends past the loader + the ~1.5s brick drop-in so it reads;
-                          // nudge up for more drama, down for snappier
+var LOAD_FADE_SECS = 1.9; // smooth ease-in paired with the brick drop-in cascade
 
 // Spike strike shape: a slow, accelerating BUILD to a low level for the first
 // SPIKE_BAM_AT of the duration (you see the wave forming), then a snap up past full
@@ -823,9 +822,9 @@ function runBlockReveal(_hb, dt, now, w) {
         if (elapsed >= REVEAL_HOLD_SECS) { r.phase = 'return'; r.start = now; r.fromZoom = undefined; }
     } else { // return
         if (r.newSeg) r.newSeg._revealLineEnd = undefined;
-        // Resume gentle adaptive advance as flushTxBatch() trickles live post-block
-        // arrivals onto the tip, matching quiet live pacing with zero empty gap.
-        if (dt > 0) _hb.virtualX += dt * (FLATLINE_PX_PER_SEC * 0.22);
+        // virtualX advances smoothly via computeLiveAdvanceRate() in drawFrame
+        // during `return` so queued post-block arrivals open fresh columns
+        // continuously instead of piling into a single skyscraper at _carryEndX + 5.
         // Exponentially zoom back IN to the live tip at the ORIGINAL entry zoom.
         var tr = smootherstep(elapsed / REVEAL_RETURN_SECS);
         _hb.zoom = lerpZoomExp(r.fitZoom, r.entryZoom, tr);
@@ -854,7 +853,7 @@ function runBlockReveal(_hb, dt, now, w) {
 // static fit-all view. Camera-only (live tx flow keeps running, unlike the block
 // reveal). Armed by placeHistoryTxs (heartbeat-sse.js), runs from drawFrame, aborts
 // on any user takeover (autoFollow drops / drag / pinch / control press).
-var INTRO_HOLD_SECS = 3.5;    // let the raining brick cascade finish settling before zooming in
+var INTRO_HOLD_SECS = 3.2;    // let the raining brick cascade finish settling before zooming in
 var INTRO_ZOOM_SECS = 3.2;    // smooth exponential zoom to the head across wide fit ratios
 var INTRO_TARGET_ZOOM = 1.6;  // first-load resting zoom (5 * 1.6 = 8px exact column pitch)
 function runIntro(_hb, dt, now, w) {
@@ -907,7 +906,7 @@ var GAP_RECOVERY_SECS = 5;
 // out of a carried/snapshot skyline instead of dropping off a 10x density cliff.
 export function computeLiveAdvanceRate(_hb, liveSeg) {
     if (!_hb || !liveSeg || liveSeg.type !== 'flatline' || liveSeg.x_end !== null) return 0;
-    if (_hb._viewMode === 'history' || _hb._reveal) return 0;
+    if (_hb._viewMode === 'history' || (_hb._reveal && _hb._reveal.phase !== 'return')) return 0;
     if (_hb._v2ConnState === 'disconnected' || _hb._v2ConnState === 'syncing') return 0;
     if (_hb._lastSseEventTs > 0 && ((Date.now() / 1000) - _hb._lastSseEventTs) > 90) return 0;
     var tipGx = Math.floor(_hb.virtualX / 5) * 5;
@@ -923,11 +922,15 @@ export function computeLiveAdvanceRate(_hb, liveSeg) {
         }
     }
     var avgTipH = tipCols > 0 ? (tipSum / tipCols) : 0;
-    var fillRatio = Math.min(1, avgTipH / 65);
+    var qSize = (_hb._txBatchQueue && typeof _hb._txBatchQueue.size === 'number') ? _hb._txBatchQueue.size : 0;
+    var fillRatio = Math.min(1, Math.max(avgTipH / 65, qSize > 0 ? Math.min(1, qSize / 16) : 0));
     // Normal tip (65..120px) cruises at exact 1.0x (5.0 px/s). When a fast TX
-    // burst pushes tip columns past 120px, smoothly scale up to 2.0x (10.0 px/s)
-    // so fresh columns open continuously without discrete virtualX teleports.
-    var burstBoost = avgTipH > 120 ? Math.min(1.0, ((avgTipH - 120) / 80) * 1.0) : 0;
+    // burst or post-reveal backlog pushes tip columns past 120px (or queues
+    // >16 txs), smoothly scale up to 2.0x (10.0 px/s) so fresh columns open
+    // continuously without discrete virtualX teleports or single-column towers.
+    var tipBoost = avgTipH > 120 ? Math.min(1.0, ((avgTipH - 120) / 80) * 1.0) : 0;
+    var queueBoost = qSize > 16 ? Math.min(1.0, ((qSize - 16) / 64) * 1.0) : 0;
+    var burstBoost = Math.max(tipBoost, queueBoost);
     return FLATLINE_PX_PER_SEC * (0.22 + 0.78 * fillRatio + burstBoost);
 }
 
@@ -1795,11 +1798,14 @@ function drawShatterParticlesBatched(ctx, absorbing, count, viewOffset, baseline
     }
 }
 
-// LOD engages when bricks are genuinely sub-pixel (5 * zoom < 1.2) AND the segment
-// exceeds LOD_MIN_BLIPS. Below 15k bricks, the zero-GC Float32Array brick batcher
-// already draws every individual brick in <2ms; above 15k at sub-pixel zoom,
-// column-cached multi-band LOD preserves vertical fee-band strata & notables at O(columns).
-var LOD_MIN_BLIPS = 15000;
+// LOD engages only as a mega-congestion safety valve when bricks are sub-pixel
+// (5 * zoom < 1.2) AND the segment exceeds the device threshold. With the zero-GC
+// Float32Array pooled brick batcher (~14 draw calls total), desktop stays smooth
+// with individual falling bricks through ~120k txs (no jarring mid-reveal switch
+// to columns during busy 70k-100k mempools), while narrow mobile viewports switch
+// earlier at 45k to protect tile-GPU frame time.
+var LOD_MIN_BLIPS_DESKTOP = 120000;
+var LOD_MIN_BLIPS_MOBILE = 45000;
 
 // Lazily build and cache a compressed vertical color-run summary on a 5px column
 // array (`col._lod`). Invalidated in heartbeat-sse.js whenever that column mutates.
@@ -1967,19 +1973,24 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var targetPool = dimModeLod
                     ? (colSpotMatch ? _poolNotable : _poolDimmed)
                     : _poolSettled;
+                // Entering columns drop down from above instead of extruding upward
+                // from the baseline, matching the falling-brick intro & reveal aesthetic.
+                var dropY = colFade < 1
+                    ? (1 - colFade) * (1 - colFade) * Math.min(140, Math.max(85, baseline * 0.34))
+                    : 0;
                 for (var ri = 0; ri < runs.length; ri += 3) {
-                    var y0 = runs[ri] * colFade;
-                    var y1 = runs[ri + 1] * colFade;
+                    var y0 = runs[ri];
+                    var y1 = runs[ri + 1];
                     var rh = Math.max(1.0, y1 - y0);
-                    pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1, colW, rh);
+                    pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1 - dropY, colW, rh);
                 }
                 if (!dimModeLod && hasNotable) {
                     var nRuns = summary.notableRuns;
                     for (var ni = 0; ni < nRuns.length; ni += 3) {
-                        var ny0 = nRuns[ni] * colFade;
-                        var ny1 = nRuns[ni + 1] * colFade;
+                        var ny0 = nRuns[ni];
+                        var ny1 = nRuns[ni + 1];
                         var nrh = Math.max(2.0, ny1 - ny0);
-                        pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1, colW, nrh);
+                        pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1 - dropY, colW, nrh);
                     }
                 }
             }
@@ -2345,7 +2356,8 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         // Use the load-fill target count (if a first-load fill is in progress) so
         // the choice is stable from the first frame; otherwise the real blips count.
         var lodCount = seg._loadFillCount || seg.blips.length;
-        if (_hb._lodEnabled !== false && 5 * zoom < 1.2 && lodCount > LOD_MIN_BLIPS) {
+        var lodMinBlips = (_hb.width && _hb.width < 640) ? LOD_MIN_BLIPS_MOBILE : LOD_MIN_BLIPS_DESKTOP;
+        if (_hb._lodEnabled !== false && 5 * zoom < 1.2 && lodCount > lodMinBlips) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else if (zoom <= 4) {
             drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec);

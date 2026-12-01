@@ -2690,6 +2690,131 @@ runScenario('28. Pass 3 heavy visible resync chunks across rAF while hidden resy
     }
 });
 
+// ---------------------------------------------------------------------------
+// Scenario 29: Post-block reveal queue never builds a 1-3 column skyscraper &
+// desktop LOD stays individual bricks through 120k (with sky-drop LOD fallback)
+// ---------------------------------------------------------------------------
+runScenario('29. Post-block reveal return prevents 1-3 column skyscraper + 120k desktop LOD & sky-drop fallback', () => {
+    const nowSec = Date.now() / 1000;
+    const s = resetState({
+        virtualX: 2005, zoom: 1.6, width: 1440, height: 600,
+        autoFollow: true, _revealEnabled: true, lastBlockTime: nowSec - 10,
+        _lastRawFrameDt: 0.016,
+    });
+    const liveSeg = s.timeline[0];
+    liveSeg.x_start = 0;
+    liveSeg._carryEndX = 2000; // exact 1-column strip right after carried leftovers
+    s._reveal = { phase: 'return', start: nowSec, entryZoom: 1.6, fitZoom: 0.1 };
+    s._postRevealTrickleUntil = nowSec + 2.5;
+
+    // Queue 240 live arrivals accumulated during reveal / back-to-back blocks.
+    for (let i = 0; i < 240; i++) {
+        const id = txid(990000 + i);
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'membership_add',
+            txid: id,
+            first_seen: Math.floor(nowSec),
+        }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'tx_details',
+            tx: [id, Math.floor(nowSec), 400, 200, 50000, 0, '', 0],
+        }));
+    }
+    assert(s._txBatchQueue.size === 240, `29a: expected 240 queued txs, got ${s._txBatchQueue.size}`);
+
+    // During `return`, computeLiveAdvanceRate must actively advance (>5 px/s) instead of returning 0.
+    const returnRate = render.computeLiveAdvanceRate(s, liveSeg);
+    assert(
+        returnRate > state.FLATLINE_PX_PER_SEC && returnRate <= state.FLATLINE_PX_PER_SEC * 2.01,
+        `29a: computeLiveAdvanceRate during return with 240 queued txs must be in (5, 10], got ${returnRate}`,
+    );
+
+    // Simulate 60fps frames draining the entire post-block queue smoothly.
+    const dt = 1 / 60;
+    let maxFrameDelta = 0;
+    for (let f = 0; f < 900; f++) {
+        if (f === 84) s._reveal = null; // 1.4s return beat ends
+        const beforeVx = s.virtualX;
+        const rate = render.computeLiveAdvanceRate(s, liveSeg);
+        s.virtualX += dt * rate;
+        const frameDelta = s.virtualX - beforeVx;
+        if (frameDelta > maxFrameDelta) maxFrameDelta = frameDelta;
+        sse.flushTxBatch();
+        if (s._txBatchQueue.size === 0) break;
+    }
+
+    assert(s._txBatchQueue.size === 0, `29a: expected queue fully drained, remaining=${s._txBatchQueue.size}`);
+    assert(liveSeg._blipsByTxid.size === 240, `29a: expected all 240 bricks placed, got ${liveSeg._blipsByTxid.size}`);
+    assert(maxFrameDelta <= 0.25, `29a: virtualX must advance smoothly without teleports (maxDelta=${maxFrameDelta})`);
+
+    let maxPostColH = 0;
+    let minPostGx = Infinity;
+    for (const [gx, col] of liveSeg._colBlips.entries()) {
+        if (gx < minPostGx) minPostGx = gx;
+        const h = liveSeg._colHeights[gx] || 0;
+        if (h > maxPostColH) maxPostColH = h;
+    }
+    assert(minPostGx >= liveSeg._carryEndX + 5,
+        `29a: post-block bricks must stay >= _carryEndX + 5 (${liveSeg._carryEndX + 5}), got minGx=${minPostGx}`);
+    assert(maxPostColH <= 160,
+        `29a: post-block columns must stay bounded (<=160px), got skyscraper=${maxPostColH}px across ${liveSeg._colBlips.size} cols`);
+
+    // 29b. Desktop stays on individual falling bricks at 75k txs (no mid-reveal LOD switch),
+    // while mobile (<640px) engages LOD above 45k, and LOD entering columns drop from above.
+    const sLod = resetState({ virtualX: 500, width: 1440, height: 600, zoom: 0.05, viewOffset: 0 });
+    const lodSeg = sLod.timeline[0];
+    lodSeg.x_start = 0;
+    const sampleB = sse.buildBlip(
+        { txid: txid(995001), fee: 2000, vsize: 200, value: 10000, first_seen: nowSec - 1, flags: 0 },
+        100, 100, 0, nowSec - 0.15, true,
+    );
+    sse.registerBlipInSeg(lodSeg, sampleB);
+    lodSeg._loadFillCount = 75000;
+
+    const makeRectSpy = () => {
+        const rects = [];
+        return {
+            rects,
+            fillStyle: '',
+            globalAlpha: 1,
+            beginPath() {},
+            moveTo() {},
+            lineTo() {},
+            stroke() {},
+            fillRect() {},
+            strokeRect() {},
+            save() {},
+            restore() {},
+            rect(x, y, w, h) { rects.push({ x, y, w, h }); },
+            fill() {},
+        };
+    };
+
+    // Desktop (1440px) at 75k: uses individual brick batcher (NOT col._lod)
+    const desktopSpy = makeRectSpy();
+    render.drawFlatlineSegment(desktopSpy, lodSeg, 500, -5000, 5000, 300, '#00e676', true, nowSec, 60, false);
+    assert(!lodSeg._colBlips.get(100)._lod,
+        '29b: desktop (1440px) at 75k must stay on individual bricks (col._lod not built)');
+
+    // Mobile (390px) at 75k: engages LOD safety valve (>45k)
+    sLod.width = 390;
+    const mobileSpy = makeRectSpy();
+    render.drawFlatlineSegment(mobileSpy, lodSeg, 500, -5000, 5000, 300, '#00e676', true, nowSec, 60, false);
+    assert(!!lodSeg._colBlips.get(100)._lod,
+        '29b: mobile (390px) at 75k must engage LOD safety valve');
+
+    // Entering LOD column drops DOWN from above (y_entering < y_settled), never grows up from baseline
+    const enterSpy = makeRectSpy();
+    render.drawFlatlineBlipsLOD(enterSpy, lodSeg, -5000, 5000, 300, 0.05, nowSec);
+    const settledSpy = makeRectSpy();
+    render.drawFlatlineBlipsLOD(settledSpy, lodSeg, -5000, 5000, 300, 0.05, nowSec + 5);
+    assert(enterSpy.rects.length > 0 && settledSpy.rects.length > 0, '29b: LOD spy should record rects');
+    assert(
+        enterSpy.rects[0].y < settledSpy.rects[0].y,
+        `29b: entering LOD column must drop from above (enterY=${enterSpy.rects[0].y} < settledY=${settledSpy.rects[0].y})`,
+    );
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

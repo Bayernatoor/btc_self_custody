@@ -123,6 +123,17 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 
                 // Block Heartbeat EKG animation
                 <script type="module" src="/js/heartbeat.js"></script>
+                // Kick off the pre-compressed Heartbeat snapshot fetch immediately on
+                // /observatory/heartbeat so it downloads in parallel with the WASM bundle
+                // instead of waiting for hydration + initial block fetch.
+                <script>"
+                    if (location.pathname === '/observatory/heartbeat' || location.pathname === '/observatory/heartbeat/') {
+                        window.__hbEarlySnapshot = {
+                            ts: Date.now(),
+                            promise: fetch('/api/stats/heartbeat/snapshot')
+                        };
+                    }
+                "</script>
 
                 // Service Worker registration (PWA) with update detection
                 <script>"

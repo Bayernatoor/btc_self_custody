@@ -35,8 +35,19 @@ pub const LIVE_CHANNEL_CAPACITY: usize = 4_096;
 pub const CHECKPOINT_RESET_DIFF_THRESHOLD: usize = 1_000;
 
 /// Maximum age of a cached serialized snapshot while its `seq` remains inside
-/// the replay window.
-pub const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(2);
+/// the replay window. Callers catch up seamlessly via `/heartbeat/v2?after=seq`.
+pub const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// Soft age after which a served cache hit triggers an asynchronous background
+/// refresh (stale-while-revalidate) so visitors rarely wait on cold gzip builds.
+pub const SNAPSHOT_CACHE_SOFT_TTL: Duration = Duration::from_secs(8);
+
+/// Maximum delta lag allowed for a cached snapshot before rebuilding, keeping
+/// post-snapshot SSE catch-up replay fast (<5ms).
+pub const MAX_CACHED_SNAPSHOT_LAG: u64 = 500;
+
+/// Soft lag threshold that triggers background stale-while-revalidate refresh.
+const SOFT_CACHED_SNAPSHOT_LAG: u64 = 150;
 
 /// Pre-serialized SSE delta shared across the replay buffer and every connected
 /// `/heartbeat/v2` SSE subscriber so JSON encoding and SSE ID formatting happen
@@ -305,6 +316,9 @@ impl HeartbeatStore {
         if cached.seq > inner.seq {
             return false;
         }
+        if inner.seq - cached.seq > MAX_CACHED_SNAPSHOT_LAG {
+            return false;
+        }
         let Some(first_needed) = cached.seq.checked_add(1) else {
             return false;
         };
@@ -314,13 +328,21 @@ impl HeartbeatStore {
             .is_some_and(|entry| entry.delta.seq <= first_needed)
     }
 
-    fn cached_snapshot(&self) -> Option<Arc<SerializedSnapshot>> {
+    fn cached_snapshot_with_lag(
+        &self,
+    ) -> Option<(Arc<SerializedSnapshot>, u64)> {
         let inner = self.read_inner();
         let cache = self.read_snapshot_cache();
         cache
             .as_ref()
             .filter(|cached| Self::can_reuse_cached(cached, &inner))
-            .map(Arc::clone)
+            .map(|cached| {
+                (Arc::clone(cached), inner.seq.saturating_sub(cached.seq))
+            })
+    }
+
+    fn cached_snapshot(&self) -> Option<Arc<SerializedSnapshot>> {
+        self.cached_snapshot_with_lag().map(|(snap, _)| snap)
     }
 
     fn clone_snapshot_for_serialization(&self) -> HeartbeatSnapshot {
@@ -409,6 +431,43 @@ impl HeartbeatStore {
 
         self.store_snapshot_if_usable(&serialized);
         serialized
+    }
+
+    /// Return a cached pre-compressed snapshot immediately when valid (within
+    /// [`SNAPSHOT_CACHE_TTL`] and [`MAX_CACHED_SNAPSHOT_LAG`]), triggering a
+    /// coalesced background refresh when past the soft TTL/lag thresholds so
+    /// subsequent visitors also get sub-millisecond TTFB.
+    pub async fn snapshot_async_swr(
+        self: &Arc<Self>,
+    ) -> Arc<SerializedSnapshot> {
+        if let Some((cached, lag)) = self.cached_snapshot_with_lag() {
+            if cached.built_at.elapsed() >= SNAPSHOT_CACHE_SOFT_TTL
+                || lag >= SOFT_CACHED_SNAPSHOT_LAG
+            {
+                self.warm_snapshot_async();
+            }
+            return cached;
+        }
+        self.snapshot_async().await
+    }
+
+    /// Trigger a non-blocking, coalesced background snapshot build and store it
+    /// into `snapshot_cache`. No-ops if a build is already in flight.
+    pub fn warm_snapshot_async(self: &Arc<Self>) {
+        let store = Arc::clone(self);
+        tokio::spawn(async move {
+            let Ok(_build_guard) = store.snapshot_build_lock.try_lock() else {
+                return;
+            };
+            let snapshot = store.clone_snapshot_for_serialization();
+            if let Ok(serialized) = tokio::task::spawn_blocking(move || {
+                Self::serialize_snapshot(snapshot)
+            })
+            .await
+            {
+                store.store_snapshot_if_usable(&serialized);
+            }
+        });
     }
 
     /// Synchronous snapshot helper used by non-async tests.
@@ -1337,6 +1396,37 @@ mod tests {
                 "concurrent cache misses must share one serialized snapshot"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn snapshot_async_swr_serves_cached_and_refreshes_past_soft_lag() {
+        let store = Arc::new(HeartbeatStore::new());
+        let tx0 = hex_id(1);
+        store.install_checkpoint(&[&tx0], true, 1_700_000_000);
+
+        // Warm cache at seq = 1.
+        let s1 = store.snapshot_async_swr().await;
+        assert_eq!(s1.seq, 1);
+
+        // Advance past SOFT_CACHED_SNAPSHOT_LAG (150) but within MAX_CACHED_SNAPSHOT_LAG (500).
+        for i in 0..(SOFT_CACHED_SNAPSHOT_LAG + 5) {
+            store.observe_add(hex_id(i + 10), 1_700_000_001 + i);
+        }
+        // SWR serves the still-valid cached snapshot immediately (zero wait)
+        // while kicking off an async background refresh.
+        let s2 = store.snapshot_async_swr().await;
+        assert!(Arc::ptr_eq(&s1, &s2));
+
+        // Wait briefly for the spawned background refresh to land.
+        for _ in 0..50 {
+            let cur = store.snapshot_async_swr().await;
+            if !Arc::ptr_eq(&s1, &cur) {
+                assert!(cur.seq > s1.seq);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("expected SWR background refresh to replace stale snapshot");
     }
 
     #[test]

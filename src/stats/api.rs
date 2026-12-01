@@ -1926,7 +1926,7 @@ pub async fn get_heartbeat_snapshot(
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
 
-    let snap = state.heartbeat_store.snapshot_async().await;
+    let snap = state.heartbeat_store.snapshot_async_swr().await;
     let use_gzip = accepts_gzip(&headers) && !snap.gzip.is_empty();
     let body = if use_gzip {
         snap.gzip.clone()

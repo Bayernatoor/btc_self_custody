@@ -730,6 +730,7 @@ pub fn spawn_background_tasks(
                                 "Mempool seed: hydrated HeartbeatStore details from getrawmempool"
                             );
                         }
+                        state.heartbeat_store.warm_snapshot_async();
                         break;
                     }
                     Err(e) => {

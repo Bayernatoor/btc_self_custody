@@ -1325,8 +1325,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     // Macro-ordered organic skyline: O(n) column bucketing (avoiding an O(n log n)
     // sort over 45k+ items on the main thread). Within each ~10-brick column bucket,
     // sort by deterministic yKey so bursts mix vertically with zero diagonal shear.
-    var DROP_DURATION = (isResync || _hb._suppressLiveVisuals) ? 0 : 2.3;
-    var dropOrigin = nowSec + ((isResync || _hb._suppressLiveVisuals) ? 0 : 0.08);
+    var DROP_DURATION = (isResync || _hb._suppressLiveVisuals) ? 0 : 2.0;
+    var dropOrigin = nowSec + ((isResync || _hb._suppressLiveVisuals) ? 0 : 0.05);
     var denomH = Math.max(1, totalBrickH);
     var unknownCols = unknownBrickH > 0
         ? Math.max(1, Math.min(usableCols, Math.round((unknownBrickH / denomH) * usableCols)))
@@ -1491,7 +1491,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             // Use an uncorrelated per-brick delay (from txidSkylineOffset) plus a
             // gentle stackY offset so blue bricks rain down feathered like the
             // notables instead of launching in lockstep as one solid curved sheet.
-            var rainJitter = ((txidSkylineOffset(tx.txid) + 1) * 0.5) * 0.55;
+            var rainJitter = ((txidSkylineOffset(tx.txid) + 1) * 0.5) * 0.50;
             var stackDelay = DROP_DURATION > 0 ? (sy * 0.0025 + rainJitter) : 0;
             var dropTs = dropOrigin + (DROP_DURATION > 0 ? xFrac * DROP_DURATION + stackDelay : 0);
             var blip = buildBlip(tx, gx, gx, sy, dropTs, !isResync);
@@ -2935,11 +2935,54 @@ export function flushTxBatch(nowMsOverride) {
             || (_hb._postRevealTrickleUntil > 0 && nowSec < _hb._postRevealTrickleUntil);
     }
 
+    // virtualX is advanced ONLY by drawFrame (single smooth 60fps clock).
+    // Never jump _hb.virtualX here; spread live bursts gently behind the head.
+    var maxStack = (_hb.height || 400) * 0.35;
+    var minGridX = Math.ceil(liveSeg.x_start / 5) * 5;
+    var headGridX = Math.max(minGridX, Math.floor(_hb.virtualX / 5) * 5);
+    var postCarryMinX = liveSeg._carryEndX ? (liveSeg._carryEndX + 5) : minGridX;
+    var liveMinX = Math.min(headGridX, Math.max(minGridX, postCarryMinX));
+    var liveSoftMax = Math.min(maxStack, 130);
+    var liveHardMax = Math.min(maxStack, 155);
+    // Capacity-gate live rAF draining when a narrow post-block strip right after
+    // `_carryEndX` (or a fresh flatline) has limited column room: only pop as many
+    // bricks as fit below `liveSoftMax` (or `liveHardMax` under extreme >600-tx
+    // bursts), leaving the remainder queued in `_txBatchQueue` so `computeLiveAdvanceRate`
+    // smoothly opens fresh columns at up to 2.0x instead of building a 1-3 column skyscraper.
+    var isLiveRaf = nowMsOverride === undefined && !(_hb._lastRawFrameDt > 0.35);
+    var maxDrain = Infinity;
+    if (isLiveRaf) {
+        var stripNarrow = (headGridX - liveMinX) < 100;
+        if (revealTrickle || stripNarrow) {
+            var capMinX = Math.max(liveMinX, headGridX - 80);
+            var capCeil = _hb._txBatchQueue.size > 600 ? liveHardMax : Math.min(liveSoftMax, 110);
+            liveSoftMax = Math.min(liveSoftMax, 105);
+            liveHardMax = Math.min(liveHardMax, 135);
+            var stripRoomPx = 0;
+            for (var rx = capMinX; rx <= headGridX; rx += 5) {
+                var curH = (liveSeg._colHeights && liveSeg._colHeights[rx]) || 0;
+                if (curH < capCeil) stripRoomPx += (capCeil - curH);
+            }
+            // Average live brick height is ~8-10px (higher for high-fee/notable txs),
+            // so dividing by 10 keeps freshly opened post-block columns smoothly
+            // aligned with the ~65-110px carried skyline instead of overshooting.
+            var fitBricks = Math.floor(stripRoomPx / 10);
+            if (revealTrickle && _hb._txBatchQueue.size > 6) {
+                var trickleTake = Math.max(4, Math.min(18, Math.ceil(_hb._txBatchQueue.size / 18)));
+                maxDrain = Math.min(trickleTake, fitBricks);
+            } else {
+                maxDrain = fitBricks;
+            }
+            // If every available post-carry column is already full, wait cleanly
+            // for drawFrame's smooth virtualX advance to open the next column.
+            if (maxDrain <= 0) return;
+        }
+    }
+
     var batch = [];
-    if (revealTrickle && _hb._txBatchQueue.size > 6) {
-        var take = Math.max(4, Math.min(18, Math.ceil(_hb._txBatchQueue.size / 18)));
+    if (maxDrain < _hb._txBatchQueue.size) {
         var iter = _hb._txBatchQueue.entries();
-        for (var ti = 0; ti < take; ti++) {
+        for (var ti = 0; ti < maxDrain; ti++) {
             var nextEnt = iter.next();
             if (nextEnt.done) break;
             batch.push(nextEnt.value[1]);
@@ -2950,13 +2993,6 @@ export function flushTxBatch(nowMsOverride) {
         _hb._txBatchQueue.clear();
     }
 
-    // virtualX is advanced ONLY by drawFrame (single smooth 60fps clock).
-    // Never jump _hb.virtualX here; spread live bursts gently behind the head.
-    var maxStack = (_hb.height || 400) * 0.35;
-    var minGridX = Math.ceil(liveSeg.x_start / 5) * 5;
-    var headGridX = Math.max(minGridX, Math.floor(_hb.virtualX / 5) * 5);
-    var postCarryMinX = liveSeg._carryEndX ? (liveSeg._carryEndX + 5) : minGridX;
-    var liveMinX = Math.min(headGridX, Math.max(minGridX, postCarryMinX));
     var flatlineWidth = Math.max(0, _hb.virtualX - liveSeg.x_start);
     var visibleVirtW = (_hb.width || 800) / Math.max(_hb.zoom || 1, 0.1);
     var burstFactor = Math.min(batch.length / 20, 4);
@@ -2992,8 +3028,6 @@ export function flushTxBatch(nowMsOverride) {
     }
     var spreadCols = Math.max(1, Math.floor(spread / 5));
     var removedSet = _hb._removedTxids;
-    var liveSoftMax = Math.min(maxStack, 130);
-    var liveHardMax = Math.min(maxStack, 155);
 
     for (var i = 0; i < batch.length; i++) {
         var tx = batch[i];

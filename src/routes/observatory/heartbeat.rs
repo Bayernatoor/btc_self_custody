@@ -33,8 +33,8 @@ use crate::stats::heartbeat_client::{
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
-    parse_initial_search_param, HeartbeatClient, HeartbeatClientSignals,
-    InitialSearchParam,
+    parse_initial_search_param, prefetch_heartbeat_snapshot, HeartbeatClient,
+    HeartbeatClientSignals, InitialSearchParam,
 };
 use crate::stats::heartbeat_sync::{
     FeeBandStat, FeeBandSummary, QueuePosition, XRaySummary, XRAY_PILL_COUNT,
@@ -294,16 +294,60 @@ pub fn HeartbeatPage() -> impl IntoView {
             .unwrap_or(0)
     });
 
-    // Fetch blocks for the initial timeline (current retarget period = 2016 plus 1
-    // parent block so all 2,016 initial blocks carry exact parent-derived intervals).
-    // DB-only (fetch_recent_blocks derives the tip from db::max_height, no node
-    // RPC), and NOT gated on cached_live, so the historical EKG renders
-    // immediately on load even when the home node is unreachable. The live parts
-    // (SSE txs, vitals, STALE indicator) fill in separately once/if the node is up.
+    // Kick off the mempool snapshot fetch immediately in parallel with
+    // `initial_blocks` on client-side SPA navigations (hard loads already start
+    // this prefetch inside `<head>` before WASM finishes booting).
+    #[cfg(feature = "hydrate")]
+    prefetch_heartbeat_snapshot();
+
+    // Fetch the recent 24h block window (144 blocks + 1 parent block so every
+    // block carries an exact parent-derived inter-block interval) instead of a
+    // full 2,017-block retarget epoch. That cuts initial DB/JSON/WASM/PQRST
+    // work ~14x while still populating the full 24h Rhythm Strip and 25-block
+    // cadence; scrolling left seamlessly lazy-loads older blocks on demand.
+    const INITIAL_TIMELINE_BLOCKS: u64 = 144;
     let initial_blocks = LocalResource::new(move || async move {
-        crate::stats::server_fns::fetch_recent_blocks(RETARGET_PERIOD + 1)
-            .await
-            .unwrap_or_default()
+        crate::stats::server_fns::fetch_recent_blocks(
+            INITIAL_TIMELINE_BLOCKS + 1,
+        )
+        .await
+        .unwrap_or_default()
+    });
+
+    // Fetch the retarget-period start timestamp asynchronously (cached forever
+    // in server RAM, 1 row) so Heart Rate stays exact without blocking initial
+    // canvas load on 2,017 historical blocks.
+    let period_start_height = Signal::derive(move || {
+        let h = cached_live
+            .get()
+            .map(|s| s.blockchain.blocks)
+            .or_else(|| {
+                initial_blocks
+                    .get()
+                    .and_then(|bs| bs.last().map(|b| b.height))
+            })
+            .unwrap_or(0);
+        (h / RETARGET_PERIOD) * RETARGET_PERIOD
+    });
+    let period_start_res = LocalResource::new(move || {
+        let ps = period_start_height.get();
+        async move {
+            if ps == 0 {
+                return 0u64;
+            }
+            crate::stats::server_fns::fetch_block_timestamp(ps)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+        }
+    });
+    Effect::new(move || {
+        if let Some(ts) = period_start_res.get() {
+            if ts > 0 {
+                set_period_start_ts.set(ts);
+            }
+        }
     });
 
     // Initialize canvas, push initial blocks, and start the v2 mirror client
@@ -349,20 +393,18 @@ pub fn HeartbeatPage() -> impl IntoView {
             if blocks.is_empty() {
                 last_height.set(live_height);
             } else {
-                // Store period start timestamp for heart rate calculation
-                // Use the block at the retarget boundary, not the first fetched block
+                // If the retarget boundary happens to sit inside the initial 144-block
+                // window, seed period_start_ts immediately (otherwise period_start_res
+                // populates it off the critical path).
                 {
                     let current_height =
                         blocks.last().map(|b| b.height).unwrap_or(0);
-                    let period_start_height =
+                    let period_start_h =
                         (current_height / RETARGET_PERIOD) * RETARGET_PERIOD;
-                    let period_block =
-                        blocks.iter().find(|b| b.height == period_start_height);
-                    if let Some(pb) = period_block {
+                    if let Some(pb) =
+                        blocks.iter().find(|b| b.height == period_start_h)
+                    {
                         set_period_start_ts.set(pb.timestamp);
-                    } else if let Some(first) = blocks.first() {
-                        // Fallback: first block (shouldn't happen with 2016 blocks)
-                        set_period_start_ts.set(first.timestamp);
                     }
                 }
 
@@ -374,9 +416,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                     .collect();
                 set_recent_block_pairs.set(seeded_pairs);
 
-                // Build block events with exact parent-derived signed inter-block times
-                let json = if blocks.len() > RETARGET_PERIOD as usize {
-                    let start = blocks.len() - RETARGET_PERIOD as usize;
+                // Build the 24h (144-block) payload once with exact parent-derived
+                // intervals and feed both the EKG timeline and Rhythm Strip.
+                let json = if blocks.len() > INITIAL_TIMELINE_BLOCKS as usize {
+                    let start = blocks.len() - INITIAL_TIMELINE_BLOCKS as usize;
                     blocks_to_json_with_parent(
                         &blocks[start..],
                         Some(&blocks[start - 1]),
@@ -392,17 +435,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     blocks.last().map(|b| b.height).unwrap_or(0);
                 last_height.set(std::cmp::max(live_height, replay_height));
 
-                // Render rhythm strip with last 144 blocks (24hr)
-                let strip_json = if blocks.len() > 144 {
-                    let start = blocks.len() - 144;
-                    blocks_to_json_with_parent(
-                        &blocks[start..],
-                        Some(&blocks[start - 1]),
-                    )
-                } else {
-                    blocks_to_json(&blocks)
-                };
-                render_rhythm_strip("rhythm-strip-canvas", &strip_json);
+                render_rhythm_strip("rhythm-strip-canvas", &json);
             }
 
             #[cfg(feature = "hydrate")]
@@ -2420,11 +2453,20 @@ pub fn HeartbeatPage() -> impl IntoView {
                     // Loading overlay (initial page load)
                     <Show when=move || loading.get()>
                         <div class="absolute inset-0 flex flex-col items-center justify-center bg-[#0d2137]/95 z-10">
-                            <div class="text-4xl animate-bounce" style="animation-duration: 0.8s">
-                                "\u{26CF}\u{FE0F}"
-                            </div>
-                            <p class="mt-3 text-sm text-white/50 font-mono animate-pulse">
-                                "Loading chart data..."
+                            <svg
+                                class="w-16 h-10 text-[#00e676] animate-pulse drop-shadow-[0_0_10px_rgba(0,230,118,0.55)]"
+                                viewBox="0 0 64 36"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M2 20h14l4-7 5 18 6-26 5 22 4-7h22"/>
+                            </svg>
+                            <p class="mt-3 text-sm text-white/60 font-mono animate-pulse">
+                                "Syncing live mempool..."
                             </p>
                         </div>
                     </Show>

@@ -1882,59 +1882,65 @@ mod client {
 
             let ok_client = self.downgrade();
             let err_client = self.downgrade();
+            let on_ok = move |status: u16, body: String| {
+                let Some(ok_client) = upgrade_client(&ok_client) else {
+                    return;
+                };
+                if !ok_client.is_cycle_live(mount_gen, cycle_gen) {
+                    return;
+                }
+                {
+                    ok_client.inner.state.borrow_mut().snapshot_abort = None;
+                }
+                if status != 200 {
+                    let _ = ok_client.inner.signals.set_loading.try_set(false);
+                    ok_client.set_conn_state("disconnected");
+                    ok_client.schedule_retry(mount_gen, cycle_gen);
+                    return;
+                }
+                let Ok(snapshot) =
+                    serde_json::from_str::<HeartbeatSnapshot>(&body)
+                else {
+                    let _ = ok_client.inner.signals.set_loading.try_set(false);
+                    ok_client.set_conn_state("disconnected");
+                    ok_client.schedule_retry(mount_gen, cycle_gen);
+                    return;
+                };
+                ok_client.install_snapshot_and_open_stream(
+                    snapshot,
+                    Some(body),
+                    is_resync,
+                    mount_gen,
+                    cycle_gen,
+                );
+            };
+            let on_err = move |_err: String| {
+                let Some(err_client) = upgrade_client(&err_client) else {
+                    return;
+                };
+                if !err_client.is_cycle_live(mount_gen, cycle_gen) {
+                    return;
+                }
+                {
+                    err_client.inner.state.borrow_mut().snapshot_abort = None;
+                }
+                let _ = err_client.inner.signals.set_loading.try_set(false);
+                err_client.set_conn_state("disconnected");
+                err_client.schedule_retry(mount_gen, cycle_gen);
+            };
+
+            if !is_resync {
+                if let Some(early_promise) = take_early_snapshot_promise() {
+                    attach_response_promise(early_promise, on_ok, on_err);
+                    return;
+                }
+            }
+
             fetch_text_with_abort(
                 "/api/stats/heartbeat/snapshot",
                 &fetch_controller,
-                move |status, body| {
-                    let Some(ok_client) = upgrade_client(&ok_client) else {
-                        return;
-                    };
-                    if !ok_client.is_cycle_live(mount_gen, cycle_gen) {
-                        return;
-                    }
-                    {
-                        ok_client.inner.state.borrow_mut().snapshot_abort =
-                            None;
-                    }
-                    if status != 200 {
-                        let _ =
-                            ok_client.inner.signals.set_loading.try_set(false);
-                        ok_client.set_conn_state("disconnected");
-                        ok_client.schedule_retry(mount_gen, cycle_gen);
-                        return;
-                    }
-                    let Ok(snapshot) =
-                        serde_json::from_str::<HeartbeatSnapshot>(&body)
-                    else {
-                        let _ =
-                            ok_client.inner.signals.set_loading.try_set(false);
-                        ok_client.set_conn_state("disconnected");
-                        ok_client.schedule_retry(mount_gen, cycle_gen);
-                        return;
-                    };
-                    ok_client.install_snapshot_and_open_stream(
-                        snapshot,
-                        Some(body),
-                        is_resync,
-                        mount_gen,
-                        cycle_gen,
-                    );
-                },
-                move |_err| {
-                    let Some(err_client) = upgrade_client(&err_client) else {
-                        return;
-                    };
-                    if !err_client.is_cycle_live(mount_gen, cycle_gen) {
-                        return;
-                    }
-                    {
-                        err_client.inner.state.borrow_mut().snapshot_abort =
-                            None;
-                    }
-                    let _ = err_client.inner.signals.set_loading.try_set(false);
-                    err_client.set_conn_state("disconnected");
-                    err_client.schedule_retry(mount_gen, cycle_gen);
-                },
+                on_ok,
+                on_err,
             );
         }
 
@@ -4072,6 +4078,60 @@ mod client {
             .then_js(on_fulfilled, on_rejected)
     }
 
+    /// Start prefetching `/api/stats/heartbeat/snapshot` into `window.__hbEarlySnapshot`
+    /// if a fresh (<15s) prefetch is not already in flight. Covers client-side SPA
+    /// navigation onto `/observatory/heartbeat` (full page loads already start this
+    /// fetch inside `<head>` before WASM boots).
+    pub fn prefetch_heartbeat_snapshot() {
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let key = JsValue::from_str("__hbEarlySnapshot");
+        if let Ok(existing) = js_sys::Reflect::get(&win, &key) {
+            if !existing.is_undefined() && !existing.is_null() {
+                let ts =
+                    js_sys::Reflect::get(&existing, &JsValue::from_str("ts"))
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                if (js_sys::Date::now() - ts) < 15_000.0 {
+                    return;
+                }
+            }
+        }
+        let promise = win.fetch_with_str("/api/stats/heartbeat/snapshot");
+        let obj = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &JsValue::from_str("ts"),
+            &JsValue::from_f64(js_sys::Date::now()),
+        );
+        let _ =
+            js_sys::Reflect::set(&obj, &JsValue::from_str("promise"), &promise);
+        let _ = js_sys::Reflect::set(&win, &key, &obj);
+    }
+
+    fn take_early_snapshot_promise() -> Option<js_sys::Promise> {
+        let win = web_sys::window()?;
+        let key = JsValue::from_str("__hbEarlySnapshot");
+        let existing = js_sys::Reflect::get(&win, &key).ok()?;
+        let _ = js_sys::Reflect::delete_property(&win, &key);
+        if existing.is_undefined() || existing.is_null() {
+            return None;
+        }
+        let ts = js_sys::Reflect::get(&existing, &JsValue::from_str("ts"))
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        if (js_sys::Date::now() - ts) > 15_000.0 {
+            return None;
+        }
+        js_sys::Reflect::get(&existing, &JsValue::from_str("promise"))
+            .ok()?
+            .dyn_into::<js_sys::Promise>()
+            .ok()
+    }
+
     fn fetch_text_with_abort(
         url: &str,
         controller: &AbortController,
@@ -4085,7 +4145,14 @@ mod client {
         let init = RequestInit::new();
         init.set_signal(Some(&controller.signal()));
         let promise = win.fetch_with_str_and_init(url, &init);
+        attach_response_promise(promise, on_ok, on_err);
+    }
 
+    fn attach_response_promise(
+        promise: js_sys::Promise,
+        on_ok: impl FnOnce(u16, String) + 'static,
+        on_err: impl FnOnce(String) + 'static,
+    ) {
         // Hold both callbacks in one shared slot so whichever settlement path
         // runs takes and drops both closures immediately. Using
         // `Closure::once_into_js` frees the invoked JS-bound closure on call
@@ -4147,7 +4214,9 @@ mod client {
 }
 
 #[cfg(feature = "hydrate")]
-pub use client::{HeartbeatClient, HeartbeatClientSignals};
+pub use client::{
+    prefetch_heartbeat_snapshot, HeartbeatClient, HeartbeatClientSignals,
+};
 
 // ---------------------------------------------------------------------------
 // Unit tests
