@@ -253,6 +253,27 @@ var TX_RUNES        = 1 << 15;
 var TX_INSCRIPTION  = 1 << 16;
 var TX_MULTISIG     = 1 << 17;
 
+// Map raw TxFlags bits into the 11-bit X-Ray pill bitmask (bits 0..=10),
+// matching `txMatchesXRayMask` 1:1 so column LOD summaries index the exact same
+// pill space as `_hb._spotlightXray`.
+export function txXRayPillMask(flags) {
+    var f = flags || 0;
+    if (!f) return 0;
+    var m = 0;
+    if (f & TX_RBF) m |= (1 << 0);
+    if (f & TX_SEGWIT) m |= (1 << 1);
+    if ((f & TX_META_KNOWN) && !(f & TX_SEGWIT)) m |= (1 << 2);
+    if (f & TX_TAPROOT) m |= (1 << 3);
+    if (f & TX_P2A) m |= (1 << 4);
+    if (f & TX_V3_TRUC) m |= (1 << 5);
+    if (f & TX_OP_RETURN) m |= (1 << 6);
+    if (f & TX_RUNES) m |= (1 << 7);
+    if (f & TX_INSCRIPTION) m |= (1 << 8);
+    if (f & TX_MULTISIG) m |= (1 << 9);
+    if (f & TX_NOTABLE_MASK) m |= (1 << 10);
+    return m;
+}
+
 // Evaluate multi-select X-Ray pill bitmask (AND intersection), matching Rust's
 // `heartbeat_sync::xray_matches` 1:1.
 export function txMatchesXRayMask(flags, xrayMask) {

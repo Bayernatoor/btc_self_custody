@@ -2041,6 +2041,7 @@ mod client {
                     };
                 st.last_spotlight_match = spotlight_match;
                 st.arrival_tracker.reset(now_ms);
+                st.last_arrival_rate_tenths = Some(None);
                 // Consume on the first successful snapshot install regardless of
                 // `is_resync` so a transient initial snapshot failure cannot drop
                 // `?tx=` deep links.
@@ -2154,6 +2155,7 @@ mod client {
                         // Reset the rolling arrival-rate window on every SSE open/resume
                         // so buffered replay deltas never produce an artificial tx/s spike.
                         st.arrival_tracker.reset(client_now_ms());
+                        st.last_arrival_rate_tenths = Some(None);
                         let cs = connection_state_for_mirror(
                             true,
                             false,
@@ -4066,6 +4068,10 @@ mod client {
             on_fulfilled: &JsValue,
             on_rejected: &JsValue,
         ) -> js_sys::Promise;
+
+        #[wasm_bindgen(method, js_name = "catch")]
+        fn catch_js(this: &JsPromise, on_rejected: &JsValue)
+            -> js_sys::Promise;
     }
 
     fn promise_then2(
@@ -4100,6 +4106,11 @@ mod client {
             }
         }
         let promise = win.fetch_with_str("/api/stats/heartbeat/snapshot");
+        // Attach a side-branch no-op catch handler so offline/unconsumed
+        // prefetch rejections never emit `unhandledrejection`, while preserving
+        // the original `promise` for `attach_response_promise` to observe errors.
+        let noop_reject = Closure::once_into_js(|_: JsValue| {});
+        let _ = promise.unchecked_ref::<JsPromise>().catch_js(&noop_reject);
         let obj = js_sys::Object::new();
         let _ = js_sys::Reflect::set(
             &obj,

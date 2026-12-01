@@ -397,6 +397,8 @@ impl HeartbeatStore {
             let should_store = cache.as_ref().is_none_or(|existing| {
                 !Self::can_reuse_cached(existing, &inner)
                     || existing.seq < serialized.seq
+                    || (existing.seq == serialized.seq
+                        && serialized.built_at > existing.built_at)
             });
             if should_store {
                 *cache = Some(Arc::clone(serialized));
@@ -441,8 +443,9 @@ impl HeartbeatStore {
         self: &Arc<Self>,
     ) -> Arc<SerializedSnapshot> {
         if let Some((cached, lag)) = self.cached_snapshot_with_lag() {
-            if cached.built_at.elapsed() >= SNAPSHOT_CACHE_SOFT_TTL
-                || lag >= SOFT_CACHED_SNAPSHOT_LAG
+            if lag > 0
+                && (cached.built_at.elapsed() >= SNAPSHOT_CACHE_SOFT_TTL
+                    || lag >= SOFT_CACHED_SNAPSHOT_LAG)
             {
                 self.warm_snapshot_async();
             }
@@ -769,6 +772,8 @@ impl HeartbeatStore {
     }
 
     /// Publish exact transaction inclusion for an accepted block hash.
+    /// Invalidates `snapshot_cache` so newly arriving visitors never download
+    /// pre-block snapshots full of already-confirmed transactions.
     pub fn apply_block_inclusion(
         &self,
         hash: String,
@@ -786,10 +791,12 @@ impl HeartbeatStore {
                 txids,
             },
         );
+        *self.write_snapshot_cache() = None;
     }
 
     /// Publish canonical block measurements once `getblock` and `getblockstats`
-    /// have completed.
+    /// have completed. Invalidates `snapshot_cache` so visitors immediately see
+    /// the finalized tip block without replaying a stale pre-block reveal.
     pub fn apply_block_details(&self, block: CanonicalBlock) {
         let mut inner = self.write_inner();
         let observed_at = now_unix_secs();
@@ -798,9 +805,11 @@ impl HeartbeatStore {
             observed_at,
             DeltaKind::BlockDetails(block),
         );
+        *self.write_snapshot_cache() = None;
     }
 
-    /// Retract a disconnected block hash (reorg).
+    /// Retract a disconnected block hash (reorg) and invalidate `snapshot_cache`
+    /// so visitors never receive an already-orphaned tip block.
     pub fn disconnect_block(&self, hash: String) {
         let mut inner = self.write_inner();
         let now = now_unix_secs();
@@ -809,6 +818,7 @@ impl HeartbeatStore {
             now,
             DeltaKind::BlockDisconnected { hash },
         );
+        *self.write_snapshot_cache() = None;
     }
 
     /// Update mempool coverage status, emitting only when the status changes.
@@ -1427,6 +1437,47 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("expected SWR background refresh to replace stale snapshot");
+    }
+
+    #[test]
+    fn block_transitions_invalidate_snapshot_cache_immediately() {
+        let store = HeartbeatStore::new();
+        let tx1 = hex_id(1);
+        let tx2 = hex_id(2);
+        store.install_checkpoint(&[&tx1, &tx2], true, 1_700_000_000);
+        let s0 = store.snapshot();
+
+        let blk_hash = hex_id(99);
+        store.apply_block_inclusion(blk_hash.clone(), 900_000, vec![tx1]);
+        let s1 = store.snapshot();
+        assert!(
+            !Arc::ptr_eq(&s0, &s1),
+            "apply_block_inclusion must invalidate snapshot_cache"
+        );
+
+        store.apply_block_details(CanonicalBlock {
+            height: 900_000,
+            hash: blk_hash.clone(),
+            timestamp: 1_700_000_010,
+            tx_count: 1,
+            total_fees: 1000,
+            size: 500,
+            weight: 2000,
+            observed_at: 1_700_000_010,
+            miner: None,
+        });
+        let s2 = store.snapshot();
+        assert!(
+            !Arc::ptr_eq(&s1, &s2),
+            "apply_block_details must invalidate snapshot_cache"
+        );
+
+        store.disconnect_block(blk_hash);
+        let s3 = store.snapshot();
+        assert!(
+            !Arc::ptr_eq(&s2, &s3),
+            "disconnect_block must invalidate snapshot_cache"
+        );
     }
 
     #[test]

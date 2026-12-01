@@ -643,6 +643,7 @@ pub(crate) fn observe_block(
                     observed_at: job.observed_at,
                     miner,
                 });
+                state.heartbeat_store.warm_snapshot_async();
                 let receivers = if state.heartbeat_tx.receiver_count() > 0 {
                     let event = HeartbeatEvent::Block {
                         height: info.height,

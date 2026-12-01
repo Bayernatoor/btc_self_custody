@@ -279,8 +279,15 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (immune_label, set_immune_label) = signal("Waiting...".to_string());
     let (immune_color, set_immune_color) = signal("#00e676".to_string());
 
-    // Period start timestamp (first block in current retarget period)
-    let (period_start_ts, set_period_start_ts) = signal(0u64);
+    // Period start `(epoch_start_height, timestamp)` for Heart Rate calculation.
+    // Tagging with `epoch_start_height` prevents mixing a prior epoch's timestamp
+    // across a 2,016-block retarget boundary while SQLite catches up.
+    let (period_start_ts, set_period_start_ts) =
+        signal(Option::<(u64, u64)>::None);
+    // Reactive signal set once `init_heartbeat` creates the JS canvas state, so
+    // SPA navigations where `cached_live` is already populated immediately flush
+    // vitals + Heart Rate without waiting for the next 6s live poll.
+    let (canvas_ready, set_canvas_ready) = signal(false);
 
     // Blocks until next difficulty adjustment
     let blocks_until_retarget = Signal::derive(move || {
@@ -316,37 +323,40 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     // Fetch the retarget-period start timestamp asynchronously (cached forever
     // in server RAM, 1 row) so Heart Rate stays exact without blocking initial
-    // canvas load on 2,017 historical blocks.
+    // canvas load on 2,017 historical blocks. Uses `Option<u64>` so genesis
+    // epoch heights `1..2015` cleanly fetch block `#0`.
     let period_start_height = Signal::derive(move || {
         let h = cached_live
             .get()
             .map(|s| s.blockchain.blocks)
+            .filter(|&h| h > 0)
             .or_else(|| {
                 initial_blocks
                     .get()
                     .and_then(|bs| bs.last().map(|b| b.height))
             })
             .unwrap_or(0);
-        (h / RETARGET_PERIOD) * RETARGET_PERIOD
+        if h == 0 {
+            None
+        } else {
+            Some((h / RETARGET_PERIOD) * RETARGET_PERIOD)
+        }
     });
     let period_start_res = LocalResource::new(move || {
         let ps = period_start_height.get();
         async move {
-            if ps == 0 {
-                return 0u64;
-            }
-            crate::stats::server_fns::fetch_block_timestamp(ps)
+            let ps = ps?;
+            let ts = crate::stats::server_fns::fetch_block_timestamp(ps)
                 .await
                 .ok()
                 .flatten()
-                .unwrap_or(0)
+                .filter(|&t| t > 0)?;
+            Some((ps, ts))
         }
     });
     Effect::new(move || {
-        if let Some(ts) = period_start_res.get() {
-            if ts > 0 {
-                set_period_start_ts.set(ts);
-            }
+        if let Some(Some((ps, ts))) = period_start_res.get() {
+            set_period_start_ts.set(Some((ps, ts)));
         }
     });
 
@@ -371,6 +381,7 @@ pub fn HeartbeatPage() -> impl IntoView {
             init_heartbeat("heartbeat-canvas");
             set_heartbeat_landmarks(&landmarks_to_json());
             initialized.set(true);
+            set_canvas_ready.set(true);
             // Under hydrate, keep the loading overlay up briefly until the
             // first v2 snapshot frames the mempool (with a 2.5s fallback if the
             // node is offline) so refresh never flashes zoomed-in spikes and
@@ -404,7 +415,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                     if let Some(pb) =
                         blocks.iter().find(|b| b.height == period_start_h)
                     {
-                        set_period_start_ts.set(pb.timestamp);
+                        set_period_start_ts
+                            .set(Some((period_start_h, pb.timestamp)));
                     }
                 }
 
@@ -494,16 +506,22 @@ pub fn HeartbeatPage() -> impl IntoView {
             set_bp_color.set(color.to_string());
         }
 
-        let vitals_json = get_heartbeat_vitals();
-        // Parse the JSON manually (no serde dependency needed)
-        if let Some(v) = parse_vitals_json(&vitals_json) {
-            // Heart Rate: compute from period start timestamp stored at init
-            let period_ts = period_start_ts.get();
-            if let Some(live) = cached_live.get_untracked() {
-                let current_ts = live.blockchain.time;
-                let blocks_in = live.blockchain.blocks % RETARGET_PERIOD;
+        // Heart Rate: computed purely from Rust state (`cached_live` +
+        // `period_start_ts`) outside `parse_vitals_json` so SPA navigations
+        // always subscribe to `period_start_ts` even before JS canvas init.
+        let period_entry = period_start_ts.get();
+        if let Some(live) = cached_live.get_untracked() {
+            let current_ts = live.blockchain.time;
+            let epoch_start_h =
+                (live.blockchain.blocks / RETARGET_PERIOD) * RETARGET_PERIOD;
+            let blocks_in = live.blockchain.blocks % RETARGET_PERIOD;
+            if let Some((ep_h, period_ts)) = period_entry {
                 let span = current_ts.saturating_sub(period_ts) as f64;
-                if period_ts > 0 && span > 0.0 && blocks_in > 1 {
+                if ep_h == epoch_start_h
+                    && period_ts > 0
+                    && span > 0.0
+                    && blocks_in > 1
+                {
                     let avg_secs = span / blocks_in as f64;
                     let avg_u = avg_secs.round() as u64;
                     set_hr_display.set(format!(
@@ -525,7 +543,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                     set_hr_color.set(color.to_string());
                 }
             }
+        }
 
+        let vitals_json = get_heartbeat_vitals();
+        // Parse the JSON manually (no serde dependency needed)
+        if let Some(v) = parse_vitals_json(&vitals_json) {
             // Temperature: mempool vMB and tx count come reactively from
             // `mempool_summary` (`format_mempool_summary`); only the derived
             // temperature subtitle and colour come from JS vitals, and only
@@ -570,9 +592,28 @@ pub fn HeartbeatPage() -> impl IntoView {
     // to /api/stats/heartbeat which streams real block data from ZMQ).
     // LiveStats only updates the vital signs panel and network stress color.
     Effect::new(move || {
+        // Subscribe to canvas readiness so SPA navigations (where `cached_live`
+        // is already `Some`) push live vitals into JS immediately once mounted.
+        let _ = canvas_ready.get();
         let Some(live) = cached_live.get() else {
             return;
         };
+
+        // Retry `period_start_res` on subsequent live polls ONLY after a prior
+        // attempt already resolved to `None` (DB lag across a retarget boundary
+        // or transient error) so we never double-fetch while the initial load is
+        // still in flight.
+        if let Some(ps) = period_start_height.get_untracked() {
+            let have_epoch = matches!(
+                period_start_ts.get_untracked(),
+                Some((ep_h, ts)) if ep_h == ps && ts > 0
+            );
+            if !have_epoch
+                && matches!(period_start_res.get_untracked(), Some(None))
+            {
+                period_start_res.refetch();
+            }
+        }
 
         if live.blockchain.blocks > 0 && live.blockchain.time > 0 {
             let live_h = live.blockchain.blocks;

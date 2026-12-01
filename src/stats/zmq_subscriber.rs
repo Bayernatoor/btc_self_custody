@@ -684,13 +684,17 @@ fn spawn_sqlite_persist_worker(
             );
             let db = state.db.clone();
             let tx_detail_cache = Arc::clone(&state.tx_detail_cache);
+            let heartbeat_store = Arc::clone(&state.heartbeat_store);
             let _ = tokio::task::spawn_blocking(move || {
                 let Ok(mut conn) = db.get() else {
                     return;
                 };
-                if let Err(e) =
-                    flush_persist_batch(&mut conn, &tx_detail_cache, &to_write)
-                {
+                if let Err(e) = flush_persist_batch(
+                    &mut conn,
+                    &tx_detail_cache,
+                    Some(&heartbeat_store),
+                    &to_write,
+                ) {
                     tracing::warn!(
                         batch_len = to_write.len(),
                         "ZMQ SQLite batch persist failed: {e}"
@@ -706,9 +710,15 @@ fn spawn_sqlite_persist_worker(
 /// Write a batch of live ZMQ transactions inside a single `IMMEDIATE` SQLite
 /// transaction and invalidate `tx_detail_cache` for any RBF chains *after*
 /// commit so concurrent API lookups never cache a pre-insert or truncated chain.
+///
+/// When `heartbeat_store` is supplied and initialized, skips unconfirmed
+/// `mempool_txs` / `notable_txs` inserts for any txid that already confirmed or
+/// departed during the 100ms batch window (preventing ghost unconfirmed rows
+/// and post-reorg `awaiting_readmission` resurrection).
 fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
     conn: &mut rusqlite::Connection,
     tx_detail_cache: &super::cache::Cache<String, V>,
+    heartbeat_store: Option<&super::heartbeat_state::HeartbeatStore>,
     batch: &[PersistTxJob],
 ) -> rusqlite::Result<usize> {
     if batch.is_empty() {
@@ -720,30 +730,39 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
     let mut written = 0usize;
 
     for job in batch {
+        let still_unconfirmed = heartbeat_store.is_none_or(|store| {
+            !store.is_initialized()
+                || matches!(
+                    store.lookup_tx(&job.txid),
+                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(_)
+                )
+        });
         if let Some((fee, vsize)) = job.mempool_meta {
-            let value_usd_opt =
-                if job.is_notable && job.effective_value_usd > 0.0 {
-                    Some(job.effective_value_usd)
-                } else {
-                    None
-                };
-            let _ = db::insert_mempool_tx(
-                &db_tx,
-                &db::MempoolTxInsert {
-                    txid: &job.txid,
-                    fee,
-                    vsize,
-                    value: job.value,
-                    first_seen: job.now,
-                    notable_type: job.notable_type,
-                    value_usd: value_usd_opt,
-                    input_count: job.input_count,
-                    output_count: job.output_count,
-                    op_return_text: job.op_return_text.as_deref(),
-                    tx_flags: job.tx_flags,
-                },
-            );
-            written += 1;
+            if still_unconfirmed {
+                let value_usd_opt =
+                    if job.is_notable && job.effective_value_usd > 0.0 {
+                        Some(job.effective_value_usd)
+                    } else {
+                        None
+                    };
+                let _ = db::insert_mempool_tx(
+                    &db_tx,
+                    &db::MempoolTxInsert {
+                        txid: &job.txid,
+                        fee,
+                        vsize,
+                        value: job.value,
+                        first_seen: job.now,
+                        notable_type: job.notable_type,
+                        value_usd: value_usd_opt,
+                        input_count: job.input_count,
+                        output_count: job.output_count,
+                        op_return_text: job.op_return_text.as_deref(),
+                        tx_flags: job.tx_flags,
+                    },
+                );
+                written += 1;
+            }
             for rep in &job.detected_rbf_replacements {
                 let _ = db::insert_rbf_replacement(
                     &db_tx,
@@ -774,7 +793,7 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
             let _ = db::delete_unconfirmed_notable_tx(&db_tx, old_txid);
         }
 
-        if job.is_notable {
+        if job.is_notable && still_unconfirmed {
             let _ = db::insert_notable_tx(
                 &db_tx,
                 &db::NotableTxInsert {
@@ -859,21 +878,68 @@ async fn process_rawtx_batch(
                     }
                 })
                 .collect(),
-            _ => {
-                let n = rpc_fail
-                    .fetch_add(batch.len() as u64, Ordering::Relaxed)
-                    + batch.len() as u64;
-                if n <= 5 {
+            Err(e) => {
+                let prev = rpc_fail
+                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                if prev < 5 {
                     tracing::debug!(
                         batch_len = batch.len(),
+                        error = %e,
                         "ZMQ: getmempoolentry batch failed (evaluating non-fee categories)"
+                    );
+                }
+                vec![None; batch.len()]
+            }
+            Ok(entries) => {
+                let prev = rpc_fail
+                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                if prev < 5 {
+                    tracing::debug!(
+                        batch_len = batch.len(),
+                        got_len = entries.len(),
+                        "ZMQ: getmempoolentry batch length mismatch (evaluating non-fee categories)"
                     );
                 }
                 vec![None; batch.len()]
             }
         };
 
+    // Finalize fast normal txs first so a rare candidate whale (requiring
+    // `gettxout` RPCs) or fee-outlier baseline query never head-of-line blocks
+    // the rest of the 32-tx batch.
+    let price_usd = state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
+    let mut slow_items = Vec::new();
     for ((parsed, now), mempool_meta) in batch.into_iter().zip(rpc_results) {
+        let raw_usd = if price_usd > 0.0 {
+            parsed.value as f64 * price_usd / 100_000_000.0
+        } else {
+            0.0
+        };
+        let is_whale_candidate = (raw_usd >= WHALE_THRESHOLD_USD
+            || parsed.value >= WHALE_THRESHOLD_BTC_SATS)
+            && !parsed.inputs.is_empty()
+            && parsed.inputs.len() <= 20;
+        let is_fee_candidate = mempool_meta.is_some_and(|(fee, vsize)| {
+            vsize > 0 && (fee as f64 / vsize as f64 >= 50.0 || fee >= 500_000)
+        });
+        if is_whale_candidate || is_fee_candidate {
+            slow_items.push((parsed, now, mempool_meta));
+        } else {
+            finalize_rawtx(
+                state,
+                sender,
+                persist_tx,
+                parsed,
+                now,
+                mempool_meta,
+                tx_count,
+                rpc_fail,
+                persist_dropped,
+            )
+            .await;
+        }
+    }
+    for (parsed, now, mempool_meta) in slow_items {
         finalize_rawtx(
             state,
             sender,
@@ -924,19 +990,31 @@ async fn finalize_rawtx(
         && !parsed.inputs.is_empty()
         && parsed.inputs.len() <= 20
     {
-        for inp in &mut parsed.inputs {
+        // Resolve up to 20 prevout scriptPubKeys concurrently instead of
+        // 20 sequential WireGuard RPC round-trips.
+        let mut lookups = tokio::task::JoinSet::new();
+        for (idx, inp) in parsed.inputs.iter().enumerate() {
             if let Some(op) = inp.prev_outpoint {
+                let st = Arc::clone(state);
                 let prev_hex: String =
                     op.txid.iter().map(|b| format!("{b:02x}")).collect();
-                if let Ok(Some(spk_hex)) =
-                    state.rpc.get_txout_spk_hex(&prev_hex, op.vout).await
-                {
-                    if let Some(spk_bytes) = script_parse::decode_hex(&spk_hex)
-                    {
-                        inp.prevout_spk_hash =
-                            Some(hash_script_pubkey(&spk_bytes));
-                    }
-                }
+                let vout = op.vout;
+                lookups.spawn(async move {
+                    let spk_hash = st
+                        .rpc
+                        .get_txout_spk_hex(&prev_hex, vout)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|spk_hex| script_parse::decode_hex(&spk_hex))
+                        .map(|spk_bytes| hash_script_pubkey(&spk_bytes));
+                    (idx, spk_hash)
+                });
+            }
+        }
+        while let Some(res) = lookups.join_next().await {
+            if let Ok((idx, Some(h))) = res {
+                parsed.inputs[idx].prevout_spk_hash = Some(h);
             }
         }
     }
@@ -1092,6 +1170,15 @@ async fn finalize_rawtx(
         }
     }
 
+    // Skip enqueueing when nothing would be written to SQLite (e.g. failed RPC
+    // for a non-notable tx with no superseded fee-outlier rows).
+    if mempool_meta.is_none()
+        && !enriched.is_notable
+        && superseded_fee_txids.is_empty()
+    {
+        return;
+    }
+
     // Enqueue onto the dedicated batched SQLite writer without blocking live
     // ZMQ/SSE fan-out during a SQLite WAL checkpoint.
     let job = PersistTxJob {
@@ -1119,7 +1206,21 @@ async fn finalize_rawtx(
         detected_rbf_replacements,
         superseded_fee_txids,
     };
-    if persist_tx.try_send(job).is_err() {
+    if let Err(err) = persist_tx.try_send(job) {
+        let dropped_job = err.into_inner();
+        if !dropped_job.detected_rbf_replacements.is_empty() {
+            let mut keys = Vec::with_capacity(
+                1 + dropped_job.detected_rbf_replacements.len(),
+            );
+            keys.push(dropped_job.txid);
+            keys.extend(
+                dropped_job
+                    .detected_rbf_replacements
+                    .into_iter()
+                    .map(|r| r.replaced_txid),
+            );
+            state.tx_detail_cache.invalidate_keys(&keys);
+        }
         let dropped = persist_dropped.fetch_add(1, Ordering::Relaxed) + 1;
         if dropped == 1 || dropped.is_multiple_of(100) {
             tracing::warn!(
@@ -2463,7 +2564,7 @@ mod tests {
             },
         ];
 
-        let written = flush_persist_batch(&mut conn, &cache, &batch)
+        let written = flush_persist_batch(&mut conn, &cache, None, &batch)
             .expect("flush batch");
         assert_eq!(written, 2);
 
@@ -2478,5 +2579,73 @@ mod tests {
         assert!(cache.get(&tx_a).is_none());
         assert!(cache.get(&tx_b).is_none());
         assert_eq!(cache.get(&tx_c).as_deref(), Some("cached-c"));
+    }
+
+    #[test]
+    fn flush_persist_batch_skips_already_confirmed_tx_in_heartbeat_store() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let cache: super::super::cache::Cache<String, String> =
+            super::super::cache::Cache::new(
+                "tx_detail_test2",
+                Duration::from_secs(60),
+            );
+        let store = super::super::heartbeat_state::HeartbeatStore::new();
+        let tx_confirmed = "d".repeat(64);
+        let tx_live = "e".repeat(64);
+        store.install_checkpoint(
+            &[&tx_confirmed, &tx_live],
+            true,
+            1_700_000_000,
+        );
+        // Simulate BlockJobs observing + confirming tx_confirmed before the 100ms batch flushes.
+        let blk_hash = "f".repeat(64);
+        store.observe_block(blk_hash.clone(), 1_700_000_005);
+        store.apply_block_inclusion(
+            blk_hash,
+            900_123,
+            vec![tx_confirmed.clone()],
+        );
+
+        let make_job = |txid: &str| PersistTxJob {
+            txid: txid.to_string(),
+            mempool_meta: Some((1_000, 200)),
+            fee_opt: Some(1_000),
+            vsize: 200,
+            value: 50_000,
+            now: 1_700_000_001,
+            input_count: 1,
+            output_count: 2,
+            max_output_value: 40_000,
+            witness_bytes: 0,
+            max_inscription_bytes: 0,
+            inscription_mime: None,
+            op_return_text: None,
+            notable_type: None,
+            is_notable: false,
+            value_usd: 0.0,
+            effective_value: 50_000,
+            effective_value_usd: 0.0,
+            matched_output_value: 0,
+            notable_flags_bits: 0,
+            tx_flags: 0,
+            detected_rbf_replacements: Vec::new(),
+            superseded_fee_txids: Vec::new(),
+        };
+
+        let batch = vec![make_job(&tx_confirmed), make_job(&tx_live)];
+        let written =
+            flush_persist_batch(&mut conn, &cache, Some(&store), &batch)
+                .expect("flush batch");
+        assert_eq!(
+            written, 1,
+            "only the still-unconfirmed tx should be written"
+        );
+        let rows = db::query_unconfirmed_txids(&conn, 100).expect("query");
+        assert!(
+            !rows.contains(&tx_confirmed),
+            "confirmed tx must not become ghost row"
+        );
+        assert!(rows.contains(&tx_live));
     }
 }

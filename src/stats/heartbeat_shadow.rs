@@ -285,6 +285,7 @@ async fn subscribe(
                                     now_unix_secs(),
                                     &initial_hydration,
                                 );
+                            state.heartbeat_store.warm_snapshot_async();
                         } else if was_complete && !view.complete() {
                             state.heartbeat_store.set_coverage(
                                 Coverage::Partial {

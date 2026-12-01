@@ -1049,6 +1049,9 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                     var sd = dirtyBySeg.get(existingSeg);
                     if (!sd) { sd = new Set(); dirtyBySeg.set(existingSeg, sd); }
                     sd.add(existing.gridX);
+                } else if (existingSeg && existingSeg._colBlips) {
+                    var lodCol = existingSeg._colBlips.get(existing.gridX);
+                    if (lodCol) lodCol._lod = null;
                 }
             } else {
                 newTxs.push(itx);
@@ -2123,16 +2126,33 @@ function _hbV2ApplyEffectInner(_hb, effect) {
             if (_hb._lastRevealKey === effect.hash || (effect.height && _hb._lastRevealKey === String(effect.height))) {
                 _hb._lastRevealKey = null;
             }
+            // Cancel any armed pre-start reveal for this orphaned block hash.
+            if (_hb._pendingReveal && _hb._pendingReveal.spikeSeg && _hb._pendingReveal.spikeSeg.hash === effect.hash) {
+                _hb._pendingReveal = null;
+            }
             // If a reveal is still running for THIS orphaned block, cancel it WITHOUT
             // shattering confirmed bricks into the orphaned spike — restore them cleanly
-            // onto oldSeg so mergeAdjacentFlatlines folds them back into the live mempool.
+            // onto oldSeg (resetting oldSeg.blips + maps first so zero duplicates or
+            // non-monotonic _colHeights occur) so mergeAdjacentFlatlines folds everything
+            // back into the live mempool. If leftovers were already laid onto newSeg
+            // (`orphRev.laid === true`), leave them on newSeg for mergeAdjacentFlatlines
+            // to shift left cleanly rather than duplicating them onto oldSeg.
             if (_hb._reveal && _hb._reveal.hash === effect.hash) {
                 var orphRev = _hb._reveal;
                 _hb._reveal = null;
                 if (orphRev.oldSeg) {
                     orphRev.oldSeg._revealFade = undefined;
-                    ensureSegMaps(orphRev.oldSeg);
-                    var restorePool = (orphRev.confirmed || []).concat(orphRev.leftovers || []);
+                    orphRev.oldSeg._hasAbsorbing = false;
+                    orphRev.oldSeg._sortedByX = false;
+                    orphRev.oldSeg.blips = [];
+                    orphRev.oldSeg._blipsByTxid = new Map();
+                    orphRev.oldSeg._colBlips = new Map();
+                    orphRev.oldSeg._colHeights = {};
+                    orphRev.oldSeg._maxColHeight = 0;
+                    var restorePool = orphRev.laid
+                        ? (orphRev.confirmed || [])
+                        : (orphRev.confirmed || []).concat(orphRev.leftovers || []);
+                    var restoredCols = new Set();
                     for (var ori = 0; ori < restorePool.length; ori++) {
                         var ob = restorePool[ori];
                         if (!ob || ob._removed) continue;
@@ -2142,7 +2162,11 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                         ob._confirmedHeight = 0;
                         if (ob.txid && !orphRev.oldSeg._blipsByTxid.has(ob.txid)) {
                             registerBlipInSeg(orphRev.oldSeg, ob);
+                            if (ob.gridX !== undefined) restoredCols.add(ob.gridX);
                         }
+                    }
+                    if (restoredCols.size > 0) {
+                        restackColumns(orphRev.oldSeg, Array.from(restoredCols));
                     }
                 }
                 if (orphRev.newSeg) orphRev.newSeg._revealLineEnd = undefined;
@@ -2953,7 +2977,7 @@ export function flushTxBatch(nowMsOverride) {
     var maxDrain = Infinity;
     if (isLiveRaf) {
         var stripNarrow = (headGridX - liveMinX) < 100;
-        if (revealTrickle || stripNarrow) {
+        if (revealTrickle || stripNarrow || _hb._txBatchQueue.size > 32) {
             var capMinX = Math.max(liveMinX, headGridX - 80);
             var capCeil = _hb._txBatchQueue.size > 600 ? liveHardMax : Math.min(liveSoftMax, 110);
             liveSoftMax = Math.min(liveSoftMax, 105);
@@ -2971,7 +2995,9 @@ export function flushTxBatch(nowMsOverride) {
                 var trickleTake = Math.max(4, Math.min(18, Math.ceil(_hb._txBatchQueue.size / 18)));
                 maxDrain = Math.min(trickleTake, fitBricks);
             } else {
-                maxDrain = fitBricks;
+                // Cap live rAF backlog drain below the 80-tx wake-dump threshold
+                // so sustained bursts never trigger discrete virtualX jumps.
+                maxDrain = Math.min(64, fitBricks);
             }
             // If every available post-carry column is already full, wait cleanly
             // for drawFrame's smooth virtualX advance to open the next column.
@@ -3039,6 +3065,9 @@ export function flushTxBatch(nowMsOverride) {
             var existing = liveSeg._blipsByTxid.get(tx.txid);
             if (updateBlipMetadata(existing, tx)) {
                 restackColumns(liveSeg, [existing.gridX]);
+            } else if (liveSeg._colBlips) {
+                var dupCol = liveSeg._colBlips.get(existing.gridX);
+                if (dupCol) dupCol._lod = null;
             }
             continue;
         }

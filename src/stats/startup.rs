@@ -730,7 +730,9 @@ pub fn spawn_background_tasks(
                                 "Mempool seed: hydrated HeartbeatStore details from getrawmempool"
                             );
                         }
-                        state.heartbeat_store.warm_snapshot_async();
+                        if state.heartbeat_store.is_initialized() {
+                            state.heartbeat_store.warm_snapshot_async();
+                        }
                         break;
                     }
                     Err(e) => {
@@ -873,6 +875,11 @@ pub fn spawn_background_tasks(
                                             hydrated,
                                             "Mempool reconcile: hydrated HeartbeatStore details from getrawmempool"
                                         );
+                                        if hydrated > 256 {
+                                            state
+                                                .heartbeat_store
+                                                .warm_snapshot_async();
+                                        }
                                     }
                                     let db = state.db.clone();
                                     let max_insert = 5000usize;

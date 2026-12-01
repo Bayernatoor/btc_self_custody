@@ -208,8 +208,13 @@ export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
 
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
     var firstBlk = blocks[0] || {};
+    var prevBlk = blocks.length > 1 ? (blocks[blocks.length - 2] || {}) : {};
     var lastBlk = blocks[blocks.length - 1] || {};
-    var blocksKey = blocks.length + ':' + (firstBlk.height || 0) + ':' + (firstBlk.hash || '') + ':' + (lastBlk.height || 0) + ':' + (lastBlk.hash || '');
+    var blocksKey = blocks.length + ':' + (firstBlk.height || 0) + ':' + (firstBlk.hash || '')
+        + ':' + (lastBlk.height || 0) + ':' + (lastBlk.hash || '')
+        + ':' + (lastBlk.total_fees || 0) + ':' + (lastBlk.weight || 0)
+        + ':' + (lastBlk.inter_block_seconds != null ? lastBlk.inter_block_seconds : '')
+        + ':' + (prevBlk.inter_block_seconds != null ? prevBlk.inter_block_seconds : '');
 
     var w, h;
     if (_skipSliderSync && canvas._rhythmCacheKey === blocksKey && canvas._rhythmCacheW > 0 && canvas._rhythmCacheH > 0) {

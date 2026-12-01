@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, blipMatchesSpotlight, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
@@ -1814,6 +1814,7 @@ function getColumnLodSummary(col) {
     var runs = [];
     var notableRuns = [];
     var h = 0;
+    var minTs = Infinity;
     var maxTs = 0;
     var bandsMask = 0;
     var xrayMask = 0;
@@ -1825,18 +1826,15 @@ function getColumnLodSummary(col) {
         var b = col[i];
         if (!b || b._removed || b.fadeStart > 0) continue;
         var ts = b.timestamp || 0;
+        if (ts < minTs) minTs = ts;
         if (ts > maxTs) maxTs = ts;
         var sy = b.stackY || 0;
         var bh = b.brickH || b.height || 4;
         var top = sy + bh;
         if (top > h) h = top;
-        if (b.feePending) {
-            bandsMask |= (1 << 8);
-        } else {
-            var bi = feeBandIndex(b.feeRate);
-            if (bi >= 0 && bi < 8) bandsMask |= (1 << bi);
-        }
-        if (b.flags) xrayMask |= (b.flags | 0);
+        var bi = feeBandIndex(b.feeRate, b.feePending);
+        if (bi >= 0 && bi <= 6) bandsMask |= (1 << bi);
+        if (b.flags) xrayMask |= txXRayPillMask(b.flags);
 
         var colPrefix = (b.feePending && !b.notableType)
             ? PENDING_FEE_COLOR
@@ -1862,6 +1860,7 @@ function getColumnLodSummary(col) {
 
     var summary = {
         h: h,
+        minTs: minTs === Infinity ? 0 : minTs,
         maxTs: maxTs,
         runs: runs,
         notableRuns: notableRuns,
@@ -1910,10 +1909,12 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var summary = getColumnLodSummary(col);
                 if (summary.h <= 0) continue;
 
-                // Staggered first-load cascade: if the column still has entering bricks,
-                // scale its height cleanly until settled (nowSec >= summary.maxTs + 0.6).
+                // Staggered first-load / carry cascade: only apply whole-column
+                // sky-drop while the ENTIRE column is newly entering (earliest
+                // brick still within 0.6s). Once settled bricks exist on the
+                // baseline, live arrivals never lift the settled column into the sky.
                 var colFade = 1;
-                if (nowSec < summary.maxTs + 0.6) {
+                if (nowSec < summary.minTs + 0.6) {
                     var anyVisible = false;
                     var visH = 0;
                     for (var ci = 0; ci < col.length; ci++) {
@@ -1934,13 +1935,14 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var pxInt = Math.floor(cx);
 
                 // Determine spotlight match in O(1) via column bitmasks (falling back to
-                // exact per-blip check only when both fee-band AND X-Ray filters combine).
+                // exact per-blip check when multiple X-Ray pills or fee-band + X-Ray combine).
                 var colSpotMatch = false;
                 if (!linFamilyLod && spotActive) {
                     var bandOk = spotBand < 0 || ((summary.bandsMask & (1 << spotBand)) !== 0);
-                    var xrayOk = spotXray === 0 || ((summary.xrayMask & spotXray) !== 0);
+                    var xrayOk = spotXray === 0 || ((summary.xrayMask & spotXray) === spotXray);
                     if (bandOk && xrayOk) {
-                        if (spotBand >= 0 && spotXray !== 0) {
+                        var multiXray = (spotXray & (spotXray - 1)) !== 0;
+                        if ((spotBand >= 0 && spotXray !== 0) || multiXray) {
                             for (var si = 0; si < col.length; si++) {
                                 var sb = col[si];
                                 if (sb && !sb._removed && sb.fadeStart === 0 && blipMatchesSpotlight(sb, spotBand, spotXray)) {
@@ -1955,7 +1957,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 }
 
                 var hasNotable = summary.notableRuns.length > 0;
-                var effH = summary.h * colFade;
+                var effH = summary.h;
 
                 // Sub-pixel screen deduplication: if multiple 5px columns project onto
                 // the same screen pixel, skip shorter non-notable, non-highlighted ones.
@@ -2842,10 +2844,12 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             || (_hb._reveal && _hb._reveal.oldSeg === seg)
             || (_hb._pendingReveal && _hb._pendingReveal.oldSeg === seg)
         );
-        // Prune expired absorbing blips + particle arrays on ANY segment once their
-        // max ~6.5s shatter flight has finished (prevents ~430k blips/day memory leak
-        // on sealed historical flatlines with < MAX_BLIPS_PER_SEGMENT bricks).
-        if (seg._hasAbsorbing) {
+        // Prune expired absorbing blips + particle arrays on sealed historical
+        // flatlines once their ~6.5s shatter flight has finished (prevents
+        // ~430k blips/day memory leak on sealed segments below MAX_BLIPS_PER_SEGMENT).
+        // Live segments use the dedicated `else if (isLiveSeg && seg._hasAbsorbing)`
+        // path below which maintains `_segIdx` and scrubs `_colBlips`.
+        if (!isLiveSeg && seg._hasAbsorbing) {
             var stillAbsorbing = false;
             var hasExpiredAbsorbing = false;
             for (var abCheck = 0; abCheck < seg.blips.length; abCheck++) {

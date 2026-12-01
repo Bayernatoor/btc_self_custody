@@ -2645,7 +2645,8 @@ impl BitcoinRpc {
         }
         #[derive(Deserialize)]
         struct EntryReply {
-            id: usize,
+            #[serde(default)]
+            id: Option<usize>,
             #[serde(default)]
             result: Option<Value>,
             #[serde(default)]
@@ -2687,14 +2688,16 @@ impl BitcoinRpc {
         let mut out: Vec<(String, Option<MempoolEntryInfo>)> =
             txids.iter().map(|id| (id.clone(), None)).collect();
         for reply in replies {
-            if reply.error.is_some() || reply.id >= out.len() {
+            let Some(id) = reply.id else {
+                continue;
+            };
+            if reply.error.is_some() || id >= out.len() {
                 continue;
             }
             if let Some(val) = reply.result {
-                if let Ok(parsed) =
-                    Self::parse_mempool_entry(&out[reply.id].0, &val)
+                if let Ok(parsed) = Self::parse_mempool_entry(&out[id].0, &val)
                 {
-                    out[reply.id].1 = Some(parsed);
+                    out[id].1 = Some(parsed);
                 }
             }
         }

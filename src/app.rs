@@ -128,9 +128,11 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 // instead of waiting for hydration + initial block fetch.
                 <script>"
                     if (location.pathname === '/observatory/heartbeat' || location.pathname === '/observatory/heartbeat/') {
+                        var __hbP = fetch('/api/stats/heartbeat/snapshot');
+                        __hbP.catch(function() {});
                         window.__hbEarlySnapshot = {
                             ts: Date.now(),
-                            promise: fetch('/api/stats/heartbeat/snapshot')
+                            promise: __hbP
                         };
                     }
                 "</script>

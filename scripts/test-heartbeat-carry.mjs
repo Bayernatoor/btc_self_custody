@@ -2815,6 +2815,141 @@ runScenario('29. Post-block reveal return prevents 1-3 column skyscraper + 120k 
     );
 });
 
+// ---------------------------------------------------------------------------
+// Scenario 30: Post-perf audit hardening invariants (LOD X-Ray & fee-pending
+// bitmasks, settled-column LOD anchor, live absorbing pruner _segIdx, and
+// mid-reveal block_disconnected zero-duplication)
+// ---------------------------------------------------------------------------
+runScenario('30. Post-perf audit hardening (LOD bitmasks, settled-col anchor, live absorbing _segIdx, mid-reveal reorg)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeSpotSpy = () => {
+        const fills = [];
+        return {
+            fills,
+            _fillStyle: '',
+            set fillStyle(v) { this._fillStyle = v; },
+            get fillStyle() { return this._fillStyle; },
+            _curRects: [],
+            beginPath() { this._curRects = []; },
+            moveTo() {},
+            lineTo() {},
+            stroke() {},
+            fillRect() {},
+            strokeRect() {},
+            save() {},
+            restore() {},
+            rect(x, y, w, h) { this._curRects.push({ x, y, w, h }); },
+            fill() { fills.push({ style: this._fillStyle, rects: this._curRects.slice() }); },
+        };
+    };
+
+    // 30a. LOD X-Ray pill bitmasks & feePending band-0 matching (including multi-pill AND)
+    const s = resetState({ virtualX: 600, width: 1440, height: 600, zoom: 0.1, viewOffset: 0 });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+    // Col 100: one RBF-only brick (flags = TX_RBF = 1<<7) + one Taproot-only brick (TX_TAPROOT = 1<<11)
+    const bRbf = sse.buildBlip({ txid: txid(30001), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 20, flags: (1 << 7) | (1 << 9) }, 100, 100, 0, nowSec - 20, false);
+    const bTap = sse.buildBlip({ txid: txid(30002), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 20, flags: (1 << 11) | (1 << 9) }, 100, 100, bRbf.brickH, nowSec - 20, false);
+    // Col 150: feePending brick (band 0) with Inscription flag (1<<16) + Whale notable (1<<0)
+    const bPendIns = sse.buildBlip({ txid: txid(30003), fee: null, vsize: null, value: 2500000000, first_seen: nowSec - 20, flags: (1 << 0) | (1 << 16) }, 150, 150, 0, nowSec - 20, false);
+    sse.registerBlipInSeg(seg, bRbf);
+    sse.registerBlipInSeg(seg, bTap);
+    sse.registerBlipInSeg(seg, bPendIns);
+
+    // Fee-pending band 0 spotlight must match col 150 (bright 0.96 alpha) and dim col 100 (0.10 alpha)
+    s._spotlightBand = 0;
+    s._spotlightXray = 0;
+    const band0Spy = makeSpotSpy();
+    render.drawFlatlineBlipsLOD(band0Spy, seg, -1000, 1000, 300, 0.1, nowSec);
+    assert(
+        band0Spy.fills.some((f) => f.style.includes('0.96)') && f.rects.some((r) => Math.abs(r.x - (150 * 0.1 - 0.5)) < 2)),
+        '30a: feePending (band 0) spotlight must highlight col 150 in LOD mode',
+    );
+    assert(
+        band0Spy.fills.some((f) => f.style.includes('0.10)') && f.rects.some((r) => Math.abs(r.x - (100 * 0.1 - 0.5)) < 2)),
+        '30a: feePending (band 0) spotlight must dim non-pending col 100 in LOD mode',
+    );
+
+    // Inscription pill (1<<8) + Notable pill (1<<10) must match col 150 and dim col 100
+    s._spotlightBand = -1;
+    s._spotlightXray = (1 << 8) | (1 << 10);
+    const insSpy = makeSpotSpy();
+    render.drawFlatlineBlipsLOD(insSpy, seg, -1000, 1000, 300, 0.1, nowSec);
+    assert(
+        insSpy.fills.some((f) => f.style.includes('0.96)') && f.rects.some((r) => Math.abs(r.x - (150 * 0.1 - 0.5)) < 2)),
+        '30a: Inscription+Notable pills must highlight col 150 in LOD mode',
+    );
+
+    // Multi-pill AND (RBF 1<<0 | Taproot 1<<3): col 100 has RBF on brick 1 and Taproot on brick 2 -> must NOT match!
+    s._spotlightXray = (1 << 0) | (1 << 3);
+    const andSpy = makeSpotSpy();
+    render.drawFlatlineBlipsLOD(andSpy, seg, -1000, 1000, 300, 0.1, nowSec);
+    assert(
+        !andSpy.fills.some((f) => f.style.includes('0.96)')),
+        '30a: multi-pill AND (RBF & Taproot) must NOT match col 100 when flags sit on separate bricks',
+    );
+    s._spotlightXray = 0;
+
+    // 30b. Adding 1 new live brick to a settled LOD column keeps settled column anchored (dropY === 0)
+    const beforeArrivalSpy = makeSpotSpy();
+    render.drawFlatlineBlipsLOD(beforeArrivalSpy, seg, -1000, 1000, 300, 0.1, nowSec);
+    const bLive = sse.buildBlip({ txid: txid(30004), fee: 400, vsize: 200, value: 10000, first_seen: nowSec, flags: 0 }, 100, 100, bRbf.brickH + bTap.brickH, nowSec, true);
+    sse.registerBlipInSeg(seg, bLive);
+    const afterArrivalSpy = makeSpotSpy();
+    render.drawFlatlineBlipsLOD(afterArrivalSpy, seg, -1000, 1000, 300, 0.1, nowSec);
+    const col100RectBefore = beforeArrivalSpy.fills.flatMap((f) => f.rects).find((r) => Math.abs(r.x - 9.5) < 2);
+    const col100RectAfter = afterArrivalSpy.fills.flatMap((f) => f.rects).find((r) => Math.abs(r.x - 9.5) < 2);
+    assert(
+        col100RectBefore && col100RectAfter && Math.abs((col100RectAfter.y + col100RectAfter.h) - (col100RectBefore.y + col100RectBefore.h)) < 0.01,
+        `30b: settled LOD column baseline must not detach into sky on live arrival (beforeBottom=${col100RectBefore && (col100RectBefore.y + col100RectBefore.h)}, afterBottom=${col100RectAfter && (col100RectAfter.y + col100RectAfter.h)})`,
+    );
+
+    // 30c. Live segment absorbing expiry pruner maintains _segIdx and scrubs _colBlips
+    const sAbs = resetState({ virtualX: 500, width: 1000, height: 500, zoom: 1.0, viewOffset: 0 });
+    const liveAbs = sAbs.timeline[0];
+    liveAbs.x_start = 0;
+    const aDead = sse.buildBlip({ txid: txid(30010), fee: 400, vsize: 200, value: 1000, first_seen: nowSec - 30, flags: 0 }, 100, 100, 0, nowSec - 30, false);
+    const aAlive = sse.buildBlip({ txid: txid(30011), fee: 400, vsize: 200, value: 1000, first_seen: nowSec - 20, flags: 0 }, 100, 100, aDead.brickH, nowSec - 20, false);
+    sse.registerBlipInSeg(liveAbs, aDead);
+    sse.registerBlipInSeg(liveAbs, aAlive);
+    aDead.fadeStart = nowSec - 10; // expired (>= 6.5s)
+    liveAbs._hasAbsorbing = true;
+    render.drawFlatlineSegment(makeSpotSpy(), liveAbs, 500, -500, 1000, 300, '#00e676', true, nowSec, 60, false);
+    assert(liveAbs.blips.length === 1 && liveAbs.blips[0] === aAlive, '30c: expired absorbing brick must be pruned from liveSeg');
+    assert(aAlive._segIdx === 0, `30c: surviving brick _segIdx must stay synchronized (expected 0, got ${aAlive._segIdx})`);
+    assert(liveAbs._colBlips.get(100).length === 1 && liveAbs._colBlips.get(100)[0] === aAlive, '30c: expired absorbing brick must be scrubbed from _colBlips');
+
+    // 30d. Mid-reveal block_disconnected produces zero duplicate blips in oldSeg.blips
+    const sReorg = resetState({ virtualX: 500, zoom: 1.6, autoFollow: true, _revealEnabled: true });
+    installTxs(30, false);
+    const orphHash = 'ab'.repeat(32);
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_inclusion',
+        hash: orphHash,
+        height: 901000,
+        confirmed_txids: [txid(0), txid(1), txid(2)],
+    }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details',
+        hash: orphHash,
+        height: 901000,
+        timestamp: nowSec,
+        tx_count: 3,
+        total_fees: 3000,
+        size: 1000,
+        weight: 4000,
+        observed_at: nowSec,
+    }));
+    assert(!!sReorg._reveal && sReorg._reveal.hash === orphHash, '30d: reveal should be active before disconnect');
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_disconnected', hash: orphHash }));
+    const mergedLive = sReorg.timeline[sReorg.timeline.length - 1];
+    const activeBlips = mergedLive.blips.filter((b) => b && !b._removed);
+    assert(
+        activeBlips.length === 30 && mergedLive._blipsByTxid.size === 30,
+        `30d: mid-reveal block_disconnected must restore exact 30 bricks with zero duplicates (blips=${activeBlips.length}, map=${mergedLive._blipsByTxid.size})`,
+    );
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);
