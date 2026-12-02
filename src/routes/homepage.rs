@@ -260,7 +260,7 @@ pub fn HomePage() -> impl IntoView {
                 class="group block opacity-0 animate-slideup mb-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl"
                 style="animation-delay: 100ms"
             >
-                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:h-[200px] bg-[#0d2137] border border-white/10 group-hover:border-[#f7931a]/40 rounded-2xl overflow-hidden transition-all duration-200 group-hover:scale-[1.005] active:scale-[0.995]">
+                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:min-h-[12.5rem] bg-[#0d2137] border border-white/10 group-hover:border-[#f7931a]/40 rounded-2xl overflow-hidden transition-all duration-200 group-hover:scale-[1.005] active:scale-[0.995]">
                     <div class="order-last lg:order-first -mt-5 lg:mt-0 px-5 pb-5 pt-0 sm:px-7 sm:pb-6 lg:px-8 lg:py-6 flex flex-col justify-center gap-2 relative z-10">
                         <h3 class="text-2xl sm:text-[1.75rem] lg:text-[2rem] font-title font-semibold tracking-wide text-white leading-[1.1] group-hover:text-[#f4a949] transition-colors">
                             "The Bitcoin Observatory"
@@ -274,11 +274,11 @@ pub fn HomePage() -> impl IntoView {
                             </span>
                         </div>
                     </div>
-                    <div class="order-first lg:order-last relative h-[135px] sm:h-[170px] lg:h-full bg-[#091526] overflow-hidden">
+                    <div class="order-first lg:order-last relative h-[135px] sm:h-[170px] lg:h-auto bg-[#091526] overflow-hidden">
                         <img
                             src="/img/observatory_hero.png"
                             alt="The Bitcoin Observatory dome"
-                            class="w-full h-full object-cover object-[center_45%]"
+                            class="absolute inset-0 w-full h-full object-cover object-[center_45%]"
                             loading="lazy"
                         />
                         <div

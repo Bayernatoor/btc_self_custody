@@ -21,7 +21,7 @@ use leptos::html::Div;
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
-use leptos_use::{on_click_outside_with_options, OnClickOutsideOptions};
+use leptos_use::on_click_outside;
 
 // ---------------------------------------------------------------------------
 // Chart memo macro: pure derivation, no timing issues
@@ -528,11 +528,8 @@ pub fn ObservatoryNav() -> impl IntoView {
 
     let (site_menu_open, set_site_menu_open) = signal(false);
     let site_menu_ref = NodeRef::<Div>::new();
-    let _ = on_click_outside_with_options(
-        site_menu_ref,
-        move |_| set_site_menu_open.set(false),
-        OnClickOutsideOptions::default().ignore(["#obs-site-switcher-btn"]),
-    );
+    let _ =
+        on_click_outside(site_menu_ref, move |_| set_site_menu_open.set(false));
 
     let pages: Vec<(&'static str, &'static str)> = vec![
         ("/observatory", "Readings"),
@@ -644,7 +641,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                 // keep a single 56px header instead of losing 42px to a second row)
                 <nav
                     aria-label="Observatory navigation"
-                    class="hidden lg:flex items-stretch h-14 gap-0.5 2xl:gap-1.5 flex-1 min-w-0"
+                    class="hidden lg:flex items-stretch h-14 gap-0.5 2xl:gap-1.5 flex-1 min-w-0 overflow-x-auto scrollbar-hide"
                 >
                     {pages_desktop.into_iter().map(|(href, label)| {
                         let href_str = href.to_string();
@@ -674,7 +671,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                 </nav>
 
                 // Right cluster: live node ticker pill + right-aligned site menu button
-                <div class="relative ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div class="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
                     <a
                         href="/observatory/heartbeat"
                         title="Live archival node telemetry — open Block Heartbeat"
@@ -701,47 +698,47 @@ pub fn ObservatoryNav() -> impl IntoView {
                         }}
                     </a>
 
-                    <button
-                        id="obs-site-switcher-btn"
-                        type="button"
-                        aria-label="Site navigation"
-                        aria-haspopup="menu"
-                        aria-expanded=move || site_menu_open.get().to_string()
-                        title="Site navigation (Home, Guides, Help Desk, About)"
-                        class="inline-flex items-center justify-center w-8 h-8 text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
-                        on:click=move |_| set_site_menu_open.update(|v| *v = !*v)
-                    >
-                        <svg
-                            class="w-4 h-4 transition-transform duration-200"
-                            class:rotate-90=move || site_menu_open.get()
-                            fill="none"
-                            stroke="currentColor"
-                            viewBox="0 0 24 24"
-                            stroke-width="2"
-                            aria-hidden="true"
+                    <div node_ref=site_menu_ref class="relative shrink-0">
+                        <button
+                            id="obs-site-switcher-btn"
+                            type="button"
+                            aria-label="Site navigation"
+                            aria-haspopup="menu"
+                            aria-expanded=move || site_menu_open.get().to_string()
+                            title="Site navigation (Home, Guides, Help Desk, About)"
+                            class="inline-flex items-center justify-center w-8 h-8 text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                            on:click=move |_| set_site_menu_open.update(|v| *v = !*v)
                         >
-                            <path
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                d="M4 6h16M4 12h16M4 18h16"
-                                class:hidden=move || site_menu_open.get()
-                            />
-                            <path
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                d="M6 18L18 6M6 6l12 12"
-                                class:hidden=move || !site_menu_open.get()
-                            />
-                        </svg>
-                    </button>
+                            <svg
+                                class="w-4 h-4 pointer-events-none transition-transform duration-200"
+                                class:rotate-90=move || site_menu_open.get()
+                                fill="none"
+                                stroke="currentColor"
+                                viewBox="0 0 24 24"
+                                stroke-width="2"
+                                aria-hidden="true"
+                            >
+                                <path
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    d="M4 6h16M4 12h16M4 18h16"
+                                    class:hidden=move || site_menu_open.get()
+                                />
+                                <path
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    d="M6 18L18 6M6 6l12 12"
+                                    class:hidden=move || !site_menu_open.get()
+                                />
+                            </svg>
+                        </button>
 
-                    // Right-anchored site navigation popover (mirrors NavBar dropdown)
-                    <div
-                        node_ref=site_menu_ref
-                        role="menu"
-                        class="absolute right-0 top-full mt-2 w-56 bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 z-50"
-                        class:hidden=move || !site_menu_open.get()
-                    >
+                        // Right-anchored site navigation popover (mirrors NavBar dropdown)
+                        <div
+                            role="menu"
+                            class="absolute right-0 top-full mt-2 w-56 bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 z-50"
+                            class:hidden=move || !site_menu_open.get()
+                        >
                         <a
                             href="/"
                             role="menuitem"
@@ -786,6 +783,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                             </svg>
                             <span>"About"</span>
                         </a>
+                        </div>
                     </div>
                 </div>
             </div>

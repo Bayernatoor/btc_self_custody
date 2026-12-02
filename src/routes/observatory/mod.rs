@@ -134,12 +134,12 @@ pub fn ObservatoryPage() -> impl IntoView {
         >
             // Split dome hero branding: only on Readings (/observatory)
             <Show when=move || on_dashboard.get()>
-                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:h-[172px] xl:h-[195px] 2xl:h-[220px] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4 sm:mb-5">
-                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-7 lg:py-4 xl:px-9 xl:py-5 flex flex-col justify-center gap-1.5 sm:gap-2 relative z-10">
+                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:min-h-[11rem] xl:min-h-[12.25rem] 2xl:min-h-[13.75rem] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4 sm:mb-5">
+                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-7 lg:py-5 xl:px-9 xl:py-6 flex flex-col justify-center gap-1.5 sm:gap-2 relative z-10">
                         <h1 class="text-[26px] sm:text-3xl lg:text-[2rem] xl:text-[2.25rem] 2xl:text-[2.5rem] font-title font-semibold tracking-wide text-white leading-[1.1]">
                             "The Bitcoin Observatory"
                         </h1>
-                        <p class="text-[13px] sm:text-sm xl:text-[15px] text-white/75 leading-relaxed text-balance">
+                        <p class="text-[13px] sm:text-sm xl:text-[15px] text-white/75 leading-relaxed max-sm:text-balance">
                             "Live network telemetry, historical records, and interactive charts from my own node."
                         </p>
                         <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1">
@@ -166,11 +166,11 @@ pub fn ObservatoryPage() -> impl IntoView {
                             </a>
                         </div>
                     </div>
-                    <div class="order-first lg:order-last relative h-[126px] sm:h-[160px] lg:h-full bg-[#091526] overflow-hidden">
+                    <div class="order-first lg:order-last relative h-[126px] sm:h-[160px] lg:h-auto bg-[#091526] overflow-hidden">
                         <img
                             src="/img/observatory_hero.png"
                             alt="The Bitcoin Observatory dome"
-                            class="w-full h-full object-cover object-[center_45%]"
+                            class="absolute inset-0 w-full h-full object-cover object-[center_45%]"
                         />
                         <div
                             class="hidden lg:block absolute inset-0 pointer-events-none"

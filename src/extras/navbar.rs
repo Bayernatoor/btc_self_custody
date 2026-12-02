@@ -1,6 +1,6 @@
 use leptos::html::Div;
 use leptos::prelude::*;
-use leptos_use::{on_click_outside_with_options, OnClickOutsideOptions};
+use leptos_use::on_click_outside;
 
 #[allow(clippy::redundant_closure)]
 #[component]
@@ -19,11 +19,8 @@ pub fn NavBar() -> impl IntoView {
         p == "/observatory" || p.starts_with("/observatory/")
     });
 
-    let _ = on_click_outside_with_options(
-        navbar_menu,
-        move |_event| set_menu_open.set(false),
-        OnClickOutsideOptions::default().ignore(["#navbar_hamburger_menu"]),
-    );
+    let _ =
+        on_click_outside(navbar_menu, move |_event| set_menu_open.set(false));
 
     let nav_links: [(&'static str, &'static str); 4] = [
         ("/guides", "Guides"),
@@ -73,53 +70,47 @@ pub fn NavBar() -> impl IntoView {
                     }).collect::<Vec<_>>()}
                 </div>
 
-                // Mobile / tablet hamburger (mirrors ObservatoryNav's right-side site menu button)
-                <button
-                    id="navbar_hamburger_menu"
-                    type="button"
-                    aria-label="Toggle menu"
-                    aria-haspopup="menu"
-                    aria-expanded=move || menu_open.get().to_string()
-                    on:click=move |_| set_menu_open.update(|v| *v = !*v)
-                    class="flex lg:hidden items-center justify-center w-8 h-8 text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
-                >
-                    <svg
-                        class="w-4 h-4 transition-transform duration-200"
-                        class:rotate-90=move || menu_open.get()
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        aria-hidden="true"
+                // Mobile / tablet hamburger + right-anchored dropdown inside one click-outside root
+                <div node_ref=navbar_menu class="relative lg:hidden shrink-0">
+                    <button
+                        id="navbar_hamburger_menu"
+                        type="button"
+                        aria-label="Toggle menu"
+                        aria-haspopup="menu"
+                        aria-expanded=move || menu_open.get().to_string()
+                        on:click=move |_| set_menu_open.update(|v| *v = !*v)
+                        class="flex items-center justify-center w-8 h-8 text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
                     >
-                        <path
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            d="M4 6h16M4 12h16M4 18h16"
-                            class:hidden=move || menu_open.get()
-                        />
-                        <path
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            d="M6 18L18 6M6 6l12 12"
-                            class:hidden=move || !menu_open.get()
-                        />
-                    </svg>
-                </button>
-            </div>
+                        <svg
+                            class="w-4 h-4 pointer-events-none transition-transform duration-200"
+                            class:rotate-90=move || menu_open.get()
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            aria-hidden="true"
+                        >
+                            <path
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                d="M4 6h16M4 12h16M4 18h16"
+                                class:hidden=move || menu_open.get()
+                            />
+                            <path
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                d="M6 18L18 6M6 6l12 12"
+                                class:hidden=move || !menu_open.get()
+                            />
+                        </svg>
+                    </button>
 
-            // Mobile dropdown
-            <div
-                node_ref=navbar_menu
-                role="menu"
-                // Anchored to the navbar (which is sticky, so it is the containing
-                // block) rather than the viewport. `fixed top-12` assumed the navbar
-                // sat at the very top of the page, so anything above it (the advisory
-                // banner) pushed the navbar down and left this menu floating over the
-                // banner instead of under the hamburger.
-                class="lg:hidden absolute top-full right-3 sm:right-4 mt-2 z-50 w-56 overflow-hidden"
-                class:hidden=move || !menu_open.get()
-            >
+                    // Mobile dropdown
+                    <div
+                        role="menu"
+                        class="absolute top-full right-0 mt-2 z-50 w-56 overflow-hidden"
+                        class:hidden=move || !menu_open.get()
+                    >
                 <div
                     class="bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 animate-slidedown"
                 >
@@ -170,6 +161,8 @@ pub fn NavBar() -> impl IntoView {
                         </svg>
                         <span>"About"</span>
                     </a>
+                </div>
+                    </div>
                 </div>
             </div>
         </nav>

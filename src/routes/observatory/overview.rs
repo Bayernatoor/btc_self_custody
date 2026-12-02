@@ -1517,7 +1517,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                             {move || hero_tip_age.get()}
                         </span>
                     </div>
-                    <div class="text-2xl sm:text-[30px] font-bold font-mono tabular-nums tracking-tight text-[#f7931a] leading-tight mb-1.5">
+                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-[#f7931a] leading-tight mb-1.5">
                         <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_height.get())>
                             {move || hero_height.get()}
                         </span>
@@ -1538,7 +1538,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         </span>
                         <span class="text-[11.5px] text-white/65">"Est. target"</span>
                     </div>
-                    <div class="text-2xl sm:text-[30px] font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
+                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
                         <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_fee.get())>
                             {move || hero_next_fee.get()}
                         </span>
@@ -1566,7 +1566,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                             {move || hero_mempool_rate.get()}
                         </span>
                     </div>
-                    <div class="text-2xl sm:text-[30px] font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
+                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
                         <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_mempool.get())>
                             {move || hero_mempool_vmb.get()}
                         </span>
@@ -1591,7 +1591,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                             {move || hero_sats_per_dollar.get()}
                         </span>
                     </div>
-                    <div class="text-2xl sm:text-[30px] font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
+                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
                         <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_price.get())>
                             {move || hero_price.get()}
                         </span>
@@ -1679,7 +1679,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                 ""
                             };
                             format!(
-                                "hb-no-scrollbar overflow-x-auto select-none grid grid-flow-col auto-cols-[195px] sm:auto-cols-[210px] gap-2.5 {cursor_cls} {smooth_cls}"
+                                "hb-no-scrollbar overflow-x-auto select-none grid grid-flow-col auto-cols-[12.5rem] sm:auto-cols-[13.5rem] gap-2.5 {cursor_cls} {smooth_cls}"
                             )
                         }
                         on:scroll=move |_| sync_blocks_scroll()

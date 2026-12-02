@@ -9,25 +9,24 @@ on:
 jobs:
   e2e:
     if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    # Pin to the official Playwright container matching e2e/package.json so
+    # GitHub runner OS upgrades never break browser dependencies again.
+    container:
+      image: mcr.microsoft.com/playwright:v1.60.0-noble
+      options: --ipc=host
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: e2e
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: 
-          node-version: 20
-          cache: npm
-          cache-dependency-path: e2e/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
       - name: Wait for site healthy
         working-directory: .
-        run: | 
+        run: |
           for i in {1..30}; do
-            if curl -sf https://wehodlbtc.com > /dev/null; then exit 0; fi
+            if curl -sf https://www.wehodlbtc.com/api/stats/live > /dev/null; then exit 0; fi
             sleep 2
           done
           exit 1
