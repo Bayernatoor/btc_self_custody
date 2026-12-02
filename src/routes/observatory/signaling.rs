@@ -193,14 +193,14 @@ fn ProposalCard(
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-white/10 text-white/80">
                     {proposal.category}
                 </span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-400/30">
                     {format!("BIP status: {}", proposal.status)}
                 </span>
                 {proposal.has_live_tracker.then(|| view! {
                     <button
                         type="button"
                         on:click=move |_| on_jump_live.run(())
-                        class="ml-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                        class="ml-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/25 transition-colors cursor-pointer"
                     >
                         <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
                         "View live tracker \u{2192}"
@@ -468,8 +468,11 @@ pub fn SignalingPage() -> impl IntoView {
                     <span class="text-[11px] font-mono text-white/40">{PROPOSALS.len()}</span>
                 </button>
             </div>
-            <span class="text-[11px] font-mono text-white/50 pb-2">
-                {format!("Signaling live from node \u{b7} Editorial BIP status reviewed {LAST_REVIEWED}")}
+            <span class="text-[11px] tabular-nums text-white/55 pb-2">
+                {format!("BIP statuses reviewed {LAST_REVIEWED} \u{b7} ")}
+                <a href="/observatory/learn/methodology" class="text-white/70 hover:text-[#f7931a] transition-colors">
+                    "Methodology"
+                </a>
             </span>
         </div>
 
@@ -483,12 +486,7 @@ pub fn SignalingPage() -> impl IntoView {
             class=move || if active_tab.get() == HorizonTab::Live { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
-                <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <h2 class="text-lg sm:text-xl font-bold text-white">"Live On-Chain Telemetry"</h2>
-                    <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
-                        "Measured directly from node blocks"
-                    </span>
-                </div>
+                <h2 class="text-lg sm:text-xl font-bold text-white">"Live On-Chain Telemetry"</h2>
                 <p class="text-xs sm:text-sm text-white/70 mt-1">
                     "Live scan of BIP-9 version bits across the current 2,016-block retarget window, followed by per-block BIP-54 coinbase compatibility tracking."
                 </p>
@@ -513,7 +511,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                     "Active BIP-9 Version-Bit Signaling Detected"
                                                 }}
                                             </h3>
-                                            <p class="text-xs text-white/70 mt-0.5 font-mono">
+                                            <p class="text-xs text-white/70 mt-0.5 tabular-nums">
                                                 {format!(
                                                     "Retarget period #{} \u{b7} Blocks #{}\u{2013}#{} ({} / 2,016 mined)",
                                                     format_number(scan.period),
@@ -524,9 +522,9 @@ pub fn SignalingPage() -> impl IntoView {
                                             </p>
                                         </div>
                                         <span class=if none_active {
-                                            "px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-white/10 text-white/80 self-start"
+                                            "px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums bg-white/10 text-white/80 self-start"
                                         } else {
-                                            "px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/40 self-start"
+                                            "px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/40 self-start"
                                         }>
                                             {if none_active {
                                                 "0 active bits (>= 1%)".to_string()
@@ -547,8 +545,8 @@ pub fn SignalingPage() -> impl IntoView {
                                             };
                                             view! {
                                                 <div class=cls title=format!("Bit {}: {} of {} blocks ({:.2}%)", b.bit, b.signaled_count, scan.blocks_mined, b.signaled_pct)>
-                                                    <div class="text-[10px] font-mono text-white/65">{format!("Bit {}", b.bit)}</div>
-                                                    <div class=if hot { "text-xs font-mono font-bold text-[#f7931a]" } else { "text-xs font-mono text-white/80" }>
+                                                    <div class="text-[10px] text-white/65">{format!("Bit {}", b.bit)}</div>
+                                                    <div class=if hot { "text-xs font-mono tabular-nums font-bold text-[#f7931a]" } else { "text-xs font-mono tabular-nums text-white/80" }>
                                                         {format!("{:.1}%", b.signaled_pct)}
                                                     </div>
                                                 </div>
@@ -860,12 +858,7 @@ pub fn SignalingPage() -> impl IntoView {
             class=move || if active_tab.get() == HorizonTab::History { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
-                <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <h2 class="text-lg sm:text-xl font-bold text-white">"Soft-Fork Activation History"</h2>
-                    <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
-                        "Reconstructed from stored block headers & coinbases"
-                    </span>
-                </div>
+                <h2 class="text-lg sm:text-xl font-bold text-white">"Soft-Fork Activation History"</h2>
                 <p class="text-xs sm:text-sm text-white/70 mt-1">
                     "Consensus change in Bitcoin is rare by design. Compare how past soft forks locked in alongside contested proposals that failed or were called off."
                 </p>
@@ -885,9 +878,9 @@ pub fn SignalingPage() -> impl IntoView {
                                 .cloned()
                                 .unwrap();
                             let outcome_cls = if active.outcome == "Activated" {
-                                "px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35"
+                                "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35"
                             } else {
-                                "px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-red-500/15 text-red-300 border border-red-400/35"
+                                "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-300 border border-red-400/35"
                             };
                             let act_height = active.activation_height;
                             let periods_label = active
@@ -956,17 +949,17 @@ pub fn SignalingPage() -> impl IntoView {
                                         <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3 shrink-0 min-w-[260px]">
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
                                                 <div class="text-[10px] uppercase tracking-wider text-white/60">"Mechanism"</div>
-                                                <div class="text-xs font-mono text-white font-semibold mt-0.5">{active.mechanism.clone()}</div>
+                                                <div class="text-xs text-white font-semibold mt-0.5">{active.mechanism.clone()}</div>
                                             </div>
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
                                                 <div class="text-[10px] uppercase tracking-wider text-white/60">"Lock-in Pace"</div>
-                                                <div class="text-xs font-mono text-[#f7931a] font-semibold mt-0.5">{periods_label}</div>
+                                                <div class="text-xs text-[#f7931a] font-semibold tabular-nums mt-0.5">{periods_label}</div>
                                             </div>
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
                                                 <div class="text-[10px] uppercase tracking-wider text-white/60">
                                                     {if act_height.is_some() { "Activation" } else { "Outcome Date" }}
                                                 </div>
-                                                <div class="text-xs font-mono text-white font-semibold mt-0.5">
+                                                <div class="text-xs font-mono tabular-nums text-white font-semibold mt-0.5">
                                                     {match act_height {
                                                         Some(h) => view! {
                                                             <button
@@ -981,7 +974,7 @@ pub fn SignalingPage() -> impl IntoView {
                                             </div>
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
                                                 <div class="text-[10px] uppercase tracking-wider text-white/60">"Signaled Blocks"</div>
-                                                <div class="text-xs font-mono text-white font-semibold mt-0.5">{format_number(active.total_signaling_blocks)}</div>
+                                                <div class="text-xs font-mono tabular-nums text-white font-semibold mt-0.5">{format_number(active.total_signaling_blocks)}</div>
                                             </div>
                                         </div>
                                     </div>
@@ -1017,12 +1010,7 @@ pub fn SignalingPage() -> impl IntoView {
             class=move || if active_tab.get() == HorizonTab::Proposals { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
-                <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <h2 class="text-lg sm:text-xl font-bold text-white">"Active Consensus Proposals"</h2>
-                    <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-400/30">
-                        "Editorial reference (off-chain BIPs repo)"
-                    </span>
-                </div>
+                <h2 class="text-lg sm:text-xl font-bold text-white">"Active Consensus Proposals"</h2>
                 <p class="text-xs sm:text-sm text-white/70 mt-1">
                     "Most Bitcoin protocol proposals spend years in review and never reach the chain. Each brief states what the proposal changes, what it enables, and what both sides argue without taking a position."
                 </p>

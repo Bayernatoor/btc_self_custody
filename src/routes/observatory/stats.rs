@@ -39,7 +39,7 @@ fn StatCard(
             tabindex=if tooltip.is_some() { "0" } else { "-1" }
         >
             <p class="text-[10px] sm:text-xs text-white/70 uppercase tracking-wider mb-1">{label}</p>
-            <p class="text-base sm:text-lg font-semibold text-[#f7931a] font-mono truncate" title=move || value.get()>
+            <p class="text-base sm:text-lg font-semibold text-[#f7931a] font-mono tabular-nums truncate" title=move || value.get()>
                 {move || value.get()}
             </p>
             {sub.map(|s| view! {
@@ -122,9 +122,9 @@ fn ExtremeCard(
             <div class="flex items-center justify-between mb-1.5">
                 <p class="text-[10px] sm:text-xs text-[#a3b5c7] uppercase tracking-wider font-medium">{label}</p>
             </div>
-            <p class="text-lg sm:text-xl font-bold text-[#f7931a] font-mono truncate mb-2">{value}</p>
+            <p class="text-lg sm:text-xl font-bold text-[#f7931a] font-mono tabular-nums truncate mb-2">{value}</p>
             <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] text-white/80 font-mono truncate">"Block #"{height_str}</span>
+                <span class="text-[11px] text-white/80 font-mono tabular-nums truncate">"Block #"{height_str}</span>
                 <span class="text-[11px] text-[#f7931a]/85 truncate text-right font-medium">{miner}</span>
             </div>
             <div class="text-[10px] text-white/60 mt-0.5">{date}</div>
@@ -720,7 +720,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                     tabindex="0"
                 >
                     <span class="text-[11px] font-bold leading-none">"\u{20bf}"</span>
-                    <span class="text-[10px] font-mono uppercase tracking-wider">"About dates"</span>
+                    <span class="text-[10px] font-medium uppercase tracking-wider">"About dates"</span>
                 </span>
             </div>
             <super::shared::RangeSelector/>

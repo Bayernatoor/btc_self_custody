@@ -308,7 +308,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                         <circle cx="12" cy="12" r="10"/>
                         <path d="M12 16v-4M12 8h.01"/>
                     </svg>
-                    <span class="hidden sm:inline text-[11px] font-mono uppercase tracking-wider">"About"</span>
+                    <span class="hidden sm:inline text-[11px] font-medium uppercase tracking-wider">"About"</span>
                 </button>
                 <a href="/observatory/heartbeat" class="text-xs text-white/65 hover:text-[#f7931a] transition-colors">
                     "Live on the Heartbeat \u{2192}"
@@ -399,8 +399,8 @@ pub fn WhaleWatchPage() -> impl IntoView {
         // Main tx list
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
             <div class="flex items-center justify-between px-3 sm:px-4 py-2.5 border-b border-white/10">
-                <span class="text-[10px] sm:text-xs font-mono text-white/80 uppercase tracking-wider">"Transactions"</span>
-                <span class="text-[10px] sm:text-xs font-mono text-white/65">
+                <span class="text-[10px] sm:text-xs font-semibold text-white/80 uppercase tracking-wider">"Transactions"</span>
+                <span class="text-[10px] sm:text-xs tabular-nums text-white/65">
                     {move || match tx_list.get() {
                         Some(Ok(p)) => format!("{} total", p.total),
                         _ => "Loading...".to_string(),
@@ -448,11 +448,11 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         if current_page > 0 { set_page.set(current_page - 1); }
                                     }
                                     disabled=move || page.get() == 0
-                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-mono bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-medium bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                                 >
                                     "\u{2190} Prev"
                                 </button>
-                                <span class="text-[10px] sm:text-xs font-mono text-white/70">
+                                <span class="text-[10px] sm:text-xs tabular-nums text-white/70">
                                     {format!("Page {} of {}", current_page + 1, total_pages)}
                                 </span>
                                 <button
@@ -464,7 +464,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         let p = page.get();
                                         p + 1 >= total_pages
                                     }
-                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-mono bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-medium bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                                 >
                                     "Next \u{2192}"
                                 </button>
@@ -525,9 +525,9 @@ fn StatsCards(
 fn StatCard(label: String, value: String, sub: String) -> impl IntoView {
     view! {
         <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4">
-            <div class="text-[10px] font-mono text-white/70 uppercase tracking-wider mb-1">{label}</div>
-            <div class="text-xl sm:text-2xl font-bold text-[#f7931a] font-mono leading-tight">{value}</div>
-            <div class="text-[11px] font-mono text-white/60 mt-0.5">{sub}</div>
+            <div class="text-[10px] font-semibold text-white/70 uppercase tracking-wider mb-1">{label}</div>
+            <div class="text-xl sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">{value}</div>
+            <div class="text-[11px] text-white/60 tabular-nums mt-0.5">{sub}</div>
         </div>
     }
 }
@@ -539,7 +539,7 @@ fn TopLeaderboard(
     view! {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
             <div class="px-3 sm:px-4 py-2.5 border-b border-white/10">
-                <span class="text-[10px] sm:text-xs font-mono text-[#ffd700] uppercase tracking-wider">
+                <span class="text-[10px] sm:text-xs font-semibold text-[#ffd700] uppercase tracking-wider">
                     "\u{2605} Top 10 by Value"
                 </span>
             </div>
@@ -594,19 +594,19 @@ fn LeaderRow(rank: usize, tx: NotableTxInfo) -> impl IntoView {
 
     view! {
         <div
-            class="flex items-baseline gap-x-3 gap-y-0.5 flex-wrap px-3 sm:px-4 py-2 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
+            class="flex items-baseline gap-x-3 gap-y-0.5 flex-wrap px-3 sm:px-4 py-2 border-b border-white/5 text-xs cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
             on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
         >
-            <span class="text-white/60 w-5 shrink-0">{format!("#{}", rank)}</span>
-            <span class="font-bold shrink-0" style=format!("color: {}", type_color)>
+            <span class="font-mono tabular-nums text-white/60 w-5 shrink-0">{format!("#{}", rank)}</span>
+            <span class="font-mono tabular-nums font-bold shrink-0" style=format!("color: {}", type_color)>
                 {format!("${}", usd_str)}
             </span>
-            <span class="text-white/85 shrink-0">{btc_str}</span>
-            <span class="text-[10px] shrink-0" style=format!("color: {}", type_color)>
+            <span class="font-mono tabular-nums text-white/85 shrink-0">{btc_str}</span>
+            <span class="text-[11px] font-medium shrink-0" style=format!("color: {}", type_color)>
                 {type_label}
             </span>
-            <span class="text-white/65 text-[11px] ml-auto shrink-0 hidden sm:inline">{txid_short}</span>
-            <span class="text-white/60 text-[11px] shrink-0">{time_str}</span>
+            <span class="font-mono text-white/65 text-[11px] ml-auto shrink-0 hidden sm:inline">{txid_short}</span>
+            <span class="font-mono tabular-nums text-white/60 text-[11px] shrink-0">{time_str}</span>
         </div>
     }
 }
@@ -679,12 +679,12 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
 
     view! {
         <div
-            class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs font-mono cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
+            class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
             on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
         >
             // Row 1: primary badge + secondary tags + value + BTC
             <div class="flex items-baseline gap-x-2 sm:gap-x-3 flex-wrap gap-y-0.5">
-                <span class="font-bold shrink-0" style=format!("color: {}", type_color)>
+                <span class="font-semibold shrink-0" style=format!("color: {}", type_color)>
                     {type_label}
                 </span>
                 {secondary.into_iter().map(|slug| {
@@ -699,18 +699,18 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
                         </span>
                     }
                 }).collect::<Vec<_>>()}
-                <span class="text-[#f7931a] font-semibold shrink-0">{format!("${}", usd_str)}</span>
-                <span class="text-white/85 shrink-0">{btc_str}</span>
+                <span class="font-mono tabular-nums text-[#f7931a] font-semibold shrink-0">{format!("${}", usd_str)}</span>
+                <span class="font-mono tabular-nums text-white/85 shrink-0">{btc_str}</span>
                 {raw_hint.map(|rh| view! {
-                    <span class="text-white/55 text-[11px] shrink-0 hidden md:inline">{rh}</span>
+                    <span class="font-mono tabular-nums text-white/55 text-[11px] shrink-0 hidden md:inline">{rh}</span>
                 })}
                 {mime_badge.map(|m| view! {
-                    <span class="px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white/80 border border-white/15 shrink-0">{m}</span>
+                    <span class="font-mono px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white/80 border border-white/15 shrink-0">{m}</span>
                 })}
-                <span class="text-white/75 shrink-0 hidden sm:inline">{io_str}</span>
-                <span class="text-white/75 shrink-0 hidden sm:inline">{fee_str}</span>
+                <span class="font-mono tabular-nums text-white/75 shrink-0 hidden sm:inline">{io_str}</span>
+                <span class="font-mono tabular-nums text-white/75 shrink-0 hidden sm:inline">{fee_str}</span>
                 <span class=if confirmed {
-                    "text-emerald-300/85 text-[11px] shrink-0"
+                    "font-mono tabular-nums text-emerald-300/85 text-[11px] shrink-0"
                 } else {
                     "text-amber-300/80 text-[11px] shrink-0"
                 }>
@@ -718,11 +718,11 @@ fn TxRow(tx: NotableTxInfo) -> impl IntoView {
                     " "
                     {conf_badge}
                 </span>
-                <span class="text-white/60 text-[11px] ml-auto shrink-0">{time_str}</span>
-                <span class="text-white/65 text-[11px] shrink-0 hidden sm:inline">{txid_short}</span>
+                <span class="font-mono tabular-nums text-white/60 text-[11px] ml-auto shrink-0">{time_str}</span>
+                <span class="font-mono text-white/65 text-[11px] shrink-0 hidden sm:inline">{txid_short}</span>
             </div>
             // Row 2: mobile-only compact details
-            <div class="flex items-baseline gap-2 mt-0.5 sm:hidden text-[11px] text-white/65">
+            <div class="flex items-baseline gap-2 mt-0.5 sm:hidden text-[11px] font-mono tabular-nums text-white/65">
                 <span>{io_str_mobile}</span>
                 <span>{fee_str_mobile}</span>
                 <span>{txid_short_mobile}</span>

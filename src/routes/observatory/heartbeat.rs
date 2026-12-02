@@ -943,15 +943,15 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         style=move || format!("background-color: {}", status_color.get())
                                     ></span>
                                 </span>
-                                <span class="text-[11px] sm:text-xs text-white/60 font-mono">{status_label}</span>
+                                <span class="text-[11px] sm:text-xs font-medium text-white/65">{status_label}</span>
                             </div>
                             <span class="text-xs sm:text-sm text-[#00e676] font-mono font-semibold tabular-nums">{block_height}</span>
                         </div>
                         // Mobile/tablet timer + fullscreen sits right of status on row 1
-                        <div class="flex lg:hidden items-center gap-2 text-[11px] sm:text-xs text-[#00e676] font-mono tabular-nums">
+                        <div class="flex lg:hidden items-center gap-2 text-[11px] sm:text-xs text-[#00e676]">
                             <span class="truncate">
                                 <span class="hidden sm:inline text-white/55">"Last block: "</span>
-                                {time_since}
+                                <span class="font-mono tabular-nums">{time_since}</span>
                             </span>
                             <button
                                 id="heartbeat-fullscreen-btn-mobile"
@@ -987,7 +987,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 spellcheck="false"
                                 placeholder="Search txid, #height, or block hash..."
                                 aria-label="Search transaction ID, block height, or block hash"
-                                class="w-full pl-2.5 pr-7 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-xs sm:text-xs font-mono text-white/90 placeholder-white/40 focus:border-[#00e676]/60 focus:bg-white/[0.09] focus:outline-none transition-colors"
+                                class="w-full pl-2.5 pr-7 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-mono text-white/90 placeholder-white/40 placeholder:font-sans focus:border-[#00e676]/60 focus:bg-white/[0.09] focus:outline-none transition-colors"
                                 prop:value=move || search_query.get()
                                 on:input=move |ev| {
                                     set_search_query.set(event_target_value(&ev));
@@ -1017,7 +1017,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     type="button"
                                     aria-label="Clear search"
                                     title="Clear search"
-                                    class="absolute right-1.5 text-white/45 hover:text-white/85 text-xs font-mono px-1 cursor-pointer transition-colors"
+                                    class="absolute right-1.5 text-white/45 hover:text-white/85 text-xs px-1 cursor-pointer transition-colors"
                                     on:click=move |_| {
                                         set_search_query.set(String::new());
                                         set_search_feedback.set(None);
@@ -1031,7 +1031,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             type="button"
                             aria-label="Search"
                             title="Search transaction or block"
-                            class="inline-flex items-center justify-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-[#00e676]/15 hover:bg-[#00e676]/25 border border-[#00e676]/40 text-xs font-mono font-semibold text-[#00e676] transition-colors cursor-pointer shrink-0"
+                            class="inline-flex items-center justify-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-[#00e676]/15 hover:bg-[#00e676]/25 border border-[#00e676]/40 text-xs font-semibold text-[#00e676] transition-colors cursor-pointer shrink-0"
                             on:click=move |_| {
                                 #[cfg(feature = "hydrate")]
                                 {
@@ -1054,7 +1054,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             id="heartbeat-landmarks-more-btn"
                             aria-haspopup="dialog"
                             title="Browse curated historic Landmark Blocks"
-                            class="inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-[#f7931a]/12 hover:bg-[#f7931a]/22 border border-[#f7931a]/40 hover:border-[#f7931a]/70 text-[11px] sm:text-xs font-mono font-semibold text-[#f7931a] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                            class="inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-[#f7931a]/12 hover:bg-[#f7931a]/22 border border-[#f7931a]/40 hover:border-[#f7931a]/70 text-[11px] sm:text-xs font-semibold text-[#f7931a] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                             on:click=move |_| {
                                 set_landmark_cat.set(None);
                                 set_landmark_filter.set(String::new());
@@ -1062,16 +1062,16 @@ pub fn HeartbeatPage() -> impl IntoView {
                             }
                         >
                             <span>"\u{2605}"</span>
-                            <span class="hidden sm:inline">{format!("Landmarks ({landmark_total})")}</span>
+                            <span class="hidden sm:inline">"Landmarks "<span class="font-mono tabular-nums">{format!("({landmark_total})")}</span></span>
                             <span class="sm:hidden">"Landmarks"</span>
                         </button>
                     </div>
 
                     // Desktop-only timer + fullscreen (right on lg+)
-                    <div class="hidden lg:flex items-center gap-2.5 text-xs lg:text-sm text-[#00e676] font-mono tabular-nums shrink-0">
+                    <div class="hidden lg:flex items-center gap-2.5 text-xs lg:text-sm text-[#00e676] shrink-0">
                         <span class="truncate">
                             <span class="text-white/75">"Last block: "</span>
-                            {time_since}
+                            <span class="font-mono tabular-nums">{time_since}</span>
                         </span>
                         // Fullscreen toggle: hidden on iOS where the API isn't supported
                         <button
@@ -1102,9 +1102,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                     {move || {
                         search_feedback.get().map(|(is_err, msg)| {
                             let bar_class = if is_err {
-                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-[#f44336]/25 bg-[#f44336]/10 text-[11px] font-mono text-[#ff8a80]"
+                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-[#f44336]/25 bg-[#f44336]/10 text-[11px] text-[#ff8a80]"
                             } else {
-                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-[#00e676]/20 bg-[#00e676]/10 text-[11px] font-mono text-[#00e676]"
+                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-[#00e676]/20 bg-[#00e676]/10 text-[11px] text-[#00e676]"
                             };
                             let title_msg = msg.clone();
                             view! {
@@ -1150,7 +1150,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             view! {
                                 <div
                                     id="heartbeat-pending-block-banner"
-                                    class="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#0a1929]/95 border border-[#38bdf8]/40 shadow-lg backdrop-blur-md text-xs font-mono text-[#bae6fd] whitespace-nowrap max-w-[calc(100%-1.5rem)]"
+                                    class="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#0a1929]/95 border border-[#38bdf8]/40 shadow-lg backdrop-blur-md text-xs text-[#bae6fd] tabular-nums whitespace-nowrap max-w-[calc(100%-1.5rem)]"
                                 >
                                     <span class="relative flex h-2 w-2 shrink-0">
                                         <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#38bdf8] opacity-75"></span>
@@ -1213,13 +1213,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                             view! {
                                 <div
                                     id="heartbeat-history-mode-banner"
-                                    class="absolute top-2 left-2 right-2 sm:top-3 sm:left-3 sm:right-auto z-20 flex flex-col gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#0a1929]/95 border border-[#f7931a]/45 shadow-xl backdrop-blur-md text-[11px] sm:text-xs font-mono text-white/90 sm:max-w-[min(38rem,calc(100%-1.5rem))]"
+                                    class="absolute top-2 left-2 right-2 sm:top-3 sm:left-3 sm:right-auto z-20 flex flex-col gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#0a1929]/95 border border-[#f7931a]/45 shadow-xl backdrop-blur-md text-[11px] sm:text-xs text-white/90 sm:max-w-[min(38rem,calc(100%-1.5rem))]"
                                 >
                                     <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
                                         <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#f7931a]/20 border border-[#f7931a]/50 text-[#f7931a]">
                                             "HISTORICAL VIEW"
                                         </span>
-                                        <span class="text-white/85 font-semibold tabular-nums">
+                                        <span class="font-mono text-white/85 font-semibold tabular-nums">
                                             {range_label}
                                         </span>
                                         <button
@@ -1276,9 +1276,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     {landmark_match.map(|lm| {
                                         let lm_color = lm.category.color();
                                         view! {
-                                            <div class="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2 pt-1 border-t border-white/10 font-sans text-[11px] sm:text-xs">
+                                            <div class="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2 pt-1 border-t border-white/10 text-[11px] sm:text-xs">
                                                 <span
-                                                    class="font-mono font-semibold shrink-0"
+                                                    class="font-semibold shrink-0"
                                                     style=format!("color: {lm_color}")
                                                 >
                                                     {format!("\u{2605} {} ({})", lm.title, lm.date)}
@@ -2506,7 +2506,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             >
                                 <path d="M2 20h14l4-7 5 18 6-26 5 22 4-7h22"/>
                             </svg>
-                            <p class="mt-3 text-sm text-white/60 font-mono animate-pulse">
+                            <p class="mt-3 text-sm text-white/60 animate-pulse">
                                 "Syncing live mempool..."
                             </p>
                         </div>
@@ -2516,7 +2516,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         <div class="text-4xl animate-bounce" style="animation-duration: 0.8s">
                             "\u{26CF}\u{FE0F}"
                         </div>
-                        <p class="mt-3 text-sm text-white/50 font-mono animate-pulse">
+                        <p class="mt-3 text-sm text-white/50 animate-pulse">
                             "New block found..."
                         </p>
                     </div>
@@ -2549,34 +2549,34 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <p>"Click a brick for transaction info"</p>
                                 </div>
                                 <div class="hidden sm:block pt-3 border-t border-white/10 text-left space-y-2">
-                                    <div class="text-[10px] font-mono uppercase tracking-wider text-white/35 text-center">"Keyboard shortcuts"</div>
-                                    <div class="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] font-mono text-white/60">
+                                    <div class="text-[10px] font-semibold uppercase tracking-wider text-white/45 text-center">"Keyboard shortcuts"</div>
+                                    <div class="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] text-white/65">
                                         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
                                             <span>"Pause / play"</span>
-                                            <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Space"</kbd>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Space"</kbd>
                                         </div>
                                         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
                                             <span>"Follow LIVE"</span>
-                                            <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"L"</kbd>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"L"</kbd>
                                         </div>
                                         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
                                             <span>"Step blocks"</span>
                                             <span class="inline-flex items-center gap-1">
-                                                <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2190}"</kbd>
-                                                <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2192}"</kbd>
+                                                <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2190}"</kbd>
+                                                <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2192}"</kbd>
                                             </span>
                                         </div>
                                         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
                                             <span>"Fit view"</span>
-                                            <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"F"</kbd>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"F"</kbd>
                                         </div>
                                         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
                                             <span>"Search"</span>
-                                            <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"/"</kbd>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"/"</kbd>
                                         </div>
                                         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
                                             <span>"Dismiss"</span>
-                                            <kbd class="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Esc"</kbd>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Esc"</kbd>
                                         </div>
                                     </div>
                                 </div>
@@ -2591,12 +2591,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // - <lg: 1 clean single-row control strip + slim mempool/fee strip below
                 <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 border-t border-white/10 bg-[#0a1929]/65">
                     // Mempool total + prominent live 60s tx/s badge (left on lg+, wraps cleanly on narrow phones)
-                    <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-[#00e676] font-mono tabular-nums min-w-0">
+                    <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-[#00e676] min-w-0">
                         <span class="whitespace-nowrap inline-flex items-center gap-1.5 sm:gap-2">
-                            <span>{mempool_display}</span>
+                            <span class="font-mono tabular-nums">{mempool_display}</span>
                             {move || format_arrival_rate(arrival_rate.get()).map(|rate_str| view! {
                                 <span
-                                    class="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#38bdf8]/15 border border-[#38bdf8]/45 text-[11px] sm:text-xs lg:text-sm font-bold text-[#7dd3fc] shadow-sm"
+                                    class="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#38bdf8]/15 border border-[#38bdf8]/45 text-[11px] sm:text-xs lg:text-sm font-mono font-bold tabular-nums text-[#7dd3fc] shadow-sm"
                                     data-tip="Rolling 60-second live mempool admission rate observed by my node."
                                 >
                                     <span class="w-1.5 h-1.5 rounded-full bg-[#38bdf8] animate-pulse shrink-0"></span>
@@ -2606,7 +2606,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         </span>
                         <span class="lg:hidden whitespace-nowrap">
                             <span class="text-white/75">"Next: "</span>
-                            {fee_display}
+                            <span class="font-mono tabular-nums">{fee_display}</span>
                         </span>
                     </div>
 
@@ -2620,7 +2620,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (-)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (-)"</span>
                                 </button>
                                 <span id="heartbeat-zoom-label" class="hidden sm:inline text-[11px] text-white/60 font-mono tabular-nums w-9 text-center select-none">"1.6x"</span>
                                 <button aria-label="Zoom in" onclick="handleControlClick('zoomIn')"
@@ -2628,7 +2628,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+)"</span>
                                 </button>
                             </div>
 
@@ -2639,7 +2639,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Previous block (\u{2190})"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Previous block (\u{2190})"</span>
                                 </button>
                                 <button id="heartbeat-btn-pause" aria-label="Pause or play" aria-pressed="false" onclick="handleControlClick('pause')"
                                     class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded bg-[#f7931a]/15 text-[#f7931a] hover:bg-[#f7931a]/25 transition-all cursor-pointer flex items-center justify-center">
@@ -2649,32 +2649,32 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <svg id="heartbeat-play-svg" class="w-3.5 h-3.5 hidden" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M8 5.14v13.72L19 12 8 5.14z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Pause / play (Space)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Pause / play (Space)"</span>
                                 </button>
                                 <button aria-label="Next block" onclick="handleControlClick('next')"
                                     class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Next block (\u{2192})"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Next block (\u{2192})"</span>
                                 </button>
                             </div>
 
                             // Primary LIVE pill + Fit
                             <div class="flex items-center gap-1">
                                 <button id="heartbeat-btn-live" aria-label="Follow the live head" onclick="handleControlClick('live')"
-                                    class="group relative flex items-center gap-1 h-7 px-2 sm:px-2.5 shrink-0 rounded-md border text-[10px] sm:text-[11px] font-mono font-bold tracking-wider cursor-pointer transition-all"
+                                    class="group relative flex items-center gap-1 h-7 px-2 sm:px-2.5 shrink-0 rounded-md border text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer transition-all"
                                     style="color:#00e676;background:rgba(0,230,118,0.12);border-color:rgba(0,230,118,0.4)">
                                     <span id="heartbeat-live-dot" class="w-1.5 h-1.5 rounded-full" style="background:#00e676"></span>
                                     "LIVE"
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono font-normal tracking-normal text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Follow live head (L)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-normal tracking-normal text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Follow live head (L)"</span>
                                 </button>
                                 <button aria-label="Fit whole mempool" onclick="handleControlClick('fit')"
                                     class="group relative w-7 h-7 shrink-0 rounded-md bg-white/[0.04] border border-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Fit view (F)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Fit view (F)"</span>
                                 </button>
                             </div>
 
@@ -2695,7 +2695,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <svg id="heartbeat-sound-on-svg" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Block sound (M)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Block sound (M)"</span>
                                 </button>
                                 <button aria-label="How to read this and keyboard shortcuts" title="Guide & shortcuts"
                                     on:click=move |_| set_show_hint.set(true)
@@ -2704,16 +2704,16 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         <circle cx="12" cy="12" r="9"/>
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-mono text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Guide & shortcuts"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Guide & shortcuts"</span>
                                 </button>
                             </div>
                         </div>
                     </div>
 
                     // Desktop next-block fee (right on lg+)
-                    <span class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-[#00e676] font-mono tabular-nums">
+                    <span class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-[#00e676]">
                         <span class="text-white/75">"Next block: "</span>
-                        {fee_display}
+                        <span class="font-mono tabular-nums">{fee_display}</span>
                     </span>
                 </div>
             </div>
@@ -2723,7 +2723,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     // 2-tab mode switch (Fee Bands | X-Ray) with live active dots
                     <div class="flex flex-wrap items-center gap-2">
-                        <div class="inline-flex items-center rounded-lg bg-[#071320]/80 border border-white/15 p-0.5 text-[11px] sm:text-xs font-mono">
+                        <div class="inline-flex items-center rounded-lg bg-[#071320]/80 border border-white/15 p-0.5 text-[11px] sm:text-xs">
                             <button
                                 type="button"
                                 class=move || {
@@ -2768,7 +2768,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             let xr = xray_summary.get();
                             format_xray_coverage_note(xr).map(|(badge, tip)| view! {
                                 <span
-                                    class="text-[10px] sm:text-[11px] font-mono text-white/70 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10"
+                                    class="text-[10px] sm:text-[11px] text-white/70 tabular-nums px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10"
                                     data-tip=tip
                                 >
                                     {badge}
@@ -2793,7 +2793,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             view! {
                                 <button
                                     type="button"
-                                    class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-mono font-semibold border cursor-pointer transition-colors hover:bg-white/10"
+                                    class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold tabular-nums border cursor-pointer transition-colors hover:bg-white/10"
                                     style=format!("color:{accent};border-color:{accent}80;background:{accent}20")
                                     on:click=move |_| {
                                         set_spotlight_band.set(None);
@@ -2812,13 +2812,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                             }.into_any()
                         } else if spotlight_tab.get() == 1 {
                             view! {
-                                <span class="text-[11px] sm:text-xs text-white/80 font-mono">
+                                <span class="text-[11px] sm:text-xs text-white/75">
                                     "Tap 1+ features to spotlight (AND)"
                                 </span>
                             }.into_any()
                         } else {
                             view! {
-                                <span class="text-[11px] sm:text-xs text-white/80 font-mono">
+                                <span class="text-[11px] sm:text-xs text-white/75">
                                     "Tap a band to spotlight (sat/vB)"
                                 </span>
                             }.into_any()
@@ -2830,7 +2830,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                 <div
                     class=move || {
                         if spotlight_tab.get() == 0 {
-                            "flex sm:flex-wrap items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] pb-0.5 sm:pb-0 text-[11px] sm:text-xs text-white/95 font-mono"
+                            "flex sm:flex-wrap items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] pb-0.5 sm:pb-0 text-[11px] sm:text-xs text-white/95"
                         } else {
                             "hidden"
                         }
@@ -2879,12 +2879,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     class="w-2.5 h-2.5 rounded-sm shrink-0"
                                     style=format!("background-color:{band_color}")
                                 ></span>
-                                <span class="font-semibold text-white">{band_label}</span>
+                                <span class="font-mono font-semibold text-white tabular-nums">{band_label}</span>
                                 {move || {
                                     let stat = fee_bands.get().bands[idx];
                                     let txt = format_band_chip_metrics(stat);
                                     (!txt.is_empty()).then(|| view! {
-                                        <span class="text-[11px] text-white/80 tabular-nums">{txt}</span>
+                                        <span class="font-mono text-[11px] text-white/80 tabular-nums">{txt}</span>
                                     })
                                 }}
                             </button>
@@ -2896,7 +2896,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                 <div
                     class=move || {
                         if spotlight_tab.get() == 1 {
-                            "flex sm:flex-wrap items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] pb-0.5 sm:pb-0 text-[11px] sm:text-xs text-white/95 font-mono"
+                            "flex sm:flex-wrap items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] pb-0.5 sm:pb-0 text-[11px] sm:text-xs text-white/95"
                         } else {
                             "hidden"
                         }
@@ -2952,7 +2952,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     let xr = xray_summary.get();
                                     let txt = format_xray_chip_metrics(idx, xr);
                                     (!txt.is_empty()).then(|| view! {
-                                        <span class="text-[11px] text-white/80 tabular-nums">{txt}</span>
+                                        <span class="font-mono text-[11px] text-white/80 tabular-nums">{txt}</span>
                                     })
                                 }}
                             </button>
@@ -3010,8 +3010,8 @@ pub fn HeartbeatPage() -> impl IntoView {
             // ── Phase 3: 24-Hour Rhythm Strip ─────────────────
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between px-3 sm:px-4 py-2 gap-0.5 sm:gap-0 border-b border-white/5">
-                    <span class="text-xs text-white/80 font-mono font-semibold uppercase tracking-wider">"24-Hour Rhythm Strip"</span>
-                    <span class="text-[11px] sm:text-xs text-white/75 font-mono">"Last 144 blocks \u{00b7} one full difficulty day"</span>
+                    <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"24-Hour Rhythm Strip"</span>
+                    <span class="text-[11px] sm:text-xs text-white/70">"Last 144 blocks \u{00b7} one full difficulty day"</span>
                 </div>
                 <canvas
                     id="rhythm-strip-canvas"
@@ -3049,11 +3049,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     format!("background-color: {c}; box-shadow: 0 0 8px {c}88;")
                                 }
                             ></span>
-                            <span class="text-xs text-white/80 font-mono font-semibold uppercase tracking-wider shrink-0">
+                            <span class="text-xs text-white/80 font-semibold uppercase tracking-wider shrink-0">
                                 "Network Pulse"
                             </span>
                             <span
-                                class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs sm:text-[13px] font-mono font-semibold border leading-tight"
+                                class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs sm:text-[13px] font-semibold border leading-tight"
                                 style=move || {
                                     let c = network_pulse.get().color;
                                     format!("color: {c}; background-color: {c}1a; border-color: {c}55;")
@@ -3068,7 +3068,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     </div>
                     <div class="grid grid-cols-3 gap-2 lg:shrink-0 lg:w-[390px]">
                         <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0">
-                            <span class="text-[10px] sm:text-[11px] font-mono font-medium uppercase tracking-wider text-white/75 truncate">
+                            <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 truncate">
                                 "Depth"
                             </span>
                             <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums truncate">
@@ -3076,7 +3076,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             </span>
                         </div>
                         <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0">
-                            <span class="text-[10px] sm:text-[11px] font-mono font-medium uppercase tracking-wider text-white/75 truncate">
+                            <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 truncate">
                                 "20-Blk Avg"
                             </span>
                             <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums truncate">
@@ -3084,7 +3084,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             </span>
                         </div>
                         <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0">
-                            <span class="text-[10px] sm:text-[11px] font-mono font-medium uppercase tracking-wider text-white/75 truncate">
+                            <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 truncate">
                                 "Next Block"
                             </span>
                             <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums truncate">
@@ -3098,8 +3098,8 @@ pub fn HeartbeatPage() -> impl IntoView {
             // EKG Wait Interval Legend (continuous 7-stop progressive wait ramp)
             <div class="bg-[#0d2137]/60 border border-white/10 rounded-xl p-4 sm:p-5 space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="text-xs text-white/80 font-mono font-semibold uppercase tracking-wider">"EKG Wait Interval"</span>
-                    <span class="text-[11px] sm:text-xs text-white/75 font-mono">"Larger outlined bricks highlight notable transactions"</span>
+                    <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"EKG Wait Interval"</span>
+                    <span class="text-[11px] sm:text-xs text-white/70">"Larger outlined bricks highlight notable transactions"</span>
                 </div>
                 <div class="space-y-1.5">
                     <div
@@ -3165,7 +3165,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                                 // Featured quick-jump highlights inside the modal
                                 <div class="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] pb-0.5">
-                                    <span class="text-[11px] font-mono font-semibold text-white/80 uppercase tracking-wider shrink-0">"Featured:"</span>
+                                    <span class="text-[11px] font-semibold text-white/75 uppercase tracking-wider shrink-0">"Featured:"</span>
                                     {[
                                         ("Genesis", 0u64, "#0", "Genesis block (Jan 3, 2009)"),
                                         ("Pizza", 57_043, "#57,043", "Bitcoin Pizza Day block (May 22, 2010)"),
@@ -3182,7 +3182,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             <button
                                                 type="button"
                                                 data-tip=tip
-                                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-[#f7931a]/20 border border-white/15 hover:border-[#f7931a]/60 text-[10px] font-mono text-white/90 hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-[#f7931a]/20 border border-white/15 hover:border-[#f7931a]/60 text-[10px] text-white/90 hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                                                 on:click=move |_| {
                                                     set_show_landmarks.set(false);
                                                     set_search_query.set(q_str.clone());
@@ -3197,7 +3197,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 }
                                             >
                                                 <span>{name}</span>
-                                                <span class="text-[#f7931a]/85">{tag}</span>
+                                                <span class="font-mono tabular-nums text-[#f7931a]/85">{tag}</span>
                                             </button>
                                         }
                                     })
@@ -3210,7 +3210,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         type="text"
                                         id="heartbeat-landmarks-filter"
                                         placeholder="Filter by event, year, category, or block height..."
-                                        class="w-full pl-3 pr-8 py-1.5 rounded-lg bg-[#0d2137] border border-white/20 text-xs sm:text-sm font-mono text-white placeholder-white/60 focus:outline-none focus:border-[#f7931a]/60"
+                                        class="w-full pl-3 pr-8 py-1.5 rounded-lg bg-[#0d2137] border border-white/20 text-xs sm:text-sm text-white placeholder-white/60 focus:outline-none focus:border-[#f7931a]/60"
                                         prop:value=move || landmark_filter.get()
                                         on:input=move |ev| set_landmark_filter.set(event_target_value(&ev))
                                         on:keydown=move |ev| {
@@ -3253,9 +3253,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 String::new()
                                             };
                                             let cls = if is_active {
-                                                "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors"
                                             } else {
-                                                "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono text-white/85 hover:text-white bg-white/[0.05] hover:bg-white/10 border border-white/15 cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-white/85 hover:text-white bg-white/[0.05] hover:bg-white/10 border border-white/15 cursor-pointer transition-colors"
                                             };
                                             view! {
                                                 <button
@@ -3265,7 +3265,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     on:click=move |_| set_landmark_cat.set(cat_opt)
                                                 >
                                                     <span>{label}</span>
-                                                    <span class="opacity-85 tabular-nums">{format!("({count})")}</span>
+                                                    <span class="font-mono opacity-85 tabular-nums">{format!("({count})")}</span>
                                                 </button>
                                             }
                                         }).collect_view()
@@ -3286,12 +3286,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     if items.is_empty() {
                                         view! {
                                             <div class="py-10 text-center space-y-2">
-                                                <p class="text-xs sm:text-sm text-white/80 font-mono">
+                                                <p class="text-xs sm:text-sm text-white/80">
                                                     "No landmark blocks match that filter."
                                                 </p>
                                                 <button
                                                     type="button"
-                                                    class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-mono text-white/80 cursor-pointer transition-colors"
+                                                    class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs text-white/80 cursor-pointer transition-colors"
                                                     on:click=move |_| {
                                                         set_landmark_cat.set(None);
                                                         set_landmark_filter.set(String::new());
@@ -3327,7 +3327,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 }
                                                             }
                                                         >
-                                                            <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+                                                            <div class="flex items-center justify-between gap-2 text-[10px]">
                                                                 <span
                                                                     class="inline-flex items-center gap-1.5 uppercase tracking-wider font-semibold"
                                                                     style=format!("color: {cat_color}")
@@ -3338,7 +3338,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     ></span>
                                                                     {cat_label}
                                                                 </span>
-                                                                <span class="text-white/80 tabular-nums">{item.date}</span>
+                                                                <span class="font-mono text-white/80 tabular-nums">{item.date}</span>
                                                             </div>
                                                             <div class="flex items-start justify-between gap-2">
                                                                 <span class="text-xs sm:text-[13px] font-semibold text-white leading-snug">
@@ -3361,7 +3361,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             </div>
 
                             // Footer
-                            <div class="px-4 sm:px-5 py-2.5 border-t border-white/10 bg-[#071320]/90 flex flex-wrap items-center justify-between gap-2 text-xs font-mono shrink-0">
+                            <div class="px-4 sm:px-5 py-2.5 border-t border-white/10 bg-[#071320]/90 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                                 <span class="text-white/80 tabular-nums">
                                     {move || {
                                         let cat = landmark_cat.get();
@@ -3435,7 +3435,7 @@ fn VitalTile(
             data-tip=tip.unwrap_or("")
             tabindex=if tip.is_some() { "0" } else { "-1" }
         >
-            <span class="text-[11px] xl:text-xs text-white/80 font-mono font-semibold uppercase tracking-wider">{label}</span>
+            <span class="text-[11px] xl:text-xs text-white/75 font-semibold uppercase tracking-wider">{label}</span>
             <div class="flex flex-wrap items-baseline gap-x-1 gap-y-0">
                 <span
                     class="text-lg sm:text-xl xl:text-3xl font-mono font-bold tabular-nums"
@@ -3444,20 +3444,20 @@ fn VitalTile(
                     {value}
                 </span>
                 <span
-                    class="text-[11px] xl:text-xs font-mono font-medium"
+                    class="text-[11px] xl:text-xs font-medium"
                     style=move || format!("color: {}cc", color.get())
                 >
                     {unit}
                 </span>
             </div>
             <span
-                class="text-[11px] xl:text-xs font-mono font-medium truncate"
+                class="text-[11px] xl:text-xs font-medium truncate"
                 style=move || format!("color: {}", color.get())
             >
                 {status}
             </span>
             {subtitle.map(|sub| view! {
-                <span class="text-[11px] xl:text-xs text-white/80 font-mono">{sub}</span>
+                <span class="text-[11px] xl:text-xs text-white/75 tabular-nums">{sub}</span>
             })}
             {meter.map(|m| view! {
                 {move || m.get().map(|tm| {

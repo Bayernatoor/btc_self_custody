@@ -3230,7 +3230,7 @@ function _buildNotableRow(tx) {
         feedType = 'whale';
         labelNodes = [
             _feedSpan('text-[#ffd700] font-bold shrink-0', 'WHALE'),
-            _feedSpan('text-[#ffd700]/80 shrink-0', usdStr)
+            _feedSpan('font-mono tabular-nums text-[#ffd700]/80 shrink-0', usdStr)
         ];
     } else if (isRoundNumber) {
         feedType = 'round_number';
@@ -3238,33 +3238,33 @@ function _buildNotableRow(tx) {
         var roundBtc = (tx.max_output_value || tx.value || 0) / 100000000;
         labelNodes = [
             _feedSpan('text-[#90ee90] font-bold shrink-0', 'ROUND #'),
-            _feedSpan('text-white/60 shrink-0', fmtBtc(roundBtc) + ' BTC out')
+            _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(roundBtc) + ' BTC out')
         ];
     } else if (isLargeInscription) {
         feedType = 'inscription';
         labelNodes = [
             _feedSpan('text-[#ff00c8] font-bold shrink-0', 'INSCRIPTION'),
-            _feedSpan('text-white/50 shrink-0', fmtBtc(btcVal) + ' BTC')
+            _feedSpan('font-mono tabular-nums text-white/50 shrink-0', fmtBtc(btcVal) + ' BTC')
         ];
     } else if (isConsolidation) {
         feedType = 'consolidation';
         var ioC = (tx.input_count || '?') + '->' + (tx.output_count || '?');
         labelNodes = [
             _feedSpan('text-[#a855f7] font-bold shrink-0', 'CONSOL'),
-            _feedSpan('text-white/50 shrink-0', ioC)
+            _feedSpan('font-mono tabular-nums text-white/50 shrink-0', ioC)
         ];
     } else if (isFanOut) {
         feedType = 'fan_out';
         var ioF = (tx.input_count || '?') + '->' + (tx.output_count || '?');
         labelNodes = [
             _feedSpan('text-[#00d2ff] font-bold shrink-0', 'FAN-OUT'),
-            _feedSpan('text-white/50 shrink-0', ioF)
+            _feedSpan('font-mono tabular-nums text-white/50 shrink-0', ioF)
         ];
     } else if (isFeeOutlier) {
         feedType = 'fee';
         labelNodes = [
             _feedSpan('text-[#ff4444] font-bold shrink-0', 'FEE'),
-            _feedSpan('text-white/50 shrink-0', feeRate + ' sat/vB')
+            _feedSpan('font-mono tabular-nums text-white/50 shrink-0', feeRate + ' sat/vB')
         ];
     } else if (isOpReturnMsg) {
         feedType = 'op_return';
@@ -3314,7 +3314,7 @@ window._notableFeed = function(tx, opts) {
 
     var row = document.createElement('div');
     var appendMode = opts && opts.append;
-    row.className = 'flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 border-b border-white/5 text-[11px] sm:text-xs font-mono min-w-0'
+    row.className = 'flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 border-b border-white/5 text-[11px] sm:text-xs min-w-0'
         + (appendMode ? '' : ' opacity-0');
     if (!appendMode) row.style.animation = 'fadeinone 0.5s ease forwards';
     row.dataset.type = built.feedType;
@@ -3329,12 +3329,12 @@ window._notableFeed = function(tx, opts) {
     // into a markup string, so a txid that is not the hex we expect cannot
     // break out of the attribute.
     var txSpan = _feedSpan(
-        'text-white/30 hover:text-[#f7931a] transition-colors cursor-pointer',
+        'font-mono text-white/30 hover:text-[#f7931a] transition-colors cursor-pointer',
         built.txidShort);
     txSpan.dataset.txidLink = txid;
     row.appendChild(txSpan);
 
-    row.appendChild(_feedSpan('text-white/20 ml-auto shrink-0', built.time));
+    row.appendChild(_feedSpan('font-mono tabular-nums text-white/20 ml-auto shrink-0', built.time));
 
     // Click txid to open live PinnedTxPanel (or fallback detail modal)
     if (txSpan) {

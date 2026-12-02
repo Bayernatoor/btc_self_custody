@@ -245,13 +245,13 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div class="rounded-xl border border-white/10 bg-[#0d2137] px-4 py-3">
                             <div class="flex items-baseline gap-2.5">
-                                <div class="text-lg sm:text-xl font-bold font-mono text-[#f7931a]">
+                                <div class="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#f7931a]">
                                     {format!("{} BTC", thousands(exposed_btc as u64))}
                                 </div>
-                                <span class="text-xs font-mono text-white/55">
+                                <span class="text-xs font-mono tabular-nums text-white/55">
                                     {format!("({pct_value:.1}%)")}
                                 </span>
-                                <span class="ml-auto shrink-0 text-[10px] font-mono uppercase tracking-wider text-white/45">
+                                <span class="ml-auto shrink-0 text-[10px] uppercase tracking-wider text-white/45">
                                     {snap::taken_short()}
                                 </span>
                             </div>
@@ -261,13 +261,13 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                         </div>
                         <div class="rounded-xl border border-white/10 bg-[#0d2137] px-4 py-3">
                             <div class="flex items-baseline gap-2.5">
-                                <div class="text-lg sm:text-xl font-bold font-mono text-white">
+                                <div class="text-lg sm:text-xl font-bold font-mono tabular-nums text-white">
                                     {thousands(exposed_utxos)}
                                 </div>
-                                <span class="text-xs font-mono text-white/55">
+                                <span class="text-xs font-mono tabular-nums text-white/55">
                                     {format!("({pct_utxos:.1}%)")}
                                 </span>
-                                <span class="ml-auto shrink-0 text-[10px] font-mono uppercase tracking-wider text-white/45">
+                                <span class="ml-auto shrink-0 text-[10px] uppercase tracking-wider text-white/45">
                                     {snap::taken_short()}
                                 </span>
                             </div>
@@ -355,7 +355,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                             <span class="text-[11px] font-mono text-white/40">"4"</span>
                         </button>
                     </div>
-                    <span class="text-[11px] font-mono text-white/50 pb-2">
+                    <span class="text-[11px] text-white/55 pb-2">
                         "Full-supply UTXO value: "
                         <a href="/observatory/chart/utxo-value-by-type" class="text-[#f7931a] hover:underline">
                             "UTXO Set Value by Script Type \u{2192}"
@@ -404,7 +404,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                         <h3 class="text-base sm:text-lg font-semibold text-white">
                             "Exposed Bitcoin by the Year It Was Created"
                         </h3>
-                        <span class="sm:ml-auto shrink-0 text-[10px] font-mono uppercase tracking-wider text-white/60 border border-white/15 rounded-md px-2 py-0.5">
+                        <span class="sm:ml-auto shrink-0 text-[10px] uppercase tracking-wider tabular-nums text-white/60 border border-white/15 rounded-md px-2 py-0.5">
                             {format!("Snapshot \u{b7} Block {} ({})", thousands(snap::BASE_HEIGHT), snap::taken_short())}
                         </span>
                     </div>
@@ -422,7 +422,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                         <h3 class="text-base sm:text-lg font-semibold text-white">
                             "The UTXO Set by Output Type"
                         </h3>
-                        <span class="sm:ml-auto shrink-0 text-[10px] font-mono uppercase tracking-wider text-white/60 border border-white/15 rounded-md px-2 py-0.5">
+                        <span class="sm:ml-auto shrink-0 text-[10px] uppercase tracking-wider tabular-nums text-white/60 border border-white/15 rounded-md px-2 py-0.5">
                             {format!("Snapshot \u{b7} Block {} ({})", thousands(snap::BASE_HEIGHT), snap::taken_short())}
                         </span>
                     </div>

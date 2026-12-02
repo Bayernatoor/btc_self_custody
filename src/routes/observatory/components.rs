@@ -81,9 +81,9 @@ pub fn Chart(
 pub fn DataLoadError(#[prop(into)] on_retry: Callback<()>) -> impl IntoView {
     view! {
         <div class="flex flex-col items-center justify-center min-h-[200px] gap-4">
-            <p class="text-white/50 font-mono text-sm">"Failed to load data"</p>
+            <p class="text-white/50 text-sm">"Failed to load data"</p>
             <button
-                class="px-4 py-2 bg-white/10 hover:bg-white/20 text-white/70 rounded-lg font-mono text-sm cursor-pointer"
+                class="px-4 py-2 bg-white/10 hover:bg-white/20 text-white/70 rounded-lg text-sm font-medium cursor-pointer"
                 on:click=move |_| { on_retry.run(()); }
             >"Retry"</button>
         </div>
@@ -466,7 +466,7 @@ pub fn LiveCard(
         >
             <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">{label}</div>
             <div
-                class="text-sm sm:text-lg font-bold font-mono truncate"
+                class="text-sm sm:text-lg font-bold font-mono tabular-nums truncate"
                 title=move || value.get()
             >
                 {move || if is_loading.get() {
@@ -482,7 +482,7 @@ pub fn LiveCard(
                 }}
             </div>
             {sub_value.map(|sv| view! {
-                <div class="text-[0.6rem] sm:text-[0.65rem] text-white/60 font-mono truncate mt-0.5" title=move || sv.get()>
+                <div class="text-[0.65rem] sm:text-[0.7rem] text-white/60 tabular-nums truncate mt-0.5" title=move || sv.get()>
                     {move || sv.get()}
                 </div>
             })}

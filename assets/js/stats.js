@@ -1856,7 +1856,7 @@
                         var wrap = document.createElement('div');
                         wrap.style.cssText = 'margin-top:6px;';
                         var lbl = document.createElement('div');
-                        lbl.style.cssText = 'font-family:monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;color:' + accentColor + ';margin-bottom:4px;';
+                        lbl.style.cssText = 'font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:' + accentColor + ';margin-bottom:4px;';
                         lbl.textContent = labelText + ' (' + list.length + ')';
                         wrap.appendChild(lbl);
                         var pills = document.createElement('div');

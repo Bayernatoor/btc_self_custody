@@ -195,8 +195,8 @@ const BRANCHES = [
 
 // Cells every row carries regardless of branch.
 const ALWAYS_CLASSES = [
-    'text-white/30 hover:text-[#f7931a] transition-colors cursor-pointer',  // txid
-    'text-white/20 ml-auto shrink-0',                                       // time
+    'font-mono text-white/30 hover:text-[#f7931a] transition-colors cursor-pointer',  // txid
+    'font-mono tabular-nums text-white/20 ml-auto shrink-0',                          // time
 ];
 
 function classesOf(node, acc = []) {

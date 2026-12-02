@@ -240,6 +240,17 @@ pub fn MethodologyPage() -> impl IntoView {
                 </div>
             </Section>
 
+            // ── Soft-Fork Signaling & Horizon ────────────────────
+            <Section title="Soft-Fork Signaling & Horizon">
+                <p>"The Horizon page separates live on-chain signaling from historical reconstruction and off-chain editorial reference:"</p>
+                <div class="space-y-2 mt-3">
+                    <MetricRow name="Live version bits" unit="node blocks" desc="Measured directly from my node's blocks across the current 2,016-block retarget window. Scans BIP-9 signaling bits 0 through 12 on blocks carrying top-three version bits 001; bits 13 through 28 are excluded because mining hardware flips them continuously under BIP-320 (Overt ASICBoost)."/>
+                    <MetricRow name="BIP-54 compatibility" unit="coinbase fields" desc="Measured per block from each coinbase transaction's nLockTime and nSequence values across the retarget window."/>
+                    <MetricRow name="Activation history" unit="stored headers" desc="Historical soft-fork activation and failure curves (BIP-34 through BIP-110) are reconstructed directly from stored block headers and coinbase transactions."/>
+                    <MetricRow name="Consensus proposals" unit="BIPs repo" desc="Editorial reference briefs compiled from the off-chain Bitcoin BIPs repository, stamped with the latest manual review date."/>
+                </div>
+            </Section>
+
             // ── Daily Aggregates ─────────────────────────────────
             <Section title="Daily Aggregates">
                 <p>"For time ranges longer than ~35 days (5,000 blocks), per-block data is rolled up into daily aggregates for performance."</p>

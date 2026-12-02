@@ -443,7 +443,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 </div>
                 <div class="flex items-center gap-2 sm:ml-auto">
                     <span class="text-xs text-white/60">{move || live_ctx.last_updated.get()}</span>
-                    <span class="text-xs text-white/50 font-mono">
+                    <span class="text-xs text-white/50 font-mono tabular-nums">
                         {move || format!("{}s", live_ctx.countdown.get())}
                     </span>
                     {
@@ -504,7 +504,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <h3 class="text-xs font-bold text-[#f7931a] uppercase tracking-widest">"Mempool"</h3>
                         <a
                             href="/observatory/heartbeat"
-                            class="text-[11px] font-mono text-[#f7931a]/85 hover:text-[#f7931a] transition-colors inline-flex items-center gap-1"
+                            class="text-[11px] font-medium text-[#f7931a]/85 hover:text-[#f7931a] transition-colors inline-flex items-center gap-1"
                             title="Watch transactions arrive live in Heartbeat"
                         >
                             "Live Heartbeat \u{2192}"
@@ -562,30 +562,30 @@ pub fn ObservatoryOverview() -> impl IntoView {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 mt-8">
             <div class="flex items-baseline justify-between mb-3">
                 <h3 class="text-sm sm:text-base text-white font-semibold">"Next Difficulty Adjustment"</h3>
-                <span class="text-xs text-white/65 font-mono">{move || diff_est_date.get()}</span>
+                <span class="text-xs text-white/65 tabular-nums">{move || diff_est_date.get()}</span>
             </div>
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Period Start"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(diff_period_start.get())}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || format_number(diff_period_start.get())}</div>
                 </div>
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Blocks Into Period"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(diff_blocks_into_period.get())}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || format_number(diff_blocks_into_period.get())}</div>
                 </div>
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Blocks Remaining"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(diff_blocks_remaining.get())}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || format_number(diff_blocks_remaining.get())}</div>
                 </div>
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Est. Days Left"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || diff_est_remaining_days.get()}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || diff_est_remaining_days.get()}</div>
                 </div>
             </div>
             <div class="mt-4 px-1">
                 <div class="flex items-center justify-between mb-1.5">
                     <span class="text-xs text-white/65">"Progress"</span>
-                    <span class="text-xs text-[#f7931a] font-mono font-semibold">{move || format!("{:.1}%", diff_progress_pct.get())}</span>
+                    <span class="text-xs text-[#f7931a] font-mono tabular-nums font-semibold">{move || format!("{:.1}%", diff_progress_pct.get())}</span>
                 </div>
                 <div class="w-full h-2.5 bg-white/5 rounded-full overflow-hidden border border-white/10">
                     <div
@@ -596,7 +596,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
             </div>
             <div class="mt-3 text-center">
                 <span class="text-xs text-white/65">"Expected change: "</span>
-                <span class="text-xs text-white/90 font-mono font-semibold">{move || diff_expected_change.get()}</span>
+                <span class="text-xs text-white/90 font-mono tabular-nums font-semibold">{move || diff_expected_change.get()}</span>
             </div>
         </div>
 
@@ -604,30 +604,30 @@ pub fn ObservatoryOverview() -> impl IntoView {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 mt-8">
             <div class="flex items-baseline justify-between mb-3">
                 <h3 class="text-sm sm:text-base text-white font-semibold">"Next Halving"</h3>
-                <span class="text-xs text-white/65 font-mono">{move || halving_est_date.get()}</span>
+                <span class="text-xs text-white/65 tabular-nums">{move || halving_est_date.get()}</span>
             </div>
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Target Height"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(next_halving_height.get())}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || format_number(next_halving_height.get())}</div>
                 </div>
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Blocks Remaining"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format_number(halving_blocks_remaining.get())}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || format_number(halving_blocks_remaining.get())}</div>
                 </div>
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Est. Days"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || format!("{:.1}", halving_est_days.get())}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || format!("{:.1}", halving_est_days.get())}</div>
                 </div>
                 <div class="text-center">
                     <div class="text-[0.6rem] sm:text-[0.7rem] text-[#a3b5c7] uppercase tracking-widest mb-1">"Current Subsidy"</div>
-                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono">{move || current_subsidy_btc.get()}</div>
+                    <div class="text-sm sm:text-lg text-[#f7931a] font-bold font-mono tabular-nums">{move || current_subsidy_btc.get()}</div>
                 </div>
             </div>
             <div class="mt-4 px-1">
                 <div class="flex items-center justify-between mb-1.5">
                     <span class="text-xs text-white/65">"Progress through epoch"</span>
-                    <span class="text-xs text-[#f7931a] font-mono font-semibold">{move || format!("{:.1}%", halving_progress_pct.get())}</span>
+                    <span class="text-xs text-[#f7931a] font-mono tabular-nums font-semibold">{move || format!("{:.1}%", halving_progress_pct.get())}</span>
                 </div>
                 <div class="w-full h-2.5 bg-white/5 rounded-full overflow-hidden border border-white/10">
                     <div
@@ -638,7 +638,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
             </div>
             <div class="mt-3 text-center">
                 <span class="text-xs text-white/65">"Next subsidy: "</span>
-                <span class="text-xs text-white/90 font-mono font-semibold">{move || next_subsidy_btc.get()}</span>
+                <span class="text-xs text-white/90 font-mono tabular-nums font-semibold">{move || next_subsidy_btc.get()}</span>
             </div>
         </div>
     }

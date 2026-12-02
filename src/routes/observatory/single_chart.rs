@@ -2265,9 +2265,9 @@ fn Fact(
                 }}
             </span>
             <span class="text-right min-w-0">
-                <span class="text-sm text-white font-mono">{value}</span>
+                <span class="text-sm text-white font-mono tabular-nums">{value}</span>
                 {note.map(|n| view! {
-                    <span class="block text-xs text-white/75 font-mono">{n}</span>
+                    <span class="block text-xs text-white/75 tabular-nums">{n}</span>
                 })}
             </span>
         </div>

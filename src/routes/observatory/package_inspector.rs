@@ -1725,9 +1725,9 @@ pub(super) fn PackageTreeInspectorModal(
                                             type="button"
                                             data-tip=fmt.tip()
                                             class=move || if export_fmt.get() == fmt {
-                                                "px-2.5 py-1 rounded-md bg-white/15 border border-white/30 font-mono text-white font-semibold cursor-pointer transition-colors"
+                                                "px-2.5 py-1 rounded-md bg-white/15 border border-white/30 text-white font-semibold cursor-pointer transition-colors"
                                             } else {
-                                                "px-2.5 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.10] border border-white/12 font-mono text-white/80 hover:text-white cursor-pointer transition-colors"
+                                                "px-2.5 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.10] border border-white/12 text-white/80 hover:text-white cursor-pointer transition-colors"
                                             }
                                             on:click=move |_| {
                                                 set_export_fmt.set(fmt);

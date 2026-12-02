@@ -162,32 +162,32 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
                 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3 text-sm">
                     <div data-tip="Blocks mined on this day (00:00-23:59 UTC)" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Blocks"</p>
-                        <p class="text-white font-mono text-xs sm:text-sm">{format_number(year.block_count)}</p>
+                        <p class="text-white font-mono tabular-nums text-xs sm:text-sm">{format_number(year.block_count)}</p>
                     </div>
                     <div data-tip="Total transactions this day (includes 1 coinbase per block, early blocks with only coinbase still show a count)" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Txs"</p>
-                        <p class="text-white font-mono text-xs sm:text-sm">{format_compact(year.total_tx)}</p>
+                        <p class="text-white font-mono tabular-nums text-xs sm:text-sm">{format_compact(year.total_tx)}</p>
                     </div>
                     <div data-tip="Total miner fees paid this day" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Fees"</p>
-                        <p class="font-mono text-xs sm:text-sm" style=format!("color: {color}")>
+                        <p class="font-mono tabular-nums text-xs sm:text-sm" style=format!("color: {color}")>
                             {format!("\u{20bf}{:.4}", fees_btc)}
                         </p>
                     </div>
                     <div data-tip="Daily UTC close BTC/USD price" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Price"</p>
-                        <p class="text-white font-mono text-xs sm:text-sm">{price_str}</p>
+                        <p class="text-white font-mono tabular-nums text-xs sm:text-sm">{price_str}</p>
                         {(!mcap_str.is_empty()).then(|| view! {
                             <p class="text-[10px] text-white/65">{mcap_str.clone()}</p>
                         })}
                     </div>
                     <div class="hidden sm:block" data-tip="Total BTC mined as of this date" tabindex="0">
                         <p class="text-[11px] text-white/65 uppercase tracking-wider">"Supply"</p>
-                        <p class="text-white font-mono">{supply_str}</p>
+                        <p class="text-white font-mono tabular-nums">{supply_str}</p>
                     </div>
                     <div class="hidden sm:block" data-tip="Average block weight as % of 4 MWU limit" tabindex="0">
                         <p class="text-[11px] text-white/65 uppercase tracking-wider">"Block Fullness"</p>
-                        <p class="text-xs font-mono tracking-tighter" style=format!("color: {color}")>
+                        <p class="text-xs font-mono tabular-nums tracking-tighter" style=format!("color: {color}")>
                             {fullness_bar(year.avg_weight_util)}
                             {format!(" {:.0}%", year.avg_weight_util)}
                         </p>
