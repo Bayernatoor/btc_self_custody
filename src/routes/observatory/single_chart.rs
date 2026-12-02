@@ -247,18 +247,32 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
     let dashboard_data = state.dashboard_data;
     let data_loading = state.data_loading;
 
-    // Per-block-only charts cannot render daily presets like the default 1Y.
-    // Snap automatically to the nearest supported range (1M) on arrival unless
-    // the URL explicitly asked for a specific range.
+    // On arrival at a solo chart, honor any explicit `?range=` query param
+    // (needed for SPA navigation from other Observatory pages, since
+    // `ObservatoryState` lives on the parent route), snap per-block-only charts
+    // off daily ranges onto 1M, and snap `halving-era` onto ALL so multi-era
+    // comparisons never open blank on the default 1Y window.
     Effect::new(move |ran_before: Option<()>| {
-        if ran_before.is_some() || meta.has_daily() {
+        if ran_before.is_some() {
             return;
         }
-        let explicit = leptos_router::hooks::use_query_map()
+        let explicit_range = leptos_router::hooks::use_query_map()
             .read_untracked()
             .get("range")
-            .is_some_and(|r| !r.is_empty());
-        if !explicit
+            .filter(|r| !r.is_empty());
+        if let Some(req) = explicit_range {
+            if req != range.get_untracked() {
+                set_custom_from.set(None);
+                set_custom_to.set(None);
+                set_range.set(req);
+            }
+            return;
+        }
+        if meta.slug == "halving-era" && range.get_untracked() != "all" {
+            set_custom_from.set(None);
+            set_custom_to.set(None);
+            set_range.set("all".to_string());
+        } else if !meta.has_daily()
             && uses_daily_aggregates(range_to_blocks(&range.get_untracked()))
         {
             set_custom_from.set(None);

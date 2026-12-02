@@ -900,21 +900,10 @@ pub fn HeartbeatPage() -> impl IntoView {
         // so the banner, EKG, vitals, rhythm strip and feed all align to one
         // impactful wide column. Below 1800px it's unchanged (fills the container).
         <div class="space-y-4 sm:space-y-5 relative min-[1800px]:w-[95vw] min-[1800px]:left-1/2 min-[1800px]:-translate-x-1/2">
-            // Hero banner
-            <div class="relative rounded-2xl overflow-hidden">
-                <img
-                    src="/img/observatory_hero.png"
-                    alt="Block Heartbeat"
-                    class="w-full h-[76px] sm:h-[96px] lg:h-[116px] object-cover object-center"
-                />
-                <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-                <div class="absolute inset-0 flex flex-col items-center justify-end pb-2.5 sm:pb-3">
-                    <h1 class="text-lg sm:text-2xl lg:text-3xl font-title text-white mb-0.5 drop-shadow-lg">"Block Heartbeat"</h1>
-                    <p class="text-[11px] sm:text-sm text-white/65 max-w-xl mx-auto px-4 text-center drop-shadow">
-                        "A live EKG of Bitcoin \u{b7} spikes are blocks, bricks are transactions"
-                    </p>
-                </div>
-            </div>
+            <crate::routes::observatory::shared::ObservatoryPageHeader
+                title="Block Heartbeat"
+                description="A live EKG of Bitcoin \u{b7} spikes are blocks, bricks are transactions"
+            />
 
             // EKG Canvas card
             // Sleek 2-bar terminal layout on desktop (single top header + single

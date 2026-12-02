@@ -219,44 +219,43 @@ pub fn HallOfFamePage() -> impl IntoView {
         <Meta name="description" content="The Archives: 64 searchable landmark Bitcoin blocks and transactions from 2009 to present, with in-app block and transaction inspectors. Genesis block, Pizza Day, SegWit, Taproot, the 184 billion BTC bug, record blocks, and more."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/archives"/>
 
-        // Hero
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="The Archives"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"The Archives"</h1>
-                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"Remarkable blocks, transactions, and events that shaped Bitcoin"</p>
-            </div>
-        </div>
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="The Archives"
+            description="Remarkable blocks, transactions, and events that shaped Bitcoin"
+        />
 
         // Controls: category pills + search + sort
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-3">
-            <div class="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 scrollbar-hide">
-                {FILTERS.iter().map(|f| {
-                    let f = *f;
-                    let is_active = Signal::derive(move || active_filter.get() == f);
-                    view! {
-                        <button
-                            class=move || if is_active.get() {
-                                "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap transition-all flex-shrink-0 cursor-pointer"
-                            } else {
-                                "px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] text-white/75 hover:bg-white/15 hover:text-white whitespace-nowrap transition-all flex-shrink-0 cursor-pointer"
-                            }
-                            on:click=move |_| set_active_filter.set(f)
-                        >
-                            {f.label()}
-                        </button>
-                    }
-                }).collect::<Vec<_>>()}
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3 mb-3">
+            <div class="relative min-w-0">
+                <div class="flex items-center gap-2 overflow-x-auto pb-1 pr-8 lg:pb-0 lg:pr-0 scrollbar-hide" role="group" aria-label="Archive category filter">
+                    {FILTERS.iter().map(|f| {
+                        let f = *f;
+                        let is_active = Signal::derive(move || active_filter.get() == f);
+                        view! {
+                            <button
+                                type="button"
+                                aria-pressed=move || if is_active.get() { "true" } else { "false" }
+                                class=move || if is_active.get() {
+                                    "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all flex-shrink-0 cursor-pointer"
+                                } else {
+                                    "px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] text-white/80 border border-white/10 hover:bg-white/15 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all flex-shrink-0 cursor-pointer"
+                                }
+                                on:click=move |_| set_active_filter.set(f)
+                            >
+                                {f.label()}
+                            </button>
+                        }
+                    }).collect::<Vec<_>>()}
+                </div>
+                <div
+                    class="lg:hidden pointer-events-none absolute inset-y-0 right-0 w-9 bg-gradient-to-l from-[#123c64] via-[#123c64]/80 to-transparent"
+                    aria-hidden="true"
+                ></div>
             </div>
 
             <div class="flex items-center gap-2">
                 <div class="relative flex-1 sm:w-64 lg:w-60">
-                    <svg class="w-3.5 h-3.5 text-white/55 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <svg class="w-4 h-4 text-white/65 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"/>
                     </svg>
                     <input
@@ -265,24 +264,24 @@ pub fn HallOfFamePage() -> impl IntoView {
                         placeholder="Search block, year, BIP, keyword..."
                         prop:value=move || search_query.get()
                         on:input=move |ev| set_search_query.set(event_target_value(&ev))
-                        class="w-full bg-[#0a1a2e] border border-white/15 focus:border-[#f7931a]/60 rounded-lg pl-8 pr-7 py-1.5 text-xs text-white placeholder-white/45 focus:outline-none transition-colors"
+                        class="w-full bg-[#0a1a2e] border border-white/15 focus:border-[#f7931a]/65 rounded-lg pl-9 pr-8 py-1.5 text-xs text-white placeholder-white/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                     />
                     {move || (!search_query.get().is_empty()).then(|| view! {
                         <button
                             type="button"
                             aria-label="Clear search"
                             on:click=move |_| set_search_query.set(String::new())
-                            class="absolute right-2 top-1/2 -translate-y-1/2 text-white/55 hover:text-white text-xs cursor-pointer px-1"
+                            class="absolute right-1.5 top-1/2 -translate-y-1/2 text-white/65 hover:text-white text-xs cursor-pointer p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
                         >"\u{2715}"</button>
                     })}
                 </div>
                 <button
                     type="button"
                     on:click=move |_| set_newest_first.update(|v| *v = !*v)
-                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#0a1a2e] border border-white/15 text-white/80 hover:text-white hover:border-white/30 whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#0a1a2e] border border-white/15 text-white/85 hover:text-white hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 whitespace-nowrap transition-colors cursor-pointer shrink-0"
                     title="Toggle chronological order"
                 >
-                    <svg class="w-3.5 h-3.5 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/>
                     </svg>
                     {move || if newest_first.get() { "Newest" } else { "Oldest" }}

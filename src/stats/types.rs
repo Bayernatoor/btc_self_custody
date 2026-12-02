@@ -932,6 +932,10 @@ pub struct NotableTxFilter {
     pub min_value_usd: Option<f64>,
     pub confirmed_only: bool,
     pub unconfirmed_only: bool,
+    #[serde(default)]
+    pub txid_prefix: Option<String>,
+    #[serde(default)]
+    pub block_height: Option<u64>,
 }
 
 /// Page of notable txs with total count for pagination.
@@ -1100,6 +1104,76 @@ pub struct HorizonActivationCurve {
     pub periods_to_lockin: Option<u64>,
     pub summary: String,
     pub periods: Vec<HorizonHistoryPeriod>,
+}
+
+// ---------------------------------------------------------------------------
+// Readings (/observatory) unified snapshot
+// ---------------------------------------------------------------------------
+
+/// Compact confirmed block entry for the Readings recent-blocks strip.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ReadingsBlock {
+    pub height: u64,
+    pub timestamp: u64,
+    pub miner: String,
+    pub tx_count: u64,
+    pub total_fees: u64,
+    pub weight: u64,
+}
+
+/// Rolling 24-hour chain activity summary for the Readings ledger.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Readings24h {
+    pub block_count: u64,
+    pub tx_count: u64,
+    pub total_fees_sats: u64,
+    pub total_subsidy_sats: u64,
+    pub avg_weight_pct: f64,
+    pub median_fee_rate: f64,
+    pub segwit_pct: f64,
+    pub rbf_pct: f64,
+    pub taproot_outputs: u64,
+    pub op_return_count: u64,
+    pub runes_count: u64,
+    pub inscription_count: u64,
+    /// Top pools in the 24h window as `(miner_name, block_count)`.
+    pub top_pools: Vec<(String, u64)>,
+}
+
+/// Unified snapshot powering the `/observatory` Readings landing page in one
+/// cached round-trip.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ReadingsSnapshot {
+    pub tip_height: u64,
+    pub tip_timestamp: u64,
+    /// Up to 6 most recent confirmed blocks, newest first.
+    pub recent_blocks: Vec<ReadingsBlock>,
+    /// Start height of the current 2,016-block retarget period.
+    pub period_start_height: u64,
+    /// Timestamp of `period_start_height` (0 if unavailable).
+    pub period_start_ts: u64,
+    /// Timestamp of `period_start_height - 2016` (0 if unavailable).
+    pub prev_period_start_ts: u64,
+    /// Rolling 24-hour chain rollup anchored to `tip_timestamp - 86400`.
+    pub pulse_24h: Readings24h,
+    /// Live cumulative key-exposed UTXO stock in satoshis (P2PK + bare multisig + P2TR).
+    pub exposed_sats: u64,
+    /// Up to 4 recent high-signal notable transactions for the quiet wire.
+    pub recent_notables: Vec<NotableTxInfo>,
+    /// Number of BIP-9 signaling bits (0..=12) at >= 1% in the current epoch.
+    pub horizon_active_bits: u32,
+    /// BIP-54 compatible blocks in the current retarget epoch.
+    pub bip54_compatible: u64,
+    /// Total blocks mined so far in the current retarget epoch.
+    pub bip54_total: u64,
+    /// Current UTC calendar day label, e.g. `"Dec 2"`.
+    pub almanac_date_label: String,
+    /// Blocks mined so far on the current UTC calendar day.
+    pub almanac_today_blocks: u64,
+    /// Transactions confirmed so far on the current UTC calendar day.
+    pub almanac_today_txs: u64,
+    /// Distinct calendar years with blocks on this UTC month/day.
+    pub almanac_years: u64,
 }
 
 // ---------------------------------------------------------------------------

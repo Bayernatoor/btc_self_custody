@@ -802,7 +802,8 @@ a[data-tip]:not([data-tip=""]) {
      rather than merely still. */
   .animate-fadein,
   .animate-fadeinone,
-  .animate-slideup { animation: none; opacity: 1; }
+  .animate-slideup,
+  .readings-next-block { animation: none; opacity: 1; }
 }
 
 /* A note under a chart: an accordion on a phone, plain prose from `sm` up.
@@ -825,11 +826,126 @@ a[data-tip]:not([data-tip=""]) {
   details.note > .note-body { display: block; }
 }
 
-/* Hide native scrollbars on drag/arrow-panned containers (e.g. Package DAG) */
-.hb-no-scrollbar {
+/* Hide native scrollbars on horizontally scrollable touch/drag strips */
+.hb-no-scrollbar,
+.scrollbar-hide {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-.hb-no-scrollbar::-webkit-scrollbar {
+.hb-no-scrollbar::-webkit-scrollbar,
+.scrollbar-hide::-webkit-scrollbar {
   display: none;
+}
+
+/* Living breathing pulse for the Readings "Next Block" card.
+   Color (--nb-rgb) and cadence (--nb-dur) are driven reactively from Rust
+   based on elapsed wait time since the last block and next-block fee rate. */
+@keyframes next-block-breathe {
+  0%, 100% {
+    border-color: rgba(var(--nb-rgb), 0.32);
+    box-shadow: 0 0 0 0 rgba(var(--nb-rgb), 0), inset 0 0 16px rgba(var(--nb-rgb), 0.04);
+  }
+  50% {
+    border-color: rgba(var(--nb-rgb), 0.78);
+    box-shadow: 0 0 18px 0 rgba(var(--nb-rgb), 0.2), inset 0 0 24px rgba(var(--nb-rgb), 0.12);
+  }
+}
+
+.readings-next-block {
+  --nb-rgb: 0, 230, 118;
+  --nb-dur: 3s;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nb-rgb), 0.1) 0%,
+    rgba(10, 26, 46, 0.82) 100%
+  );
+  animation: next-block-breathe var(--nb-dur) ease-in-out infinite;
+}
+
+.readings-next-block:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nb-rgb), 0.17) 0%,
+    rgba(14, 34, 59, 0.94) 100%
+  );
+}
+
+/* Warm-orange pulse whenever a live Observatory reading updates.
+   Two identical keyframes let Rust alternate classes on consecutive ticks so
+   back-to-back updates always re-trigger cleanly without JS timers. */
+@keyframes readings-tick-a {
+  0% {
+    color: #ffb347;
+    text-shadow: 0 0 18px rgba(247, 147, 26, 0.8);
+    background-color: rgba(247, 147, 26, 0.28);
+    box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.38);
+  }
+  25% {
+    color: #f7931a;
+    text-shadow: 0 0 12px rgba(247, 147, 26, 0.5);
+    background-color: rgba(247, 147, 26, 0.18);
+    box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.2);
+  }
+  100% {
+    text-shadow: 0 0 0 rgba(247, 147, 26, 0);
+    background-color: rgba(247, 147, 26, 0);
+    box-shadow: 0 0 0 1px rgba(247, 147, 26, 0);
+  }
+}
+
+@keyframes readings-tick-b {
+  0% {
+    color: #ffb347;
+    text-shadow: 0 0 18px rgba(247, 147, 26, 0.8);
+    background-color: rgba(247, 147, 26, 0.28);
+    box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.38);
+  }
+  25% {
+    color: #f7931a;
+    text-shadow: 0 0 12px rgba(247, 147, 26, 0.5);
+    background-color: rgba(247, 147, 26, 0.18);
+    box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.2);
+  }
+  100% {
+    text-shadow: 0 0 0 rgba(247, 147, 26, 0);
+    background-color: rgba(247, 147, 26, 0);
+    box-shadow: 0 0 0 1px rgba(247, 147, 26, 0);
+  }
+}
+
+.readings-tick-a {
+  animation: readings-tick-a 1.35s ease-out both;
+}
+
+.readings-tick-b {
+  animation: readings-tick-b 1.35s ease-out both;
+}
+
+/* Warm-orange entrance/update flash for newly arrived Recent Notable Activity
+   rows and newly confirmed block tiles. */
+@keyframes readings-row-flash {
+  0% {
+    background-color: rgba(247, 147, 26, 0.24);
+    box-shadow: inset 2px 0 0 #f7931a, 0 0 16px rgba(247, 147, 26, 0.18);
+  }
+  28% {
+    background-color: rgba(247, 147, 26, 0.14);
+    box-shadow: inset 2px 0 0 rgba(247, 147, 26, 0.7), 0 0 8px rgba(247, 147, 26, 0.08);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 2px 0 0 transparent, 0 0 0 transparent;
+  }
+}
+
+.readings-row-flash {
+  animation: readings-row-flash 1.5s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .readings-tick-a,
+  .readings-tick-b,
+  .readings-row-flash {
+    animation: none;
+  }
 }

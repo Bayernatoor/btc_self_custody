@@ -381,52 +381,54 @@ pub fn OnThisDayPage() -> impl IntoView {
         <Meta name="description" content="The Bitcoin Almanac: what happened on any calendar date across every year of Bitcoin's existence. Compare blocks, fees, prices, and milestones from 2009 to present."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/almanac"/>
 
-        // Header
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="Almanac"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"Almanac"</h1>
-                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"What happened on this date across every year of Bitcoin \u{b7} All times UTC"</p>
-            </div>
-        </div>
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="Almanac"
+            description="What happened on this date across every year of Bitcoin \u{b7} All times UTC"
+        />
 
-        // Date navigation
-        <div class="flex flex-col items-center gap-2 mb-6">
-            // Row 1: arrows + date
-            <div class="flex items-center gap-3">
-                <button
-                    class="text-white/70 hover:text-white cursor-pointer p-2 rounded-lg hover:bg-white/10 transition-colors"
-                    on:click=nav_prev
-                    title="Previous day"
-                >
-                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
-                    </svg>
-                </button>
-                <div class="text-center">
-                    <p class="text-2xl sm:text-3xl font-title text-[#f7931a] font-bold">{move || display_date.get()}</p>
-                    <p class="text-xs text-white/65 mt-0.5">{move || {
-                        let d = data.get().and_then(|r| r.ok());
-                        d.map(|otd| format!("{} years of data", otd.years.len())).unwrap_or_default()
-                    }}</p>
+        // Unified left-aligned date navigation + picker + sort toolbar
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-5">
+            // Left: prev/next date stepper + year count
+            <div class="flex items-center justify-between sm:justify-start gap-2 flex-wrap">
+                <div class="flex items-center gap-1 -ml-1.5">
+                    <button
+                        type="button"
+                        aria-label="Previous day"
+                        class="text-white/75 hover:text-white cursor-pointer p-1.5 rounded-lg hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                        on:click=nav_prev
+                        title="Previous day"
+                    >
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
+                        </svg>
+                    </button>
+                    <p class="text-2xl sm:text-3xl font-title text-[#f7931a] font-bold tracking-wide px-1">
+                        {move || display_date.get()}
+                    </p>
+                    <button
+                        type="button"
+                        aria-label="Next day"
+                        class="text-white/75 hover:text-white cursor-pointer p-1.5 rounded-lg hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                        on:click=nav_next
+                        title="Next day"
+                    >
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
                 </div>
-                <button
-                    class="text-white/70 hover:text-white cursor-pointer p-2 rounded-lg hover:bg-white/10 transition-colors"
-                    on:click=nav_next
-                    title="Next day"
-                >
-                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
-                    </svg>
-                </button>
+                {move || {
+                    let d = data.get().and_then(|r| r.ok());
+                    d.map(|otd| view! {
+                        <span class="text-[11px] sm:text-xs text-white/70 bg-white/[0.06] border border-white/15 rounded-full px-2 sm:px-2.5 py-0.5 font-mono whitespace-nowrap">
+                            {format!("{} years of data", otd.years.len())}
+                        </span>
+                    })
+                }}
             </div>
-            // Row 2: today/picker + notable dates
-            <div class="flex flex-col sm:flex-row items-center gap-2 justify-center">
+
+            // Right: clean 2-row grid on phones, compact inline bar on sm+/lg+
+            <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
             {move || {
                 let now = chrono::Utc::now();
                 let today = format!("{:02}-{:02}", now.month(), now.day());
@@ -469,157 +471,169 @@ pub fn OnThisDayPage() -> impl IntoView {
                     };
                     let month_names = ["January","February","March","April","May","June","July","August","September","October","November","December"];
                     view! {
-                        <div class="flex items-center gap-1">
-                            <select
-                                aria-label="Month"
-                                class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs border border-white/15 rounded-lg pl-3 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/50 transition-colors bg-no-repeat bg-[right_0.5rem_center] bg-[length:0.75em] bg-[url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 fill=%22none%22 viewBox=%220 0 24 24%22 stroke=%22white%22 opacity=%220.65%22 stroke-width=%222%22><path stroke-linecap=%22round%22 stroke-linejoin=%22round%22 d=%22M19 9l-7 7-7-7%22/></svg>')]"
-                                on:change=move |ev| {
-                                    let m: i32 = event_target_value(&ev).parse().unwrap_or(today_month);
-                                    set_picker_month.set(m);
-                                    // Clamp the day if the new month has fewer days (e.g. Mar 31 -> Feb)
-                                    let max_d = days_in_month(m);
-                                    if picker_day.get_untracked() > max_d { set_picker_day.set(max_d); }
-                                }
-                            >
-                                {(1..=12i32).map(|m| view! {
-                                    <option class="bg-[#0a1a2e] text-white" value=m.to_string() selected=move || picker_month.get() == m>
-                                        {month_names[(m - 1) as usize]}
-                                    </option>
-                                }).collect::<Vec<_>>()}
-                            </select>
-                            <select
-                                aria-label="Day"
-                                class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs border border-white/15 rounded-lg pl-3 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/50 transition-colors bg-no-repeat bg-[right_0.5rem_center] bg-[length:0.75em] bg-[url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 fill=%22none%22 viewBox=%220 0 24 24%22 stroke=%22white%22 opacity=%220.65%22 stroke-width=%222%22><path stroke-linecap=%22round%22 stroke-linejoin=%22round%22 d=%22M19 9l-7 7-7-7%22/></svg>')]"
-                                on:change=move |ev| {
-                                    let d: i32 = event_target_value(&ev).parse().unwrap_or(today_day);
-                                    set_picker_day.set(d);
-                                }
-                            >
-                                {move || {
-                                    let max_d = days_in_month(picker_month.get());
-                                    (1..=max_d).map(|d| view! {
-                                        <option class="bg-[#0a1a2e] text-white" value=d.to_string() selected=move || picker_day.get() == d>
-                                            {d.to_string()}
+                        <div class="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                            <div class="relative min-w-0">
+                                <select
+                                    aria-label="Month"
+                                    class="w-full sm:w-auto appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                    on:change=move |ev| {
+                                        let m: i32 = event_target_value(&ev).parse().unwrap_or(today_month);
+                                        set_picker_month.set(m);
+                                        // Clamp the day if the new month has fewer days (e.g. Mar 31 -> Feb)
+                                        let max_d = days_in_month(m);
+                                        if picker_day.get_untracked() > max_d { set_picker_day.set(max_d); }
+                                    }
+                                >
+                                    {(1..=12i32).map(|m| view! {
+                                        <option class="bg-[#0a1a2e] text-white" value=m.to_string() selected=move || picker_month.get() == m>
+                                            {month_names[(m - 1) as usize]}
                                         </option>
-                                    }).collect::<Vec<_>>()
-                                }}
-                            </select>
-                            <button
-                                class="text-xs text-white/90 hover:text-white bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/40 hover:border-[#f7931a]/70 px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
-                                on:click=go
-                                title="Jump to selected date"
-                            >
-                                "Go"
-                            </button>
+                                    }).collect::<Vec<_>>()}
+                                </select>
+                                <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                                </svg>
+                            </div>
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <div class="relative flex-1 sm:flex-none min-w-0">
+                                    <select
+                                        aria-label="Day"
+                                        class="w-full sm:w-auto appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        on:change=move |ev| {
+                                            let d: i32 = event_target_value(&ev).parse().unwrap_or(today_day);
+                                            set_picker_day.set(d);
+                                        }
+                                    >
+                                        {move || {
+                                            let max_d = days_in_month(picker_month.get());
+                                            (1..=max_d).map(|d| view! {
+                                                <option class="bg-[#0a1a2e] text-white" value=d.to_string() selected=move || picker_day.get() == d>
+                                                    {d.to_string()}
+                                                </option>
+                                            }).collect::<Vec<_>>()
+                                        }}
+                                    </select>
+                                    <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                                    </svg>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="text-xs font-semibold text-[#f7931a] hover:text-white bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 hover:border-[#f7931a]/75 px-3.5 py-1.5 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
+                                    on:click=go
+                                    title="Jump to selected date"
+                                >
+                                    "Go"
+                                </button>
+                            </div>
                         </div>
                     }.into_any()
                 } else {
                     // Not on today: show Today button
                     view! {
                         <button
-                            class="text-xs text-white/80 hover:text-white bg-white/[0.04] hover:bg-white/10 px-3 py-1.5 rounded-lg border border-white/15 hover:border-white/30 cursor-pointer transition-colors"
+                            type="button"
+                            class="w-full sm:w-auto text-xs font-medium text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/12 px-3 py-1.5 rounded-lg border border-white/15 hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer transition-colors"
                             on:click=nav_today
                         >
-                            "Today"
+                            "Back to Today"
                         </button>
                     }.into_any()
                 }
             }}
-            <div class="relative inline-block">
-                <select
-                    node_ref=notable_select_ref
-                    aria-label="Notable dates"
-                    class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/85 text-xs border border-white/15 rounded-lg pl-3 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/50 transition-colors"
-                    on:change=move |ev| {
-                        use wasm_bindgen::JsCast;
-                        if let Some(t) = ev.target() {
-                            if let Ok(s) = t.dyn_into::<leptos::web_sys::HtmlSelectElement>() {
-                                let val = s.value();
-                                if !val.is_empty() {
-                                    // Format: "MM-DD:YYYY": date + target year for scrolling
-                                    let parts: Vec<&str> = val.split(':').collect();
-                                    let date = parts[0].to_string();
-                                    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
-                                    let scroll_year = parts.get(1).unwrap_or(&"").to_string();
-                                    set_selected_date.set(date.clone());
-                                    #[cfg(feature = "hydrate")]
-                                    {
-                                        let window = leptos::prelude::window();
-                                        let pathname = window.location().pathname().unwrap_or_default();
-                                        let url = format!("{pathname}?date={date}");
-                                        let _ = window.history().expect("history").replace_state_with_url(
-                                            &wasm_bindgen::JsValue::NULL, "", Some(&url),
-                                        );
-                                        // Scroll to the event's year after data loads
-                                        if !scroll_year.is_empty() {
-                                            let target_id = format!("year-{scroll_year}");
-                                            leptos::prelude::set_timeout(move || {
-                                                if let Some(el) = leptos::prelude::document().get_element_by_id(&target_id) {
-                                                    let rect = el.get_bounding_client_rect();
-                                                    let offset = leptos::prelude::window().scroll_y().unwrap_or(0.0) + rect.top() - 80.0;
-                                                    leptos::prelude::window().scroll_to_with_x_and_y(0.0, offset);
-                                                }
-                                            }, std::time::Duration::from_millis(500));
+            <div class="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                <div class="relative min-w-0">
+                    <select
+                        node_ref=notable_select_ref
+                        aria-label="Notable dates"
+                        class="w-full sm:w-auto appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors truncate"
+                        on:change=move |ev| {
+                            use wasm_bindgen::JsCast;
+                            if let Some(t) = ev.target() {
+                                if let Ok(s) = t.dyn_into::<leptos::web_sys::HtmlSelectElement>() {
+                                    let val = s.value();
+                                    if !val.is_empty() {
+                                        // Format: "MM-DD:YYYY": date + target year for scrolling
+                                        let parts: Vec<&str> = val.split(':').collect();
+                                        let date = parts[0].to_string();
+                                        #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+                                        let scroll_year = parts.get(1).unwrap_or(&"").to_string();
+                                        set_selected_date.set(date.clone());
+                                        #[cfg(feature = "hydrate")]
+                                        {
+                                            let window = leptos::prelude::window();
+                                            let pathname = window.location().pathname().unwrap_or_default();
+                                            let url = format!("{pathname}?date={date}");
+                                            let _ = window.history().expect("history").replace_state_with_url(
+                                                &wasm_bindgen::JsValue::NULL, "", Some(&url),
+                                            );
+                                            // Scroll to the event's year after data loads
+                                            if !scroll_year.is_empty() {
+                                                let target_id = format!("year-{scroll_year}");
+                                                leptos::prelude::set_timeout(move || {
+                                                    if let Some(el) = leptos::prelude::document().get_element_by_id(&target_id) {
+                                                        let rect = el.get_bounding_client_rect();
+                                                        let offset = leptos::prelude::window().scroll_y().unwrap_or(0.0) + rect.top() - 80.0;
+                                                        leptos::prelude::window().scroll_to_with_x_and_y(0.0, offset);
+                                                    }
+                                                }, std::time::Duration::from_millis(500));
+                                            }
                                         }
+                                        // Keep selection visible (don't reset to placeholder)
                                     }
-                                    // Keep selection visible (don't reset to placeholder)
                                 }
                             }
                         }
-                    }
-                >
-                    <option class="bg-[#0a1a2e] text-white/60" value="" disabled selected>"Notable Dates"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="01-03:2009">"Jan 3 \u{2013} Genesis Block (2009)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="01-12:2009">"Jan 12 \u{2013} First Transaction (2009)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="05-22:2010">"May 22 \u{2013} Pizza Day (2010)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="12-12:2010">"Dec 12 \u{2013} Satoshi\u{2019}s Last Post (2010)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="02-09:2011">"Feb 9 \u{2013} BTC Reaches $1 (2011)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="06-19:2011">"Jun 19 \u{2013} Mt. Gox Hack (2011)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="11-28:2012">"Nov 28 \u{2013} First Halving (2012)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="03-28:2013">"Mar 28 \u{2013} $1B Market Cap (2013)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="07-09:2016">"Jul 9 \u{2013} Second Halving (2016)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="08-01:2017">"Aug 1 \u{2013} BCH Fork (2017)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="08-24:2017">"Aug 24 \u{2013} SegWit Activates (2017)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="11-08:2017">"Nov 8 \u{2013} SegWit2x Cancelled (2017)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="12-17:2017">"Dec 17 \u{2013} BTC $20K (2017)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="03-12:2020">"Mar 12 \u{2013} Black Thursday (2020)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="05-11:2020">"May 11 \u{2013} Third Halving (2020)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="05-19:2021">"May 19 \u{2013} China Mining Ban (2021)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="11-10:2021">"Nov 10 \u{2013} BTC ATH $69K (2021)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="11-14:2021">"Nov 14 \u{2013} Taproot Activates (2021)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="11-11:2022">"Nov 11 \u{2013} FTX Bankruptcy (2022)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="01-10:2024">"Jan 10 \u{2013} Spot ETFs Approved (2024)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="04-20:2024">"Apr 20 \u{2013} Fourth Halving + Runes (2024)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="12-05:2024">"Dec 5 \u{2013} BTC $100K (2024)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="10-06:2025">"Oct 6 \u{2013} BTC ATH $126K (2025)"</option>
-                </select>
-                <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3 h-3 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
-                </svg>
+                    >
+                        <option class="bg-[#0a1a2e] text-white/60" value="" disabled selected>"Notable Dates"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="01-03:2009">"Jan 3 \u{2013} Genesis Block (2009)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="01-12:2009">"Jan 12 \u{2013} First Transaction (2009)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="05-22:2010">"May 22 \u{2013} Pizza Day (2010)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="12-12:2010">"Dec 12 \u{2013} Satoshi\u{2019}s Last Post (2010)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="02-09:2011">"Feb 9 \u{2013} BTC Reaches $1 (2011)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="06-19:2011">"Jun 19 \u{2013} Mt. Gox Hack (2011)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="11-28:2012">"Nov 28 \u{2013} First Halving (2012)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="03-28:2013">"Mar 28 \u{2013} $1B Market Cap (2013)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="07-09:2016">"Jul 9 \u{2013} Second Halving (2016)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="08-01:2017">"Aug 1 \u{2013} BCH Fork (2017)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="08-24:2017">"Aug 24 \u{2013} SegWit Activates (2017)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="11-08:2017">"Nov 8 \u{2013} SegWit2x Cancelled (2017)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="12-17:2017">"Dec 17 \u{2013} BTC $20K (2017)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="03-12:2020">"Mar 12 \u{2013} Black Thursday (2020)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="05-11:2020">"May 11 \u{2013} Third Halving (2020)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="05-19:2021">"May 19 \u{2013} China Mining Ban (2021)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="11-10:2021">"Nov 10 \u{2013} BTC ATH $69K (2021)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="11-14:2021">"Nov 14 \u{2013} Taproot Activates (2021)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="11-11:2022">"Nov 11 \u{2013} FTX Bankruptcy (2022)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="01-10:2024">"Jan 10 \u{2013} Spot ETFs Approved (2024)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="04-20:2024">"Apr 20 \u{2013} Fourth Halving + Runes (2024)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="12-05:2024">"Dec 5 \u{2013} BTC $100K (2024)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="10-06:2025">"Oct 6 \u{2013} BTC ATH $126K (2025)"</option>
+                    </select>
+                    <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                    </svg>
+                </div>
+                <div class="relative min-w-0">
+                    <select
+                        aria-label="Sort years"
+                        class="w-full sm:w-auto appearance-none [color-scheme:dark] bg-[#0a1a2e] border border-white/15 text-white/90 text-xs font-medium rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors truncate"
+                        on:change=move |ev| {
+                            set_sort_by.set(event_target_value(&ev));
+                        }
+                    >
+                        <option class="bg-[#0a1a2e] text-white" value="year_desc" selected>"Newest first"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="year_asc">"Oldest first"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="price_desc">"Price (high to low)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="blocks_desc">"Blocks (most)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="tx_desc">"Transactions (most)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="fees_desc">"Fees (highest)"</option>
+                    </select>
+                    <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                    </svg>
+                </div>
             </div>
-            </div>
-        </div>
-
-        // Sort control
-        <div class="flex justify-end mb-3">
-            <div class="relative">
-                <select
-                    aria-label="Sort years"
-                    class="appearance-none [color-scheme:dark] bg-[#0d2137] border border-white/15 text-white/85 text-xs rounded-lg px-3 py-1.5 pr-7 cursor-pointer focus:outline-none focus:border-[#f7931a]/50"
-                    on:change=move |ev| {
-                        set_sort_by.set(event_target_value(&ev));
-                    }
-                >
-                    <option class="bg-[#0a1a2e] text-white" value="year_desc" selected>"Newest first"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="year_asc">"Oldest first"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="price_desc">"Price (high to low)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="blocks_desc">"Blocks (most)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="tx_desc">"Transactions (most)"</option>
-                    <option class="bg-[#0a1a2e] text-white" value="fees_desc">"Fees (highest)"</option>
-                </select>
-                <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3 h-3 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
-                </svg>
             </div>
         </div>
 

@@ -4397,6 +4397,35 @@ pub struct NotableFilter {
     pub min_value_usd: Option<f64>,
     pub confirmed_only: bool,
     pub unconfirmed_only: bool,
+    /// Lowercase hex TXID prefix (4..=64 chars) or exact 64-char TXID.
+    pub txid_prefix: Option<String>,
+    /// Exact confirmed block height lookup via `idx_notable_confirmed_height`.
+    pub block_height: Option<u64>,
+}
+
+/// Normalize a TXID search input (4..=64 ASCII hex chars) into an exact match
+/// (`(exact, None)`) or a half-open `[lower, upper)` B-tree range bound for
+/// `notable_txs.txid` (`PRIMARY KEY`, `COLLATE BINARY`).
+///
+/// Every lowercase hex byte (`'0'..'9'`, `'a'..'f'`) has an immediate ASCII
+/// successor (`b + 1` -> `':'` after `'9'`, `'g'` after `'f'`), so incrementing
+/// the final byte gives a tight exclusive upper bound with no carry edge cases.
+fn txid_prefix_bounds(raw: &str) -> Option<(String, Option<String>)> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if !(4..=64).contains(&norm.len())
+        || !norm.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    if norm.len() == 64 {
+        return Some((norm, None));
+    }
+    let mut upper = norm.as_bytes().to_vec();
+    if let Some(last) = upper.last_mut() {
+        *last = last.saturating_add(1);
+    }
+    let upper = String::from_utf8(upper).ok()?;
+    Some((norm, Some(upper)))
 }
 
 /// Query notable txs with optional filters and pagination.
@@ -4438,6 +4467,23 @@ pub fn query_notable_txs(
     if filter.unconfirmed_only {
         conditions.push("confirmed_height IS NULL".to_string());
     }
+    let txid_bounds =
+        filter.txid_prefix.as_deref().and_then(txid_prefix_bounds);
+    if let Some((_, ref upper)) = txid_bounds {
+        if upper.is_some() {
+            let lo = idx;
+            let hi = idx + 1;
+            conditions.push(format!("txid >= ?{lo} AND txid < ?{hi}"));
+            idx += 2;
+        } else {
+            conditions.push(format!("txid = ?{idx}"));
+            idx += 1;
+        }
+    }
+    if filter.block_height.is_some() {
+        conditions.push(format!("confirmed_height = ?{idx}"));
+        idx += 1;
+    }
 
     let where_clause = if conditions.is_empty() {
         String::new()
@@ -4472,6 +4518,18 @@ pub fn query_notable_txs(
     }
     if let Some(m) = filter.min_value_usd {
         stmt.raw_bind_parameter(param_idx, m)?;
+        param_idx += 1;
+    }
+    if let Some((ref lower, ref upper)) = txid_bounds {
+        stmt.raw_bind_parameter(param_idx, lower.as_str())?;
+        param_idx += 1;
+        if let Some(ref hi) = upper {
+            stmt.raw_bind_parameter(param_idx, hi.as_str())?;
+            param_idx += 1;
+        }
+    }
+    if let Some(h) = filter.block_height {
+        stmt.raw_bind_parameter(param_idx, h as i64)?;
         param_idx += 1;
     }
     stmt.raw_bind_parameter(param_idx, limit as i64)?;
@@ -4514,16 +4572,33 @@ pub fn count_notable_txs(
     }
     if filter.min_value_usd.is_some() {
         conditions.push(format!("effective_value_usd >= ?{idx}"));
-        #[allow(unused_assignments)]
-        {
-            idx += 1;
-        }
+        idx += 1;
     }
     if filter.confirmed_only {
         conditions.push("confirmed_height IS NOT NULL".to_string());
     }
     if filter.unconfirmed_only {
         conditions.push("confirmed_height IS NULL".to_string());
+    }
+    let txid_bounds =
+        filter.txid_prefix.as_deref().and_then(txid_prefix_bounds);
+    if let Some((_, ref upper)) = txid_bounds {
+        if upper.is_some() {
+            let lo = idx;
+            let hi = idx + 1;
+            conditions.push(format!("txid >= ?{lo} AND txid < ?{hi}"));
+            idx += 2;
+        } else {
+            conditions.push(format!("txid = ?{idx}"));
+            idx += 1;
+        }
+    }
+    if filter.block_height.is_some() {
+        conditions.push(format!("confirmed_height = ?{idx}"));
+        #[allow(unused_assignments)]
+        {
+            idx += 1;
+        }
     }
 
     let where_clause = if conditions.is_empty() {
@@ -4551,6 +4626,18 @@ pub fn count_notable_txs(
     }
     if let Some(m) = filter.min_value_usd {
         stmt.raw_bind_parameter(param_idx, m)?;
+        param_idx += 1;
+    }
+    if let Some((ref lower, ref upper)) = txid_bounds {
+        stmt.raw_bind_parameter(param_idx, lower.as_str())?;
+        param_idx += 1;
+        if let Some(ref hi) = upper {
+            stmt.raw_bind_parameter(param_idx, hi.as_str())?;
+            param_idx += 1;
+        }
+    }
+    if let Some(h) = filter.block_height {
+        stmt.raw_bind_parameter(param_idx, h as i64)?;
     }
 
     let mut rows = stmt.raw_query();
@@ -4602,35 +4689,110 @@ impl From<NotableTx> for super::types::NotableTxInfo {
     }
 }
 
-/// Top notable txs by effective (change/peel-adjusted) USD value first seen
-/// since `since`.
+/// Top notable txs in a time window, optionally filtered by category and
+/// confirmation status.
+///
+/// Each category ranks by the metric that defines it:
+/// - `None` / `"whale"` / `"round_number"`: `effective_value_usd DESC`
+/// - `"consolidation"`: `input_count DESC`
+/// - `"fan_out"`: `output_count DESC`
+/// - `"large_inscription"`: `inscription_bytes DESC`
+/// - `"fee_outlier"`: `fee DESC`
+/// - `"op_return_msg"`: returns empty (messages have no numeric leaderboard)
+///
+/// For `since == 0` (All time), only global (`None`), `"whale"`, and
+/// `unconfirmed_only` queries run; other categories would require full scans
+/// across millions of historical rows without dedicated per-metric indexes.
 pub fn query_notable_top(
     conn: &Connection,
     since: u64,
     limit: u64,
+    notable_type: Option<&str>,
+    confirmed_only: bool,
+    unconfirmed_only: bool,
 ) -> rusqlite::Result<Vec<NotableTx>> {
-    if since == 0 {
-        let sql = format!(
-            "SELECT {NOTABLE_SELECT_COLS}
-             FROM notable_txs
-             ORDER BY effective_value_usd DESC
-             LIMIT ?1"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![limit as i64], notable_from_row)?;
-        return rows.collect();
+    if confirmed_only && unconfirmed_only {
+        return Ok(Vec::new());
     }
+
+    let (type_pred, order_by, allows_all_time) = match notable_type {
+        None | Some("") | Some("all") => {
+            (None, "effective_value_usd DESC", true)
+        }
+        Some("whale") => (
+            notable_type_predicate("whale"),
+            "effective_value_usd DESC",
+            true,
+        ),
+        Some("round_number") => (
+            notable_type_predicate("round_number"),
+            "effective_value_usd DESC",
+            false,
+        ),
+        Some("consolidation") => (
+            notable_type_predicate("consolidation"),
+            "input_count DESC, effective_value_usd DESC",
+            false,
+        ),
+        Some("fan_out") => (
+            notable_type_predicate("fan_out"),
+            "output_count DESC, effective_value_usd DESC",
+            false,
+        ),
+        Some("large_inscription") => (
+            notable_type_predicate("large_inscription"),
+            "inscription_bytes DESC, effective_value_usd DESC",
+            false,
+        ),
+        Some("fee_outlier") => (
+            notable_type_predicate("fee_outlier"),
+            "fee DESC, effective_value_usd DESC",
+            false,
+        ),
+        // op_return_msg and unknown categories do not have a numeric leaderboard.
+        _ => return Ok(Vec::new()),
+    };
+
+    if since == 0 && !allows_all_time && !unconfirmed_only {
+        return Ok(Vec::new());
+    }
+
+    let mut conditions: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
+    if let Some(pred) = type_pred {
+        conditions.push(pred.to_string());
+    }
+    if since > 0 {
+        conditions.push(format!("first_seen >= ?{param_idx}"));
+        param_idx += 1;
+    }
+    if confirmed_only {
+        conditions.push("confirmed_height IS NOT NULL".to_string());
+    } else if unconfirmed_only {
+        conditions.push("confirmed_height IS NULL".to_string());
+    }
+
+    let where_clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conditions.join(" AND "))
+    };
+    let limit_idx = param_idx;
     let sql = format!(
         "SELECT {NOTABLE_SELECT_COLS}
-         FROM notable_txs
-         WHERE first_seen >= ?1
-         ORDER BY effective_value_usd DESC
-         LIMIT ?2"
+         FROM notable_txs {where_clause}
+         ORDER BY {order_by}
+         LIMIT ?{limit_idx}"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows =
-        stmt.query_map(params![since as i64, limit as i64], notable_from_row)?;
-    rows.collect()
+    if since > 0 {
+        let rows = stmt
+            .query_map(params![since as i64, limit as i64], notable_from_row)?;
+        rows.collect()
+    } else {
+        let rows = stmt.query_map(params![limit as i64], notable_from_row)?;
+        rows.collect()
+    }
 }
 
 /// Get aggregate stats for notable txs in a time window.
@@ -6637,6 +6799,331 @@ pub fn reattribute_unknown_miners(
     }
     tx.commit()?;
     Ok(updates.len())
+}
+
+/// Fetch a compact page of confirmed blocks strictly below `before_height`
+/// (descending order) for lazy horizontal scrolling on `/observatory` Readings.
+/// Uses the primary-key index on `blocks(height)` (<0.1 ms).
+pub fn query_readings_blocks_before(
+    conn: &Connection,
+    before_height: u64,
+    limit: u32,
+) -> rusqlite::Result<Vec<super::types::ReadingsBlock>> {
+    use super::types::ReadingsBlock;
+    let clamped = i64::from(limit.clamp(1, 24));
+    let mut stmt = conn.prepare(
+        "SELECT height, timestamp, miner, tx_count, total_fees, weight
+         FROM blocks
+         WHERE height < ?1
+         ORDER BY height DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![before_height as i64, clamped], |row| {
+            Ok(ReadingsBlock {
+                height: row.get::<_, i64>(0)? as u64,
+                timestamp: row.get::<_, i64>(1)? as u64,
+                miner: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                tx_count: row.get::<_, i64>(3)? as u64,
+                total_fees: row.get::<_, i64>(4)? as u64,
+                weight: row.get::<_, i64>(5)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Build the unified snapshot for `/observatory` (Readings) in one SQLite pass:
+/// recent 12 blocks, retarget epoch anchor timestamps, rolling 24h chain rollup,
+/// live key-exposed UTXO stock, 4 recent high-signal notables, Horizon status,
+/// and current UTC day Almanac counts.
+pub fn query_readings_snapshot(
+    conn: &Connection,
+) -> rusqlite::Result<super::types::ReadingsSnapshot> {
+    use super::types::{
+        NotableTxInfo, Readings24h, ReadingsBlock, ReadingsSnapshot,
+    };
+
+    // 1. Most recent 12 confirmed blocks (primary-key DESC scan) so even wide
+    //    monitors have immediate scroll depth before the first lazy-load batch.
+    let mut blk_stmt = conn.prepare(
+        "SELECT height, timestamp, miner, tx_count, total_fees, weight
+         FROM blocks
+         ORDER BY height DESC
+         LIMIT 12",
+    )?;
+    let recent_blocks: Vec<ReadingsBlock> = blk_stmt
+        .query_map([], |row| {
+            Ok(ReadingsBlock {
+                height: row.get::<_, i64>(0)? as u64,
+                timestamp: row.get::<_, i64>(1)? as u64,
+                miner: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                tx_count: row.get::<_, i64>(3)? as u64,
+                total_fees: row.get::<_, i64>(4)? as u64,
+                weight: row.get::<_, i64>(5)? as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let Some(tip) = recent_blocks.first() else {
+        return Ok(ReadingsSnapshot::default());
+    };
+    let tip_height = tip.height;
+    let tip_timestamp = tip.timestamp;
+
+    // 2. Retarget epoch start timestamps (exact PK lookups)
+    let period_start_height = (tip_height / 2016) * 2016;
+    let period_start_ts =
+        query_block_timestamp(conn, period_start_height)?.unwrap_or(0);
+    let prev_period_start_ts = if period_start_height >= 2016 {
+        query_block_timestamp(conn, period_start_height - 2016)?.unwrap_or(0)
+    } else {
+        0
+    };
+
+    // 3. Rolling 24-hour chain rollup (indexed on blocks.timestamp)
+    struct Rollup24hRow {
+        block_count: u64,
+        tx_count: u64,
+        total_fees_sats: u64,
+        avg_weight: f64,
+        median_fee_rate: f64,
+        segwit_spends: u64,
+        rbf_count: u64,
+        taproot_outputs: u64,
+        op_return_count: u64,
+        runes_count: u64,
+        inscription_count: u64,
+        min_h: u64,
+        max_h: u64,
+    }
+    let day_ago = tip_timestamp.saturating_sub(86_400);
+    let r24 = conn.query_row(
+        "SELECT COUNT(*),
+                COALESCE(SUM(tx_count), 0),
+                COALESCE(SUM(total_fees), 0),
+                COALESCE(AVG(weight), 0.0),
+                COALESCE(AVG(weighted_median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
+                COALESCE(SUM(segwit_spend_count), 0),
+                COALESCE(SUM(rbf_count), 0),
+                COALESCE(SUM(p2tr_count), 0),
+                COALESCE(SUM(op_return_count), 0),
+                COALESCE(SUM(runes_count), 0),
+                COALESCE(SUM(inscription_count), 0),
+                COALESCE(MIN(height), 0),
+                COALESCE(MAX(height), 0)
+         FROM blocks
+         WHERE timestamp >= ?1 AND timestamp <= ?2",
+        params![day_ago as i64, tip_timestamp as i64],
+        |row| {
+            Ok(Rollup24hRow {
+                block_count: row.get::<_, i64>(0)? as u64,
+                tx_count: row.get::<_, i64>(1)? as u64,
+                total_fees_sats: row.get::<_, i64>(2)? as u64,
+                avg_weight: row.get::<_, f64>(3)?,
+                median_fee_rate: row.get::<_, f64>(4)?,
+                segwit_spends: row.get::<_, i64>(5)? as u64,
+                rbf_count: row.get::<_, i64>(6)? as u64,
+                taproot_outputs: row.get::<_, i64>(7)? as u64,
+                op_return_count: row.get::<_, i64>(8)? as u64,
+                runes_count: row.get::<_, i64>(9)? as u64,
+                inscription_count: row.get::<_, i64>(10)? as u64,
+                min_h: row.get::<_, i64>(11)? as u64,
+                max_h: row.get::<_, i64>(12)? as u64,
+            })
+        },
+    )?;
+
+    let total_subsidy_sats = if r24.block_count == 0 {
+        0
+    } else if r24.min_h / 210_000 == r24.max_h / 210_000 {
+        r24.block_count
+            .saturating_mul(super::classifier::block_subsidy(r24.max_h))
+    } else {
+        (r24.min_h..=r24.max_h)
+            .map(super::classifier::block_subsidy)
+            .sum()
+    };
+
+    let user_txs = r24.tx_count.saturating_sub(r24.block_count);
+    let segwit_pct = if user_txs > 0 {
+        (r24.segwit_spends as f64 / user_txs as f64 * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+    let rbf_pct = if user_txs > 0 {
+        (r24.rbf_count as f64 / user_txs as f64 * 100.0).min(100.0)
+    } else {
+        0.0
+    };
+    let avg_weight_pct =
+        (r24.avg_weight / 4_000_000.0 * 100.0).clamp(0.0, 100.0);
+
+    let mut pool_stmt = conn.prepare(
+        "SELECT CASE WHEN miner IS NULL OR miner = '' THEN 'Unknown' ELSE miner END AS m,
+                COUNT(*) AS c
+         FROM blocks
+         WHERE timestamp >= ?1 AND timestamp <= ?2
+         GROUP BY m
+         ORDER BY c DESC, m ASC
+         LIMIT 3",
+    )?;
+    let top_pools: Vec<(String, u64)> = pool_stmt
+        .query_map(params![day_ago as i64, tip_timestamp as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let pulse_24h = Readings24h {
+        block_count: r24.block_count,
+        tx_count: r24.tx_count,
+        total_fees_sats: r24.total_fees_sats,
+        total_subsidy_sats,
+        avg_weight_pct,
+        median_fee_rate: r24.median_fee_rate,
+        segwit_pct,
+        rbf_pct,
+        taproot_outputs: r24.taproot_outputs,
+        op_return_count: r24.op_return_count,
+        runes_count: r24.runes_count,
+        inscription_count: r24.inscription_count,
+        top_pools,
+    };
+
+    // 4. Live key-exposed UTXO stock (daily_extended_stats cumulative sum,
+    //    falling back to Core dumptxoutset baseline if table is empty).
+    let live_exposed: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(net_p2pk_value), 0)
+                  + COALESCE(SUM(net_multisig_value), 0)
+                  + COALESCE(SUM(net_p2tr_value), 0)
+             FROM daily_extended_stats",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let exposed_sats = if live_exposed > 0 {
+        live_exposed as u64
+    } else {
+        super::charts::utxo_snapshot_data::exposed_sats() as u64
+    };
+
+    // 5. Recent high-signal notable transactions (up to 4, skipping routine
+    //    consolidations unless no high-signal entries exist).
+    //
+    //    IMPORTANT: Do NOT write `WHERE notable_type IN (...) ORDER BY first_seen DESC LIMIT 4`!
+    //    SQLite picks `idx_notable_type` and builds a TEMP B-TREE across millions of rows (~1.5s+).
+    //    Instead, pull the top 4 from each of the 6 dedicated partial indexes on
+    //    `(first_seen DESC) WHERE (flags & bit) != 0` — at most 24 index entries total (<1ms)
+    //    even on a 5M+ row table or during a streak of routine consolidations.
+    let high_signal_sql = format!(
+        "SELECT {NOTABLE_SELECT_COLS}
+         FROM (
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 1)  != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 2)  != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 8)  != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 16) != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 32) != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 64) != 0 ORDER BY first_seen DESC LIMIT 4)
+         )
+         GROUP BY txid
+         ORDER BY first_seen DESC
+         LIMIT 4"
+    );
+    let mut nt_stmt = conn.prepare(&high_signal_sql)?;
+    let mut notable_rows: Vec<NotableTx> = nt_stmt
+        .query_map([], notable_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if notable_rows.is_empty() {
+        let fallback_sql = format!(
+            "SELECT {NOTABLE_SELECT_COLS}
+             FROM notable_txs
+             ORDER BY first_seen DESC
+             LIMIT 4"
+        );
+        let mut fb_stmt = conn.prepare(&fallback_sql)?;
+        notable_rows = fb_stmt
+            .query_map([], notable_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+    }
+    let recent_notables: Vec<NotableTxInfo> =
+        notable_rows.into_iter().map(NotableTxInfo::from).collect();
+
+    // 6. Horizon summary: active BIP-9 version bits + BIP-54 coinbase compatibility
+    let bit_scan = query_horizon_bit_scan(conn)?;
+    let horizon_active_bits = bit_scan.active_bits.len() as u32;
+    let (bip54_compatible, bip54_total): (u64, u64) = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN coinbase_locktime = height - 1 AND coinbase_sequence != 4294967295 THEN 1 ELSE 0 END), 0),
+                COUNT(*)
+         FROM blocks
+         WHERE height >= ?1",
+        params![period_start_height as i64],
+        |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+    )?;
+
+    // 7. Current UTC day Almanac hook (anchored to tip UTC day)
+    let (
+        almanac_date_label,
+        almanac_today_blocks,
+        almanac_today_txs,
+        almanac_years,
+    ) = if let Some(dt) =
+        chrono::DateTime::from_timestamp(tip_timestamp as i64, 0)
+    {
+        let label = dt.format("%b %-d").to_string();
+        let md_like = dt.format("%%-%m-%d").to_string();
+        let day_start = dt
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .map(|ndt| ndt.and_utc().timestamp() as u64)
+            .unwrap_or(day_ago);
+        let (today_blocks, today_txs): (u64, u64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(tx_count), 0)
+                 FROM blocks
+                 WHERE timestamp >= ?1 AND timestamp < ?2",
+            params![day_start as i64, (day_start + 86_400) as i64],
+            |row| {
+                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
+            },
+        )?;
+        let distinct_years: u64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT substr(day, 1, 4))
+                     FROM daily_blocks
+                     WHERE day LIKE ?1",
+                params![md_like],
+                |row| row.get::<_, i64>(0).map(|v| v as u64),
+            )
+            .unwrap_or(0)
+            .max(u64::from(today_blocks > 0));
+        (label, today_blocks, today_txs, distinct_years)
+    } else {
+        (String::new(), 0, 0, 0)
+    };
+
+    Ok(ReadingsSnapshot {
+        tip_height,
+        tip_timestamp,
+        recent_blocks,
+        period_start_height,
+        period_start_ts,
+        prev_period_start_ts,
+        pulse_24h,
+        exposed_sats,
+        recent_notables,
+        horizon_active_bits,
+        bip54_compatible,
+        bip54_total,
+        almanac_date_label,
+        almanac_today_blocks,
+        almanac_today_txs,
+        almanac_years,
+    })
 }
 
 #[cfg(test)]
@@ -9104,5 +9591,433 @@ mod tests {
 
         // Second call is a fast no-op once fully populated.
         assert!(!ensure_daily_extended_stats_populated(&conn).unwrap());
+    }
+
+    #[test]
+    fn test_query_readings_snapshot_empty_and_populated() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        // Empty DB returns default snapshot cleanly with no error.
+        let empty = query_readings_snapshot(&conn).unwrap();
+        assert_eq!(empty.tip_height, 0);
+        assert!(empty.recent_blocks.is_empty());
+        assert!(empty.recent_notables.is_empty());
+
+        // Seed previous epoch anchor (0), current epoch anchor (2016),
+        // and 3 blocks inside the 24h window around tip 2018.
+        insert_test_block(&conn, 0, 1_700_000_000, 4_000_000, 100, 10_000);
+        insert_test_block(&conn, 2016, 1_701_209_600, 4_000_000, 100, 10_000);
+        insert_test_block(&conn, 2017, 1_701_210_200, 3_600_000, 201, 50_000);
+        insert_test_block(&conn, 2018, 1_701_210_800, 4_000_000, 301, 70_000);
+
+        conn.execute(
+            "UPDATE blocks SET miner = 'AntPool', segwit_spend_count = 150, rbf_count = 100, p2tr_count = 40, op_return_count = 20, runes_count = 12, inscription_count = 3, weighted_median_fee_rate = 2.0, coinbase_locktime = height - 1, coinbase_sequence = 0 WHERE height = 2017",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE blocks SET miner = 'AntPool', segwit_spend_count = 250, rbf_count = 200, p2tr_count = 60, op_return_count = 30, runes_count = 18, inscription_count = 7, weighted_median_fee_rate = 4.0, coinbase_locktime = height - 1, coinbase_sequence = 0 WHERE height = 2018",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE blocks SET miner = 'Foundry USA' WHERE height = 2016",
+            [],
+        )
+        .unwrap();
+
+        // Seed 1 routine consolidation (newest) + 2 high-signal notables (whale + op_return_msg).
+        conn.execute(
+            "INSERT INTO notable_txs (txid, notable_type, value, value_usd, fee, vsize, input_count, output_count, first_seen, confirmed_height, flags)
+             VALUES (?1, 'consolidation', 50000, 30.0, 200, 200, 50, 1, 1701210900, NULL, 4)",
+            params!["cc".repeat(32)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO notable_txs (txid, notable_type, value, value_usd, fee, vsize, input_count, output_count, first_seen, confirmed_height, flags)
+             VALUES (?1, 'whale', 50000000000, 30000000.0, 2000, 220, 1, 2, 1701210850, 2018, 1)",
+            params!["aa".repeat(32)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO notable_txs (txid, notable_type, value, value_usd, fee, vsize, input_count, output_count, op_return_text, first_seen, confirmed_height, flags)
+             VALUES (?1, 'op_return_msg', 10000, 6.0, 400, 180, 1, 2, 'Hello Bitcoin', 1701210800, NULL, 64)",
+            params!["bb".repeat(32)],
+        )
+        .unwrap();
+
+        let snap = query_readings_snapshot(&conn).unwrap();
+        assert_eq!(snap.tip_height, 2018);
+        assert_eq!(snap.tip_timestamp, 1_701_210_800);
+        assert_eq!(snap.recent_blocks.len(), 4);
+        assert_eq!(snap.recent_blocks[0].height, 2018);
+        assert_eq!(snap.recent_blocks[0].miner, "AntPool");
+        assert_eq!(snap.period_start_height, 2016);
+        assert_eq!(snap.period_start_ts, 1_701_209_600);
+        assert_eq!(snap.prev_period_start_ts, 1_700_000_000);
+
+        // 24h rollup covers blocks 2016..=2018 (3 blocks)
+        assert_eq!(snap.pulse_24h.block_count, 3);
+        assert_eq!(snap.pulse_24h.tx_count, 602);
+        assert_eq!(snap.pulse_24h.total_fees_sats, 130_000);
+        assert_eq!(snap.pulse_24h.taproot_outputs, 100);
+        assert_eq!(snap.pulse_24h.op_return_count, 50);
+        assert_eq!(snap.pulse_24h.runes_count, 30);
+        assert_eq!(snap.pulse_24h.inscription_count, 10);
+        assert_eq!(snap.pulse_24h.top_pools[0], ("AntPool".to_string(), 2));
+        assert_eq!(snap.pulse_24h.top_pools[1], ("Foundry USA".to_string(), 1));
+
+        // High-signal wire skips the routine consolidation and keeps whale + op_return_msg.
+        assert_eq!(snap.recent_notables.len(), 2);
+        assert_eq!(snap.recent_notables[0].notable_type, "whale");
+
+        // Paginated lazy-load helper walks strictly below `before_height` DESC.
+        let older = query_readings_blocks_before(&conn, 2018, 2).unwrap();
+        assert_eq!(older.len(), 2);
+        assert_eq!(older[0].height, 2017);
+        assert_eq!(older[1].height, 2016);
+        let tail = query_readings_blocks_before(&conn, 2016, 10).unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].height, 0);
+        assert!(query_readings_blocks_before(&conn, 0, 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(snap.recent_notables[1].notable_type, "op_return_msg");
+
+        // Horizon BIP-54 count (blocks 2017 & 2018 of 3 blocks in period 2016..)
+        assert_eq!(snap.bip54_compatible, 2);
+        assert_eq!(snap.bip54_total, 3);
+
+        // Exposed stock falls back to Core snapshot baseline when daily_extended_stats is empty.
+        assert!(snap.exposed_sats > 0);
+        assert!(!snap.almanac_date_label.is_empty());
+        assert!(snap.almanac_today_blocks >= 3);
+    }
+
+    #[test]
+    fn test_query_notable_top_category_rankings_and_guards() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let insert = |txid: &str,
+                      ty: &str,
+                      flags: u32,
+                      eff_usd: f64,
+                      fee: u64,
+                      ins: u64,
+                      outs: u64,
+                      inscr_bytes: u64,
+                      first_seen: u64,
+                      confirmed: Option<u64>| {
+            conn.execute(
+                "INSERT INTO notable_txs
+                    (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                     fee, vsize, input_count, output_count, inscription_bytes, first_seen, confirmed_height)
+                 VALUES (?1, ?2, ?3, 100000000, ?4, 100000000, ?4, ?5, 500, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    txid,
+                    ty,
+                    flags,
+                    eff_usd,
+                    fee as i64,
+                    ins as i64,
+                    outs as i64,
+                    inscr_bytes as i64,
+                    first_seen as i64,
+                    confirmed.map(|h| h as i64)
+                ],
+            )
+            .unwrap();
+        };
+
+        // Whales
+        insert(
+            "w1",
+            "whale",
+            1,
+            50_000_000.0,
+            2000,
+            1,
+            2,
+            0,
+            1_700_000_100,
+            Some(800_000),
+        );
+        insert(
+            "w2",
+            "whale",
+            1,
+            80_000_000.0,
+            3000,
+            1,
+            2,
+            0,
+            1_700_000_200,
+            None,
+        );
+        // Consolidations (c_high_inputs has lower USD than c_low_inputs)
+        insert(
+            "c_low_inputs",
+            "consolidation",
+            4,
+            2_000_000.0,
+            5000,
+            150,
+            1,
+            0,
+            1_700_000_150,
+            Some(800_001),
+        );
+        insert(
+            "c_high_inputs",
+            "consolidation",
+            4,
+            100_000.0,
+            9000,
+            1400,
+            1,
+            0,
+            1_700_000_160,
+            Some(800_002),
+        );
+        // Fan-outs
+        insert(
+            "f_small",
+            "fan_out",
+            8,
+            5_000_000.0,
+            4000,
+            2,
+            200,
+            0,
+            1_700_000_170,
+            Some(800_003),
+        );
+        insert(
+            "f_big",
+            "fan_out",
+            8,
+            50_000.0,
+            6000,
+            2,
+            950,
+            0,
+            1_700_000_180,
+            Some(800_004),
+        );
+        // Inscriptions
+        insert(
+            "i_small",
+            "large_inscription",
+            16,
+            100.0,
+            20_000,
+            1,
+            1,
+            120_000,
+            1_700_000_190,
+            Some(800_005),
+        );
+        insert(
+            "i_big",
+            "large_inscription",
+            16,
+            50.0,
+            10_000,
+            1,
+            1,
+            380_000,
+            1_700_000_195,
+            Some(800_006),
+        );
+        // Fee outliers
+        insert(
+            "fee_low",
+            "fee_outlier",
+            2,
+            10_000.0,
+            1_000_000,
+            1,
+            2,
+            0,
+            1_700_000_200,
+            Some(800_007),
+        );
+        insert(
+            "fee_high",
+            "fee_outlier",
+            2,
+            5_000.0,
+            9_500_000,
+            1,
+            2,
+            0,
+            1_700_000_210,
+            Some(800_008),
+        );
+        // OP_RETURN message
+        insert(
+            "msg1",
+            "op_return_msg",
+            64,
+            500.0,
+            1000,
+            1,
+            2,
+            0,
+            1_700_000_220,
+            None,
+        );
+
+        // Global all-time ranks by effective_value_usd DESC
+        let all = query_notable_top(&conn, 0, 10, None, false, false).unwrap();
+        assert_eq!(all[0].txid, "w2");
+        assert_eq!(all[1].txid, "w1");
+
+        // Confirmed-only excludes mempool w2
+        let conf = query_notable_top(&conn, 0, 10, Some("whale"), true, false)
+            .unwrap();
+        assert_eq!(conf.len(), 1);
+        assert_eq!(conf[0].txid, "w1");
+
+        // Unconfirmed-only returns only mempool rows
+        let mem = query_notable_top(&conn, 0, 10, Some("whale"), false, true)
+            .unwrap();
+        assert_eq!(mem.len(), 1);
+        assert_eq!(mem[0].txid, "w2");
+
+        // Consolidations rank by input_count DESC on bounded windows
+        let cons = query_notable_top(
+            &conn,
+            1_700_000_000,
+            10,
+            Some("consolidation"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(cons.len(), 2);
+        assert_eq!(cons[0].txid, "c_high_inputs");
+
+        // Fan-outs rank by output_count DESC
+        let fans = query_notable_top(
+            &conn,
+            1_700_000_000,
+            10,
+            Some("fan_out"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(fans[0].txid, "f_big");
+
+        // Inscriptions rank by inscription_bytes DESC
+        let inscr = query_notable_top(
+            &conn,
+            1_700_000_000,
+            10,
+            Some("large_inscription"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(inscr[0].txid, "i_big");
+
+        // Fee outliers rank by fee DESC
+        let fees = query_notable_top(
+            &conn,
+            1_700_000_000,
+            10,
+            Some("fee_outlier"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(fees[0].txid, "fee_high");
+
+        // Messages have no numeric leaderboard
+        let msgs = query_notable_top(
+            &conn,
+            1_700_000_000,
+            10,
+            Some("op_return_msg"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(msgs.is_empty());
+
+        // Non-whale categories guarded on since == 0 when not unconfirmed_only
+        let guarded = query_notable_top(
+            &conn,
+            0,
+            10,
+            Some("consolidation"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(guarded.is_empty());
+    }
+
+    #[test]
+    fn test_query_notable_txs_by_txid_and_block_height() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let tx_a = format!("77d321a9{}", "0".repeat(56));
+        let tx_b = format!("77d321aa{}", "0".repeat(56));
+        let tx_f = format!("ffff{}", "1".repeat(60));
+        let insert = |txid: &str, height: Option<u64>, ts: u64| {
+            conn.execute(
+                "INSERT INTO notable_txs
+                    (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                     fee, vsize, input_count, output_count, first_seen, confirmed_height)
+                 VALUES (?1, 'whale', 1, 100000000, 10000000.0, 100000000, 10000000.0, 2000, 250, 1, 2, ?2, ?3)",
+                params![txid, ts as i64, height.map(|h| h as i64)],
+            )
+            .unwrap();
+        };
+        insert(&tx_a, Some(840_000), 1_700_000_100);
+        insert(&tx_b, Some(840_000), 1_700_000_200);
+        insert(&tx_f, Some(840_001), 1_700_000_300);
+
+        // 8-char prefix ending in '9' matches '77d321a9...' and excludes '77d321aa...'
+        let f_9 = NotableFilter {
+            txid_prefix: Some("77D321A9".to_string()),
+            ..Default::default()
+        };
+        let rows_9 = query_notable_txs(&conn, &f_9, 10, 0).unwrap();
+        assert_eq!(rows_9.len(), 1);
+        assert_eq!(rows_9[0].txid, tx_a);
+        assert_eq!(count_notable_txs(&conn, &f_9).unwrap(), 1);
+
+        // 4-char all-'f' boundary prefix works cleanly
+        let f_fff = NotableFilter {
+            txid_prefix: Some("ffff".to_string()),
+            ..Default::default()
+        };
+        let rows_f = query_notable_txs(&conn, &f_fff, 10, 0).unwrap();
+        assert_eq!(rows_f.len(), 1);
+        assert_eq!(rows_f[0].txid, tx_f);
+
+        // Exact 64-char TXID lookup
+        let f_exact = NotableFilter {
+            txid_prefix: Some(tx_b.clone()),
+            ..Default::default()
+        };
+        let rows_exact = query_notable_txs(&conn, &f_exact, 10, 0).unwrap();
+        assert_eq!(rows_exact.len(), 1);
+        assert_eq!(rows_exact[0].txid, tx_b);
+
+        // Block height lookup returns both notable txs in block 840,000
+        let f_blk = NotableFilter {
+            block_height: Some(840_000),
+            ..Default::default()
+        };
+        let rows_blk = query_notable_txs(&conn, &f_blk, 10, 0).unwrap();
+        assert_eq!(rows_blk.len(), 2);
+        assert_eq!(count_notable_txs(&conn, &f_blk).unwrap(), 2);
     }
 }

@@ -1,7 +1,8 @@
-//! Whale Watch: dedicated page for browsing notable transactions.
+//! The Lookout: dedicated page for browsing notable Bitcoin transactions.
 //!
 //! Extends the real-time feed on the Heartbeat page with historical browsing,
-//! filtering, aggregation stats, and a leaderboard.
+//! category and confirmation filtering, aggregate stats, and a category-aware
+//! leaderboard.
 
 use leptos::prelude::*;
 use leptos_meta::*;
@@ -12,13 +13,15 @@ use leptos::web_sys;
 #[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::*;
 
+use super::components::show_block_detail;
+use super::helpers::{format_compact, format_number};
 use crate::stats::server_fns::{
     fetch_notable_stats, fetch_notable_top, fetch_notable_txs,
 };
 use crate::stats::types::{NotableTxFilter, NotableTxInfo};
 
 // JS interop: call window.showTxDetail defined in stats.js.
-// Second arg is a JSON string of local data (fee, vsize, value, feeRate).
+// Second arg is a JSON object of local data (fee, vsize, value, feeRate, etc.).
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen]
 extern "C" {
@@ -35,9 +38,31 @@ fn js_show_tx_detail(_txid: &str, _local_data: ()) -> Result<(), ()> {
     Ok(())
 }
 
+fn copy_text_clipboard(text: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(win) = web_sys::window() {
+            let _ = win.navigator().clipboard().write_text(text);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = text;
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Filter enum (matches server-side notable_type strings)
+// Filter enums (match server-side notable_type strings)
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TopMetric {
+    Usd,
+    Inputs,
+    Outputs,
+    InscriptionBytes,
+    Fee,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TypeFilter {
@@ -78,29 +103,60 @@ impl TypeFilter {
         }
     }
 
-    fn color(self) -> &'static str {
-        match self {
-            Self::All => "#ffffff",
-            Self::Whale => "#ffd700",
-            Self::RoundNumber => "#90ee90",
-            Self::LargeInscription => "#ff00c8",
-            Self::Consolidation => "#a855f7",
-            Self::FanOut => "#00d2ff",
-            Self::FeeOutlier => "#ff4444",
-            Self::OpReturnMsg => "#ffa500",
-        }
-    }
-
     fn description(self) -> &'static str {
         match self {
             Self::All => "All notable transactions",
-            Self::Whale => "Effective transfer >= $10M USD or >= 1,000 BTC (self-change & peel-chain adjusted)",
-            Self::RoundNumber => "Exact round BTC outputs (1–10,000 BTC, >= $100K; CoinJoins excluded)",
+            Self::Whale => "Effective transfer >= $10M USD or >= 1,000 BTC (self-change and peel-chain adjusted)",
+            Self::RoundNumber => "Exact round BTC outputs from 1 to 10,000 BTC (>= $100K; CoinJoins excluded)",
             Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
             Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, non-dust)",
             Self::FanOut => "<= 15 inputs sprayed to 150+ value outputs (>= 20x ratio, non-dust)",
             Self::FeeOutlier => "Regime-aware extreme fee rate, >= 25% fat-finger fee, or >= 1 BTC blunder (>= $500)",
-            Self::OpReturnMsg => "Human-readable UTF-8 text embedded via OP_RETURN (protocols filtered)",
+            Self::OpReturnMsg => "Human-readable UTF-8 text embedded via OP_RETURN (protocol payloads filtered)",
+        }
+    }
+
+    fn leaderboard_title(self) -> Option<&'static str> {
+        match self {
+            Self::All => Some("Top 10 by Effective Value"),
+            Self::Whale => Some("Top 10 Whales by Effective Value"),
+            Self::RoundNumber => Some("Top 10 Round Numbers by Value"),
+            Self::LargeInscription => {
+                Some("Top 10 Inscriptions by Payload Size")
+            }
+            Self::Consolidation => Some("Top 10 Consolidations by Inputs"),
+            Self::FanOut => Some("Top 10 Fan-outs by Outputs"),
+            Self::FeeOutlier => Some("Top 10 Fee Outliers by Fee Paid"),
+            Self::OpReturnMsg => None,
+        }
+    }
+
+    fn leaderboard_short_title(self) -> Option<&'static str> {
+        match self {
+            Self::All => Some("Top 10 \u{00b7} Value"),
+            Self::Whale => Some("Top 10 \u{00b7} Whales"),
+            Self::RoundNumber => Some("Top 10 \u{00b7} Round #"),
+            Self::LargeInscription => Some("Top 10 \u{00b7} Size"),
+            Self::Consolidation => Some("Top 10 \u{00b7} Inputs"),
+            Self::FanOut => Some("Top 10 \u{00b7} Outputs"),
+            Self::FeeOutlier => Some("Top 10 \u{00b7} Fees"),
+            Self::OpReturnMsg => None,
+        }
+    }
+
+    fn leaderboard_supports_all_time(self) -> bool {
+        matches!(self, Self::All | Self::Whale)
+    }
+
+    fn leaderboard_metric(self) -> TopMetric {
+        match self {
+            Self::All | Self::Whale | Self::RoundNumber | Self::OpReturnMsg => {
+                TopMetric::Usd
+            }
+            Self::Consolidation => TopMetric::Inputs,
+            Self::FanOut => TopMetric::Outputs,
+            Self::LargeInscription => TopMetric::InscriptionBytes,
+            Self::FeeOutlier => TopMetric::Fee,
         }
     }
 
@@ -135,6 +191,37 @@ const FILTERS: &[TypeFilter] = &[
     TypeFilter::FanOut,
     TypeFilter::FeeOutlier,
     TypeFilter::OpReturnMsg,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StatusFilter {
+    All,
+    Confirmed,
+    Mempool,
+}
+
+impl StatusFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Confirmed => "Confirmed",
+            Self::Mempool => "Mempool",
+        }
+    }
+
+    fn confirmed_only(self) -> bool {
+        self == Self::Confirmed
+    }
+
+    fn unconfirmed_only(self) -> bool {
+        self == Self::Mempool
+    }
+}
+
+const STATUSES: &[StatusFilter] = &[
+    StatusFilter::All,
+    StatusFilter::Confirmed,
+    StatusFilter::Mempool,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,6 +273,73 @@ const WINDOWS: &[TimeWindow] = &[
     TimeWindow::AllTime,
 ];
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum ParsedSearch {
+    Empty,
+    ExactTxid(String),
+    TxidPrefix(String),
+    BlockHeight(u64),
+    Invalid,
+}
+
+impl ParsedSearch {
+    fn is_active(&self) -> bool {
+        matches!(
+            self,
+            Self::ExactTxid(_) | Self::TxidPrefix(_) | Self::BlockHeight(_)
+        )
+    }
+}
+
+/// Parse Lookout search input into a block height, TXID prefix/exact match, or
+/// invalid state (so mid-typing `< 4` hex chars does not trigger broad scans).
+fn parse_search(raw: &str) -> ParsedSearch {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ParsedSearch::Empty;
+    }
+
+    // Explicit `#height` always parses as a block height.
+    if let Some(rest) = trimmed.strip_prefix('#') {
+        let digits: String = rest
+            .chars()
+            .filter(|c| !matches!(c, ',' | '_' | ' '))
+            .collect();
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(h) = digits.parse::<u64>() {
+                if h <= 20_000_000 {
+                    return ParsedSearch::BlockHeight(h);
+                }
+            }
+        }
+        return ParsedSearch::Invalid;
+    }
+
+    // Bare 1..=7 digit numbers (with optional commas) parse as a block height.
+    let stripped_num: String = trimmed.chars().filter(|&c| c != ',').collect();
+    if (1..=7).contains(&stripped_num.len())
+        && stripped_num.bytes().all(|b| b.is_ascii_digit())
+    {
+        if let Ok(h) = stripped_num.parse::<u64>() {
+            if h <= 20_000_000 {
+                return ParsedSearch::BlockHeight(h);
+            }
+        }
+    }
+
+    let norm = trimmed.to_ascii_lowercase();
+    if norm.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if norm.len() == 64 {
+            return ParsedSearch::ExactTxid(norm);
+        }
+        if (4..64).contains(&norm.len()) {
+            return ParsedSearch::TxidPrefix(norm);
+        }
+    }
+
+    ParsedSearch::Invalid
+}
+
 // ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
@@ -202,33 +356,79 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     let (active_filter, set_active_filter) = signal(initial_filter);
     let (window, set_window) = signal(TimeWindow::Day);
-    let (confirmed_only, set_confirmed_only) = signal(false);
+    let (status_filter, set_status_filter) = signal(StatusFilter::All);
+    let (search_input, set_search_input) = signal(String::new());
     let (page, set_page) = signal(0u64);
+    let (top_collapsed, set_top_collapsed) = signal(false);
+    let (top_show_all, set_top_show_all) = signal(false);
+    let (copied_txid, set_copied_txid) = signal::<Option<String>>(None);
+
+    let parsed_search = Memo::new(move |_| parse_search(&search_input.get()));
+
+    // Query-driving search key: stays `None` while the user is mid-typing an
+    // invalid/short query so we do not fire wasted server requests.
+    let active_search = Memo::new(move |_| {
+        let p = parsed_search.get();
+        if p.is_active() {
+            Some(p)
+        } else {
+            None
+        }
+    });
 
     const PAGE_SIZE: u64 = 50;
 
-    // Reset page to 0 when filter, window, or confirmed toggle changes
+    // Reset page to 0 when filter, window, status, or active search changes
     Effect::new(move || {
         let _ = active_filter.get();
         let _ = window.get();
-        let _ = confirmed_only.get();
+        let _ = status_filter.get();
+        let _ = active_search.get();
         set_page.set(0);
     });
 
     // Main tx list resource
     let tx_list = LocalResource::new(move || {
+        let search = active_search.get();
         let filter = active_filter.get();
         let w = window.get();
-        let conf_only = confirmed_only.get();
+        let st = status_filter.get();
         let p = page.get();
         async move {
-            let f = NotableTxFilter {
-                notable_type: filter.to_filter(),
-                since: w.since_opt(),
-                confirmed_only: conf_only,
-                ..Default::default()
+            let (f, offset) = match search {
+                Some(ParsedSearch::ExactTxid(txid)) => (
+                    NotableTxFilter {
+                        txid_prefix: Some(txid),
+                        ..Default::default()
+                    },
+                    0,
+                ),
+                Some(ParsedSearch::TxidPrefix(txid)) => (
+                    NotableTxFilter {
+                        txid_prefix: Some(txid),
+                        ..Default::default()
+                    },
+                    p * PAGE_SIZE,
+                ),
+                Some(ParsedSearch::BlockHeight(h)) => (
+                    NotableTxFilter {
+                        block_height: Some(h),
+                        ..Default::default()
+                    },
+                    p * PAGE_SIZE,
+                ),
+                _ => (
+                    NotableTxFilter {
+                        notable_type: filter.to_filter(),
+                        since: w.since_opt(),
+                        confirmed_only: st.confirmed_only(),
+                        unconfirmed_only: st.unconfirmed_only(),
+                        ..Default::default()
+                    },
+                    p * PAGE_SIZE,
+                ),
             };
-            fetch_notable_txs(f, PAGE_SIZE, p * PAGE_SIZE).await
+            fetch_notable_txs(f, PAGE_SIZE, offset).await
         }
     });
 
@@ -238,10 +438,30 @@ pub fn WhaleWatchPage() -> impl IntoView {
         async move { fetch_notable_stats(w.since()).await }
     });
 
-    // Top-value leaderboard
+    // Category-aware, status-aware top 10 leaderboard
     let top = LocalResource::new(move || {
+        let filter = active_filter.get();
         let w = window.get();
-        async move { fetch_notable_top(w.since(), 10).await }
+        let st = status_filter.get();
+        async move {
+            if filter == TypeFilter::OpReturnMsg {
+                return Ok(Vec::new());
+            }
+            if w == TimeWindow::AllTime
+                && !filter.leaderboard_supports_all_time()
+                && !st.unconfirmed_only()
+            {
+                return Ok(Vec::new());
+            }
+            fetch_notable_top(
+                w.since(),
+                10,
+                filter.to_filter(),
+                Some(st.confirmed_only()),
+                Some(st.unconfirmed_only()),
+            )
+            .await
+        }
     });
 
     // URL sync
@@ -279,201 +499,481 @@ pub fn WhaleWatchPage() -> impl IntoView {
         // SEO text (hidden, crawlable)
         <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time. It detects million-dollar transfers, round-number amounts, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages as they enter the mempool. Browse historical data with filters, leaderboards, and aggregated statistics."</p>
 
-        // Hero banner (matches other Observatory pages)
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="The Lookout"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"The Lookout"</h1>
-                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"Notable transactions spotted in real-time"</p>
-            </div>
-        </div>
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="The Lookout"
+            description="Notable transactions spotted in real-time"
+        />
 
-        // Info button + time window (toolbar row)
-        <div class="flex flex-col sm:flex-row sm:items-center gap-3 mb-5">
-            <div class="flex items-center gap-3">
-                // Info button: pill-style with icon + label on desktop so it
-                // reads as an actionable element rather than a subtle glyph.
-                // Mobile keeps the compact icon-only form.
+        // Top toolbar: About + Heartbeat link on left; status switch + time windows on right
+        <div class="flex flex-col md:flex-row md:items-center gap-2 sm:gap-3 mb-4 sm:mb-5">
+            <div class="flex items-center justify-between sm:justify-start gap-3">
                 <button
-                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#f7931a]/45 text-[#f7931a]/90 hover:text-[#f7931a] hover:border-[#f7931a]/75 hover:bg-[#f7931a]/10 transition-colors cursor-pointer shrink-0"
+                    type="button"
+                    aria-expanded=move || if info_open.get() { "true" } else { "false" }
+                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#f7931a]/45 text-[#f7931a] hover:border-[#f7931a]/80 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
                     title="About The Lookout"
                     on:click=move |_| set_info_open.update(|v| *v = !*v)
                 >
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
                         <circle cx="12" cy="12" r="10"/>
                         <path d="M12 16v-4M12 8h.01"/>
                     </svg>
-                    <span class="hidden sm:inline text-[11px] font-medium uppercase tracking-wider">"About"</span>
+                    <span class="text-[11px] font-semibold uppercase tracking-wider">"About"</span>
                 </button>
-                <a href="/observatory/heartbeat" class="text-xs text-white/65 hover:text-[#f7931a] transition-colors">
+                <a
+                    href="/observatory/heartbeat"
+                    class="text-xs font-medium text-white/75 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded px-1 -mx-1 py-0.5 transition-colors"
+                >
                     "Live on the Heartbeat \u{2192}"
                 </a>
             </div>
-            <div class="flex items-center gap-2 sm:ml-auto flex-wrap">
-                <button
-                    on:click=move |_| set_confirmed_only.update(|v| *v = !*v)
-                    title="Hide unconfirmed mempool entries"
-                    class=move || {
-                        if confirmed_only.get() {
-                            "px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40 whitespace-nowrap transition-all active:scale-95"
-                        } else {
-                            "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/70 border border-white/15 hover:bg-white/10 hover:text-white whitespace-nowrap transition-all active:scale-95"
-                        }
-                    }
+            <div class="flex items-center justify-between sm:justify-start gap-2 sm:gap-2.5 md:ml-auto flex-wrap">
+                // 3-way confirmation status segmented control
+                <div
+                    class="inline-flex items-center p-0.5 rounded-full bg-[#0d2137] border border-white/15"
+                    role="group"
+                    aria-label="Confirmation status filter"
                 >
-                    {move || if confirmed_only.get() { "\u{2713} Confirmed only" } else { "Confirmed only" }}
-                </button>
-                {WINDOWS.iter().map(|&w| {
-                    view! {
-                        <button
-                            on:click=move |_| set_window.set(w)
-                            class=move || {
-                                if window.get() == w {
-                                    "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap transition-all active:scale-95 active:opacity-70"
-                                } else {
-                                    "px-3 py-1.5 rounded-full text-xs font-medium bg-white/5 text-white/75 hover:bg-white/10 hover:text-white whitespace-nowrap transition-all active:scale-95 active:opacity-70"
+                    {STATUSES.iter().map(|&st| {
+                        view! {
+                            <button
+                                type="button"
+                                aria-pressed=move || if status_filter.get() == st { "true" } else { "false" }
+                                on:click=move |_| {
+                                    set_page.set(0);
+                                    set_status_filter.set(st);
                                 }
-                            }
-                        >
-                            {w.label()}
-                        </button>
-                    }
-                }).collect::<Vec<_>>()}
+                                class=move || {
+                                    if status_filter.get() == st {
+                                        "px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold bg-white/15 text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                    } else {
+                                        "px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-medium text-white/75 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                    }
+                                }
+                            >
+                                {st.label()}
+                            </button>
+                        }
+                    }).collect::<Vec<_>>()}
+                </div>
+
+                // Time window buttons
+                <div class="flex items-center gap-1" role="group" aria-label="Time window">
+                    {WINDOWS.iter().map(|&w| {
+                        view! {
+                            <button
+                                type="button"
+                                aria-pressed=move || if window.get() == w { "true" } else { "false" }
+                                on:click=move |_| {
+                                    set_page.set(0);
+                                    set_window.set(w);
+                                }
+                                class=move || {
+                                    if window.get() == w {
+                                        "px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all active:scale-95 cursor-pointer"
+                                    } else {
+                                        "px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-medium bg-white/[0.06] text-white/80 border border-white/10 hover:bg-white/15 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all active:scale-95 cursor-pointer"
+                                    }
+                                }
+                            >
+                                {w.label()}
+                            </button>
+                        }
+                    }).collect::<Vec<_>>()}
+                </div>
             </div>
         </div>
 
         // Info panel (toggleable)
         <Show when=move || info_open.get()>
-            <div class="mb-5 p-3 sm:p-4 bg-white/[0.04] border border-white/10 rounded-xl text-xs sm:text-sm text-white/80 leading-relaxed space-y-2 opacity-0 animate-fadeinone">
+            <div class="mb-5 p-4 bg-[#0d2137] border border-white/15 rounded-xl text-xs sm:text-sm text-white/85 leading-relaxed space-y-2 opacity-0 animate-fadeinone">
                 <p>"Transactions are flagged tentatively as they enter my node's mempool and reconciled canonically upon block confirmation via Bitcoin Core (getblock v3). Transactions matching multiple categories carry all tags simultaneously."</p>
                 <p>
                     <span class="text-[#f7931a] font-semibold">"Change & peel-chain adjustment."</span>
                     " Whale classification subtracts exact same-address self-change (from spent prevout scripts) and multi-hop rotating-address peel-chain change so exchange hot-wallet churn does not inflate volume or hijack the leaderboard."
                 </p>
-                <p class="text-white/65 text-[11px] sm:text-xs">"Fee outliers adapt to the rolling 144-block fee regime; OP_RETURN messages are extracted with full Bitcoin Script pushdata decoding and protocol filtering; large inscriptions measure the largest single Taproot envelope payload."</p>
+                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; OP_RETURN messages are extracted with full Bitcoin Script pushdata decoding and protocol filtering; large inscriptions measure the largest single Taproot envelope payload."</p>
             </div>
         </Show>
 
-        // Stats cards
-        <StatsCards stats=stats/>
+        // Aggregate summary stat cards
+        <StatsCards
+            stats=stats
+            set_active_filter=set_active_filter
+            set_page=set_page
+        />
 
-        // Type filter pills (rounded, matching Hall of Fame style)
-        <div class="flex items-center gap-2 overflow-x-auto pb-2 mb-4 scrollbar-hide">
-            {FILTERS.iter().map(|&f| {
-                let color = f.color();
-                let label = f.label();
-                let desc = f.description();
-                view! {
-                    <button
-                        on:click=move |_| set_active_filter.set(f)
-                        title=desc
-                        class=move || {
-                            if active_filter.get() == f {
-                                "px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex-shrink-0 active:scale-95"
-                            } else {
-                                "px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-all flex-shrink-0 hover:opacity-80 active:scale-95"
+        // Category filter pills + indexed TXID / #block search
+        <div class="mb-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div class="relative min-w-0">
+                    <div class="flex items-center gap-2 overflow-x-auto pb-1 pr-8 lg:pb-0 lg:pr-0 scrollbar-hide" role="group" aria-label="Category filter">
+                        {FILTERS.iter().map(|&f| {
+                            let label = f.label();
+                            let desc = f.description();
+                            let count_sig = Signal::derive(move || {
+                                stats.get().and_then(|res| res.ok()).map(|s| {
+                                    if f == TypeFilter::All {
+                                        s.total_count
+                                    } else {
+                                        s.by_type
+                                            .iter()
+                                            .find(|(slug, _, _)| slug == f.slug())
+                                            .map(|(_, cnt, _)| *cnt)
+                                            .unwrap_or(0)
+                                    }
+                                })
+                            });
+                            view! {
+                                <button
+                                    type="button"
+                                    aria-pressed=move || {
+                                        if active_search.get().is_none() && active_filter.get() == f {
+                                            "true"
+                                        } else {
+                                            "false"
+                                        }
+                                    }
+                                    on:click=move |_| {
+                                        set_page.set(0);
+                                        set_active_filter.set(f);
+                                        if active_search.get_untracked().is_some() {
+                                            set_search_input.set(String::new());
+                                        }
+                                    }
+                                    title=desc
+                                    class=move || {
+                                        let searching = active_search.get().is_some();
+                                        let active = !searching && active_filter.get() == f;
+                                        let is_zero = count_sig.get() == Some(0);
+                                        if active {
+                                            "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all flex-shrink-0 active:scale-95 cursor-pointer"
+                                        } else if is_zero {
+                                            "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.04] text-white/60 border border-white/10 hover:bg-white/[0.10] hover:text-white/85 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all flex-shrink-0 active:scale-95 cursor-pointer"
+                                        } else {
+                                            "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] text-white/85 border border-white/15 hover:bg-white/15 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all flex-shrink-0 active:scale-95 cursor-pointer"
+                                        }
+                                    }
+                                >
+                                    <span>{label}</span>
+                                    {move || count_sig.get().map(|c| {
+                                        let searching = active_search.get().is_some();
+                                        let active = !searching && active_filter.get() == f;
+                                        let cls = if active {
+                                            "font-mono tabular-nums text-[11px] font-semibold text-black/80"
+                                        } else {
+                                            "font-mono tabular-nums text-[11px] text-white/65"
+                                        };
+                                        view! { <span class=cls>{format_compact(c)}</span> }
+                                    })}
+                                </button>
                             }
-                        }
-                        style=move || {
-                            if active_filter.get() == f {
-                                format!("background-color: {color}; color: #0a1a2e;")
-                            } else {
-                                format!("background-color: {color}15; color: {color}cc; border: 1px solid {color}30;")
-                            }
-                        }
+                        }).collect::<Vec<_>>()}
+                    </div>
+                    <div
+                        class="lg:hidden pointer-events-none absolute inset-y-0 right-0 w-9 bg-gradient-to-l from-[#123c64] via-[#123c64]/80 to-transparent"
+                        aria-hidden="true"
+                    ></div>
+                </div>
+
+                // Compact TXID / #block search input
+                <div class="relative w-full sm:w-72 lg:w-68 shrink-0">
+                    <svg
+                        class="w-4 h-4 text-white/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
                     >
-                        {label}
-                    </button>
+                        <circle cx="11" cy="11" r="8"/>
+                        <path d="m21 21-4.3-4.3"/>
+                    </svg>
+                    <input
+                        type="text"
+                        aria-label="Search by TXID or block height"
+                        placeholder="Search TXID or #block..."
+                        autocomplete="off"
+                        spellcheck="false"
+                        prop:value=move || search_input.get()
+                        on:input=move |ev| {
+                            set_page.set(0);
+                            set_search_input.set(event_target_value(&ev));
+                        }
+                        on:keydown=move |ev| {
+                            if ev.key() == "Escape" {
+                                set_page.set(0);
+                                set_search_input.set(String::new());
+                            }
+                        }
+                        class="w-full bg-[#0d2137] border border-white/20 focus:border-[#f7931a]/75 rounded-full pl-9 pr-9 py-2 text-xs sm:text-[13px] font-mono text-white placeholder:text-white/60 placeholder:font-sans focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                    />
+                    {move || (!search_input.get().is_empty()).then(|| view! {
+                        <button
+                            type="button"
+                            aria-label="Clear search"
+                            title="Clear search"
+                            on:click=move |_| {
+                                set_page.set(0);
+                                set_search_input.set(String::new());
+                            }
+                            class="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-white/70 hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                        >
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M18 6 6 18M6 6l12 12"/>
+                            </svg>
+                        </button>
+                    })}
+                </div>
+            </div>
+
+            // Search validation hint or inline category rule
+            {move || {
+                match parsed_search.get() {
+                    ParsedSearch::Invalid => Some(view! {
+                        <p class="mt-2 text-xs text-amber-300 leading-relaxed" role="status">
+                            "Enter at least 4 hex characters for a TXID prefix, a full 64-character TXID, or a block height (e.g. #840000)."
+                        </p>
+                    }.into_any()),
+                    p if p.is_active() => None,
+                    _ => {
+                        let f = active_filter.get();
+                        (f != TypeFilter::All).then(|| view! {
+                            <p class="mt-2 text-xs text-white/75 leading-relaxed">
+                                <span class="font-semibold text-[#a3b5c7]">{f.label()}": "</span>
+                                {f.description()}
+                            </p>
+                        }.into_any())
+                    }
                 }
-            }).collect::<Vec<_>>()}
+            }}
         </div>
 
-        // Leaderboard (top 10 by USD)
-        <TopLeaderboard top=top/>
+        // Category-aware Top 10 leaderboard (hidden while a TXID / #block search is active)
+        {move || active_search.get().is_none().then(|| view! {
+            <TopLeaderboard
+                top=top
+                active_filter=active_filter
+                window=window
+                set_window=set_window
+                set_page=set_page
+                status_filter=status_filter
+                collapsed=top_collapsed
+                set_collapsed=set_top_collapsed
+                show_all=top_show_all
+                set_show_all=set_top_show_all
+                copied_txid=copied_txid
+                set_copied_txid=set_copied_txid
+            />
+        })}
 
-        // Main tx list
+        // Main transactions table
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
-            <div class="flex items-center justify-between px-3 sm:px-4 py-2.5 border-b border-white/10">
-                <span class="text-[10px] sm:text-xs font-semibold text-white/80 uppercase tracking-wider">"Transactions"</span>
-                <span class="text-[10px] sm:text-xs tabular-nums text-white/65">
+            <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 flex-wrap">
+                <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
+                    <h2 class="text-xs font-semibold text-white/90 uppercase tracking-wider">
+                        "Transactions"
+                    </h2>
+                    {move || active_search.get().map(|s| {
+                        let badge = match s {
+                            ParsedSearch::ExactTxid(ref t) => format!("All-time TXID {}", shorten_txid(t)),
+                            ParsedSearch::TxidPrefix(ref p) => format!("All-time TXID {p}..."),
+                            ParsedSearch::BlockHeight(h) => format!("Block #{}", format_number(h)),
+                            _ => String::new(),
+                        };
+                        view! {
+                            <span class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-0.5 rounded-full text-xs font-mono bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/40">
+                                <span>{badge}</span>
+                                <button
+                                    type="button"
+                                    aria-label="Clear active search"
+                                    on:click=move |_| {
+                                        set_page.set(0);
+                                        set_search_input.set(String::new());
+                                    }
+                                    class="p-0.5 rounded-full hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                    title="Clear search"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M18 6 6 18M6 6l12 12"/>
+                                    </svg>
+                                </button>
+                            </span>
+                        }
+                    })}
+                </div>
+                <span class="text-xs font-mono tabular-nums text-white/70" aria-live="polite">
                     {move || match tx_list.get() {
-                        Some(Ok(p)) => format!("{} total", p.total),
+                        Some(Ok(p)) => {
+                            if p.total == 0 {
+                                "0 total".to_string()
+                            } else {
+                                let start = p.offset + 1;
+                                let end = (p.offset + p.items.len() as u64).min(p.total);
+                                format!(
+                                    "{}-{} of {}",
+                                    format_number(start),
+                                    format_number(end),
+                                    format_number(p.total)
+                                )
+                            }
+                        }
                         _ => "Loading...".to_string(),
                     }}
                 </span>
             </div>
-                <Suspense fallback=|| view! {
-                    <div class="px-4 py-8 text-center text-white/60 text-sm">"Loading transactions..."</div>
-                }>
-                    {move || tx_list.get().map(|result| match result {
-                        Ok(page_data) => {
-                            if page_data.items.is_empty() {
-                                view! {
-                                    <div class="px-4 py-12 text-center text-white/60 text-sm italic">
-                                        "No notable transactions in this window"
+
+            <Suspense fallback=|| view! {
+                <div class="px-4 py-8 text-center text-white/70 text-sm">"Loading transactions..."</div>
+            }>
+                {move || tx_list.get().map(|result| match result {
+                    Ok(page_data) => {
+                        if page_data.items.is_empty() {
+                            match active_search.get() {
+                                Some(ParsedSearch::ExactTxid(txid)) => {
+                                    let txid_click = txid.clone();
+                                    view! {
+                                        <div class="px-4 py-10 text-center space-y-3">
+                                            <p class="text-white/75 text-sm">
+                                                "This transaction is not flagged as notable in The Lookout."
+                                            </p>
+                                            <button
+                                                type="button"
+                                                on:click=move |_| show_tx_detail(&txid_click)
+                                                class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-[#f7931a] text-black hover:bg-[#f7931a]/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                            >
+                                                "Inspect full transaction details \u{2192}"
+                                            </button>
+                                        </div>
+                                    }.into_any()
+                                }
+                                Some(ParsedSearch::BlockHeight(h)) => {
+                                    view! {
+                                        <div class="px-4 py-10 text-center space-y-3">
+                                            <p class="text-white/75 text-sm">
+                                                {format!("No notable transactions flagged in block #{}.", format_number(h))}
+                                            </p>
+                                            <button
+                                                type="button"
+                                                on:click=move |_| show_block_detail(h)
+                                                class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-white/[0.08] text-white border border-white/20 hover:border-[#f7931a]/60 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                            >
+                                                {format!("Inspect block #{} \u{2192}", format_number(h))}
+                                            </button>
+                                        </div>
+                                    }.into_any()
+                                }
+                                Some(ParsedSearch::TxidPrefix(prefix)) => {
+                                    view! {
+                                        <div class="px-4 py-12 text-center text-white/70 text-sm">
+                                            {format!("No notable transactions starting with {prefix}.")}
+                                        </div>
+                                    }.into_any()
+                                }
+                                _ => view! {
+                                    <div class="px-4 py-12 text-center text-white/70 text-sm italic">
+                                        "No notable transactions match the current filters."
                                     </div>
-                                }.into_any()
-                            } else {
-                                let items = page_data.items;
-                                view! {
-                                    <div>
-                                        {items.into_iter().map(|tx| view! { <TxRow tx=tx/> }).collect::<Vec<_>>()}
-                                    </div>
-                                }.into_any()
+                                }.into_any(),
                             }
+                        } else {
+                            let items_desktop = page_data.items.clone();
+                            let items_mobile = page_data.items;
+                            view! {
+                                <div>
+                                    // Desktop aligned table
+                                    <div class="hidden md:block overflow-x-auto">
+                                        <table class="w-full text-left border-collapse text-[13px]">
+                                            <thead>
+                                                <tr class="border-b border-white/[0.08] text-[11px] font-semibold uppercase tracking-wider text-[#a3b5c7] bg-white/[0.015]">
+                                                    <th scope="col" class="px-4 py-2.5 font-semibold">"Category"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Value (USD)"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Amount / Detail"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"I/O"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Fee"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"Status"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"TXID"</th>
+                                                    <th scope="col" class="px-4 py-2.5 font-semibold text-right whitespace-nowrap">"Age"</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {items_desktop.into_iter().map(|tx| view! {
+                                                    <TxTableRows
+                                                        tx=tx
+                                                        rank=None
+                                                        highlight_metric=None
+                                                        copied_txid=copied_txid
+                                                        set_copied_txid=set_copied_txid
+                                                    />
+                                                }).collect::<Vec<_>>()}
+                                            </tbody>
+                                        </table>
+                                    </div>
+
+                                    // Mobile compact cards
+                                    <div class="md:hidden divide-y divide-white/[0.08]">
+                                        {items_mobile.into_iter().map(|tx| view! {
+                                            <TxMobileCard
+                                                tx=tx
+                                                rank=None
+                                                highlight_metric=None
+                                            />
+                                        }).collect::<Vec<_>>()}
+                                    </div>
+                                </div>
+                            }.into_any()
                         }
-                        Err(_) => view! {
-                            <div class="px-4 py-8 text-center text-[#ff4444] text-sm">"Failed to load transactions"</div>
-                        }.into_any(),
-                    })}
-                </Suspense>
-
-                // Pagination
-                {move || {
-                    let current_page = page.get();
-                    let total = tx_list.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0);
-                    let total_pages = total.div_ceil(PAGE_SIZE.max(1));
-                    if total_pages <= 1 {
-                        view! { <div></div> }.into_any()
-                    } else {
-                        view! {
-                            <div class="flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 border-t border-white/10">
-                                <button
-                                    on:click=move |_| {
-                                        if current_page > 0 { set_page.set(current_page - 1); }
-                                    }
-                                    disabled=move || page.get() == 0
-                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-medium bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                                >
-                                    "\u{2190} Prev"
-                                </button>
-                                <span class="text-[10px] sm:text-xs tabular-nums text-white/70">
-                                    {format!("Page {} of {}", current_page + 1, total_pages)}
-                                </span>
-                                <button
-                                    on:click=move |_| {
-                                        let p = page.get_untracked();
-                                        if p + 1 < total_pages { set_page.set(p + 1); }
-                                    }
-                                    disabled=move || {
-                                        let p = page.get();
-                                        p + 1 >= total_pages
-                                    }
-                                    class="px-2.5 sm:px-3 py-1 rounded text-[11px] sm:text-xs font-medium bg-white/5 text-white/80 border border-white/15 hover:bg-white/10 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                                >
-                                    "Next \u{2192}"
-                                </button>
-                            </div>
-                        }.into_any()
                     }
-                }}
-            </div>
+                    Err(_) => view! {
+                        <div class="px-4 py-8 text-center text-red-300 text-sm">"Failed to load transactions"</div>
+                    }.into_any(),
+                })}
+            </Suspense>
 
+            // Pagination
+            {move || {
+                let current_page = page.get();
+                let total = tx_list.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0);
+                let total_pages = total.div_ceil(PAGE_SIZE.max(1));
+                if total_pages <= 1 {
+                    view! { <div></div> }.into_any()
+                } else {
+                    view! {
+                        <div class="flex items-center justify-between px-4 py-3 border-t border-white/10">
+                            <button
+                                type="button"
+                                on:click=move |_| {
+                                    if current_page > 0 { set_page.set(current_page - 1); }
+                                }
+                                disabled=move || page.get() == 0
+                                class="px-3.5 py-1.5 rounded-md text-xs font-medium bg-white/[0.06] text-white/85 border border-white/15 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed transition-all cursor-pointer"
+                            >
+                                "\u{2190} Prev"
+                            </button>
+                            <span class="text-xs font-mono tabular-nums text-white/75">
+                                {format!("Page {} of {}", format_number(current_page + 1), format_number(total_pages))}
+                            </span>
+                            <button
+                                type="button"
+                                on:click=move |_| {
+                                    let p = page.get_untracked();
+                                    if p + 1 < total_pages { set_page.set(p + 1); }
+                                }
+                                disabled=move || {
+                                    let p = page.get();
+                                    p + 1 >= total_pages
+                                }
+                                class="px-3.5 py-1.5 rounded-md text-xs font-medium bg-white/[0.06] text-white/85 border border-white/15 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed transition-all cursor-pointer"
+                            >
+                                "Next \u{2192}"
+                            </button>
+                        </div>
+                    }.into_any()
+                }
+            }}
+        </div>
     }
 }
 
@@ -486,14 +986,16 @@ fn StatsCards(
     stats: LocalResource<
         Result<crate::stats::types::NotableStatsInfo, ServerFnError>,
     >,
+    set_active_filter: WriteSignal<TypeFilter>,
+    set_page: WriteSignal<u64>,
 ) -> impl IntoView {
     view! {
         <Suspense fallback=|| view! {
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[72px] animate-pulse"></div>
-                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[72px] animate-pulse"></div>
-                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[72px] animate-pulse"></div>
-                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[72px] animate-pulse"></div>
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[82px] animate-pulse"></div>
+                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[82px] animate-pulse"></div>
+                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[82px] animate-pulse"></div>
+                <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 h-[82px] animate-pulse"></div>
             </div>
         }>
             {move || stats.get().map(|result| match result {
@@ -502,16 +1004,108 @@ fn StatsCards(
                     let total_usd = s.total_value_usd;
                     let top_usd = s.top_value_usd;
                     let top_txid = s.top_txid.clone().unwrap_or_default();
-                    let top_type = s.by_type.first().map(|(t, _, _)| t.clone()).unwrap_or_else(|| "—".to_string());
+                    let top_txid_click = top_txid.clone();
+                    let has_top_tx = !top_txid.is_empty();
+                    let top_type_slug = s.by_type.first().map(|(t, _, _)| t.clone()).unwrap_or_default();
+                    let top_type_label = if top_type_slug.is_empty() {
+                        "\u{2014}".to_string()
+                    } else {
+                        pretty_type(&top_type_slug)
+                    };
                     let top_type_count = s.by_type.first().map(|(_, c, _)| *c).unwrap_or(0);
+                    let top_filter = if top_type_slug.is_empty() {
+                        None
+                    } else {
+                        Some(TypeFilter::from_slug(&top_type_slug))
+                    };
                     view! {
-                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
-                            <StatCard label="Detected".to_string() value={total_count.to_string()} sub="notable transactions".to_string()/>
-                            <StatCard label="Combined Value".to_string() value={format!("${}", fmt_usd_short(total_usd))} sub="effective transfer volume".to_string()/>
-                            <StatCard label="Largest".to_string() value={format!("${}", fmt_usd_short(top_usd))} sub={
-                                if top_txid.is_empty() { "in this window".to_string() } else { format!("{}...", &top_txid[..12.min(top_txid.len())]) }
-                            }/>
-                            <StatCard label="Top Category".to_string() value={pretty_type(&top_type)} sub={format!("{} detected", top_type_count)}/>
+                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 mb-5">
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4">
+                                <div class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider mb-1">
+                                    "Detected"
+                                </div>
+                                <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
+                                    {format_number(total_count)}
+                                </div>
+                                <div class="text-xs text-white/65 mt-0.5 truncate">"notable transactions"</div>
+                            </div>
+
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4">
+                                <div class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider mb-1">
+                                    "Combined Value"
+                                </div>
+                                <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
+                                    {format!("${}", fmt_usd_short(total_usd))}
+                                </div>
+                                <div class="text-xs text-white/65 mt-0.5 truncate">"effective volume"</div>
+                            </div>
+
+                            <button
+                                type="button"
+                                disabled=!has_top_tx
+                                on:click=move |_| {
+                                    if !top_txid_click.is_empty() {
+                                        show_tx_detail(&top_txid_click);
+                                    }
+                                }
+                                title=if has_top_tx { "Open largest transaction details" } else { "" }
+                                class=if has_top_tx {
+                                    "group text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-xl p-3 sm:p-4 transition-colors cursor-pointer min-w-0"
+                                } else {
+                                    "text-left bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 min-w-0"
+                                }
+                            >
+                                <div class="flex items-center justify-between gap-2 mb-1">
+                                    <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
+                                        "Largest"
+                                    </span>
+                                    {has_top_tx.then(|| view! {
+                                        <span class="text-xs text-white/65 group-hover:text-[#f7931a] transition-colors" aria-hidden="true">"\u{2197}"</span>
+                                    })}
+                                </div>
+                                <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
+                                    {format!("${}", fmt_usd_short(top_usd))}
+                                </div>
+                                <div class="text-xs font-mono text-white/65 tabular-nums mt-0.5 truncate">
+                                    {if top_txid.is_empty() {
+                                        "in this window".to_string()
+                                    } else {
+                                        shorten_txid(&top_txid)
+                                    }}
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled=top_filter.is_none()
+                                on:click=move |_| {
+                                    if let Some(tf) = top_filter {
+                                        set_page.set(0);
+                                        set_active_filter.set(tf);
+                                    }
+                                }
+                                title=if top_filter.is_some() { "Filter by top category" } else { "" }
+                                class=if top_filter.is_some() {
+                                    "group text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-xl p-3 sm:p-4 transition-colors cursor-pointer min-w-0"
+                                } else {
+                                    "text-left bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 min-w-0"
+                                }
+                            >
+                                <div class="flex items-center justify-between gap-2 mb-1">
+                                    <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
+                                        "Top Category"
+                                    </span>
+                                    {top_filter.is_some().then(|| view! {
+                                        <span class="text-xs text-white/65 group-hover:text-[#f7931a] transition-colors" aria-hidden="true">"\u{2192}"</span>
+                                    })}
+                                </div>
+                                <div class="text-base sm:text-2xl font-bold text-white group-hover:text-[#f7931a] font-mono leading-tight truncate transition-colors">
+                                    {top_type_label}
+                                </div>
+                                <div class="text-xs text-white/65 tabular-nums mt-0.5 truncate">
+                                    {format!("{} detected", format_number(top_type_count))}
+                                </div>
+                            </button>
                         </div>
                     }.into_any()
                 }
@@ -522,221 +1116,561 @@ fn StatsCards(
 }
 
 #[component]
-fn StatCard(label: String, value: String, sub: String) -> impl IntoView {
-    view! {
-        <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4">
-            <div class="text-[10px] font-semibold text-white/70 uppercase tracking-wider mb-1">{label}</div>
-            <div class="text-xl sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">{value}</div>
-            <div class="text-[11px] text-white/60 tabular-nums mt-0.5">{sub}</div>
-        </div>
-    }
-}
-
-#[component]
+#[allow(clippy::too_many_arguments)]
 fn TopLeaderboard(
     top: LocalResource<Result<Vec<NotableTxInfo>, ServerFnError>>,
+    active_filter: ReadSignal<TypeFilter>,
+    window: ReadSignal<TimeWindow>,
+    set_window: WriteSignal<TimeWindow>,
+    set_page: WriteSignal<u64>,
+    status_filter: ReadSignal<StatusFilter>,
+    collapsed: ReadSignal<bool>,
+    set_collapsed: WriteSignal<bool>,
+    show_all: ReadSignal<bool>,
+    set_show_all: WriteSignal<bool>,
+    copied_txid: ReadSignal<Option<String>>,
+    set_copied_txid: WriteSignal<Option<String>>,
 ) -> impl IntoView {
     view! {
-        <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
-            <div class="px-3 sm:px-4 py-2.5 border-b border-white/10">
-                <span class="text-[10px] sm:text-xs font-semibold text-[#ffd700] uppercase tracking-wider">
-                    "\u{2605} Top 10 by Value"
-                </span>
-            </div>
-            <Suspense fallback=|| view! {
-                <div class="px-4 py-6 text-center text-white/60 text-sm">"Loading leaderboard..."</div>
-            }>
-                {move || top.get().map(|result| match result {
-                    Ok(items) if !items.is_empty() => {
-                        view! {
-                            <div>
-                                {items.into_iter().enumerate().map(|(i, tx)| {
-                                    let rank = i + 1;
-                                    view! { <LeaderRow rank=rank tx=tx/> }
-                                }).collect::<Vec<_>>()}
-                            </div>
-                        }.into_any()
-                    }
-                    _ => view! {
-                        <div class="px-4 py-6 text-center text-white/60 text-sm italic">"No data in this window"</div>
-                    }.into_any(),
-                })}
-            </Suspense>
-        </div>
+        {move || {
+            let f = active_filter.get();
+            let Some(title) = f.leaderboard_title() else {
+                // Messages have no numeric leaderboard; keep focus on the feed.
+                return view! { <div></div> }.into_any();
+            };
+
+            let w = window.get();
+            let st = status_filter.get();
+            let guarded_all_time = w == TimeWindow::AllTime
+                && !f.leaderboard_supports_all_time()
+                && !st.unconfirmed_only();
+
+            if guarded_all_time {
+                return view! {
+                    <div class="bg-[#0d2137] border border-white/10 rounded-2xl px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-white/75">
+                        <span>
+                            <span class="font-semibold text-white/90">{title}</span>
+                            " is available on 1H to 30D windows (or Mempool view)."
+                        </span>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                set_page.set(0);
+                                set_window.set(TimeWindow::Month);
+                            }
+                            class="px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.08] text-white/90 border border-white/15 hover:border-[#f7931a]/60 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                        >
+                            "Switch to 30D"
+                        </button>
+                    </div>
+                }.into_any();
+            }
+
+            let metric = f.leaderboard_metric();
+            let short_title = f.leaderboard_short_title().unwrap_or(title);
+            let is_collapsed = collapsed.get();
+            let expanded_all = show_all.get();
+
+            view! {
+                <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
+                    <div class="flex items-center justify-between gap-2 sm:gap-3 px-4 py-3 border-b border-white/10">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <h2 class="text-xs font-semibold text-white/90 uppercase tracking-wider truncate">
+                                <span class="sm:hidden">{short_title}</span>
+                                <span class="hidden sm:inline">{title}</span>
+                            </h2>
+                            <span class="hidden sm:inline-block px-2 py-0.5 rounded text-[11px] font-mono bg-white/[0.06] text-[#cbd8e6] border border-white/15 shrink-0">
+                                {w.label()}
+                            </span>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            {move || {
+                                let count = top.get().and_then(|r| r.ok()).map(|v| v.len()).unwrap_or(0);
+                                (!is_collapsed && count > 5).then(|| view! {
+                                    <button
+                                        type="button"
+                                        on:click=move |_| set_show_all.update(|v| *v = !*v)
+                                        class="px-2 py-1 rounded text-xs font-medium text-white/75 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                    >
+                                        {if expanded_all {
+                                            "Show top 5".to_string()
+                                        } else {
+                                            format!("Show all {count}")
+                                        }}
+                                    </button>
+                                })
+                            }}
+                            <button
+                                type="button"
+                                on:click=move |_| set_collapsed.update(|v| *v = !*v)
+                                class="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium text-white/75 hover:text-white hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                aria-expanded=if is_collapsed { "false" } else { "true" }
+                            >
+                                <span>{if is_collapsed { "Show" } else { "Hide" }}</span>
+                                <svg
+                                    class=if is_collapsed {
+                                        "w-4 h-4 transition-transform"
+                                    } else {
+                                        "w-4 h-4 rotate-180 transition-transform"
+                                    }
+                                    fill="none"
+                                    stroke="currentColor"
+                                    viewBox="0 0 24 24"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <path d="m6 9 6 6 6-6"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    {(!is_collapsed).then(|| view! {
+                        <Suspense fallback=|| view! {
+                            <div class="px-4 py-6 text-center text-white/70 text-sm">"Loading leaderboard..."</div>
+                        }>
+                            {move || top.get().map(|result| match result {
+                                Ok(items) if !items.is_empty() => {
+                                    let visible_limit = if show_all.get() { items.len() } else { 5.min(items.len()) };
+                                    let visible: Vec<NotableTxInfo> = items.into_iter().take(visible_limit).collect();
+                                    let visible_mobile = visible.clone();
+                                    view! {
+                                        <div>
+                                            <div class="hidden md:block overflow-x-auto">
+                                                <table class="w-full text-left border-collapse text-[13px]">
+                                                    <thead>
+                                                        <tr class="border-b border-white/[0.08] text-[11px] font-semibold uppercase tracking-wider text-[#a3b5c7] bg-white/[0.015]">
+                                                            <th scope="col" class="pl-4 pr-2 py-2.5 font-semibold w-10">"#"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold">"Category"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Value (USD)"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Amount / Detail"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"I/O"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Fee"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"Status"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"TXID"</th>
+                                                            <th scope="col" class="px-4 py-2.5 font-semibold text-right whitespace-nowrap">"Age"</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        {visible.into_iter().enumerate().map(|(i, tx)| view! {
+                                                            <TxTableRows
+                                                                tx=tx
+                                                                rank=Some(i + 1)
+                                                                highlight_metric=Some(metric)
+                                                                copied_txid=copied_txid
+                                                                set_copied_txid=set_copied_txid
+                                                            />
+                                                        }).collect::<Vec<_>>()}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                            <div class="md:hidden divide-y divide-white/[0.08]">
+                                                {visible_mobile.into_iter().enumerate().map(|(i, tx)| view! {
+                                                    <TxMobileCard
+                                                        tx=tx
+                                                        rank=Some(i + 1)
+                                                        highlight_metric=Some(metric)
+                                                    />
+                                                }).collect::<Vec<_>>()}
+                                            </div>
+                                        </div>
+                                    }.into_any()
+                                }
+                                Ok(_) => view! {
+                                    <div class="px-4 py-6 text-center text-white/70 text-sm italic">
+                                        "No leaderboard entries in this window."
+                                    </div>
+                                }.into_any(),
+                                Err(_) => view! {
+                                    <div class="px-4 py-6 text-center text-red-300 text-sm">
+                                        "Failed to load leaderboard."
+                                    </div>
+                                }.into_any(),
+                            })}
+                        </Suspense>
+                    })}
+                </div>
+            }.into_any()
+        }}
     }
 }
 
+/// Shared desktop table row (plus optional OP_RETURN quote sub-row) used by
+/// both the Top 10 leaderboard and the main Transactions table so every column
+/// lines up identically across the page.
 #[component]
-fn LeaderRow(rank: usize, tx: NotableTxInfo) -> impl IntoView {
+fn TxTableRows(
+    tx: NotableTxInfo,
+    rank: Option<usize>,
+    highlight_metric: Option<TopMetric>,
+    copied_txid: ReadSignal<Option<String>>,
+    set_copied_txid: WriteSignal<Option<String>>,
+) -> impl IntoView {
     let tx_for_click = tx.clone();
     let txid_for_click = tx.txid.clone();
+    let tx_for_key = tx.clone();
+    let txid_for_key = tx.txid.clone();
+    let tx_for_msg_click = tx.clone();
+    let txid_for_msg_click = tx.txid.clone();
+    let txid_for_copy = tx.txid.clone();
+    let txid_for_copied_check = tx.txid.clone();
     let txid_short = shorten_txid(&tx.txid);
-    let type_color = notable_color(&tx.notable_type);
-    let type_label = pretty_type(&tx.notable_type);
-    let disp_usd = effective_display_usd(&tx);
-    let usd_str = fmt_usd_short(disp_usd);
-    let disp_sats = effective_display_sats(&tx);
-    let btc_str = if tx.notable_type == "round_number" {
-        let m = if tx.matched_output_value > 0 {
-            tx.matched_output_value
-        } else {
-            tx.max_output_value
-        };
-        if m > 0 {
-            format!("{} out", fmt_btc(m))
-        } else {
-            fmt_btc(disp_sats)
-        }
-    } else {
-        fmt_btc(disp_sats)
-    };
-    let time_str = fmt_time_ago(tx.first_seen);
 
-    view! {
-        <div
-            class="flex items-baseline gap-x-3 gap-y-0.5 flex-wrap px-3 sm:px-4 py-2 border-b border-white/5 text-xs cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
-            on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
-        >
-            <span class="font-mono tabular-nums text-white/60 w-5 shrink-0">{format!("#{}", rank)}</span>
-            <span class="font-mono tabular-nums font-bold shrink-0" style=format!("color: {}", type_color)>
-                {format!("${}", usd_str)}
-            </span>
-            <span class="font-mono tabular-nums text-white/85 shrink-0">{btc_str}</span>
-            <span class="text-[11px] font-medium shrink-0" style=format!("color: {}", type_color)>
-                {type_label}
-            </span>
-            <span class="font-mono text-white/65 text-[11px] ml-auto shrink-0 hidden sm:inline">{txid_short}</span>
-            <span class="font-mono tabular-nums text-white/60 text-[11px] shrink-0">{time_str}</span>
-        </div>
-    }
-}
-
-#[component]
-fn TxRow(tx: NotableTxInfo) -> impl IntoView {
-    let tx_for_click = tx.clone();
-    let txid_for_click = tx.txid.clone();
-    let txid_short = shorten_txid(&tx.txid);
-    let type_color = notable_color(&tx.notable_type);
     let type_label = pretty_type(&tx.notable_type);
     let secondary = secondary_tags(tx.flags, &tx.notable_type);
     let disp_usd = effective_display_usd(&tx);
-    let disp_sats = effective_display_sats(&tx);
-    let usd_str = fmt_usd_short(disp_usd);
-    let has_change_adj =
-        tx.effective_value > 0 && tx.effective_value < tx.value;
-    let raw_hint = if has_change_adj {
-        Some(format!("(raw {})", fmt_btc(tx.value)))
-    } else {
-        None
+    let usd_str = format!("${}", fmt_usd_short(disp_usd));
+    let (detail_main, detail_title, mime_badge) = format_detail_cell(&tx);
+
+    let io_in = format_number(tx.input_count);
+    let io_out = format_number(tx.output_count);
+    let fee_str = format_fee_cell(&tx);
+    let time_str = fmt_time_ago(tx.first_seen);
+
+    let confirmed = tx.confirmed_height.is_some();
+    let conf_badge = match tx.confirmed_height {
+        Some(h) if h > 0 => format!("#{}", format_number(h)),
+        Some(_) => "confirmed".to_string(),
+        None => "mempool".to_string(),
     };
 
-    let btc_str = if tx.notable_type == "round_number" {
+    let msg_text = tx.op_return_text.clone().unwrap_or_default();
+    let has_msg = !msg_text.is_empty();
+    let col_span = if rank.is_some() { 9 } else { 8 };
+
+    let usd_cls = if highlight_metric == Some(TopMetric::Usd) {
+        "px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-[#f7931a] whitespace-nowrap"
+    } else {
+        "px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-white group-hover:text-[#f7931a] transition-colors whitespace-nowrap"
+    };
+    let detail_cls = if highlight_metric == Some(TopMetric::InscriptionBytes) {
+        "px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-[#f7931a] whitespace-nowrap"
+    } else {
+        "px-3 py-2.5 text-right font-mono tabular-nums text-white/85 whitespace-nowrap"
+    };
+    let fee_cls = if highlight_metric == Some(TopMetric::Fee) {
+        "px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-[#f7931a] whitespace-nowrap"
+    } else {
+        "px-3 py-2.5 text-right font-mono tabular-nums text-white/75 whitespace-nowrap"
+    };
+    let in_cls = if highlight_metric == Some(TopMetric::Inputs) {
+        "text-[#f7931a] font-semibold"
+    } else {
+        "text-white/85"
+    };
+    let out_cls = if highlight_metric == Some(TopMetric::Outputs) {
+        "text-[#f7931a] font-semibold"
+    } else {
+        "text-white/85"
+    };
+    let row_border = if has_msg {
+        "group cursor-pointer hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#f7931a]/70 transition-colors"
+    } else {
+        "group border-b border-white/[0.06] last:border-b-0 cursor-pointer hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#f7931a]/70 transition-colors"
+    };
+
+    view! {
+        <tr
+            tabindex="0"
+            class=row_border
+            on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
+            on:keydown=move |ev| {
+                if ev.key() == "Enter" || ev.key() == " " {
+                    ev.prevent_default();
+                    show_tx_detail_with_data(&txid_for_key, &tx_for_key);
+                }
+            }
+        >
+            {rank.map(|r| view! {
+                <td class="pl-4 pr-2 py-2.5 font-mono tabular-nums text-xs text-white/65 whitespace-nowrap">
+                    {format!("#{r}")}
+                </td>
+            })}
+            <td class=if rank.is_some() { "px-3 py-2.5 whitespace-nowrap" } else { "px-4 py-2.5 whitespace-nowrap" }>
+                <div class="inline-flex items-center gap-1.5 flex-wrap">
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15">
+                        {type_label}
+                    </span>
+                    {secondary.into_iter().map(|slug| {
+                        let lbl = pretty_type(slug);
+                        view! {
+                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.03] text-white/75 border border-white/10">
+                                {lbl}
+                            </span>
+                        }
+                    }).collect::<Vec<_>>()}
+                </div>
+            </td>
+            <td class=usd_cls>
+                {usd_str}
+            </td>
+            <td class=detail_cls title=detail_title>
+                <span>{detail_main}</span>
+                {mime_badge.map(|m| view! {
+                    <span class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] bg-white/[0.06] text-white/80 border border-white/15">
+                        {m}
+                    </span>
+                })}
+            </td>
+            <td class="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                <span class=in_cls>{io_in}</span>
+                <span class="text-white/55 mx-1" aria-hidden="true">"\u{2192}"</span>
+                <span class=out_cls>{io_out}</span>
+            </td>
+            <td class=fee_cls>
+                {fee_str}
+            </td>
+            <td class="px-3 py-2.5 whitespace-nowrap">
+                <span class=if confirmed {
+                    "font-mono tabular-nums text-xs text-emerald-300"
+                } else {
+                    "font-mono text-xs text-amber-300"
+                }>
+                    {if confirmed { "\u{2713} " } else { "\u{25CB} " }}
+                    {conf_badge}
+                </span>
+            </td>
+            <td class="px-3 py-2.5 whitespace-nowrap">
+                <div class="inline-flex items-center gap-1">
+                    <span class="font-mono text-xs text-white/75 group-hover:text-white transition-colors">
+                        {txid_short}
+                    </span>
+                    <button
+                        type="button"
+                        title="Copy full TXID"
+                        aria-label="Copy transaction ID"
+                        class="p-1.5 rounded-md text-white/65 hover:text-[#f7931a] hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                        on:keydown=move |ev| {
+                            if ev.key() == "Enter" || ev.key() == " " {
+                                ev.stop_propagation();
+                            }
+                        }
+                        on:click=move |ev| {
+                            ev.stop_propagation();
+                            copy_text_clipboard(&txid_for_copy);
+                            let cid = txid_for_copy.clone();
+                            set_copied_txid.set(Some(cid.clone()));
+                            #[cfg(feature = "hydrate")]
+                            set_timeout(
+                                move || {
+                                    let _ = set_copied_txid.try_update(|cur| {
+                                        if cur.as_deref() == Some(cid.as_str()) {
+                                            *cur = None;
+                                        }
+                                    });
+                                },
+                                std::time::Duration::from_millis(1400),
+                            );
+                        }
+                    >
+                        {move || {
+                            let is_copied = copied_txid.get().as_deref() == Some(txid_for_copied_check.as_str());
+                            if is_copied {
+                                view! {
+                                    <svg class="w-4 h-4 text-emerald-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M20 6 9 17l-5-5"/>
+                                    </svg>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>
+                                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                                    </svg>
+                                }.into_any()
+                            }
+                        }}
+                    </button>
+                </div>
+            </td>
+            <td class="px-4 py-2.5 text-right font-mono tabular-nums text-xs text-white/70 whitespace-nowrap">
+                {time_str}
+            </td>
+        </tr>
+        {has_msg.then(|| {
+            let quoted = format!("\"{}\"", msg_text.chars().take(160).collect::<String>());
+            view! {
+                <tr
+                    class="border-b border-white/[0.06] last:border-b-0 cursor-pointer hover:bg-white/[0.04] transition-colors"
+                    on:click=move |_| show_tx_detail_with_data(&txid_for_msg_click, &tx_for_msg_click)
+                >
+                    <td colspan=col_span class="px-4 pt-0 pb-3">
+                        <div class="pl-3 border-l-2 border-[#f7931a]/55 text-xs sm:text-[13px] text-white/85 italic truncate max-w-4xl">
+                            {quoted}
+                        </div>
+                    </td>
+                </tr>
+            }
+        })}
+    }
+}
+
+/// Clean 2-row mobile card view (rendered below `md` breakpoint).
+/// Full fee rate, I/O, and copyable TXID live in the TX Detail modal on tap,
+/// keeping the mobile list uncluttered and easy to scan.
+#[component]
+fn TxMobileCard(
+    tx: NotableTxInfo,
+    rank: Option<usize>,
+    highlight_metric: Option<TopMetric>,
+) -> impl IntoView {
+    let tx_for_click = tx.clone();
+    let txid_for_click = tx.txid.clone();
+    let type_label = pretty_type(&tx.notable_type);
+    let secondary = secondary_tags(tx.flags, &tx.notable_type);
+    let disp_usd = effective_display_usd(&tx);
+    let usd_str = format!("${}", fmt_usd_short(disp_usd));
+    let (detail_main, _, _) = format_detail_cell(&tx);
+
+    // Pick the single most meaningful mobile headline detail for this category.
+    let sub_metric = match tx.notable_type.as_str() {
+        "consolidation" | "fan_out" => format!(
+            "{} \u{2192} {}",
+            format_number(tx.input_count),
+            format_number(tx.output_count)
+        ),
+        "fee_outlier" => format!("{} fee", fmt_btc(tx.fee)),
+        _ => detail_main,
+    };
+    let time_str = fmt_time_ago(tx.first_seen);
+    let confirmed = tx.confirmed_height.is_some();
+    let conf_badge = match tx.confirmed_height {
+        Some(h) if h > 0 => format!("#{}", format_number(h)),
+        Some(_) => "confirmed".to_string(),
+        None => "mempool".to_string(),
+    };
+    let msg_text = tx.op_return_text.clone().unwrap_or_default();
+
+    let usd_cls = if highlight_metric == Some(TopMetric::Usd) {
+        "font-mono tabular-nums font-semibold text-sm text-[#f7931a] shrink-0"
+    } else {
+        "font-mono tabular-nums font-semibold text-sm text-white shrink-0"
+    };
+    let metric_cls = if matches!(
+        highlight_metric,
+        Some(
+            TopMetric::Inputs
+                | TopMetric::Outputs
+                | TopMetric::InscriptionBytes
+                | TopMetric::Fee
+        )
+    ) {
+        "text-[#f7931a] font-semibold truncate"
+    } else {
+        "text-white/85 truncate"
+    };
+
+    view! {
+        <button
+            type="button"
+            class="w-full text-left px-4 py-3 text-xs cursor-pointer hover:bg-white/[0.04] active:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#f7931a]/70 transition-colors space-y-1.5"
+            on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
+        >
+            <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    {rank.map(|r| view! {
+                        <span class="font-mono tabular-nums text-white/65 text-xs">{format!("#{r}")}</span>
+                    })}
+                    <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15">
+                        {type_label}
+                    </span>
+                    {secondary.into_iter().map(|slug| view! {
+                        <span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.03] text-white/75 border border-white/10">
+                            {pretty_type(slug)}
+                        </span>
+                    }).collect::<Vec<_>>()}
+                </div>
+                <span class=usd_cls>{usd_str}</span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                <div class="flex items-center gap-1.5 min-w-0">
+                    <span class=metric_cls>{sub_metric}</span>
+                    <span class="text-white/40 shrink-0">"\u{00b7}"</span>
+                    <span class=if confirmed { "text-emerald-300 shrink-0" } else { "text-amber-300 shrink-0" }>
+                        {if confirmed { "\u{2713} " } else { "\u{25CB} " }}
+                        {conf_badge}
+                    </span>
+                </div>
+                <span class="text-white/65 shrink-0">{time_str}</span>
+            </div>
+
+            {(!msg_text.is_empty()).then(|| {
+                let quoted = format!("\"{}\"", msg_text.chars().take(120).collect::<String>());
+                view! {
+                    <div class="pl-2.5 border-l-2 border-[#f7931a]/55 text-xs text-white/85 italic truncate">
+                        {quoted}
+                    </div>
+                }
+            })}
+        </button>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Formatting helpers
+// ---------------------------------------------------------------------------
+
+fn format_detail_cell(tx: &NotableTxInfo) -> (String, String, Option<String>) {
+    let disp_sats = effective_display_sats(tx);
+    let has_change_adj =
+        tx.effective_value > 0 && tx.effective_value < tx.value;
+    let title = if has_change_adj {
+        format!(
+            "Effective {} (raw total {})",
+            fmt_btc(disp_sats),
+            fmt_btc(tx.value)
+        )
+    } else {
+        String::new()
+    };
+
+    if tx.notable_type == "round_number" {
         let m = if tx.matched_output_value > 0 {
             tx.matched_output_value
         } else {
             tx.max_output_value
         };
-        if m > 0 {
+        let main = if m > 0 {
             format!("{} out", fmt_btc(m))
         } else {
             fmt_btc(disp_sats)
-        }
+        };
+        (main, title, None)
     } else if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0
     {
-        format!("{:.1} KB", tx.inscription_bytes as f64 / 1024.0)
+        (
+            format!("{:.1} KB", tx.inscription_bytes as f64 / 1024.0),
+            format!("{} bytes payload", format_number(tx.inscription_bytes)),
+            tx.inscription_mime.clone(),
+        )
     } else {
-        fmt_btc(disp_sats)
-    };
-    let mime_badge = tx.inscription_mime.clone();
-    let time_str = fmt_time_ago(tx.first_seen);
-    let fee_str = if tx.vsize > 0 {
-        let rate = tx.fee as f64 / tx.vsize as f64;
-        if tx.notable_type == "fee_outlier" {
-            let total_in = tx.value.saturating_add(tx.fee);
-            let pct = if total_in > 0 {
-                (tx.fee as f64 / total_in as f64) * 100.0
-            } else {
-                0.0
-            };
-            format!("{} ({:.0}% · {:.0} sat/vB)", fmt_btc(tx.fee), pct, rate)
-        } else {
-            format!("{:.1} sat/vB", rate)
-        }
-    } else {
-        "—".to_string()
-    };
-    let io_str = format!("{}in / {}out", tx.input_count, tx.output_count);
-    let io_str_mobile = io_str.clone();
-    let fee_str_mobile = fee_str.clone();
-    let txid_short_mobile = txid_short.clone();
-    let confirmed = tx.confirmed_height.is_some();
-    let conf_badge = if confirmed {
-        format!("#{}", tx.confirmed_height.unwrap_or(0))
-    } else {
-        "mempool".to_string()
-    };
-    let msg_text = tx.op_return_text.clone().unwrap_or_default();
+        (fmt_btc(disp_sats), title, tx.inscription_mime.clone())
+    }
+}
 
-    view! {
-        <div
-            class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/5 text-xs cursor-pointer hover:bg-white/5 active:scale-[0.99] transition-all"
-            on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
-        >
-            // Row 1: primary badge + secondary tags + value + BTC
-            <div class="flex items-baseline gap-x-2 sm:gap-x-3 flex-wrap gap-y-0.5">
-                <span class="font-semibold shrink-0" style=format!("color: {}", type_color)>
-                    {type_label}
-                </span>
-                {secondary.into_iter().map(|slug| {
-                    let c = notable_color(slug);
-                    let lbl = pretty_type(slug);
-                    view! {
-                        <span
-                            class="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
-                            style=format!("background-color: {c}22; color: {c}; border: 1px solid {c}44;")
-                        >
-                            {lbl}
-                        </span>
-                    }
-                }).collect::<Vec<_>>()}
-                <span class="font-mono tabular-nums text-[#f7931a] font-semibold shrink-0">{format!("${}", usd_str)}</span>
-                <span class="font-mono tabular-nums text-white/85 shrink-0">{btc_str}</span>
-                {raw_hint.map(|rh| view! {
-                    <span class="font-mono tabular-nums text-white/55 text-[11px] shrink-0 hidden md:inline">{rh}</span>
-                })}
-                {mime_badge.map(|m| view! {
-                    <span class="font-mono px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white/80 border border-white/15 shrink-0">{m}</span>
-                })}
-                <span class="font-mono tabular-nums text-white/75 shrink-0 hidden sm:inline">{io_str}</span>
-                <span class="font-mono tabular-nums text-white/75 shrink-0 hidden sm:inline">{fee_str}</span>
-                <span class=if confirmed {
-                    "font-mono tabular-nums text-emerald-300/85 text-[11px] shrink-0"
-                } else {
-                    "text-amber-300/80 text-[11px] shrink-0"
-                }>
-                    {if confirmed { "\u{2713}" } else { "\u{25CB}" }}
-                    " "
-                    {conf_badge}
-                </span>
-                <span class="font-mono tabular-nums text-white/60 text-[11px] ml-auto shrink-0">{time_str}</span>
-                <span class="font-mono text-white/65 text-[11px] shrink-0 hidden sm:inline">{txid_short}</span>
-            </div>
-            // Row 2: mobile-only compact details
-            <div class="flex items-baseline gap-2 mt-0.5 sm:hidden text-[11px] font-mono tabular-nums text-white/65">
-                <span>{io_str_mobile}</span>
-                <span>{fee_str_mobile}</span>
-                <span>{txid_short_mobile}</span>
-            </div>
-            {if !msg_text.is_empty() {
-                let quoted =
-                    format!("\"{}\"", msg_text.chars().take(120).collect::<String>());
-                view! {
-                    <div class="mt-1 text-[11px] sm:text-xs text-white/80 italic truncate">{quoted}</div>
-                }.into_any()
-            } else {
-                view! { <div></div> }.into_any()
-            }}
-        </div>
+fn format_fee_cell(tx: &NotableTxInfo) -> String {
+    if tx.vsize == 0 {
+        return "\u{2014}".to_string();
+    }
+    let rate = tx.fee as f64 / tx.vsize as f64;
+    if tx.notable_type == "fee_outlier" {
+        let total_in = tx.value.saturating_add(tx.fee);
+        let pct = if total_in > 0 {
+            (tx.fee as f64 / total_in as f64) * 100.0
+        } else {
+            0.0
+        };
+        format!(
+            "{} ({:.0}% \u{00b7} {:.0} sat/vB)",
+            fmt_btc(tx.fee),
+            pct,
+            rate
+        )
+    } else {
+        format!("{:.1} sat/vB", rate)
     }
 }
 
@@ -774,25 +1708,18 @@ fn secondary_tags(flags: u32, primary: &str) -> Vec<&'static str> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 /// Format BTC with enough precision to avoid rounding artifacts.
 /// 99.99998 BTC should NOT display as "100.0000 BTC".
 fn fmt_btc(sats: u64) -> String {
     let btc = sats as f64 / 1e8;
     if btc >= 100.0 {
-        // Show 6 decimals for large values to avoid false round-number appearance
         let s = format!("{:.6}", btc);
-        // Trim trailing zeros but keep at least 2 decimals
         let trimmed = s.trim_end_matches('0');
         let trimmed = if trimmed.ends_with('.') {
             &s[..trimmed.len() + 2]
         } else {
             trimmed
         };
-        // Ensure at least 2 decimal places
         let dot_pos = trimmed.find('.').unwrap_or(trimmed.len());
         let decimals = trimmed.len() - dot_pos - 1;
         if decimals < 2 {
@@ -814,19 +1741,6 @@ fn shorten_txid(txid: &str) -> String {
         format!("{}...{}", &txid[..8], &txid[txid.len() - 6..])
     } else {
         txid.to_string()
-    }
-}
-
-fn notable_color(t: &str) -> &'static str {
-    match t {
-        "whale" => "#ffd700",
-        "round_number" => "#90ee90",
-        "large_inscription" => "#ff00c8",
-        "consolidation" => "#a855f7",
-        "fan_out" => "#00d2ff",
-        "fee_outlier" => "#ff4444",
-        "op_return_msg" => "#ffa500",
-        _ => "#ffffff",
     }
 }
 
@@ -883,12 +1797,12 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
     let mut tags: Vec<serde_json::Value> = Vec::new();
     tags.push(serde_json::json!({
         "label": pretty_type(&tx.notable_type),
-        "color": notable_color(&tx.notable_type),
+        "color": "#f7931a",
     }));
     for slug in secondary_tags(tx.flags, &tx.notable_type) {
         tags.push(serde_json::json!({
             "label": pretty_type(slug),
-            "color": notable_color(slug),
+            "color": "#a3b5c7",
         }));
     }
     let payload = serde_json::json!({
@@ -921,10 +1835,55 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
 fn show_tx_detail_with_data(_txid: &str, _tx: &NotableTxInfo) {}
 
 /// Open the tx detail modal with just a txid (no local data).
-#[allow(dead_code)]
-fn show_tx_detail(_txid: &str) {
+fn show_tx_detail(txid: &str) {
     #[cfg(feature = "hydrate")]
     {
-        let _ = js_show_tx_detail(_txid, JsValue::NULL);
+        let _ = js_show_tx_detail(txid, JsValue::NULL);
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = txid;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_search_handles_txid_prefix_exact_and_heights() {
+        assert_eq!(parse_search(""), ParsedSearch::Empty);
+        assert_eq!(parse_search("   "), ParsedSearch::Empty);
+
+        // Block heights (with or without '#' and commas)
+        assert_eq!(parse_search("#840000"), ParsedSearch::BlockHeight(840_000));
+        assert_eq!(
+            parse_search("#840,000"),
+            ParsedSearch::BlockHeight(840_000)
+        );
+        assert_eq!(parse_search("840000"), ParsedSearch::BlockHeight(840_000));
+        assert_eq!(parse_search("0"), ParsedSearch::BlockHeight(0));
+
+        // TXID prefixes (4..64 hex chars, case-insensitive)
+        assert_eq!(
+            parse_search("77D321A6"),
+            ParsedSearch::TxidPrefix("77d321a6".to_string())
+        );
+        assert_eq!(
+            parse_search("00000000"),
+            ParsedSearch::TxidPrefix("00000000".to_string())
+        );
+
+        // Exact 64-char TXID
+        let full = "A".repeat(64);
+        assert_eq!(
+            parse_search(&full),
+            ParsedSearch::ExactTxid("a".repeat(64))
+        );
+
+        // Short / non-hex rejected
+        assert_eq!(parse_search("abc"), ParsedSearch::Invalid);
+        assert_eq!(parse_search("not-hex"), ParsedSearch::Invalid);
+        assert_eq!(parse_search("#abc"), ParsedSearch::Invalid);
     }
 }

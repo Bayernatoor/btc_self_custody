@@ -376,28 +376,17 @@ pub fn SignalingPage() -> impl IntoView {
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/horizon"/>
         <StaticJsonLd doc=static_docs::DATASET_SIGNALING/>
 
-        // Hero banner
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="Horizon"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"Horizon"</h1>
-                <p class="text-xs sm:text-sm text-white/80 max-w-2xl mx-auto px-4 text-center drop-shadow">
-                    "Live on-chain signaling telemetry, soft-fork activation history, and consensus proposals"
-                </p>
-            </div>
-        </div>
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="Horizon"
+            description="Live on-chain signaling telemetry, soft-fork activation history, and consensus proposals"
+        />
 
         // Sleek underline tab bar (matches ObservatoryNav) + provenance note
-        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-white/10 mb-6">
+        <div class="relative flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-white/10 mb-5 sm:mb-6">
             <div
                 role="tablist"
                 aria-label="Horizon sections"
-                class="flex items-center gap-5 sm:gap-6 overflow-x-auto -mb-px"
+                class="flex items-center gap-5 sm:gap-6 overflow-x-auto scrollbar-hide pr-8 sm:pr-0 -mb-px"
                 on:keydown=move |ev: leptos::ev::KeyboardEvent| {
                     let cur = active_tab.get_untracked();
                     let next = match ev.key().as_str() {
@@ -429,7 +418,7 @@ pub fn SignalingPage() -> impl IntoView {
                     class=move || if active_tab.get() == HorizonTab::Live {
                         "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
                     } else {
-                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/70 hover:text-white border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                     }
                 >
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
@@ -443,13 +432,13 @@ pub fn SignalingPage() -> impl IntoView {
                     aria-selected=move || if active_tab.get() == HorizonTab::History { "true" } else { "false" }
                     on:click=move |_| select_tab(HorizonTab::History)
                     class=move || if active_tab.get() == HorizonTab::History {
-                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                     } else {
-                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/70 hover:text-white border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                     }
                 >
                     "Activation History"
-                    <span class="text-[11px] font-mono text-white/40">"8"</span>
+                    <span class="text-[11px] font-mono text-white/60">"8"</span>
                 </button>
                 <button
                     id="horizon-tab-proposals"
@@ -459,21 +448,25 @@ pub fn SignalingPage() -> impl IntoView {
                     aria-selected=move || if active_tab.get() == HorizonTab::Proposals { "true" } else { "false" }
                     on:click=move |_| select_tab(HorizonTab::Proposals)
                     class=move || if active_tab.get() == HorizonTab::Proposals {
-                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                     } else {
-                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                        "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/70 hover:text-white border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                     }
                 >
                     "Consensus Proposals"
-                    <span class="text-[11px] font-mono text-white/40">{PROPOSALS.len()}</span>
+                    <span class="text-[11px] font-mono text-white/60">{PROPOSALS.len()}</span>
                 </button>
             </div>
-            <span class="text-[11px] tabular-nums text-white/55 pb-2">
+            <span class="hidden sm:inline text-xs tabular-nums text-white/65 pb-2">
                 {format!("BIP statuses reviewed {LAST_REVIEWED} \u{b7} ")}
-                <a href="/observatory/learn/methodology" class="text-white/70 hover:text-[#f7931a] transition-colors">
+                <a href="/observatory/learn/methodology" class="text-white/80 hover:text-[#f7931a] transition-colors">
                     "Methodology"
                 </a>
             </span>
+            <div
+                class="sm:hidden pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#123c64] via-[#123c64]/80 to-transparent"
+                aria-hidden="true"
+            ></div>
         </div>
 
         // ===================================================================
@@ -493,7 +486,7 @@ pub fn SignalingPage() -> impl IntoView {
             </div>
 
             // Automatic BIP-9 Version-Bit Scanner
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 mb-6">
+            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-5 lg:p-6 mb-6">
                 <Suspense fallback=move || view! {
                     <div class="h-24 bg-white/5 rounded-xl animate-pulse"></div>
                 }>
@@ -534,19 +527,21 @@ pub fn SignalingPage() -> impl IntoView {
                                         </span>
                                     </div>
 
-                                    // Compact 13-bit matrix (bits 0..=12; bits 13..=28 are BIP-320 Overt ASICBoost)
-                                    <div class="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-13 gap-2 mb-3">
+                                    // Compact 13-bit matrix (bits 0..=12; bits 13..=28 are BIP-320 Overt ASICBoost).
+                                    // On mobile, show 4 tiles across in a single horizontally scrollable row
+                                    // instead of 4 stacked rows with an orphaned Bit 12.
+                                    <div class="flex overflow-x-auto gap-2 pb-2 mb-2.5 sm:grid sm:grid-cols-7 lg:grid-cols-13 sm:overflow-visible sm:pb-0 sm:mb-3">
                                         {scan.signaling_bits.iter().map(|b| {
                                             let hot = b.signaled_pct >= 1.0;
                                             let cls = if hot {
-                                                "bg-[#f7931a]/15 border border-[#f7931a]/50 rounded-lg p-2 text-center"
+                                                "w-[calc((100%-1.5rem)/4)] min-w-[68px] shrink-0 sm:w-auto sm:min-w-0 bg-[#f7931a]/15 border border-[#f7931a]/50 rounded-lg p-2 text-center"
                                             } else {
-                                                "bg-[#0a1a2e] border border-white/10 rounded-lg p-2 text-center"
+                                                "w-[calc((100%-1.5rem)/4)] min-w-[68px] shrink-0 sm:w-auto sm:min-w-0 bg-[#0a1a2e] border border-white/10 rounded-lg p-2 text-center"
                                             };
                                             view! {
                                                 <div class=cls title=format!("Bit {}: {} of {} blocks ({:.2}%)", b.bit, b.signaled_count, scan.blocks_mined, b.signaled_pct)>
-                                                    <div class="text-[10px] text-white/65">{format!("Bit {}", b.bit)}</div>
-                                                    <div class=if hot { "text-xs font-mono tabular-nums font-bold text-[#f7931a]" } else { "text-xs font-mono tabular-nums text-white/80" }>
+                                                    <div class="text-[11px] text-white/70">{format!("Bit {}", b.bit)}</div>
+                                                    <div class=if hot { "text-xs font-mono tabular-nums font-bold text-[#f7931a]" } else { "text-xs font-mono tabular-nums text-white/85" }>
                                                         {format!("{:.1}%", b.signaled_pct)}
                                                     </div>
                                                 </div>
@@ -890,8 +885,39 @@ pub fn SignalingPage() -> impl IntoView {
 
                             view! {
                                 <div>
-                                    // Proposal selector pills
-                                    <div class="flex flex-wrap items-center gap-2 mb-5">
+                                    // Mobile: compact dropdown (avoids 8 vertically stacked pills)
+                                    <div class="relative sm:hidden mb-4">
+                                        <select
+                                            aria-label="Select soft fork"
+                                            class="w-full appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-3 pr-8 py-2 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                            prop:value=move || selected_history_id.get()
+                                            on:change=move |ev| {
+                                                set_selected_history_id.set(event_target_value(&ev));
+                                            }
+                                        >
+                                            {curves.iter().map(|c| {
+                                                let cid = c.id.clone();
+                                                let is_sel = cid == active.id;
+                                                let suffix = if c.outcome == "Activated" {
+                                                    ""
+                                                } else {
+                                                    " (Not activated)"
+                                                };
+                                                let label = format!("{} \u{b7} {}{}", c.bip, c.name, suffix);
+                                                view! {
+                                                    <option class="bg-[#0a1a2e] text-white" value=cid selected=is_sel>
+                                                        {label}
+                                                    </option>
+                                                }
+                                            }).collect::<Vec<_>>()}
+                                        </select>
+                                        <svg class="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none w-4 h-4 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                                        </svg>
+                                    </div>
+
+                                    // Tablet / desktop: proposal selector pills
+                                    <div class="hidden sm:flex flex-wrap items-center gap-2 mb-5">
                                         {curves.iter().map(|c| {
                                             let cid = c.id.clone();
                                             let cid_click = c.id.clone();
@@ -946,7 +972,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                 </div>
                                             })}
                                         </div>
-                                        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3 shrink-0 min-w-[260px]">
+                                        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2.5 sm:gap-3 shrink-0 lg:min-w-[260px]">
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
                                                 <div class="text-[10px] uppercase tracking-wider text-white/60">"Mechanism"</div>
                                                 <div class="text-xs text-white font-semibold mt-0.5">{active.mechanism.clone()}</div>

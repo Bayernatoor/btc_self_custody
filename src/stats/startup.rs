@@ -228,6 +228,13 @@ pub async fn init() -> Option<(
             &[CacheTag::OnNewBlock],
             Some(2),
         );
+    let readings_snapshot_cache = cb
+        .cache_with_capacity::<(), types::ReadingsSnapshot>(
+            "readings_snapshot",
+            Duration::from_secs(30),
+            &[CacheTag::OnNewBlock],
+            Some(2),
+        );
 
     let state = Arc::new(StatsState {
         db: pool,
@@ -251,6 +258,7 @@ pub async fn init() -> Option<(
         merged_mining_cache,
         horizon_bit_scan_cache,
         horizon_history_cache,
+        readings_snapshot_cache,
         time_histogram_cache,
         fullness_histogram_cache,
         heartbeat_tx,

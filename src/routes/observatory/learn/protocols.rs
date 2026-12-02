@@ -131,19 +131,10 @@ pub fn ProtocolGuidePage() -> impl IntoView {
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/protocols"/>
         <StaticJsonLd doc=static_docs::ARTICLE_PROTOCOLS/>
 
-        // Hero (matches other Observatory pages)
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="Bitcoin Embedding Protocols"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"Bitcoin Embedding Protocols"</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">"Omni Layer, Counterparty, Stamps, Ordinals, BRC-20, and Runes"</p>
-            </div>
-        </div>
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="Bitcoin Embedding Protocols"
+            description="Omni Layer, Counterparty, Stamps, Ordinals, BRC-20, and Runes"
+        />
 
         <section class="max-w-6xl mx-auto px-6 pt-2 pb-24 opacity-0 animate-fadeinone">
 

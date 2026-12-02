@@ -9,6 +9,17 @@ pub fn NavBar() -> impl IntoView {
     let (menu_open, set_menu_open) = signal(false);
     let navbar_menu = NodeRef::<Div>::new();
 
+    // Hide the global marketing navbar inside the Observatory: ObservatoryPage
+    // renders its own unified Observatory Mode Top Bar (with a "We Hodl BTC"
+    // switcher back to Guides / Help Desk / About) so users never face a
+    // stacked double-header. `class:hidden` keeps the DOM identical across
+    // SSR and hydration.
+    let location = leptos_router::hooks::use_location();
+    let on_observatory = Signal::derive(move || {
+        let p = location.pathname.get();
+        p == "/observatory" || p.starts_with("/observatory/")
+    });
+
     let _ = on_click_outside_with_options(
         navbar_menu,
         move |_event| set_menu_open.set(false),
@@ -21,7 +32,10 @@ pub fn NavBar() -> impl IntoView {
     };
 
     view! {
-        <nav class="bg-[#123c64] text-white sticky top-0 z-30 w-full">
+        <nav
+            class="bg-[#123c64] text-white sticky top-0 z-30 w-full"
+            class:hidden=on_observatory
+        >
             <div class="mx-auto px-6 py-3 2xl:px-8 2xl:py-4 flex justify-between items-center border-b border-white/15">
                 // Logo
                 <a href="/" class="text-xl 2xl:text-2xl font-medium font-title hover:text-[#f7931a] transition-colors">

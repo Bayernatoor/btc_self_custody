@@ -1312,6 +1312,15 @@ pub async fn fetch_notable_txs(
     let state = state().await?;
     let db = state.db.clone();
 
+    let norm_txid_prefix = filter
+        .txid_prefix
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| {
+            (4..=64).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+
     let db_filter = super::db::NotableFilter {
         notable_type: filter.notable_type.clone(),
         since: filter.since.filter(|&s| s > 0),
@@ -1319,6 +1328,8 @@ pub async fn fetch_notable_txs(
         min_value_usd: filter.min_value_usd,
         confirmed_only: filter.confirmed_only,
         unconfirmed_only: filter.unconfirmed_only,
+        txid_prefix: norm_txid_prefix,
+        block_height: filter.block_height,
     };
 
     let (rows, total) = tokio::task::spawn_blocking(move || {
@@ -1375,19 +1386,50 @@ pub async fn fetch_notable_stats(
         .await
 }
 
-/// Fetch top N notable txs by USD value in a time window (leaderboard).
+/// Fetch top N notable txs in a time window (leaderboard), optionally filtered
+/// by category and confirmation status.
 #[server(prefix = "/api", endpoint = "notable_top")]
 pub async fn fetch_notable_top(
     since: u64,
     limit: u64,
+    notable_type: Option<String>,
+    confirmed_only: Option<bool>,
+    unconfirmed_only: Option<bool>,
 ) -> Result<Vec<NotableTxInfo>, ServerFnError> {
     let limit = limit.min(50);
+    let conf_only = confirmed_only.unwrap_or(false);
+    let unconf_only = unconfirmed_only.unwrap_or(false);
+    let norm_type = notable_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
+
+    // Prevent crafted ancient `since` values from triggering multi-million-row
+    // sorts on non-whale categories without dedicated per-metric indexes.
+    if let Some(ref t) = norm_type {
+        if t != "whale" && !unconf_only {
+            let now = chrono::Utc::now().timestamp().max(0) as u64;
+            let min_allowed = now.saturating_sub(35 * 86_400);
+            if since == 0 || since < min_allowed {
+                return Ok(Vec::new());
+            }
+        }
+    }
+
     let state = state().await?;
     let db = state.db.clone();
     let rows = tokio::task::spawn_blocking(move || {
         let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-        super::db::query_notable_top(&conn, since, limit)
-            .map_err(|e| internal_err("DB query", e))
+        super::db::query_notable_top(
+            &conn,
+            since,
+            limit,
+            norm_type.as_deref(),
+            conf_only,
+            unconf_only,
+        )
+        .map_err(|e| internal_err("DB query", e))
     })
     .await
     .map_err(|e| internal_err("Task join", e))??;
@@ -1531,6 +1573,46 @@ pub async fn fetch_horizon_activation_curves(
             tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
                 super::db::query_horizon_activation_curves(&conn)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
+}
+
+/// Fetch older confirmed blocks strictly below `before_height` (descending)
+/// for lazy-loading horizontal scroll in the `/observatory` Readings block strip.
+#[server(prefix = "/api", endpoint = "readings_blocks_before")]
+pub async fn fetch_readings_blocks_before(
+    before_height: u64,
+    limit: u32,
+) -> Result<Vec<ReadingsBlock>, ServerFnError> {
+    let conn = conn().await?;
+    tokio::task::spawn_blocking(move || {
+        super::db::query_readings_blocks_before(&conn, before_height, limit)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
+    .map_err(|e| internal_err("Task join", e))?
+}
+
+/// Fetch the unified snapshot for `/observatory` (Readings): recent 12 blocks,
+/// epoch anchor timestamps, rolling 24h chain metrics, live key-exposed UTXO
+/// stock, recent high-signal notables, Horizon summary, and today's Almanac
+/// counts. Cached for 30s and invalidated immediately on new blocks.
+#[server(prefix = "/api", endpoint = "readings_snapshot")]
+pub async fn fetch_readings_snapshot() -> Result<ReadingsSnapshot, ServerFnError>
+{
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .readings_snapshot_cache
+        .clone()
+        .get_or_compute((), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::query_readings_snapshot(&conn)
                     .map_err(|e| internal_err("DB query", e))
             })
             .await

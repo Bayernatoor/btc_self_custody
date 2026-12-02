@@ -672,23 +672,14 @@ pub fn StatsSummaryPage() -> impl IntoView {
         <Meta name="description" content="Range-filtered Bitcoin network observations and clickable block records from 2009 to present: transactions, Core vbyte-weighted fees, SegWit and Taproot adoption, inscriptions, Runes, Counterparty, Bitcoin Stamps, mining pools, and price boundaries."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/logbook"/>
 
-        // Page header with range selector
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="The Logbook"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"The Logbook"</h1>
-                <p class="text-xs sm:text-sm text-white/80 max-w-xl mx-auto px-4 text-center drop-shadow">"Network observations across any selected time range"</p>
-            </div>
-        </div>
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-6">
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="The Logbook"
+            description="Network observations across any selected time range"
+        />
+        <div class="flex flex-wrap items-center justify-between gap-2.5 mb-5">
             <div class="flex items-center gap-1.5">
                 // Short dates on mobile, full timestamps on desktop
-                <p class="text-xs text-white/70 font-mono sm:hidden">
+                <p class="text-xs text-white/75 font-mono sm:hidden">
                     {move || {
                         data.get().map(|s| {
                             let fmt = |ts: u64| {
@@ -700,7 +691,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                         }).unwrap_or_default()
                     }}
                 </p>
-                <p class="hidden sm:block text-sm text-white/70 font-mono">
+                <p class="hidden sm:block text-sm text-white/75 font-mono">
                     {move || {
                         data.get().map(|s| {
                             let fmt = |ts: u64| {

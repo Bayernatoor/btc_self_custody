@@ -238,79 +238,98 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Post-Quantum"
             description="Public key exposure across unspent holdings, creation flows, and address reuse"
+            hide_methodology=true
             seo_text="Quantum risk in Bitcoin is a question about public keys rather than addresses. An algorithm that recovers a private key from a public key only matters for coins whose public key has appeared on chain. Three output types publish one the moment they are created: P2PK and bare multisig carry keys in the output script, and a Taproot output is itself a tweaked public key. P2PKH, P2SH, P2WPKH and P2WSH publish only a hash, and reveal a key when they are spent. The holdings view tracks live unspent BTC in key-exposing outputs block by block from genesis alongside a full dumptxoutset snapshot taken at block 975,464 and reconciled to the satoshi against Bitcoin Core's own accounting: 55,611,217 unspent outputs carry a public key and hold 1,935,871 BTC between them, 88% of it placed there before 2013. The creation and key hygiene view tracks ongoing output creation shares by value and count alongside same-transaction address reuse and legacy 65-byte uncompressed public keys. Everything here is measured from my own Bitcoin node and says nothing about when or whether any of it becomes exploitable."
             intro=move || view! {
-                // Compact headline summary strip (matches Logbook StatCard scale)
-                <div class="space-y-3 mb-5">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div class="rounded-xl border border-white/10 bg-[#0d2137] px-4 py-3">
-                            <div class="flex items-baseline gap-2.5">
-                                <div class="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#f7931a]">
-                                    {format!("{} BTC", thousands(exposed_btc as u64))}
+                // Unified headline summary + collapsible methodology card (compact on mobile)
+                <div class="rounded-2xl border border-white/10 bg-[#0d2137] overflow-hidden mb-4">
+                    <div class="grid grid-cols-2 divide-x divide-white/[0.08]">
+                        <div class="px-3.5 py-3 sm:px-5 sm:py-3.5 min-w-0">
+                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <div class="text-base sm:text-xl font-bold font-mono tabular-nums text-[#f7931a]">
+                                    <span class="sm:hidden">{format!("{:.2}M BTC", exposed_btc / 1_000_000.0)}</span>
+                                    <span class="hidden sm:inline">{format!("{} BTC", thousands(exposed_btc as u64))}</span>
                                 </div>
-                                <span class="text-xs font-mono tabular-nums text-white/55">
+                                <span class="text-xs font-mono tabular-nums text-white/65">
                                     {format!("({pct_value:.1}%)")}
                                 </span>
-                                <span class="ml-auto shrink-0 text-[10px] uppercase tracking-wider text-white/45">
+                                <span class="hidden sm:inline ml-auto shrink-0 text-[11px] uppercase tracking-wider text-white/55">
                                     {snap::taken_short()}
                                 </span>
                             </div>
-                            <div class="text-xs text-white/65 mt-0.5">
-                                "held in key-publishing UTXOs (88% created before 2013)"
+                            <div class="text-xs text-white/70 mt-0.5">
+                                <span class="sm:hidden">"key-publishing UTXOs"</span>
+                                <span class="hidden sm:inline">"held in key-publishing UTXOs (88% created before 2013)"</span>
                             </div>
                         </div>
-                        <div class="rounded-xl border border-white/10 bg-[#0d2137] px-4 py-3">
-                            <div class="flex items-baseline gap-2.5">
-                                <div class="text-lg sm:text-xl font-bold font-mono tabular-nums text-white">
-                                    {thousands(exposed_utxos)}
+                        <div class="px-3.5 py-3 sm:px-5 sm:py-3.5 min-w-0">
+                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <div class="text-base sm:text-xl font-bold font-mono tabular-nums text-white">
+                                    <span class="sm:hidden">{format!("{:.1}M", exposed_utxos as f64 / 1_000_000.0)}</span>
+                                    <span class="hidden sm:inline">{thousands(exposed_utxos)}</span>
                                 </div>
-                                <span class="text-xs font-mono tabular-nums text-white/55">
+                                <span class="text-xs font-mono tabular-nums text-white/65">
                                     {format!("({pct_utxos:.1}%)")}
                                 </span>
-                                <span class="ml-auto shrink-0 text-[10px] uppercase tracking-wider text-white/45">
+                                <span class="hidden sm:inline ml-auto shrink-0 text-[11px] uppercase tracking-wider text-white/55">
                                     {snap::taken_short()}
                                 </span>
                             </div>
-                            <div class="text-xs text-white/65 mt-0.5">
-                                "unspent outputs with a public key already published on chain"
+                            <div class="text-xs text-white/70 mt-0.5">
+                                <span class="sm:hidden">"exposed outputs"</span>
+                                <span class="hidden sm:inline">"unspent outputs with a public key already published on chain"</span>
                             </div>
                         </div>
                     </div>
 
-                    // Single unified methodology & scope note
-                    <Caveat summary=view! {
-                        "Measures public keys published on chain ("
-                        <strong class="text-white/90">"unspent holdings"</strong>
-                        ", "
-                        <strong class="text-white/90">"creation flows"</strong>
-                        ", and "
-                        <strong class="text-white/90">"same-tx reuse"</strong>
-                        "). States what is exposed, never when or whether it becomes exploitable."
-                    }.into_any()>
-                        <p class="mb-2.5">
-                            <strong class="text-white/90">"Exposure by construction: "</strong>
-                            "Three output types publish a public key the moment they are created: P2PK, bare multisig, and Taproot (P2TR, whose output is a tweaked x-only public key). Hash-based formats (P2PKH, P2SH, P2WPKH, P2WSH) publish only a hash and reveal a key only when spent."
-                        </p>
-                        <p class="mb-2.5">
-                            <strong class="text-white/90">"Holdings vs. creation flows: "</strong>
-                            "Current Holdings & Age tracks actual unspent coins still sitting in the UTXO set, reconstructed block by block from genesis and paired with a full Bitcoin Core "
-                            <code class="text-white/85">"dumptxoutset"</code>
-                            " snapshot taken on "{snap::TAKEN}" at block "{thousands(snap::BASE_HEIGHT)}
-                            " ("{thousands(snap::TOTAL_UTXOS)}" outputs reconciled to the satoshi). Creation & Key Hygiene measures newly created outputs and same-transaction address reuse."
-                        </p>
-                        <p>
-                            <strong class="text-white/90">"Not a count of bitcoin at risk: "</strong>
-                            "Cross-transaction address reuse (receiving again to a hash-based address after a prior spend) is not counted in the construction figures, so those numbers are a floor for total key exposure. Creation-year bars show when an output was created, not whether its owner still holds the key. Nothing on this page predicts quantum timelines."
-                        </p>
-                    </Caveat>
+                    <details class="group border-t border-white/[0.08]">
+                        <summary class="cursor-pointer list-none select-none px-3.5 sm:px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-white/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#f7931a]/70 [&::-webkit-details-marker]:hidden">
+                            <span class="hidden sm:inline text-xs text-white/70 leading-relaxed">
+                                "Measures public keys published on chain ("
+                                <strong class="text-white/90">"unspent holdings"</strong>
+                                ", "
+                                <strong class="text-white/90">"creation flows"</strong>
+                                ", and "
+                                <strong class="text-white/90">"same-tx reuse"</strong>
+                                "). States what is exposed, never when or whether it becomes exploitable."
+                            </span>
+                            <span class="sm:hidden text-xs text-white/70 whitespace-nowrap truncate">
+                                <span class="font-mono text-white/85">{snap::taken_short()}</span>
+                                " \u{00b7} 88% pre-2013"
+                            </span>
+                            <span class="shrink-0 text-xs font-medium text-[#f7931a] whitespace-nowrap">
+                                "Methodology & scope"
+                                <span class="inline-block ml-1 transition-transform group-open:rotate-180" aria-hidden="true">
+                                    "\u{25be}"
+                                </span>
+                            </span>
+                        </summary>
+                        <div class="px-3.5 sm:px-5 pb-4 pt-3 border-t border-white/[0.08] text-xs sm:text-sm text-white/75 leading-relaxed space-y-2.5">
+                            <p>
+                                <strong class="text-white/90">"Exposure by construction: "</strong>
+                                "Three output types publish a public key the moment they are created: P2PK, bare multisig, and Taproot (P2TR, whose output is a tweaked x-only public key). Hash-based formats (P2PKH, P2SH, P2WPKH, P2WSH) publish only a hash and reveal a key only when spent."
+                            </p>
+                            <p>
+                                <strong class="text-white/90">"Holdings vs. creation flows: "</strong>
+                                "Current Holdings & Age tracks actual unspent coins still sitting in the UTXO set, reconstructed block by block from genesis and paired with a full Bitcoin Core "
+                                <code class="text-white/85">"dumptxoutset"</code>
+                                " snapshot taken on "{snap::TAKEN}" at block "{thousands(snap::BASE_HEIGHT)}
+                                " ("{thousands(snap::TOTAL_UTXOS)}" outputs reconciled to the satoshi). Creation & Key Hygiene measures newly created outputs and same-transaction address reuse."
+                            </p>
+                            <p>
+                                <strong class="text-white/90">"Not a count of bitcoin at risk: "</strong>
+                                "Cross-transaction address reuse (receiving again to a hash-based address after a prior spend) is not counted in the construction figures, so those numbers are a floor for total key exposure. Creation-year bars show when an output was created, not whether its owner still holds the key. Nothing on this page predicts quantum timelines."
+                            </p>
+                        </div>
+                    </details>
                 </div>
 
                 // Sleek underline 2-tab bar (matches ObservatoryNav) with ARIA & arrow-key support
-                <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-white/10 mb-5">
+                <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-white/10 mb-4">
                     <div
                         role="tablist"
                         aria-label="Post-Quantum views"
-                        class="flex items-center gap-5 sm:gap-6 overflow-x-auto -mb-px"
+                        class="flex items-center gap-5 sm:gap-6 overflow-x-auto scrollbar-hide -mb-px"
                         on:keydown=move |ev: leptos::ev::KeyboardEvent| {
                             if matches!(ev.key().as_str(), "ArrowLeft" | "ArrowRight") {
                                 ev.prevent_default();
@@ -330,13 +349,13 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                             aria-selected=move || if active_tab.get() == PqTab::Holdings { "true" } else { "false" }
                             on:click=move |_| select_tab(PqTab::Holdings)
                             class=move || if active_tab.get() == PqTab::Holdings {
-                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                             } else {
-                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/70 hover:text-white border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                             }
                         >
                             "Current Holdings & Age"
-                            <span class="text-[11px] font-mono text-white/40">"3"</span>
+                            <span class="text-[11px] font-mono text-white/60">"3"</span>
                         </button>
                         <button
                             id="pq-tab-flows"
@@ -346,16 +365,16 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                             aria-selected=move || if active_tab.get() == PqTab::Flows { "true" } else { "false" }
                             on:click=move |_| select_tab(PqTab::Flows)
                             class=move || if active_tab.get() == PqTab::Flows {
-                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                             } else {
-                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/50 hover:text-white/80 border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer transition-colors"
+                                "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/70 hover:text-white border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                             }
                         >
                             "Creation & Key Hygiene"
-                            <span class="text-[11px] font-mono text-white/40">"4"</span>
+                            <span class="text-[11px] font-mono text-white/60">"4"</span>
                         </button>
                     </div>
-                    <span class="text-[11px] text-white/55 pb-2">
+                    <span class="hidden sm:inline text-xs text-white/65 pb-2">
                         "Full-supply UTXO value: "
                         <a href="/observatory/chart/utxo-value-by-type" class="text-[#f7931a] hover:underline">
                             "UTXO Set Value by Script Type \u{2192}"
@@ -499,27 +518,6 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                 </div>
             </section>
         </ChartPageLayout>
-    }
-}
-
-/// A one-line summary that opens into the full explanation.
-#[component]
-fn Caveat(#[prop(into)] summary: AnyView, children: Children) -> impl IntoView {
-    view! {
-        <details class="group rounded-xl border border-white/10 bg-[#0d2137] overflow-hidden">
-            <summary class="cursor-pointer list-none select-none px-4 py-2.5 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4 hover:bg-white/[0.03] [&::-webkit-details-marker]:hidden">
-                <span class="text-xs text-white/70 leading-relaxed">{summary}</span>
-                <span class="sm:ml-auto shrink-0 text-xs text-[#f7931a] whitespace-nowrap">
-                    "Methodology & scope"
-                    <span class="inline-block ml-1 transition-transform group-open:rotate-180">
-                        "\u{25be}"
-                    </span>
-                </span>
-            </summary>
-            <div class="px-4 pb-4 pt-3 border-t border-white/10 text-xs sm:text-sm text-white/75 leading-relaxed">
-                {children()}
-            </div>
-        </details>
     }
 }
 

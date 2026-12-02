@@ -17,9 +17,11 @@ pub use state::*;
 #[cfg(feature = "hydrate")]
 pub use url_sync::build_chart_page_url;
 
+use leptos::html::Div;
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
+use leptos_use::{on_click_outside_with_options, OnClickOutsideOptions};
 
 // ---------------------------------------------------------------------------
 // Chart memo macro: pure derivation, no timing issues
@@ -398,12 +400,18 @@ fn ScaleToggle() -> impl IntoView {
     let on = state.overlay_log_scale;
     let set_on = state.set_overlay_log_scale;
     view! {
-        <div class="flex gap-1 bg-[#0a1a2e] rounded-xl p-1.5 border border-white/5">
+        <div
+            class="inline-flex items-center gap-0.5 bg-[#0a1a2e] rounded-lg p-0.5 sm:p-1 border border-white/15"
+            role="group"
+            aria-label="Y-axis scale"
+        >
             <button
+                type="button"
+                aria-pressed=move || if on.get() { "false" } else { "true" }
                 class=move || if on.get() {
-                    "px-2.5 py-1 text-xs rounded-lg text-white/40 hover:text-white/70 hover:bg-white/5 transition-all cursor-pointer"
+                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md font-medium text-white/70 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
                 } else {
-                    "px-2.5 py-1 text-xs rounded-lg bg-[#f7931a] text-[#1a1a2e] font-semibold cursor-pointer"
+                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
                 }
                 title="Linear value axis"
                 on:click=move |_| set_on.set(false)
@@ -411,10 +419,12 @@ fn ScaleToggle() -> impl IntoView {
                 "Linear"
             </button>
             <button
+                type="button"
+                aria-pressed=move || if on.get() { "true" } else { "false" }
                 class=move || if on.get() {
-                    "px-2.5 py-1 text-xs rounded-lg bg-[#f7931a] text-[#1a1a2e] font-semibold cursor-pointer"
+                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
                 } else {
-                    "px-2.5 py-1 text-xs rounded-lg text-white/40 hover:text-white/70 hover:bg-white/5 transition-all cursor-pointer"
+                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md font-medium text-white/70 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
                 }
                 title="Logarithmic value axis, at any range. Zero and negative points cannot be plotted on it; the chart says how many were left out"
                 on:click=move |_| set_on.set(true)
@@ -496,33 +506,39 @@ fn OverlayCheckbox(
     }
 }
 
-/// Observatory navigation bar with two-tier layout.
+/// Unified Observatory Mode top bar (replaces the global site navbar on all
+/// `/observatory/*` routes so the Observatory feels like a cohesive full-width
+/// application rather than a nested page-within-a-page).
 ///
-/// Row 1 is ordered by how much a first-time reader gets from each page, not
-/// by subject. Readings is the section index. Heartbeat and Charts come next
-/// as the two pages worth arriving for, one live and one deep. Logbook
-/// follows, because it answers the same "what did the network do" question
-/// as Charts over a chosen window. Then the curated history, Almanac before
-/// Archives, since a date is a smaller ask than a catalogue. Signaling and
-/// The Lookout sit last
-/// because both are still incomplete: Signaling tracks a single BIP, and the
-/// Lookout's `notable_txs` is ZMQ-only with permanent gaps, so neither answers
-/// its own question yet. They are ordered rather than labelled, so the nav
-/// makes no claim about the site's state that would need retracting later.
-///
-/// Row 2 is the chart explorer sub-nav (Network, Fees, Mining, Embedded, Post-Quantum),
-/// only shown when the user is actually on a /charts/* page. The main
-/// "Charts" tab in Row 1 provides the entry point so charts are
-/// discoverable from anywhere; once inside, Row 2 handles sub-navigation
-/// between chart categories.
+/// Layout:
+/// - **Row 1 (56px sticky bar):** Left-aligned `← We Hodl BTC ▾` site-switcher
+///   popover + Observatory dome mark & title + 8 primary section tabs (underline
+///   indicator) + right-aligned live node ticker reading from `ObservatoryState`
+///   and `LiveContext` (zero extra fetches). On `<lg` screens, the 8 primary tabs
+///   flow cleanly into a left-aligned horizontally scrollable strip directly
+///   below the brand row.
+/// - **Row 2 (Chart sub-bar):** Left-aligned chart categories (`Network`, `Fees`,
+///   `Mining`, `Embedded`, `Post-Quantum`) plus reference links (`Methodology`,
+///   `Protocols`), shown only on `/observatory/charts/*` pages.
 #[component]
 pub fn ObservatoryNav() -> impl IntoView {
+    let state = expect_context::<ObservatoryState>();
+    let live_ctx = expect_context::<LiveContext>();
+
+    let (site_menu_open, set_site_menu_open) = signal(false);
+    let site_menu_ref = NodeRef::<Div>::new();
+    let _ = on_click_outside_with_options(
+        site_menu_ref,
+        move |_| set_site_menu_open.set(false),
+        OnClickOutsideOptions::default().ignore(["#obs-site-switcher-btn"]),
+    );
+
     let pages: Vec<(&'static str, &'static str)> = vec![
         ("/observatory", "Readings"),
         ("/observatory/heartbeat", "Heartbeat"),
         // Charts links to the default sub-page (Network); active-state
         // highlighting uses `/observatory/charts` as the prefix so any
-        // chart sub-page keeps the tab lit. See the active check below.
+        // chart sub-page keeps the tab lit.
         ("/observatory/charts/network", "Charts"),
         ("/observatory/logbook", "Logbook"),
         ("/observatory/almanac", "Almanac"),
@@ -541,7 +557,7 @@ pub fn ObservatoryNav() -> impl IntoView {
 
     let location = use_location();
 
-    // Check if any chart tab is active (to highlight the charts row)
+    // Check if any chart category tab is active (shows the left-aligned Row 2 sub-bar).
     let on_charts = Signal::derive({
         let chart_prefixes: Vec<String> =
             charts.iter().map(|(h, _)| h.to_string()).collect();
@@ -551,77 +567,337 @@ pub fn ObservatoryNav() -> impl IntoView {
         }
     });
 
+    // Live node ticker text (height + next-block fee) from shared ObservatoryState.
+    let ticker_height = Signal::derive(move || {
+        state
+            .cached_live
+            .get()
+            .map(|l| {
+                format!(
+                    "#{}",
+                    crate::routes::observatory::helpers::format_number(
+                        l.blockchain.blocks
+                    )
+                )
+            })
+            .unwrap_or_else(|| "Live node".to_string())
+    });
+    let ticker_fee = Signal::derive(move || {
+        state
+            .cached_live
+            .get()
+            .and_then(|l| {
+                let r = l.next_block_fee;
+                if r <= 0.0 {
+                    None
+                } else if r >= 100.0 {
+                    Some(format!("{r:.0} sat/vB"))
+                } else if r >= 1.0 {
+                    Some(format!("{r:.1} sat/vB"))
+                } else {
+                    Some(format!("{r:.2} sat/vB"))
+                }
+            })
+            .unwrap_or_default()
+    });
+    let ticker_height_pulse = use_value_pulse(ticker_height);
+    let ticker_fee_pulse = use_value_pulse(ticker_fee);
+
+    let pages_desktop = pages.clone();
+    let pages_mobile = pages;
+
     view! {
-        <nav class="flex flex-col items-center mb-6 sm:mb-8 px-1 gap-2 sm:gap-3">
-            // Row 1: Pages
-            <div class="flex sm:justify-center gap-x-4 sm:gap-x-8 overflow-x-auto scrollbar-hide w-full px-2">
-                {pages.into_iter().map(|(href, label)| {
-                    let href_str = href.to_string();
-                    view! {
-                        <a
-                            href=href
-                            class=move || {
-                                let path = location.pathname.get();
-                                let active = if href_str == "/observatory" {
-                                    path == "/observatory"
-                                } else if href_str == "/observatory/charts/network" {
-                                    // Charts tab highlights on any /charts/*
-                                    // sub-page (Fees/Mining/Embedded), not
-                                    // just on Network.
-                                    path.starts_with("/observatory/charts")
-                                } else {
-                                    path.starts_with(&href_str)
-                                };
-                                if active {
-                                    "text-sm sm:text-base font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-1 transition-all duration-200 whitespace-nowrap active:scale-95 active:opacity-70"
-                                } else {
-                                    "text-sm sm:text-base font-medium text-white/40 hover:text-white/70 border-b-2 border-transparent pb-1 transition-all duration-200 whitespace-nowrap active:scale-95 active:opacity-70"
-                                }
-                            }
+        <header class="sticky top-0 z-30 w-full bg-[#123c64] border-b border-white/15 text-white">
+            // Row 1: Brand + desktop tabs + live ticker
+            <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 h-14 flex items-center gap-2 sm:gap-3 lg:gap-4">
+                // Left cluster: site switcher + Observatory identity
+                <div class="relative flex items-center gap-1.5 sm:gap-3 shrink-0 min-w-0">
+                    <button
+                        id="obs-site-switcher-btn"
+                        type="button"
+                        class="inline-flex items-center gap-1 sm:gap-1.5 text-white/90 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg px-2 sm:px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        aria-haspopup="menu"
+                        aria-expanded=move || site_menu_open.get().to_string()
+                        on:click=move |_| set_site_menu_open.update(|v| *v = !*v)
+                    >
+                        <span class="font-title text-[13px] sm:text-[15px] font-medium tracking-wide leading-none">
+                            "We Hodl BTC"
+                        </span>
+                        <svg
+                            class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white/70 transition-transform duration-150 shrink-0"
+                            class:rotate-180=move || site_menu_open.get()
+                            fill="none"
+                            stroke="currentColor"
+                            viewBox="0 0 24 24"
+                            stroke-width="2"
+                            aria-hidden="true"
                         >
-                            {label}
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                        </svg>
+                    </button>
+
+                    // Site switcher popover (clean icon-led menu matching NavBar)
+                    <div
+                        node_ref=site_menu_ref
+                        role="menu"
+                        class="absolute left-0 top-full mt-2 w-56 bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 z-50"
+                        class:hidden=move || !site_menu_open.get()
+                    >
+                        <a
+                            href="/"
+                            role="menuitem"
+                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            on:click=move |_| set_site_menu_open.set(false)
+                        >
+                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5M5.25 9.75V19.5a1.5 1.5 0 001.5 1.5h3.75v-6h3v6h3.75a1.5 1.5 0 001.5-1.5V9.75"/>
+                            </svg>
+                            <span>"Home"</span>
                         </a>
-                    }
-                }).collect::<Vec<_>>()}
+                        <a
+                            href="/guides"
+                            role="menuitem"
+                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            on:click=move |_| set_site_menu_open.set(false)
+                        >
+                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
+                            </svg>
+                            <span>"Self-Custody Guides"</span>
+                        </a>
+                        <a
+                            href="/faq"
+                            role="menuitem"
+                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            on:click=move |_| set_site_menu_open.set(false)
+                        >
+                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                            </svg>
+                            <span>"Help Desk"</span>
+                        </a>
+                        <a
+                            href="/about"
+                            role="menuitem"
+                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            on:click=move |_| set_site_menu_open.set(false)
+                        >
+                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                            </svg>
+                            <span>"About"</span>
+                        </a>
+                    </div>
+
+                    <div class="w-px h-5 bg-white/15 shrink-0" aria-hidden="true"></div>
+
+                    <a
+                        href="/observatory"
+                        class="inline-flex items-center gap-1.5 sm:gap-2 group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg"
+                    >
+                        <span class="max-[359px]:hidden w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#0d2137]/85 border border-[#f7931a]/45 group-hover:border-[#f7931a]/80 flex items-center justify-center shrink-0 transition-colors">
+                            <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M4.5 17.5a7.5 7.5 0 0 1 15 0" stroke="#f7931a" stroke-width="2" stroke-linecap="round"/>
+                                <path d="M12 10v7.5" stroke="#f7931a" stroke-width="2" stroke-linecap="round"/>
+                                <path d="M3 20.5h18" stroke="rgba(255,255,255,0.75)" stroke-width="1.8" stroke-linecap="round"/>
+                            </svg>
+                        </span>
+                        <span class="font-title text-sm sm:text-lg font-semibold tracking-[0.03em] text-white group-hover:text-[#f7931a] transition-colors leading-none whitespace-nowrap">
+                            <span class="hidden sm:inline">"THE BITCOIN OBSERVATORY"</span>
+                            <span class="sm:hidden">"OBSERVATORY"</span>
+                        </span>
+                    </a>
+                </div>
+
+                // Desktop primary tabs (inline on xl+ where all 8 tabs + brand +
+                // live ticker fit cleanly with zero overflow or scrollbar)
+                <nav
+                    aria-label="Observatory navigation"
+                    class="hidden xl:flex items-stretch h-14 gap-0.5 2xl:gap-1.5 flex-1 min-w-0"
+                >
+                    {pages_desktop.into_iter().map(|(href, label)| {
+                        let href_str = href.to_string();
+                        view! {
+                            <a
+                                href=href
+                                class=move || {
+                                    let path = location.pathname.get();
+                                    let active = if href_str == "/observatory" {
+                                        path == "/observatory"
+                                    } else if href_str == "/observatory/charts/network" {
+                                        path.starts_with("/observatory/charts")
+                                    } else {
+                                        path.starts_with(&href_str)
+                                    };
+                                    if active {
+                                        "inline-flex items-center px-2.5 2xl:px-3 text-[13px] 2xl:text-[13.5px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
+                                    } else {
+                                        "inline-flex items-center px-2.5 2xl:px-3 text-[13px] 2xl:text-[13.5px] font-medium text-white/75 hover:text-white border-b-2 border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
+                                    }
+                                }
+                            >
+                                {label}
+                            </a>
+                        }
+                    }).collect::<Vec<_>>()}
+                </nav>
+
+                // Live node ticker pill (right-aligned)
+                <a
+                    href="/observatory/heartbeat"
+                    title="Live archival node telemetry — open Block Heartbeat"
+                    class="ml-auto inline-flex items-center gap-1.5 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
+                >
+                    <span
+                        class=move || if live_ctx.connected.get() {
+                            "w-1.5 h-1.5 rounded-full bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.75)] shrink-0"
+                        } else {
+                            "w-1.5 h-1.5 rounded-full bg-white/35 shrink-0"
+                        }
+                    ></span>
+                    <span class=move || format!("rounded px-0.5 {}", ticker_height_pulse.get())>
+                        {move || ticker_height.get()}
+                    </span>
+                    {move || {
+                        let fee = ticker_fee.get();
+                        (!fee.is_empty()).then(move || view! {
+                            <span class="hidden sm:inline text-white/45">"\u{b7}"</span>
+                            <span class=move || format!("hidden sm:inline text-[#f7931a] font-semibold rounded px-0.5 {}", ticker_fee_pulse.get())>
+                                {fee.clone()}
+                            </span>
+                        })
+                    }}
+                </a>
             </div>
-            // Row 2: Chart explorer sub-nav. Only shown when the user is
-            // actually on a /observatory/charts/* page: elsewhere it's
-            // dead pixels. `class:hidden` keeps the div in the DOM to avoid
-            // the SSR/hydrate mismatch that conditional rendering via
-            // <Show> triggers when use_location() is involved.
+
+            // Mobile / laptop primary tabs (<xl): clean full-width left-aligned row
+            // with a subtle right-edge fade on phones to signal horizontal scroll.
+            <div class="relative xl:hidden border-t border-white/10">
+                <nav
+                    aria-label="Observatory navigation"
+                    class="flex items-center gap-4 sm:gap-5 overflow-x-auto scrollbar-hide pl-3 pr-8 sm:px-4 lg:px-8 py-2.5"
+                >
+                    {pages_mobile.into_iter().map(|(href, label)| {
+                        let href_str = href.to_string();
+                        view! {
+                            <a
+                                href=href
+                                class=move || {
+                                    let path = location.pathname.get();
+                                    let active = if href_str == "/observatory" {
+                                        path == "/observatory"
+                                    } else if href_str == "/observatory/charts/network" {
+                                        path.starts_with("/observatory/charts")
+                                    } else {
+                                        path.starts_with(&href_str)
+                                    };
+                                    if active {
+                                        "text-[13px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                    } else {
+                                        "text-[13px] font-medium text-white/80 hover:text-white border-b-2 border-transparent pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                    }
+                                }
+                            >
+                                {label}
+                            </a>
+                        }
+                    }).collect::<Vec<_>>()}
+                </nav>
+                <div
+                    class="sm:hidden pointer-events-none absolute inset-y-0 right-0 w-9 bg-gradient-to-l from-[#123c64] via-[#123c64]/80 to-transparent"
+                    aria-hidden="true"
+                ></div>
+            </div>
+
+            // Row 2: Left-aligned Chart explorer sub-bar (only visible on /observatory/charts/*).
+            // `class:hidden` keeps the div in the DOM to avoid SSR/hydrate mismatch.
             <div
-                // Scrolls inside the pill rather than pushing the document
-                // wider than the viewport. At 393px the six items need 392px
-                // inside 345px of room, so they spilled past the right edge
-                // and every observatory chart page scrolled sideways by 8px.
-                // Centred once there is room for it, left-aligned when there
-                // is not, because centring overflowing flex content hides the
-                // first item off the left edge where it cannot be scrolled to.
-                class="flex items-center justify-start sm:justify-center gap-x-3 sm:gap-x-6 px-3 sm:px-5 py-1.5 rounded-full bg-white/[0.03] border border-white/[0.06] max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                class="bg-[#0e3052]/85 border-t border-white/10"
                 class:hidden=move || !on_charts.get()
             >
-                <span class="text-[10px] sm:text-[11px] uppercase tracking-widest text-white/20 mr-1 sm:mr-2 shrink-0">"Charts"</span>
-                {charts.into_iter().map(|(href, label)| {
-                    let href_str = href.to_string();
-                    view! {
-                        <a
-                            href=href
-                            class=move || {
-                                let path = location.pathname.get();
-                                let active = path.starts_with(&href_str);
-                                if active {
-                                    "text-xs sm:text-[13px] font-semibold text-[#f7931a] border-b border-[#f7931a]/50 pb-0.5 transition-all duration-200 whitespace-nowrap active:scale-95 active:opacity-70 shrink-0"
-                                } else {
-                                    "text-xs sm:text-[13px] font-medium text-white/30 hover:text-white/60 border-b border-transparent pb-0.5 transition-all duration-200 whitespace-nowrap active:scale-95 active:opacity-70 shrink-0"
+                <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 py-2.5 flex items-center gap-4 sm:gap-5 overflow-x-auto scrollbar-hide">
+                    <span class="text-[11px] uppercase tracking-[0.12em] font-semibold text-[#a3b5c7] shrink-0">
+                        "Charts"
+                    </span>
+                    {charts.into_iter().map(|(href, label)| {
+                        let href_str = href.to_string();
+                        view! {
+                            <a
+                                href=href
+                                class=move || {
+                                    let path = location.pathname.get();
+                                    let active = path.starts_with(&href_str);
+                                    if active {
+                                        "text-[13px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a]/75 pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                    } else {
+                                        "text-[13px] font-medium text-white/75 hover:text-white border-b-2 border-transparent pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                    }
                                 }
-                            }
-                        >
-                            {label}
+                            >
+                                {label}
+                            </a>
+                        }
+                    }).collect::<Vec<_>>()}
+                    <div class="ml-auto hidden sm:flex items-center gap-4 text-xs text-white/70 shrink-0 pl-4">
+                        <a href="/observatory/learn/methodology" class="hover:text-[#f7931a] transition-colors whitespace-nowrap">
+                            "Methodology"
                         </a>
-                    }
-                }).collect::<Vec<_>>()}
+                        <a href="/observatory/learn/protocols" class="hover:text-[#f7931a] transition-colors whitespace-nowrap">
+                            "Protocols"
+                        </a>
+                    </div>
+                </div>
             </div>
-        </nav>
+        </header>
+    }
+}
+
+/// Returns an alternating CSS animation class (`"readings-tick-a"` /
+/// `"readings-tick-b"`) whenever `value` changes from one live reading to
+/// another. Returns `""` on SSR and initial client paint so first load never
+/// flashes; alternating two identical keyframes guarantees back-to-back ticks
+/// re-trigger cleanly with zero JS timers.
+pub fn use_value_pulse(value: Signal<String>) -> Signal<&'static str> {
+    let (phase, set_phase) = signal(0u8);
+    let last_seen = StoredValue::new(String::new());
+
+    Effect::new(move |_| {
+        let current = value.get();
+        if current.is_empty() || current == "\u{2014}" || current == "Live node"
+        {
+            return;
+        }
+        let changed =
+            last_seen.with_value(|prev| !prev.is_empty() && *prev != current);
+        if changed {
+            set_phase.update(|p| *p = if *p == 1 { 2 } else { 1 });
+        }
+        last_seen.set_value(current);
+    });
+
+    Signal::derive(move || match phase.get() {
+        1 => "readings-tick-a",
+        2 => "readings-tick-b",
+        _ => "",
+    })
+}
+
+/// Clean left-aligned subpage header used across all Observatory child pages
+/// (replacing the old duplicated 140px cropped banner images).
+#[component]
+pub fn ObservatoryPageHeader(
+    #[prop(into)] title: &'static str,
+    #[prop(into)] description: &'static str,
+) -> impl IntoView {
+    view! {
+        <header class="pb-4 mb-5 border-b border-white/10">
+            <h1 class="text-2xl sm:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
+                {title}
+            </h1>
+            <p class="text-xs sm:text-sm text-white/65 mt-1 max-w-3xl">
+                {description}
+            </p>
+        </header>
     }
 }
 
@@ -705,16 +981,16 @@ pub fn ChartPageSkeleton(#[prop(default = 3)] count: usize) -> impl IntoView {
 }
 
 /// Page wrapper for chart sub-pages.
-/// Renders a slim hero banner with title/description, then a compact toolbar
-/// with optional header content (section dropdown) on the left and the range
-/// selector on the right.
+/// Renders a crisp left-aligned page header, optional intro framing, then a
+/// compact toolbar with optional section selector on the left and scale + range
+/// controls on the right.
 #[component]
 pub fn ChartPageLayout(
     #[prop(into)] title: &'static str,
     #[prop(into)] description: &'static str,
     #[prop(optional, into)] seo_text: Option<&'static str>,
     #[prop(optional, into)] header: Option<ViewFn>,
-    /// Content between the hero and the range toolbar.
+    /// Content between the header and the range toolbar.
     ///
     /// The toolbar controls the charts, so it belongs next to them. A page
     /// with framing to set first pushed it hundreds of pixels away from
@@ -722,38 +998,39 @@ pub fn ChartPageLayout(
     /// passed here renders above it instead.
     #[prop(optional, into)]
     intro: Option<ViewFn>,
+    /// Hide the generic "Methodology" link when the page renders its own
+    /// inline methodology & scope drawer (e.g. Post-Quantum).
+    #[prop(optional)]
+    hide_methodology: bool,
     children: Children,
 ) -> impl IntoView {
+    let has_header = header.is_some();
     view! {
-        // Slim hero banner
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt=title
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">{title}</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">{description}</p>
-            </div>
-        </div>
+        <ObservatoryPageHeader title=title description=description/>
         // SEO: crawlable description for search engines (visually hidden, accessible)
         {seo_text.map(|text| view! {
             <p class="sr-only">{text}</p>
         })}
         {intro.map(|i| view! { <>{i.run()}</> })}
-        // Compact toolbar: section selector (left) + range (right)
-        <div class="flex flex-col sm:flex-row sm:items-start gap-3 mb-6">
-            <div class="flex items-center gap-3 flex-shrink-0">
-                {header.map(|h| view! { <>{h.run()}</> })}
-                <a href="/observatory/learn/methodology"
-                    class="text-xs text-white/30 hover:text-[#f7931a] transition-colors"
-                >
-                    "Methodology"
-                </a>
-            </div>
-            <div class="sm:ml-auto flex items-center gap-3">
+        // Compact toolbar: optional section selector (left) + scale & range controls
+        <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 mb-5 sm:mb-6">
+            {(has_header || !hide_methodology).then(|| view! {
+                <div class="flex items-center gap-3 flex-shrink-0">
+                    {header.map(|h| view! { <>{h.run()}</> })}
+                    {(!hide_methodology).then(|| view! {
+                        <a href="/observatory/learn/methodology"
+                            class="text-xs text-white/65 hover:text-[#f7931a] transition-colors"
+                        >
+                            "Methodology"
+                        </a>
+                    })}
+                </div>
+            })}
+            <div class=if has_header || !hide_methodology {
+                "sm:ml-auto flex flex-wrap items-center gap-2.5 sm:gap-3"
+            } else {
+                "flex flex-wrap items-center gap-2.5 sm:gap-3"
+            }>
                 <ScaleToggle/>
                 <RangeSelector/>
             </div>

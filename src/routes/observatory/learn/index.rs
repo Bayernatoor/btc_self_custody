@@ -36,19 +36,10 @@ pub fn LearnIndexPage() -> impl IntoView {
         <Meta name="description" content="Educational articles about Bitcoin data analysis: protocol guides, methodology documentation, and how to interpret observatory charts."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn"/>
 
-        // Hero (matches other Observatory pages)
-        <div class="relative rounded-2xl overflow-hidden mb-5">
-            <img
-                src="/img/observatory_hero.png"
-                alt="Learn"
-                class="w-full h-[100px] sm:h-[120px] lg:h-[140px] object-cover object-center"
-            />
-            <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/60 to-[#123c64]/30"></div>
-            <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-                <h1 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-1 drop-shadow-lg">"Learn"</h1>
-                <p class="text-xs sm:text-sm text-white/60 max-w-xl mx-auto px-4 text-center drop-shadow">"Educational articles about Bitcoin data analysis and the methodology behind the observatory"</p>
-            </div>
-        </div>
+        <crate::routes::observatory::shared::ObservatoryPageHeader
+            title="Learn"
+            description="Educational articles about Bitcoin data analysis and the methodology behind the observatory"
+        />
 
         <div class="max-w-3xl mx-auto space-y-8 pb-16">
             <div class="space-y-4">
@@ -56,17 +47,17 @@ pub fn LearnIndexPage() -> impl IntoView {
                     view! {
                         <a
                             href=article.href
-                            class="block bg-[#0d2137] border border-white/10 rounded-2xl p-6 hover:border-[#f7931a]/30 transition-colors group"
+                            class="block bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-6 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
                         >
-                            <div class="flex items-start gap-4">
+                            <div class="flex items-start gap-3.5 sm:gap-4">
                                 <div class="w-10 h-10 rounded-lg bg-[#f7931a]/10 flex items-center justify-center shrink-0 group-hover:bg-[#f7931a]/20 transition-colors">
                                     <svg class="w-5 h-5 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5" inner_html=article.icon></svg>
                                 </div>
                                 <div>
-                                    <h2 class="text-lg text-white font-semibold group-hover:text-[#f7931a] transition-colors">
+                                    <h2 class="text-base sm:text-lg text-white font-semibold group-hover:text-[#f7931a] transition-colors">
                                         {article.title}
                                     </h2>
-                                    <p class="text-sm text-white/50 mt-1 leading-relaxed">
+                                    <p class="text-xs sm:text-sm text-white/75 mt-1 leading-relaxed">
                                         {article.description}
                                     </p>
                                 </div>

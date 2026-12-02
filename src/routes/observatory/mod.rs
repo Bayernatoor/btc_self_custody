@@ -86,6 +86,13 @@ pub fn ObservatoryPage() -> impl IntoView {
     let solo_chart = Signal::derive(move || {
         location.pathname.get().starts_with("/observatory/chart/")
     });
+    // `ChartDrawer` (w-5 sliver on phones) is only mounted on `/observatory/charts*`
+    // and `/observatory/chart/*`. Non-chart pages (Readings, Lookout, Heartbeat,
+    // etc.) use symmetric horizontal padding on mobile.
+    let on_chart_section = Signal::derive(move || {
+        let p = location.pathname.get();
+        p == "/observatory/charts" || p.starts_with("/observatory/charts/")
+    });
 
     view! {
         // Title and meta description are set per sub-page for SEO
@@ -101,6 +108,9 @@ pub fn ObservatoryPage() -> impl IntoView {
         // chart drawer and the block modal and forced both into a `Portal`.
         // Those portals stay: they are correct on their own terms and nothing
         // about this change requires unpicking them.
+        // Full-bleed sticky Observatory Mode Top Bar (replaces the global site
+        // navbar on all /observatory/* routes).
+        <ObservatoryNav/>
         <section
             class=move || if solo_chart.get() {
                 // `pl-7` and `pb-24` below `sm` reserve the space two fixed
@@ -111,29 +121,62 @@ pub fn ObservatoryPage() -> impl IntoView {
                 // covering the export row at the bottom. Desktop never showed
                 // it because the margins are wide enough to absorb both.
                 "max-w-none mx-auto pl-7 pr-2 sm:px-3 lg:px-5 pt-3 sm:pt-4 pb-24 sm:pb-12"
+            } else if on_chart_section.get() {
+                "max-w-[1750px] mx-auto pl-7 pr-3 sm:px-4 lg:px-8 pt-5 sm:pt-6 pb-28"
             } else {
-                "max-w-[1750px] mx-auto pl-7 pr-3 sm:px-4 lg:px-8 pt-6 sm:pt-10 pb-28"
+                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-6 pb-16 sm:pb-24"
             }
         >
-            // Hero branding: only on dashboard
+            // Split dome hero branding: only on Readings (/observatory)
             <Show when=move || on_dashboard.get()>
-                <div class="relative rounded-2xl overflow-hidden mb-6 sm:mb-8">
-                    <img
-                        src="/img/observatory_hero.png"
-                        alt="The Bitcoin Observatory"
-                        class="w-full h-[200px] sm:h-[260px] lg:h-[320px] object-cover object-center"
-                    />
-                    <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/50 to-transparent"></div>
-                    <div class="absolute inset-0 flex flex-col items-center justify-end pb-4 sm:pb-5">
-                        <h1 class="text-2xl sm:text-3xl lg:text-4xl font-title text-white mb-1.5 drop-shadow-lg">"The Bitcoin Observatory"</h1>
-                        <p class="text-sm sm:text-base text-white/75 max-w-lg mx-auto px-4 text-center drop-shadow">
-                            "Real-time readings, historical records, and 77 interactive charts of the Bitcoin network."
+                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:h-[235px] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-5 sm:mb-6">
+                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-9 lg:py-6 flex flex-col justify-center gap-2 sm:gap-2.5 relative z-10">
+                        <h1 class="text-[26px] sm:text-4xl lg:text-[2.65rem] font-title font-semibold tracking-wide text-white leading-[1.1]">
+                            "The Bitcoin Observatory"
+                        </h1>
+                        <p class="text-[13px] sm:text-[15px] text-white/75 leading-relaxed">
+                            "Live network telemetry, historical records, and interactive charts from my own node."
                         </p>
+                        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1 sm:pt-1.5">
+                            <a
+                                href="/observatory/heartbeat"
+                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
+                            >
+                                <span class="sm:hidden">"Heartbeat \u{2192}"</span>
+                                <span class="hidden sm:inline">"Live Mempool Heartbeat \u{2192}"</span>
+                            </a>
+                            <a
+                                href="/observatory/charts/network"
+                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
+                            >
+                                <span class="sm:hidden">"75+ Charts \u{2192}"</span>
+                                <span class="hidden sm:inline">"Explore 75+ Charts \u{2192}"</span>
+                            </a>
+                            <a
+                                href="/observatory/almanac"
+                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
+                            >
+                                <span class="sm:hidden">"Almanac \u{2192}"</span>
+                                <span class="hidden sm:inline">"Today in the Almanac \u{2192}"</span>
+                            </a>
+                        </div>
+                    </div>
+                    <div class="order-first lg:order-last relative h-[126px] sm:h-[160px] lg:h-full bg-[#091526] overflow-hidden">
+                        <img
+                            src="/img/observatory_hero.png"
+                            alt="The Bitcoin Observatory dome"
+                            class="w-full h-full object-cover object-[center_45%]"
+                        />
+                        <div
+                            class="hidden lg:block absolute inset-0 pointer-events-none"
+                            style="background: linear-gradient(90deg, #0d2137 0%, rgba(13,33,55,0.58) 20%, rgba(13,33,55,0) 48%)"
+                        ></div>
+                        <div
+                            class="lg:hidden absolute inset-0 pointer-events-none"
+                            style="background: linear-gradient(180deg, rgba(13,33,55,0.06) 0%, rgba(13,33,55,0.48) 62%, #0d2137 100%)"
+                        ></div>
                     </div>
                 </div>
-            </Show>
-            <Show when=move || !solo_chart.get()>
-                <ObservatoryNav/>
             </Show>
             <components::NodeStatusBanner/>
             <ChartSettingsPanel/>

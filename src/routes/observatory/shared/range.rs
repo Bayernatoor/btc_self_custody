@@ -115,12 +115,12 @@ pub fn RangeSelector() -> impl IntoView {
 
     view! {
         <div class="flex flex-col gap-2">
-            // Mobile: dropdown + label
+            // Mobile: compact dropdown + cadence label matching ScaleToggle height
             <div class="flex lg:hidden items-center gap-2">
                 <div class="relative inline-block">
                     <select
                         aria-label="Time range"
-                        class="appearance-none bg-[#0a1a2e] text-white/80 text-sm border border-white/10 rounded-xl pl-3 pr-8 py-2 cursor-pointer focus:outline-none focus:border-[#f7931a]/40 transition-colors"
+                        class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         prop:value=move || range.get()
                         on:change=move |ev| {
                             use wasm_bindgen::JsCast;
@@ -147,35 +147,36 @@ pub fn RangeSelector() -> impl IntoView {
                             let label = r.to_uppercase();
                             let mine = val.clone();
                             view! {
-                                <option value=val selected=move || range.get() == mine>
+                                <option class="bg-[#0a1a2e] text-white" value=val selected=move || range.get() == mine>
                                     {label}
                                 </option>
                             }
                         }).collect::<Vec<_>>()}
-                        <option value="custom" selected=move || range.get() == "custom">
+                        <option class="bg-[#0a1a2e] text-white" value="custom" selected=move || range.get() == "custom">
                             "Custom"
                         </option>
                     </select>
-                    <svg class="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
                     </svg>
                 </div>
-                <span class="text-xs text-white/40">{range_label}</span>
+                <span class="text-xs text-white/65 whitespace-nowrap">{range_label}</span>
             </div>
             // Desktop: button grid + label
             <div class="hidden lg:flex items-center">
-                <div class="flex gap-1.5 bg-[#0a1a2e] rounded-xl p-1.5 border border-white/5">
+                <div class="flex gap-1 bg-[#0a1a2e] rounded-lg p-1 border border-white/15">
                     {presets.into_iter().map(|r| {
                         let r_str = r.to_string();
                         let r_display = r.to_uppercase();
                         let r_clone = r_str.clone();
                         view! {
                             <button
+                                type="button"
                                 class=move || {
                                     if range.get() == r_clone {
-                                        "px-3 py-1 text-xs rounded-lg bg-[#f7931a] text-[#1a1a2e] font-semibold cursor-pointer"
+                                        "px-2.5 py-1 text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
                                     } else {
-                                        "px-3 py-1 text-xs rounded-lg text-white/40 hover:text-white/70 hover:bg-white/5 transition-all cursor-pointer"
+                                        "px-2.5 py-1 text-xs rounded-md text-white/65 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
                                     }
                                 }
                                 on:click={
@@ -188,11 +189,12 @@ pub fn RangeSelector() -> impl IntoView {
                         }
                     }).collect::<Vec<_>>()}
                     <button
+                        type="button"
                         class=move || {
                             if range.get() == "custom" {
-                                "px-3 py-1 text-xs rounded-lg bg-[#f7931a] text-[#1a1a2e] font-semibold cursor-pointer"
+                                "px-2.5 py-1 text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
                             } else {
-                                "px-3 py-1 text-xs rounded-lg text-white/40 hover:text-white/70 hover:bg-white/5 transition-all cursor-pointer"
+                                "px-2.5 py-1 text-xs rounded-md text-white/65 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
                             }
                         }
                         on:click=move |_| set_picker_open.update(|v| *v = !*v)
@@ -200,7 +202,7 @@ pub fn RangeSelector() -> impl IntoView {
                         "Custom"
                     </button>
                 </div>
-                <span class="ml-3 text-xs text-white/60 self-center">{range_label}</span>
+                <span class="ml-3 text-xs text-white/65 self-center">{range_label}</span>
             </div>
             // Date picker (shown when Custom is active/clicked)
             <Show when=move || picker_open.get()>

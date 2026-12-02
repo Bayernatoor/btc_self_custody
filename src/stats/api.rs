@@ -168,6 +168,8 @@ pub struct StatsState {
     /// Horizon historical soft-fork activation curves (immutable historical windows).
     pub horizon_history_cache:
         Arc<Cache<(), Vec<super::types::HorizonActivationCurve>>>,
+    /// Unified `/observatory` Readings snapshot (30s TTL + invalidated on new block).
+    pub readings_snapshot_cache: Arc<Cache<(), super::types::ReadingsSnapshot>>,
     /// Broadcast channel for real-time heartbeat events (ZMQ → SSE).
     pub heartbeat_tx: broadcast::Sender<super::zmq_subscriber::HeartbeatEvent>,
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.
