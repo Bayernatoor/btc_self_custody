@@ -255,7 +255,7 @@ pub fn ChartCard(
                         </a>
                     </h3>
                     <div class="flex items-center gap-1.5 mt-0.5">
-                        <p class="text-sm text-white/50">{move || description.get()}</p>
+                        <p class="text-sm text-white/50 text-pretty">{move || description.get()}</p>
                         {about.map(|_| view! {
                             <button
                                 class="text-white/30 hover:text-[#f7931a] transition-colors cursor-pointer shrink-0"

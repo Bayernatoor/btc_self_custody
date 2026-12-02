@@ -86,6 +86,9 @@ pub fn ObservatoryPage() -> impl IntoView {
     let solo_chart = Signal::derive(move || {
         location.pathname.get().starts_with("/observatory/chart/")
     });
+    let on_heartbeat = Signal::derive(move || {
+        location.pathname.get() == "/observatory/heartbeat"
+    });
     // `ChartDrawer` (w-5 sliver on phones) is only mounted on `/observatory/charts*`
     // and `/observatory/chart/*`. Non-chart pages (Readings, Lookout, Heartbeat,
     // etc.) use symmetric horizontal padding on mobile.
@@ -123,38 +126,40 @@ pub fn ObservatoryPage() -> impl IntoView {
                 "max-w-none mx-auto pl-7 pr-2 sm:px-3 lg:px-5 pt-3 sm:pt-4 pb-24 sm:pb-12"
             } else if on_chart_section.get() {
                 "max-w-[1750px] mx-auto pl-7 pr-3 sm:px-4 lg:px-8 pt-5 sm:pt-6 pb-28"
+            } else if on_heartbeat.get() {
+                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-6 xl:px-8 pt-3 sm:pt-3.5 pb-16 sm:pb-20"
             } else {
-                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-6 pb-16 sm:pb-24"
+                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-5 pb-16 sm:pb-24"
             }
         >
             // Split dome hero branding: only on Readings (/observatory)
             <Show when=move || on_dashboard.get()>
-                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:h-[235px] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-5 sm:mb-6">
-                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-9 lg:py-6 flex flex-col justify-center gap-2 sm:gap-2.5 relative z-10">
-                        <h1 class="text-[26px] sm:text-4xl lg:text-[2.65rem] font-title font-semibold tracking-wide text-white leading-[1.1]">
+                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:h-[172px] xl:h-[195px] 2xl:h-[220px] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4 sm:mb-5">
+                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-7 lg:py-4 xl:px-9 xl:py-5 flex flex-col justify-center gap-1.5 sm:gap-2 relative z-10">
+                        <h1 class="text-[26px] sm:text-3xl lg:text-[2rem] xl:text-[2.25rem] 2xl:text-[2.5rem] font-title font-semibold tracking-wide text-white leading-[1.1]">
                             "The Bitcoin Observatory"
                         </h1>
-                        <p class="text-[13px] sm:text-[15px] text-white/75 leading-relaxed">
+                        <p class="text-[13px] sm:text-sm xl:text-[15px] text-white/75 leading-relaxed text-balance">
                             "Live network telemetry, historical records, and interactive charts from my own node."
                         </p>
-                        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1 sm:pt-1.5">
+                        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1">
                             <a
                                 href="/observatory/heartbeat"
-                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
+                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
                             >
                                 <span class="sm:hidden">"Heartbeat \u{2192}"</span>
                                 <span class="hidden sm:inline">"Live Mempool Heartbeat \u{2192}"</span>
                             </a>
                             <a
                                 href="/observatory/charts/network"
-                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
+                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
                             >
                                 <span class="sm:hidden">"75+ Charts \u{2192}"</span>
                                 <span class="hidden sm:inline">"Explore 75+ Charts \u{2192}"</span>
                             </a>
                             <a
                                 href="/observatory/almanac"
-                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
+                                class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
                             >
                                 <span class="sm:hidden">"Almanac \u{2192}"</span>
                                 <span class="hidden sm:inline">"Today in the Almanac \u{2192}"</span>

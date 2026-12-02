@@ -899,17 +899,23 @@ pub fn HeartbeatPage() -> impl IntoView {
         // of the 1750px observatory container to ~95vw, centered on the viewport,
         // so the banner, EKG, vitals, rhythm strip and feed all align to one
         // impactful wide column. Below 1800px it's unchanged (fills the container).
-        <div class="space-y-4 sm:space-y-5 relative min-[1800px]:w-[95vw] min-[1800px]:left-1/2 min-[1800px]:-translate-x-1/2">
-            <crate::routes::observatory::shared::ObservatoryPageHeader
-                title="Block Heartbeat"
-                description="A live EKG of Bitcoin \u{b7} spikes are blocks, bricks are transactions"
-            />
+        <div class="space-y-3 sm:space-y-4 relative min-[1800px]:w-[95vw] min-[1800px]:left-1/2 min-[1800px]:-translate-x-1/2">
+            // Compact single-line header so the full EKG canvas + bottom controls
+            // fit cleanly inside 13-14" laptop viewports without scrolling.
+            <header class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                <h1 class="text-xl sm:text-2xl font-title font-semibold tracking-wide text-white leading-tight">
+                    "Block Heartbeat"
+                </h1>
+                <p class="text-xs sm:text-sm text-white/70 leading-relaxed text-balance">
+                    "A live EKG of Bitcoin \u{b7} spikes are blocks, bricks are transactions"
+                </p>
+            </header>
 
             // EKG Canvas card
             // Sleek 2-bar terminal layout on desktop (single top header + single
             // unified bottom bar) and compact 2-row top + 1-row controls on mobile,
             // maximizing vertical canvas space on both phones and 13-14" laptops.
-            <div id="heartbeat-card" class="relative bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden flex flex-col max-sm:h-[calc(100vh-155px)] max-sm:min-h-[380px] sm:h-[calc(100vh-185px)] sm:min-h-[440px]">
+            <div id="heartbeat-card" class="relative bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden flex flex-col max-sm:h-[calc(100vh-155px)] max-sm:min-h-[380px] sm:h-[calc(100vh-170px)] lg:h-[calc(100vh-120px)] sm:min-h-[400px]">
                 // Unified top header bar:
                 // - lg+: 1 sleek row (LIVE + height | compact search + Landmarks | Last block + fullscreen)
                 // - <lg: 2 clean rows (status/timer row + compact search/Landmarks row)

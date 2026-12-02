@@ -201,7 +201,7 @@ pub fn HomePage() -> impl IntoView {
             <div class="text-center mb-10">
                 <h2 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-2">"A Guide For Every Level"</h2>
                 <div class="w-12 h-0.5 bg-[#f7931a] mx-auto mt-2 mb-4"></div>
-                <p class="text-sm sm:text-[0.9rem] text-white/50 max-w-lg mx-auto">"Whether you're stacking your first sats or securing generational wealth."</p>
+                <p class="text-sm sm:text-[0.9rem] text-white/50 max-w-lg mx-auto text-balance">"Whether you're stacking your first sats or securing generational wealth."</p>
             </div>
             <div class="grid gap-4 md:grid-cols-3">
                 <a href="/guides" class="block opacity-0 animate-slideup" style="animation-delay: 100ms">
@@ -249,42 +249,63 @@ pub fn HomePage() -> impl IntoView {
             <div class="text-center mb-10">
                 <h2 class="text-xl sm:text-2xl lg:text-3xl font-title text-white mb-2">"Explore the Blockchain"</h2>
                 <div class="w-12 h-0.5 bg-[#f7931a] mx-auto mt-2 mb-4"></div>
-                <p class="text-sm sm:text-[0.9rem] text-white/50 max-w-lg mx-auto">"Live analytics from a self-hosted full Bitcoin node with full transaction index."</p>
+                <p class="text-sm sm:text-[0.9rem] text-white/55 max-w-lg mx-auto text-balance">
+                    "Live telemetry, historical records, and full-chain analytics from my own Bitcoin Core node."
+                </p>
             </div>
 
-            // Hero banner
-            <a href="/observatory" class="block opacity-0 animate-slideup" style="animation-delay: 100ms">
-                <div class="group relative rounded-2xl overflow-hidden mb-6 hover:scale-[1.01] active:scale-[0.99] transition-transform duration-200">
-                    <img
-                        src="/img/observatory_hero.png"
-                        alt="The Bitcoin Observatory"
-                        class="w-full h-[140px] sm:h-[180px] lg:h-[220px] object-cover object-center"
-                        loading="lazy"
-                    />
-                    <div class="absolute inset-0 bg-gradient-to-t from-[#123c64] via-[#123c64]/50 to-transparent"></div>
-                    // items-center centres each child box but not the text inside it, so the
-                    // subtitle needs text-center. px-6 keeps both lines off the card edge.
-                    <div class="absolute inset-0 flex flex-col items-center justify-end px-6 pb-4 text-center sm:pb-6">
-                        <h3 class="text-lg sm:text-xl lg:text-2xl font-title text-white mb-1 drop-shadow-lg group-hover:text-[#f4a949] transition-colors">"The Bitcoin Observatory"</h3>
-                        // max-w-xs wraps to two lines on mobile; text-balance keeps them even.
-                        <p class="text-xs sm:text-sm text-white/70 drop-shadow max-w-xs text-balance sm:max-w-none">
-                            "77 interactive charts, live mempool Heartbeat, The Lookout, and Horizon consensus tracking"
+            // Split dome hero banner (matches /observatory's split dome branding)
+            <a
+                href="/observatory"
+                class="group block opacity-0 animate-slideup mb-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl"
+                style="animation-delay: 100ms"
+            >
+                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:h-[200px] bg-[#0d2137] border border-white/10 group-hover:border-[#f7931a]/40 rounded-2xl overflow-hidden transition-all duration-200 group-hover:scale-[1.005] active:scale-[0.995]">
+                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-5 pb-5 pt-0 sm:px-7 sm:pb-6 lg:px-8 lg:py-6 flex flex-col justify-center gap-2 relative z-10">
+                        <h3 class="text-2xl sm:text-[1.75rem] lg:text-[2rem] font-title font-semibold tracking-wide text-white leading-[1.1] group-hover:text-[#f4a949] transition-colors">
+                            "The Bitcoin Observatory"
+                        </h3>
+                        <p class="text-xs sm:text-sm text-white/70 leading-relaxed max-w-lg text-pretty">
+                            "Live network readings, real-time mempool heartbeat, 77 interactive charts from genesis to today, notable transaction tracking, and consensus signaling."
                         </p>
+                        <div class="pt-1">
+                            <span class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/35 group-hover:bg-[#f7931a]/20 group-hover:border-[#f7931a]/60 rounded-lg px-3.5 py-1.5 transition-colors">
+                                "Enter The Observatory \u{2192}"
+                            </span>
+                        </div>
+                    </div>
+                    <div class="order-first lg:order-last relative h-[135px] sm:h-[170px] lg:h-full bg-[#091526] overflow-hidden">
+                        <img
+                            src="/img/observatory_hero.png"
+                            alt="The Bitcoin Observatory dome"
+                            class="w-full h-full object-cover object-[center_45%]"
+                            loading="lazy"
+                        />
+                        <div
+                            class="hidden lg:block absolute inset-0 pointer-events-none"
+                            style="background: linear-gradient(90deg, #0d2137 0%, rgba(13,33,55,0.58) 20%, rgba(13,33,55,0) 48%)"
+                        ></div>
+                        <div
+                            class="lg:hidden absolute inset-0 pointer-events-none"
+                            style="background: linear-gradient(180deg, rgba(13,33,55,0.06) 0%, rgba(13,33,55,0.48) 62%, #0d2137 100%)"
+                        ></div>
                     </div>
                 </div>
             </a>
 
             // Feature cards
             <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <a href="/observatory" class="block opacity-0 animate-slideup" style="animation-delay: 200ms">
+                <a href="/observatory/heartbeat" class="block opacity-0 animate-slideup" style="animation-delay: 200ms">
                     <div class="group bg-white/5 border border-white/10 rounded-xl p-4 hover:bg-white/10 hover:border-white/20 transition-all duration-200 h-full">
                         <div class="w-8 h-8 rounded-lg bg-[#f7931a]/10 flex items-center justify-center mb-2.5">
                             <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l2.5-6 4 12 2.5-6H21"/>
                             </svg>
                         </div>
-                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Live Readings"</h4>
-                        <p class="text-xs text-white/65 leading-relaxed">"Real-time block height, difficulty, mempool, hashrate, and halving countdown."</p>
+                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Heartbeat"</h4>
+                        <p class="text-xs text-white/65 leading-relaxed">
+                            "Live mempool EKG, transaction arrival stream, fee queue, CPFP lineage trees, and RBF replacement timelines."
+                        </p>
                     </div>
                 </a>
                 <a href="/observatory/charts/network" class="block opacity-0 animate-slideup" style="animation-delay: 300ms">
@@ -295,18 +316,23 @@ pub fn HomePage() -> impl IntoView {
                             </svg>
                         </div>
                         <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"77 Charts"</h4>
-                        <p class="text-xs text-white/65 leading-relaxed">"Block metrics, fee analysis, SegWit and Taproot adoption, mining pools, and transaction trends."</p>
+                        <p class="text-xs text-white/65 leading-relaxed">
+                            "Full-chain history from 2009 across network metrics, fees, mining pools, embedded data, and post-quantum exposure."
+                        </p>
                     </div>
                 </a>
-                <a href="/observatory/charts/embedded" class="block opacity-0 animate-slideup" style="animation-delay: 400ms">
+                <a href="/observatory/lookout" class="block opacity-0 animate-slideup" style="animation-delay: 400ms">
                     <div class="group bg-white/5 border border-white/10 rounded-xl p-4 hover:bg-white/10 hover:border-white/20 transition-all duration-200 h-full">
                         <div class="w-8 h-8 rounded-lg bg-[#f7931a]/10 flex items-center justify-center mb-2.5">
                             <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4"/>
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
                             </svg>
                         </div>
-                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Embedded Data"</h4>
-                        <p class="text-xs text-white/65 leading-relaxed">"Runes, Ordinals, BRC-20, OP_RETURN protocols, inscription fees, and miner coinbase messages."</p>
+                        <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"The Lookout"</h4>
+                        <p class="text-xs text-white/65 leading-relaxed">
+                            "Notable on-chain transactions in real time and across history: whale moves, fee outliers, inscriptions, and OP_RETURN messages."
+                        </p>
                     </div>
                 </a>
                 <a href="/observatory/horizon" class="block opacity-0 animate-slideup" style="animation-delay: 500ms">
@@ -317,9 +343,23 @@ pub fn HomePage() -> impl IntoView {
                             </svg>
                         </div>
                         <h4 class="text-sm font-semibold text-white mb-1 group-hover:text-[#f4a949] transition-colors">"Horizon"</h4>
-                        <p class="text-xs text-white/65 leading-relaxed">"Consensus proposals, live BIP signaling telemetry, and historical soft-fork activation curves."</p>
+                        <p class="text-xs text-white/65 leading-relaxed">
+                            "Active consensus proposals, live BIP signaling telemetry, and historical soft-fork activation curves."
+                        </p>
                     </div>
                 </a>
+            </div>
+
+            // Secondary Observatory destinations
+            <div class="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-white/50">
+                <span>"Also inside:"</span>
+                <a href="/observatory" class="text-white/70 hover:text-[#f7931a] transition-colors">"Live Readings"</a>
+                <span aria-hidden="true">"\u{b7}"</span>
+                <a href="/observatory/logbook" class="text-white/70 hover:text-[#f7931a] transition-colors">"Logbook"</a>
+                <span aria-hidden="true">"\u{b7}"</span>
+                <a href="/observatory/almanac" class="text-white/70 hover:text-[#f7931a] transition-colors">"Almanac"</a>
+                <span aria-hidden="true">"\u{b7}"</span>
+                <a href="/observatory/archives" class="text-white/70 hover:text-[#f7931a] transition-colors">"The Archives"</a>
             </div>
         </section>
     }

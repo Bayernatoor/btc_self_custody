@@ -1436,9 +1436,6 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         }
                     ></span>
                     <span class="text-sm font-semibold text-white">"Live Node Readings"</span>
-                    <span class="hidden sm:inline text-xs text-white/65">
-                        "My archival Bitcoin Core node"
-                    </span>
                     {move || {
                         if live_ctx.live.get().is_none() {
                             return view! { <span></span> }.into_any();

@@ -511,12 +511,13 @@ fn OverlayCheckbox(
 /// application rather than a nested page-within-a-page).
 ///
 /// Layout:
-/// - **Row 1 (56px sticky bar):** Left-aligned `← We Hodl BTC ▾` site-switcher
-///   popover + Observatory dome mark & title + 8 primary section tabs (underline
-///   indicator) + right-aligned live node ticker reading from `ObservatoryState`
-///   and `LiveContext` (zero extra fetches). On `<lg` screens, the 8 primary tabs
-///   flow cleanly into a left-aligned horizontally scrollable strip directly
-///   below the brand row.
+/// - **Row 1 (56px sticky bar):** Left-aligned `We Hodl BTC` home link + `/`
+///   separator + telescope badge & `The Observatory` title + 8 primary section
+///   tabs (underline indicator) + right-aligned live node ticker (reading from
+///   `ObservatoryState` and `LiveContext`, zero extra fetches) and icon-only
+///   site menu button (`☰`) opening the right-anchored site popover. On `<lg`
+///   screens, the 8 primary tabs flow cleanly into a left-aligned horizontally
+///   scrollable strip directly below the brand row.
 /// - **Row 2 (Chart sub-bar):** Left-aligned chart categories (`Network`, `Fees`,
 ///   `Mining`, `Embedded`, `Post-Quantum`) plus reference links (`Methodology`,
 ///   `Protocols`), shown only on `/observatory/charts/*` pages.
@@ -608,39 +609,137 @@ pub fn ObservatoryNav() -> impl IntoView {
 
     view! {
         <header class="sticky top-0 z-30 w-full bg-[#123c64] border-b border-white/15 text-white">
-            // Row 1: Brand + desktop tabs + live ticker
-            <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 h-14 flex items-center gap-2 sm:gap-3 lg:gap-4">
-                // Left cluster: site switcher + Observatory identity
-                <div class="relative flex items-center gap-1.5 sm:gap-3 shrink-0 min-w-0">
+            // Row 1: Brand breadcrumb + desktop tabs + live ticker & site menu
+            <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-5 xl:px-8 h-14 flex items-center gap-2 sm:gap-3 lg:gap-2.5 xl:gap-4">
+                // Left cluster: direct Home link + Observatory breadcrumb identity
+                <div class="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
+                    <a
+                        href="/"
+                        class="font-title text-[15px] sm:text-xl lg:text-lg xl:text-xl font-medium tracking-wide text-white/95 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg transition-colors leading-none whitespace-nowrap shrink-0"
+                    >
+                        "We Hodl BTC"
+                    </a>
+
+                    <span class="text-white/30 text-lg font-light select-none shrink-0" aria-hidden="true">"/"</span>
+
+                    <a
+                        href="/observatory"
+                        class="inline-flex items-center gap-1.5 sm:gap-2 group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg"
+                    >
+                        <span class="max-[359px]:hidden w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#0d2137]/85 border border-[#f7931a]/45 group-hover:border-[#f7931a]/80 flex items-center justify-center shrink-0 transition-colors">
+                            <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M12.2 12.6L8 20.2M12.2 12.6L16.4 20.2" stroke="rgba(255,255,255,0.78)" stroke-width="1.8" stroke-linecap="round"/>
+                                <path d="M3.2 14.3L5.6 13.2" stroke="#f7931a" stroke-width="2.1" stroke-linecap="round"/>
+                                <path d="M5.4 11.7L18.1 5.2L20.1 9.1L7.2 14.6Z" fill="#f7931a"/>
+                                <path d="M18.3 4.8L20.5 9.2" stroke="#ffd199" stroke-width="1.4" stroke-linecap="round"/>
+                            </svg>
+                        </span>
+                        <span class="font-title text-[15px] sm:text-lg lg:text-base xl:text-lg font-semibold tracking-[0.02em] text-white group-hover:text-[#f7931a] transition-colors leading-none whitespace-nowrap">
+                            "The Observatory"
+                        </span>
+                    </a>
+                </div>
+
+                // Desktop primary tabs (inline from lg+ / 1024px so 13-14" laptops
+                // keep a single 56px header instead of losing 42px to a second row)
+                <nav
+                    aria-label="Observatory navigation"
+                    class="hidden lg:flex items-stretch h-14 gap-0.5 2xl:gap-1.5 flex-1 min-w-0"
+                >
+                    {pages_desktop.into_iter().map(|(href, label)| {
+                        let href_str = href.to_string();
+                        view! {
+                            <a
+                                href=href
+                                class=move || {
+                                    let path = location.pathname.get();
+                                    let active = if href_str == "/observatory" {
+                                        path == "/observatory"
+                                    } else if href_str == "/observatory/charts/network" {
+                                        path.starts_with("/observatory/charts")
+                                    } else {
+                                        path.starts_with(&href_str)
+                                    };
+                                    if active {
+                                        "inline-flex items-center px-1.5 xl:px-2.5 2xl:px-3 text-xs xl:text-[13px] 2xl:text-[13.5px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
+                                    } else {
+                                        "inline-flex items-center px-1.5 xl:px-2.5 2xl:px-3 text-xs xl:text-[13px] 2xl:text-[13.5px] font-medium text-white/75 hover:text-white border-b-2 border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
+                                    }
+                                }
+                            >
+                                {label}
+                            </a>
+                        }
+                    }).collect::<Vec<_>>()}
+                </nav>
+
+                // Right cluster: live node ticker pill + right-aligned site menu button
+                <div class="relative ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    <a
+                        href="/observatory/heartbeat"
+                        title="Live archival node telemetry — open Block Heartbeat"
+                        class="inline-flex items-center gap-1.5 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
+                    >
+                        <span
+                            class=move || if live_ctx.connected.get() {
+                                "w-1.5 h-1.5 rounded-full bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.75)] shrink-0"
+                            } else {
+                                "w-1.5 h-1.5 rounded-full bg-white/35 shrink-0"
+                            }
+                        ></span>
+                        <span class=move || format!("rounded px-0.5 {}", ticker_height_pulse.get())>
+                            {move || ticker_height.get()}
+                        </span>
+                        {move || {
+                            let fee = ticker_fee.get();
+                            (!fee.is_empty()).then(move || view! {
+                                <span class="hidden sm:inline lg:hidden xl:inline text-white/45">"\u{b7}"</span>
+                                <span class=move || format!("hidden sm:inline lg:hidden xl:inline text-[#f7931a] font-semibold rounded px-0.5 {}", ticker_fee_pulse.get())>
+                                    {fee.clone()}
+                                </span>
+                            })
+                        }}
+                    </a>
+
                     <button
                         id="obs-site-switcher-btn"
                         type="button"
-                        class="inline-flex items-center gap-1 sm:gap-1.5 text-white/90 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg px-2 sm:px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        aria-label="Site navigation"
                         aria-haspopup="menu"
                         aria-expanded=move || site_menu_open.get().to_string()
+                        title="Site navigation (Home, Guides, Help Desk, About)"
+                        class="inline-flex items-center justify-center w-8 h-8 text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
                         on:click=move |_| set_site_menu_open.update(|v| *v = !*v)
                     >
-                        <span class="font-title text-[13px] sm:text-[15px] font-medium tracking-wide leading-none">
-                            "We Hodl BTC"
-                        </span>
                         <svg
-                            class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white/70 transition-transform duration-150 shrink-0"
-                            class:rotate-180=move || site_menu_open.get()
+                            class="w-4 h-4 transition-transform duration-200"
+                            class:rotate-90=move || site_menu_open.get()
                             fill="none"
                             stroke="currentColor"
                             viewBox="0 0 24 24"
                             stroke-width="2"
                             aria-hidden="true"
                         >
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                            <path
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                d="M4 6h16M4 12h16M4 18h16"
+                                class:hidden=move || site_menu_open.get()
+                            />
+                            <path
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                d="M6 18L18 6M6 6l12 12"
+                                class:hidden=move || !site_menu_open.get()
+                            />
                         </svg>
                     </button>
 
-                    // Site switcher popover (clean icon-led menu matching NavBar)
+                    // Right-anchored site navigation popover (mirrors NavBar dropdown)
                     <div
                         node_ref=site_menu_ref
                         role="menu"
-                        class="absolute left-0 top-full mt-2 w-56 bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 z-50"
+                        class="absolute right-0 top-full mt-2 w-56 bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 z-50"
                         class:hidden=move || !site_menu_open.get()
                     >
                         <a
@@ -688,91 +787,12 @@ pub fn ObservatoryNav() -> impl IntoView {
                             <span>"About"</span>
                         </a>
                     </div>
-
-                    <div class="w-px h-5 bg-white/15 shrink-0" aria-hidden="true"></div>
-
-                    <a
-                        href="/observatory"
-                        class="inline-flex items-center gap-1.5 sm:gap-2 group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg"
-                    >
-                        <span class="max-[359px]:hidden w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#0d2137]/85 border border-[#f7931a]/45 group-hover:border-[#f7931a]/80 flex items-center justify-center shrink-0 transition-colors">
-                            <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <path d="M4.5 17.5a7.5 7.5 0 0 1 15 0" stroke="#f7931a" stroke-width="2" stroke-linecap="round"/>
-                                <path d="M12 10v7.5" stroke="#f7931a" stroke-width="2" stroke-linecap="round"/>
-                                <path d="M3 20.5h18" stroke="rgba(255,255,255,0.75)" stroke-width="1.8" stroke-linecap="round"/>
-                            </svg>
-                        </span>
-                        <span class="font-title text-sm sm:text-lg font-semibold tracking-[0.03em] text-white group-hover:text-[#f7931a] transition-colors leading-none whitespace-nowrap">
-                            <span class="hidden sm:inline">"THE BITCOIN OBSERVATORY"</span>
-                            <span class="sm:hidden">"OBSERVATORY"</span>
-                        </span>
-                    </a>
                 </div>
-
-                // Desktop primary tabs (inline on xl+ where all 8 tabs + brand +
-                // live ticker fit cleanly with zero overflow or scrollbar)
-                <nav
-                    aria-label="Observatory navigation"
-                    class="hidden xl:flex items-stretch h-14 gap-0.5 2xl:gap-1.5 flex-1 min-w-0"
-                >
-                    {pages_desktop.into_iter().map(|(href, label)| {
-                        let href_str = href.to_string();
-                        view! {
-                            <a
-                                href=href
-                                class=move || {
-                                    let path = location.pathname.get();
-                                    let active = if href_str == "/observatory" {
-                                        path == "/observatory"
-                                    } else if href_str == "/observatory/charts/network" {
-                                        path.starts_with("/observatory/charts")
-                                    } else {
-                                        path.starts_with(&href_str)
-                                    };
-                                    if active {
-                                        "inline-flex items-center px-2.5 2xl:px-3 text-[13px] 2xl:text-[13.5px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
-                                    } else {
-                                        "inline-flex items-center px-2.5 2xl:px-3 text-[13px] 2xl:text-[13.5px] font-medium text-white/75 hover:text-white border-b-2 border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
-                                    }
-                                }
-                            >
-                                {label}
-                            </a>
-                        }
-                    }).collect::<Vec<_>>()}
-                </nav>
-
-                // Live node ticker pill (right-aligned)
-                <a
-                    href="/observatory/heartbeat"
-                    title="Live archival node telemetry — open Block Heartbeat"
-                    class="ml-auto inline-flex items-center gap-1.5 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
-                >
-                    <span
-                        class=move || if live_ctx.connected.get() {
-                            "w-1.5 h-1.5 rounded-full bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.75)] shrink-0"
-                        } else {
-                            "w-1.5 h-1.5 rounded-full bg-white/35 shrink-0"
-                        }
-                    ></span>
-                    <span class=move || format!("rounded px-0.5 {}", ticker_height_pulse.get())>
-                        {move || ticker_height.get()}
-                    </span>
-                    {move || {
-                        let fee = ticker_fee.get();
-                        (!fee.is_empty()).then(move || view! {
-                            <span class="hidden sm:inline text-white/45">"\u{b7}"</span>
-                            <span class=move || format!("hidden sm:inline text-[#f7931a] font-semibold rounded px-0.5 {}", ticker_fee_pulse.get())>
-                                {fee.clone()}
-                            </span>
-                        })
-                    }}
-                </a>
             </div>
 
-            // Mobile / laptop primary tabs (<xl): clean full-width left-aligned row
+            // Mobile / tablet primary tabs (<lg): clean full-width left-aligned row
             // with a subtle right-edge fade on phones to signal horizontal scroll.
-            <div class="relative xl:hidden border-t border-white/10">
+            <div class="relative lg:hidden border-t border-white/10">
                 <nav
                     aria-label="Observatory navigation"
                     class="flex items-center gap-4 sm:gap-5 overflow-x-auto scrollbar-hide pl-3 pr-8 sm:px-4 lg:px-8 py-2.5"
@@ -889,13 +909,35 @@ pub fn ObservatoryPageHeader(
     #[prop(into)] title: &'static str,
     #[prop(into)] description: &'static str,
 ) -> impl IntoView {
+    let segments: Vec<&'static str> = description.split(" \u{b7} ").collect();
+    let has_middot = segments.len() > 1;
     view! {
         <header class="pb-4 mb-5 border-b border-white/10">
             <h1 class="text-2xl sm:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
                 {title}
             </h1>
-            <p class="text-xs sm:text-sm text-white/65 mt-1 max-w-3xl">
-                {description}
+            <p class="text-xs sm:text-sm text-white/65 mt-1 max-w-3xl leading-relaxed text-balance">
+                {if has_middot {
+                    segments
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, seg)| {
+                            if i == 0 {
+                                view! { <span>{seg}</span> }.into_any()
+                            } else {
+                                view! {
+                                    <span class="whitespace-nowrap">
+                                        {" \u{b7} "}{seg}
+                                    </span>
+                                }
+                                .into_any()
+                            }
+                        })
+                        .collect_view()
+                        .into_any()
+                } else {
+                    view! { {description} }.into_any()
+                }}
             </p>
         </header>
     }
