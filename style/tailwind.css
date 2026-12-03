@@ -62,6 +62,16 @@
 }
 
 @layer base {
+  /* Compact laptop viewports (e.g. 13-14" HiDPI at 125-150% scaling, 1280x720,
+     1366x768) scale rem to 87.5% (14px at a 16px browser root) so pages match
+     MacBook Pro 14/15" visual density, while leaving phones (<1024px) and
+     larger Retina/desktop displays (>1380px wide and >760px tall) untouched. */
+  @media (min-width: 1024px) and (max-width: 1380px),
+         (min-width: 1024px) and (max-height: 760px) {
+    html {
+      font-size: 87.5%;
+    }
+  }
   body {
     font-family: var(--font-inter);
   }

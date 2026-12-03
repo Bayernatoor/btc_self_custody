@@ -676,7 +676,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
             title="The Logbook"
             description="Network observations across any selected time range"
         />
-        <div class="flex flex-wrap items-center justify-between gap-2.5 mb-5">
+        <div class="flex flex-wrap items-center justify-between gap-2.5 mb-4">
             <div class="flex items-center gap-1.5">
                 // Short dates on mobile, full timestamps on desktop
                 <p class="text-xs text-white/75 font-mono sm:hidden">
@@ -691,7 +691,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                         }).unwrap_or_default()
                     }}
                 </p>
-                <p class="hidden sm:block text-sm text-white/75 font-mono">
+                <p class="hidden sm:block text-xs xl:text-sm text-white/75 font-mono">
                     {move || {
                         data.get().map(|s| {
                             let fmt = |ts: u64| {

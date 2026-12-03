@@ -235,8 +235,8 @@ pub fn ChartCard(
     let range = state.range;
     view! {
         // Normal inline card
-        <div id=format!("card-{}", chart_id) class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-            <div class="flex items-start justify-between gap-3 mb-4">
+        <div id=format!("card-{}", chart_id) class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 xl:p-6">
+            <div class="flex items-start justify-between gap-3 mb-3 xl:mb-4">
                 // `min-w-0 flex-1` or the icon row squeezes this column: a flex
                 // item will not shrink past its content width without it, so
                 // the title wrapped to one word per line on a phone.
@@ -399,7 +399,7 @@ pub fn ChartCard(
                     </div>
                 </Show>
             })}
-            <div class="h-[350px] lg:h-[600px] relative">
+            <div class="h-[320px] sm:h-[360px] lg:h-[390px] xl:h-[460px] 2xl:h-[540px] relative">
                 <Chart id=chart_id.clone() option=option class="w-full h-full".to_string()/>
                 // Show loading skeleton when chart data is empty or range is transitioning
                 <Show when=move || option.get().is_empty() || loading.get()>

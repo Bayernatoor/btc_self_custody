@@ -125,21 +125,21 @@ pub fn ObservatoryPage() -> impl IntoView {
                 // it because the margins are wide enough to absorb both.
                 "max-w-none mx-auto pl-7 pr-2 sm:px-3 lg:px-5 pt-3 sm:pt-4 pb-24 sm:pb-12"
             } else if on_chart_section.get() {
-                "max-w-[1750px] mx-auto pl-7 pr-3 sm:px-4 lg:px-8 pt-5 sm:pt-6 pb-28"
+                "max-w-[1750px] mx-auto pl-7 pr-3 sm:pl-11 sm:pr-4 lg:pl-11 lg:pr-8 xl:pl-12 pt-3.5 xl:pt-5 pb-20 xl:pb-24"
             } else if on_heartbeat.get() {
-                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-6 xl:px-8 pt-3 sm:pt-3.5 pb-16 sm:pb-20"
+                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-6 xl:px-8 pt-2.5 sm:pt-3 pb-12 sm:pb-16"
             } else {
-                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-5 pb-16 sm:pb-24"
+                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-3.5 xl:pt-5 pb-12 xl:pb-20"
             }
         >
             // Split dome hero branding: only on Readings (/observatory)
             <Show when=move || on_dashboard.get()>
-                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:min-h-[11rem] xl:min-h-[12.25rem] 2xl:min-h-[13.75rem] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4 sm:mb-5">
-                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-7 lg:py-5 xl:px-9 xl:py-6 flex flex-col justify-center gap-1.5 sm:gap-2 relative z-10">
+                <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.95fr] lg:min-h-[9.5rem] xl:min-h-[11.5rem] 2xl:min-h-[13rem] bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4 sm:mb-5">
+                    <div class="order-last lg:order-first -mt-5 lg:mt-0 px-4 pb-4 pt-0 sm:px-7 sm:pb-6 lg:px-7 lg:py-4 xl:px-9 xl:py-5 flex flex-col justify-center gap-1.5 sm:gap-2 relative z-10">
                         <h1 class="text-[26px] sm:text-3xl lg:text-[2rem] xl:text-[2.25rem] 2xl:text-[2.5rem] font-title font-semibold tracking-wide text-white leading-[1.1]">
                             "The Bitcoin Observatory"
                         </h1>
-                        <p class="text-[13px] sm:text-sm xl:text-[15px] text-white/75 leading-relaxed max-sm:text-balance">
+                        <p class="text-[13px] sm:text-sm xl:text-[15px] text-white/75 leading-relaxed text-pretty">
                             "Live network telemetry, historical records, and interactive charts from my own node."
                         </p>
                         <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1">

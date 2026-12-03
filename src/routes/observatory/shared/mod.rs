@@ -690,8 +690,8 @@ pub fn ObservatoryNav() -> impl IntoView {
                         {move || {
                             let fee = ticker_fee.get();
                             (!fee.is_empty()).then(move || view! {
-                                <span class="hidden sm:inline lg:hidden xl:inline text-white/45">"\u{b7}"</span>
-                                <span class=move || format!("hidden sm:inline lg:hidden xl:inline text-[#f7931a] font-semibold rounded px-0.5 {}", ticker_fee_pulse.get())>
+                                <span class="hidden sm:inline lg:hidden min-[1100px]:inline text-white/45">"\u{b7}"</span>
+                                <span class=move || format!("hidden sm:inline lg:hidden min-[1100px]:inline text-[#f7931a] font-semibold rounded px-0.5 {}", ticker_fee_pulse.get())>
                                     {fee.clone()}
                                 </span>
                             })
@@ -833,7 +833,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                 class="bg-[#0e3052]/85 border-t border-white/10"
                 class:hidden=move || !on_charts.get()
             >
-                <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 py-2.5 flex items-center gap-4 sm:gap-5 overflow-x-auto scrollbar-hide">
+                <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 py-1.5 xl:py-2 flex items-center gap-4 sm:gap-5 overflow-x-auto scrollbar-hide">
                     <span class="text-[11px] uppercase tracking-[0.12em] font-semibold text-[#a3b5c7] shrink-0">
                         "Charts"
                     </span>
@@ -910,8 +910,8 @@ pub fn ObservatoryPageHeader(
     let segments: Vec<&'static str> = description.split(" \u{b7} ").collect();
     let has_middot = segments.len() > 1;
     view! {
-        <header class="pb-4 mb-5 border-b border-white/10">
-            <h1 class="text-2xl sm:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
+        <header class="pb-3 mb-4 xl:pb-4 xl:mb-5 border-b border-white/10">
+            <h1 class="text-2xl xl:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
                 {title}
             </h1>
             <p class="text-xs sm:text-sm text-white/65 mt-1 max-w-3xl leading-relaxed text-balance">
@@ -1001,7 +1001,7 @@ pub fn ChartPageSkeleton(#[prop(default = 3)] count: usize) -> impl IntoView {
                 <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                     <div class="h-4 w-48 bg-white/5 rounded mb-2"></div>
                     <div class="h-3 w-72 bg-white/5 rounded mb-4"></div>
-                    <div class="h-[350px] lg:h-[600px] flex items-center justify-center">
+                    <div class="h-[320px] sm:h-[360px] lg:h-[390px] xl:h-[460px] 2xl:h-[540px] flex items-center justify-center">
                         <div class="flex flex-col items-center gap-3">
                             <div class="animate-pulse">
                                 <div class="w-12 h-12 rounded-lg bg-[#f7931a]/10 border border-[#f7931a]/20 flex items-center justify-center">
@@ -1053,20 +1053,26 @@ pub fn ChartPageLayout(
         })}
         {intro.map(|i| view! { <>{i.run()}</> })}
         // Compact toolbar: optional section selector (left) + scale & range controls
-        <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 mb-5 sm:mb-6">
+        <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 mb-4 xl:mb-5">
             {(has_header || !hide_methodology).then(|| view! {
-                <div class="flex items-center gap-3 flex-shrink-0">
+                <div class=if has_header {
+                    "flex items-center gap-3 flex-shrink-0"
+                } else {
+                    // On sm+ the Chart sub-bar already displays Methodology & Protocols
+                    // right above, so only show the inline fallback on phones.
+                    "flex sm:hidden items-center gap-3 flex-shrink-0"
+                }>
                     {header.map(|h| view! { <>{h.run()}</> })}
                     {(!hide_methodology).then(|| view! {
                         <a href="/observatory/learn/methodology"
-                            class="text-xs text-white/65 hover:text-[#f7931a] transition-colors"
+                            class="sm:hidden text-xs text-white/65 hover:text-[#f7931a] transition-colors"
                         >
                             "Methodology"
                         </a>
                     })}
                 </div>
             })}
-            <div class=if has_header || !hide_methodology {
+            <div class=if has_header {
                 "sm:ml-auto flex flex-wrap items-center gap-2.5 sm:gap-3"
             } else {
                 "flex flex-wrap items-center gap-2.5 sm:gap-3"

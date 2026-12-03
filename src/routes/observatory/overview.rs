@@ -1413,9 +1413,9 @@ pub fn ObservatoryOverview() -> impl IntoView {
         // =====================================================================
         // BAND 1: LIVE TIP, 4 CALM HERO READINGS, AND 6-BLOCK LEDGER STRIP
         // =====================================================================
-        <section class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-5 lg:p-6">
+        <section class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-4 xl:p-6">
             // Top Status Row
-            <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-white/[0.06]">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 xl:pb-4 border-b border-white/[0.06]">
                 <div class="flex items-center gap-2.5 min-w-0">
                     <span
                         class=move || {
@@ -2257,10 +2257,10 @@ pub fn ObservatoryOverview() -> impl IntoView {
         // =====================================================================
         // BAND 3: OBSERVATORY WING DIRECTORY CARDS
         // =====================================================================
-        <div class="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="mt-4 xl:mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 xl:gap-4">
             <a
                 href="/observatory/heartbeat"
-                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-4 lg:p-5 transition-colors"
+                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-3.5 xl:p-5 transition-colors"
             >
                 <div class="flex items-center justify-between text-sm font-semibold text-white group-hover:text-[#f7931a] transition-colors mb-1.5">
                     <span>"Block Heartbeat"</span>
@@ -2273,7 +2273,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
 
             <a
                 href="/observatory/horizon"
-                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-4 lg:p-5 transition-colors"
+                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-3.5 xl:p-5 transition-colors"
             >
                 <div class="flex items-center justify-between text-sm font-semibold text-white group-hover:text-[#f7931a] transition-colors mb-1.5">
                     <span>"Horizon"</span>
@@ -2286,7 +2286,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
 
             <a
                 href="/observatory/almanac"
-                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-4 lg:p-5 transition-colors"
+                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-3.5 xl:p-5 transition-colors"
             >
                 <div class="flex items-center justify-between text-sm font-semibold text-white group-hover:text-[#f7931a] transition-colors mb-1.5">
                     <span>{move || wing_almanac_title.get()}</span>
@@ -2299,10 +2299,10 @@ pub fn ObservatoryOverview() -> impl IntoView {
 
             <a
                 href="/observatory/charts/network"
-                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-4 lg:p-5 transition-colors"
+                class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-3.5 xl:p-5 transition-colors"
             >
                 <div class="flex items-center justify-between text-sm font-semibold text-white group-hover:text-[#f7931a] transition-colors mb-1.5">
-                    <span>"75+ Charts & Archives"</span>
+                    <span>"77 Charts & Archives"</span>
                     <span class="text-xs text-white/65 group-hover:text-[#f7931a]">"\u{2192}"</span>
                 </div>
                 <p class="text-xs text-white/75 leading-relaxed">

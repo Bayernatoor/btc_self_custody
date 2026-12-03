@@ -12,25 +12,25 @@ pub fn FaqPage() -> impl IntoView {
         <Link rel="canonical" href="https://www.wehodlbtc.com/faq"/>
         <StaticJsonLd doc=static_docs::FAQ/>
 
-        <div class="max-w-4xl mx-auto px-6 mt-14 mb-24 opacity-0 animate-fadeinone lg:max-w-5xl lg:px-8 md:my-20">
+        <div class="max-w-4xl mx-auto px-6 mt-8 mb-16 opacity-0 animate-fadeinone lg:max-w-5xl lg:px-8 md:my-10 xl:my-14">
 
             // Header
-            <header class="text-center mb-10">
+            <header class="text-center mb-7 xl:mb-9">
                 <h1 class="text-3xl text-[#f7931a] font-semibold leading-tight font-title lg:text-4xl">
                     "The Bitcoin Help Desk"
                 </h1>
-                <div class="w-16 h-0.5 bg-[#f7931a] mx-auto mt-3 mb-5"></div>
+                <div class="w-16 h-0.5 bg-[#f7931a] mx-auto mt-2.5 mb-4"></div>
 
                 // Quote
-                <div class="max-w-xl mx-auto mb-6">
+                <div class="max-w-xl mx-auto mb-4">
                     <p class="text-sm sm:text-base text-white/65 italic leading-relaxed">
                         "\"Free software is a matter of liberty, not price. To understand the concept, you should think of 'free' as in 'free speech,' not as in 'free beer'.\""
                     </p>
-                    <p class="text-xs text-white/45 mt-1.5">"- Richard Stallman"</p>
+                    <p class="text-xs text-white/45 mt-1">"- Richard Stallman"</p>
                 </div>
 
                 // Intro
-                <div class="bg-white/5 border border-white/10 rounded-xl p-5 max-w-2xl mx-auto">
+                <div class="bg-white/5 border border-white/10 rounded-xl p-4 max-w-2xl mx-auto">
                     <p class="text-sm text-white/75 lg:text-[0.95rem] leading-relaxed">
                         "The guides are opinionated, recommending only a few options to cut through the noise and streamline the self-custody process. All software recommendations use open and permissive licenses so you don't need to trust anyone; you can verify it yourself."
                     </p>
@@ -39,7 +39,7 @@ pub fn FaqPage() -> impl IntoView {
 
             // FAQ Accordion with topic filters & live search
             <section>
-                <h2 class="text-base text-[#f7931a] font-semibold text-center mb-5">"Commonly Asked Questions"</h2>
+                <h2 class="text-base text-[#f7931a] font-semibold text-center mb-4">"Commonly Asked Questions"</h2>
                 <AccordionMenu faq_name="general".to_string()/>
             </section>
 
