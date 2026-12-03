@@ -706,6 +706,14 @@ pub fn spawn_background_tasks(
                                         fee: entry.fee,
                                         vsize: entry.vsize,
                                         first_seen,
+                                        tx_flags: super::heartbeat_sync::TxFlags::from_mempool_entry(
+                                            entry.is_rbf,
+                                            entry.is_segwit,
+                                            entry.is_package,
+                                            entry.is_1p1c,
+                                            entry.is_cpfp,
+                                            entry.is_chain,
+                                        ),
                                         ..Default::default()
                                     },
                                 )
@@ -784,6 +792,10 @@ pub fn spawn_background_tasks(
             // normal in-flight churn (a few hundred txs the node has that we're
             // still processing) so verbose only fires on a real ZMQ shortfall.
             const BACKFILL_DRIFT_THRESHOLD: u64 = 1000;
+            // Wait one full cycle before the first reconcile pass so we do not
+            // collide with the boot-time `Mempool seed` `getrawmempool(true)`
+            // call and serialize two ~50 MB Core RPC dumps back to back.
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             loop {
                 match state.rpc.get_raw_mempool().await {
                     // Skip an empty result: the node is restarting / mempool not
