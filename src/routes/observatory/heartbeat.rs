@@ -2965,96 +2965,110 @@ pub fn HeartbeatPage() -> impl IntoView {
                     }).collect_view()}
                 </div>
 
-                // Contextual Packages sub-filter row: appears only while the
-                // Packages pill is active so visitors can cut through Runes
-                // chains in 1 click without bloating the top X-Ray strip.
-                {move || {
-                    if spotlight_tab.get() != 1
-                        || (spotlight_xray.get() & XRAY_PKG_BIT_ALL) == 0
-                    {
-                        return None;
+                // Contextual Packages sub-filter row: rendered statically once
+                // (hidden unless Packages is active) so live `xray_summary`
+                // ticks only update the count text without tearing down button
+                // DOM nodes, hover tooltips, or keyboard focus.
+                <div
+                    class=move || {
+                        if spotlight_tab.get() == 1
+                            && (spotlight_xray.get() & XRAY_PKG_BIT_ALL) != 0
+                        {
+                            "flex flex-wrap items-center gap-1.5 pt-1.5 mt-1 border-t border-white/[0.08] text-[11px] sm:text-xs"
+                        } else {
+                            "hidden"
+                        }
                     }
-                    let xr = xray_summary.get();
-                    let cur_sub = spotlight_xray.get() & XRAY_PKG_SUB_BITS;
-                    let sub_options: [(u32, &str, &str, u64, &str); 4] = [
+                >
+                    <span class="text-[10px] sm:text-[11px] uppercase tracking-wider text-white/55 font-semibold mr-1">
+                        "Package type"
+                    </span>
+                    {[
                         (
-                            0,
+                            0u32,
                             "All",
                             "#22d3ee",
-                            xr.counts[11],
                             "All unconfirmed parent/child packages (ancestorcount > 1 or descendantcount > 1).",
                         ),
                         (
                             XRAY_PKG_BIT_1P1C,
                             "1P1C (0-fee)",
                             "#22d3ee",
-                            xr.pkg_1p1c_count,
                             "BIP-331 0-fee 1-parent-1-child rescues: a 0-sat parent sponsored by a paying child (both v3/TRUC and v2).",
                         ),
                         (
                             XRAY_PKG_BIT_CPFP,
                             "CPFP Boost",
                             "#34d399",
-                            xr.pkg_cpfp_count,
                             "Non-zero-fee CPFP fee-bump rescues where a child lifts the effective package fee rate by at least 1.5x and +1 sat/vB.",
                         ),
                         (
                             XRAY_PKG_BIT_CHAIN,
                             "Chains (3+)",
                             "#94a3b8",
-                            xr.pkg_chain_count,
                             "Multi-hop unconfirmed chains or clusters of 3+ transactions (such as Runes minting or batched payout chains).",
                         ),
-                    ];
-                    Some(view! {
-                        <div class="flex flex-wrap items-center gap-1.5 pt-1.5 mt-1 border-t border-white/[0.08] text-[11px] sm:text-xs">
-                            <span class="text-[10px] sm:text-[11px] uppercase tracking-wider text-white/55 font-semibold mr-1">
-                                "Package type"
-                            </span>
-                            {sub_options.into_iter().map(|(sub_bit, lbl, accent, count, tip)| {
-                                let is_active = cur_sub == sub_bit;
-                                let count_txt = format_compact_count(count);
-                                view! {
-                                    <button
-                                        type="button"
-                                        aria-pressed=if is_active { "true" } else { "false" }
-                                        data-tip=tip
-                                        class=if is_active {
-                                            "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
-                                        } else {
-                                            "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
-                                        }
-                                        style=if is_active {
-                                            format!("border-color:{accent};background:{accent}24;color:#ffffff")
-                                        } else {
-                                            String::new()
-                                        }
-                                        on:click=move |_| {
-                                            let base = spotlight_xray.get_untracked()
-                                                & !XRAY_PKG_SUB_BITS;
-                                            let next_mask = base | XRAY_PKG_BIT_ALL | sub_bit;
-                                            set_spotlight_xray.set(next_mask);
-                                            let band = spotlight_band.get_untracked();
-                                            #[cfg(feature = "hydrate")]
-                                            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                                c.set_spotlight(band, next_mask);
-                                                return;
-                                            }
-                                            hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
-                                        }
-                                    >
-                                        <span
-                                            class="w-1.5 h-1.5 rounded-full shrink-0"
-                                            style=format!("background-color:{accent}")
-                                        ></span>
-                                        <span>{lbl}</span>
-                                        <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">{count_txt}</span>
-                                    </button>
+                    ].into_iter().map(|(sub_bit, lbl, accent, tip)| {
+                        view! {
+                            <button
+                                type="button"
+                                aria-pressed=move || {
+                                    if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
+                                        "true"
+                                    } else {
+                                        "false"
+                                    }
                                 }
-                            }).collect_view()}
-                        </div>
-                    })
-                }}
+                                data-tip=tip
+                                class=move || {
+                                    if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
+                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
+                                    } else {
+                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
+                                    }
+                                }
+                                style=move || {
+                                    if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
+                                        format!("border-color:{accent};background:{accent}24;color:#ffffff")
+                                    } else {
+                                        String::new()
+                                    }
+                                }
+                                on:click=move |_| {
+                                    let base = spotlight_xray.get_untracked()
+                                        & !XRAY_PKG_SUB_BITS;
+                                    let next_mask = base | XRAY_PKG_BIT_ALL | sub_bit;
+                                    set_spotlight_xray.set(next_mask);
+                                    let band = spotlight_band.get_untracked();
+                                    #[cfg(feature = "hydrate")]
+                                    if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                                        c.set_spotlight(band, next_mask);
+                                        return;
+                                    }
+                                    hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
+                                }
+                            >
+                                <span
+                                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style=format!("background-color:{accent}")
+                                ></span>
+                                <span>{lbl}</span>
+                                <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
+                                    {move || {
+                                        let xr = xray_summary.get();
+                                        let count = match sub_bit {
+                                            XRAY_PKG_BIT_1P1C => xr.pkg_1p1c_count,
+                                            XRAY_PKG_BIT_CPFP => xr.pkg_cpfp_count,
+                                            XRAY_PKG_BIT_CHAIN => xr.pkg_chain_count,
+                                            _ => xr.counts[11],
+                                        };
+                                        format_compact_count(count)
+                                    }}
+                                </span>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
             </div>
 
             // ── Phase 2: Vital Signs Panel ────────────────────
@@ -3707,8 +3721,8 @@ fn format_xray_chip_metrics(idx: usize, xr: XRaySummary) -> String {
     };
     let denom = xray_denominator(XRAY_PILL_META[idx].denom, xr);
     if denom > 0 {
-        let pct = (count as f64 / denom as f64) * 100.0;
-        if count == denom {
+        let pct = ((count as f64 / denom as f64) * 100.0).min(100.0);
+        if count >= denom {
             format!("{count_str} \u{00b7} 100%")
         } else if pct >= 99.5 {
             format!("{count_str} \u{00b7} 99.9%")
@@ -3734,7 +3748,7 @@ fn format_xray_chip_tooltip(
     let count = xr.counts[idx];
     let denom = xray_denominator(meta.denom, xr);
     let stat_line = if denom > 0 {
-        let pct = (count as f64 / denom as f64) * 100.0;
+        let pct = ((count as f64 / denom as f64) * 100.0).min(100.0);
         let scope = match meta.denom {
             XRayDenominator::MetaKnown => "known txs",
             XRayDenominator::ScriptParsed => "script-inspected txs",

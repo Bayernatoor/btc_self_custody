@@ -319,14 +319,16 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     // Show package membership badge in hover tooltip so visitors can spot CPFP
     // boosts, multi-tx chains, and provable 0-fee 1P1C rescues immediately.
     var bFlags = blip.flags || 0;
-    if (bFlags & TX_PACKAGE_1P1C) {
-        lines.push({ text: 'Package: 0-fee 1P1C rescue (click to inspect tree)', color: '#22d3ee' });
-    } else if (bFlags & TX_PACKAGE_CPFP) {
-        lines.push({ text: 'Package: CPFP fee boost (click to inspect tree)', color: '#34d399' });
-    } else if (bFlags & TX_PACKAGE_CHAIN) {
-        lines.push({ text: 'Package: multi-tx chain 3+ (click to inspect tree)', color: '#94a3b8' });
-    } else if (bFlags & TX_PACKAGE) {
-        lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#22d3ee' });
+    if (bFlags & TX_PACKAGE) {
+        if (bFlags & TX_PACKAGE_1P1C) {
+            lines.push({ text: 'Package: 0-fee 1P1C rescue (click to inspect tree)', color: '#22d3ee' });
+        } else if (bFlags & TX_PACKAGE_CPFP) {
+            lines.push({ text: 'Package: CPFP fee boost (click to inspect tree)', color: '#34d399' });
+        } else if (bFlags & TX_PACKAGE_CHAIN) {
+            lines.push({ text: 'Package: multi-tx chain 3+ (click to inspect tree)', color: '#94a3b8' });
+        } else {
+            lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#22d3ee' });
+        }
     }
     // When a script-level X-Ray filter (bits 3..9) is active on a cold-boot brick
     // whose raw scripts were not yet parsed (SCRIPT_PARSED = 1 << 10), say so honestly.
