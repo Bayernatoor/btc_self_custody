@@ -704,11 +704,13 @@ impl HeartbeatStore {
                     break;
                 }
             }
+            let prev_staged_flags =
+                inner.staged_enrichments.get(&txid).map_or(0, |s| s.flags);
             let entry = StagedEnrichment {
                 fee,
                 vsize,
                 value,
-                flags,
+                flags: prev_staged_flags | flags,
                 op_return_text,
                 staged_at: now_inst,
             };
@@ -730,10 +732,11 @@ impl HeartbeatStore {
             }
             return;
         };
+        let merged_flags = existing.flags | flags;
         if existing.fee == Some(fee)
             && existing.vsize == Some(vsize)
             && existing.value == Some(value)
-            && (existing.flags | flags) == existing.flags
+            && merged_flags == existing.flags
             && (op_return_text.is_none()
                 || existing.op_return_text == op_return_text)
         {
@@ -748,7 +751,7 @@ impl HeartbeatStore {
                 fee,
                 vsize,
                 value: Some(value),
-                flags,
+                flags: merged_flags,
                 op_return_text,
                 first_seen: None,
             },
@@ -1191,6 +1194,78 @@ impl HeartbeatStore {
         }
 
         updated_count
+    }
+
+    /// Incrementally OR new flag bits (e.g. live `TxFlags::PACKAGE*` parent
+    /// propagation) onto already-tracked or staged transactions WITHOUT ever
+    /// rotating `stream_epoch`.
+    ///
+    /// - Priced members (`fee.is_some() && vsize.is_some()`) emit a normal
+    ///   sequenced `DeltaKind::TxDetails` frame (so connected, replaying, and
+    ///   cached-snapshot clients all receive the merged flags).
+    /// - Pending members (`fee.is_none() || vsize.is_none()`) have their flags
+    ///   merged in place on the mirror; when their own `enrich_tx` arrives
+    ///   milliseconds later it emits `existing.flags | flags` so clients stay
+    ///   in exact parity without a disruptive epoch resync.
+    /// - Staged (pre-`sequence A`) entries have their flags ORed in place so
+    ///   `observe_add` delivers them immediately upon membership admission.
+    pub fn propagate_tx_flags(&self, updates: &[(String, u32)]) -> usize {
+        if updates.is_empty() {
+            return 0;
+        }
+        let mut inner = self.write_inner();
+        let now = now_unix_secs();
+        let mut updated = 0usize;
+
+        for (txid, add_flags) in updates {
+            let add_flags = *add_flags;
+            if add_flags == 0 {
+                continue;
+            }
+            if let Some(tx) = inner.mirror.get_tx(txid).cloned() {
+                let merged_flags = tx.flags | add_flags;
+                if merged_flags == tx.flags {
+                    continue;
+                }
+                if let (Some(fee), Some(vsize)) = (tx.fee, tx.vsize) {
+                    self.emit_delta_locked(
+                        &mut inner,
+                        now,
+                        DeltaKind::TxDetails {
+                            txid: txid.clone(),
+                            fee,
+                            vsize,
+                            value: tx.value,
+                            flags: merged_flags,
+                            op_return_text: tx.op_return_text,
+                            first_seen: (tx.first_seen > 0)
+                                .then_some(tx.first_seen),
+                        },
+                    );
+                } else {
+                    let _ = inner.mirror.hydrate_member_details(
+                        &TxMetadataHydration {
+                            txid: txid.clone(),
+                            first_seen: None,
+                            fee: None,
+                            vsize: None,
+                            value: None,
+                            flags: add_flags,
+                            op_return_text: None,
+                        },
+                    );
+                }
+                updated += 1;
+            } else if let Some(staged) = inner.staged_enrichments.get_mut(txid)
+            {
+                let merged = staged.flags | add_flags;
+                if merged != staged.flags {
+                    staged.flags = merged;
+                    updated += 1;
+                }
+            }
+        }
+        updated
     }
 
     fn emit_delta_locked(
@@ -2244,5 +2319,109 @@ mod tests {
             .read_to_end(&mut decoded)
             .expect("gzip payload must decompress cleanly");
         assert_eq!(decoded, snap.json.as_ref());
+    }
+
+    #[test]
+    fn propagate_tx_flags_never_rotates_epoch_for_pending_priced_or_staged_parents(
+    ) {
+        use crate::stats::heartbeat_sync::TxFlags;
+
+        let store = HeartbeatStore::new();
+        let priced_parent = hex_id(901);
+        let pending_parent = hex_id(902);
+        let staged_parent = hex_id(903);
+
+        store.install_checkpoint(
+            &[&priced_parent, &pending_parent],
+            true,
+            1_700_000_000,
+        );
+        // Priced parent gets details first; pending parent stays pending (fee=None);
+        // staged parent arrives via rawtx before ZMQ sequence A.
+        store.enrich_tx(
+            priced_parent.clone(),
+            500,
+            200,
+            100_000,
+            TxFlags::META_KNOWN | TxFlags::SEGWIT,
+            None,
+        );
+        store.enrich_tx(
+            staged_parent.clone(),
+            0,
+            140,
+            50_000,
+            TxFlags::META_KNOWN | TxFlags::SEGWIT,
+            None,
+        );
+
+        let epoch_before = store.snapshot().stream_epoch.clone();
+        let mut rx = store.live_tx.subscribe();
+
+        let pkg_flags = TxFlags::PACKAGE | TxFlags::PACKAGE_1P1C;
+        let n = store.propagate_tx_flags(&[
+            (priced_parent.clone(), pkg_flags),
+            (pending_parent.clone(), pkg_flags),
+            (staged_parent.clone(), pkg_flags),
+            (hex_id(999), pkg_flags), // absent tx ignored
+        ]);
+        assert_eq!(n, 3);
+
+        // Epoch must NEVER rotate even though `pending_parent` had fee=None.
+        assert_eq!(store.snapshot().stream_epoch, epoch_before);
+
+        // Priced parent emitted an incremental TxDetails delta (not Resync).
+        match rx.try_recv().expect("delta for priced parent") {
+            ev => match ev.as_ref() {
+                StoreEvent::Delta(d) => match &d.delta.kind {
+                    DeltaKind::TxDetails { txid, flags, .. } => {
+                        assert_eq!(txid, &priced_parent);
+                        assert_eq!(*flags & pkg_flags, pkg_flags);
+                    }
+                    other => panic!("expected TxDetails, got {other:?}"),
+                },
+                StoreEvent::Resync(r) => {
+                    panic!("unexpected ResyncRequired: {r:?}")
+                }
+            },
+        }
+        assert!(rx.try_recv().is_err(), "no Resync or spurious delta");
+
+        // Now pending parent finishes enrich_tx -> clients must receive the
+        // previously propagated PACKAGE_1P1C bits merged into TxDetails!
+        store.enrich_tx(
+            pending_parent.clone(),
+            0,
+            140,
+            50_000,
+            TxFlags::META_KNOWN | TxFlags::SEGWIT,
+            None,
+        );
+        match rx.try_recv().expect("delta for pending parent enrich") {
+            ev => match ev.as_ref() {
+                StoreEvent::Delta(d) => match &d.delta.kind {
+                    DeltaKind::TxDetails { txid, flags, .. } => {
+                        assert_eq!(txid, &pending_parent);
+                        assert_eq!(*flags & pkg_flags, pkg_flags);
+                        assert_ne!(*flags & TxFlags::SEGWIT, 0);
+                    }
+                    other => panic!("expected TxDetails, got {other:?}"),
+                },
+                StoreEvent::Resync(r) => panic!("unexpected Resync: {r:?}"),
+            },
+        }
+
+        // Now staged parent gets sequence A -> observe_add delivers merged flags!
+        store.observe_add(staged_parent.clone(), 1_700_000_050);
+        match store.lookup_tx(&staged_parent) {
+            TxLookupStatus::Unconfirmed(m) => {
+                assert_eq!(m.flags & pkg_flags, pkg_flags);
+                assert_ne!(m.flags & TxFlags::SEGWIT, 0);
+            }
+            other => {
+                panic!("expected staged parent unconfirmed, got {other:?}")
+            }
+        }
+        assert_eq!(store.snapshot().stream_epoch, epoch_before);
     }
 }

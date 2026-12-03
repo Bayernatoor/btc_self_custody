@@ -1119,22 +1119,12 @@ async fn finalize_rawtx(
             if entry.is_chain {
                 parent_flags |= TxFlags::PACKAGE_CHAIN;
             }
-            let parent_updates: Vec<
-                super::heartbeat_sync::TxMetadataHydration,
-            > = entry
+            let parent_updates: Vec<(String, u32)> = entry
                 .depends
                 .iter()
-                .map(|parent_txid| super::heartbeat_sync::TxMetadataHydration {
-                    txid: parent_txid.clone(),
-                    first_seen: None,
-                    fee: None,
-                    vsize: None,
-                    value: None,
-                    flags: parent_flags,
-                    op_return_text: None,
-                })
+                .map(|parent_txid| (parent_txid.clone(), parent_flags))
                 .collect();
-            state.heartbeat_store.hydrate_details(&parent_updates);
+            state.heartbeat_store.propagate_tx_flags(&parent_updates);
         }
 
         if sender.receiver_count() > 0 {

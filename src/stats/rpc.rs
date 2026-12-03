@@ -529,7 +529,9 @@ pub fn classify_mempool_package(
     if !is_package {
         return PackageFlags::default();
     }
-    let zero_fee_parent = descendant_count > 1 && fee_sats == 0;
+    let zero_fee_parent = descendant_count > 1
+        && fee_sats == 0
+        && descendant_fee_sats.is_none_or(|d| d > 0);
     let rescuing_child = ancestor_count > 1
         && fee_sats > 0
         && ancestor_fee_sats.is_some_and(|anc| anc == fee_sats);
@@ -2728,7 +2730,7 @@ impl BitcoinRpc {
                     "No fee field in mempool entry for {txid}"
                 ))
             })?;
-        let fee_sats = (fee_btc * 100_000_000.0).round() as u64;
+        let fee_sats = (fee_btc.max(0.0) * 100_000_000.0).round() as u64;
         let vsize = result["vsize"].as_u64().unwrap_or(0) as u32;
         let is_rbf = result["bip125-replaceable"].as_bool().unwrap_or(false);
         let is_segwit = result["wtxid"]
@@ -2744,10 +2746,10 @@ impl BitcoinRpc {
             result["descendantsize"].as_u64().unwrap_or(vsize as u64) as u32;
         let ancestor_fee_sats = result["fees"]["ancestor"]
             .as_f64()
-            .map(|b| (b * 100_000_000.0).round() as u64);
+            .map(|b| (b.max(0.0) * 100_000_000.0).round() as u64);
         let descendant_fee_sats = result["fees"]["descendant"]
             .as_f64()
-            .map(|b| (b * 100_000_000.0).round() as u64);
+            .map(|b| (b.max(0.0) * 100_000_000.0).round() as u64);
         let pkg = classify_mempool_package(
             fee_sats,
             vsize,
@@ -3026,18 +3028,19 @@ impl BitcoinRpc {
             self.call_typed("getrawmempool", &[json!(true)]).await?;
         let mut entries = Vec::with_capacity(map.len());
         for (txid, entry) in map {
-            let fee_sats = (entry.fees.base * 100_000_000.0).round() as u64;
+            let fee_sats =
+                (entry.fees.base.max(0.0) * 100_000_000.0).round() as u64;
             if entry.vsize > 0 {
                 // BIP-141: a transaction carries witness data iff `wtxid != txid`.
                 let is_segwit = !entry.wtxid.is_empty() && entry.wtxid != txid;
                 let ancestor_fee_sats = entry
                     .fees
                     .ancestor
-                    .map(|b| (b * 100_000_000.0).round() as u64);
+                    .map(|b| (b.max(0.0) * 100_000_000.0).round() as u64);
                 let descendant_fee_sats = entry
                     .fees
                     .descendant
-                    .map(|b| (b * 100_000_000.0).round() as u64);
+                    .map(|b| (b.max(0.0) * 100_000_000.0).round() as u64);
                 let pkg = classify_mempool_package(
                     fee_sats,
                     entry.vsize,
@@ -4751,6 +4754,17 @@ mod raw_parity {
             }
         );
         assert_eq!(p1c_child, p1c_parent);
+
+        // 0-fee parent + 0-fee child (no fee paid at all) must NOT claim 1P1C rescue
+        assert_eq!(
+            classify_mempool_package(0, 140, 1, 140, Some(0), 2, 280, Some(0)),
+            PackageFlags {
+                is_package: true,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
+            }
+        );
 
         // 3-tx flat-rate Runes chain (middle tx: anc=2, desc=2 -> anc+desc == 4 > 3)
         let runes_chain = classify_mempool_package(

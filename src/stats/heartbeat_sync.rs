@@ -939,17 +939,20 @@ pub const fn xray_matches(flags: u32, pill_mask: u32) -> bool {
         return false;
     }
     if (pill_mask & XRAY_PKG_BIT_1P1C) != 0
-        && (flags & TxFlags::PACKAGE_1P1C) == 0
+        && (flags & (TxFlags::PACKAGE | TxFlags::PACKAGE_1P1C))
+            != (TxFlags::PACKAGE | TxFlags::PACKAGE_1P1C)
     {
         return false;
     }
     if (pill_mask & XRAY_PKG_BIT_CPFP) != 0
-        && (flags & TxFlags::PACKAGE_CPFP) == 0
+        && (flags & (TxFlags::PACKAGE | TxFlags::PACKAGE_CPFP))
+            != (TxFlags::PACKAGE | TxFlags::PACKAGE_CPFP)
     {
         return false;
     }
     if (pill_mask & XRAY_PKG_BIT_CHAIN) != 0
-        && (flags & TxFlags::PACKAGE_CHAIN) == 0
+        && (flags & (TxFlags::PACKAGE | TxFlags::PACKAGE_CHAIN))
+            != (TxFlags::PACKAGE | TxFlags::PACKAGE_CHAIN)
     {
         return false;
     }
@@ -1096,15 +1099,15 @@ impl MirrorStats {
         }
         if (f & TxFlags::PACKAGE) != 0 {
             self.xray.counts[11] += 1;
-        }
-        if (f & TxFlags::PACKAGE_1P1C) != 0 {
-            self.xray.pkg_1p1c_count += 1;
-        }
-        if (f & TxFlags::PACKAGE_CPFP) != 0 {
-            self.xray.pkg_cpfp_count += 1;
-        }
-        if (f & TxFlags::PACKAGE_CHAIN) != 0 {
-            self.xray.pkg_chain_count += 1;
+            if (f & TxFlags::PACKAGE_1P1C) != 0 {
+                self.xray.pkg_1p1c_count += 1;
+            }
+            if (f & TxFlags::PACKAGE_CPFP) != 0 {
+                self.xray.pkg_cpfp_count += 1;
+            }
+            if (f & TxFlags::PACKAGE_CHAIN) != 0 {
+                self.xray.pkg_chain_count += 1;
+            }
         }
     }
 
@@ -1173,18 +1176,18 @@ impl MirrorStats {
         }
         if (f & TxFlags::PACKAGE) != 0 {
             self.xray.counts[11] = self.xray.counts[11].saturating_sub(1);
-        }
-        if (f & TxFlags::PACKAGE_1P1C) != 0 {
-            self.xray.pkg_1p1c_count =
-                self.xray.pkg_1p1c_count.saturating_sub(1);
-        }
-        if (f & TxFlags::PACKAGE_CPFP) != 0 {
-            self.xray.pkg_cpfp_count =
-                self.xray.pkg_cpfp_count.saturating_sub(1);
-        }
-        if (f & TxFlags::PACKAGE_CHAIN) != 0 {
-            self.xray.pkg_chain_count =
-                self.xray.pkg_chain_count.saturating_sub(1);
+            if (f & TxFlags::PACKAGE_1P1C) != 0 {
+                self.xray.pkg_1p1c_count =
+                    self.xray.pkg_1p1c_count.saturating_sub(1);
+            }
+            if (f & TxFlags::PACKAGE_CPFP) != 0 {
+                self.xray.pkg_cpfp_count =
+                    self.xray.pkg_cpfp_count.saturating_sub(1);
+            }
+            if (f & TxFlags::PACKAGE_CHAIN) != 0 {
+                self.xray.pkg_chain_count =
+                    self.xray.pkg_chain_count.saturating_sub(1);
+            }
         }
     }
 }
@@ -4379,15 +4382,15 @@ mod tests {
                 }
                 if (f & TxFlags::PACKAGE) != 0 {
                     expected_xray.counts[11] += 1;
-                }
-                if (f & TxFlags::PACKAGE_1P1C) != 0 {
-                    expected_xray.pkg_1p1c_count += 1;
-                }
-                if (f & TxFlags::PACKAGE_CPFP) != 0 {
-                    expected_xray.pkg_cpfp_count += 1;
-                }
-                if (f & TxFlags::PACKAGE_CHAIN) != 0 {
-                    expected_xray.pkg_chain_count += 1;
+                    if (f & TxFlags::PACKAGE_1P1C) != 0 {
+                        expected_xray.pkg_1p1c_count += 1;
+                    }
+                    if (f & TxFlags::PACKAGE_CPFP) != 0 {
+                        expected_xray.pkg_cpfp_count += 1;
+                    }
+                    if (f & TxFlags::PACKAGE_CHAIN) != 0 {
+                        expected_xray.pkg_chain_count += 1;
+                    }
                 }
             }
             assert_eq!(m.fee_band_summary(), expected_bands);
@@ -4418,6 +4421,17 @@ mod tests {
             }
             for pill in 0..XRAY_FILTER_BIT_COUNT {
                 let mask = 1u32 << pill;
+                let brute = m
+                    .members
+                    .values()
+                    .filter(|mem| xray_matches(mem.tx.flags, mask))
+                    .count() as u64;
+                assert_eq!(m.count_matching_spotlight(None, mask), brute);
+            }
+            for sub in
+                [XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_CPFP, XRAY_PKG_BIT_CHAIN]
+            {
+                let mask = XRAY_PKG_BIT_ALL | sub;
                 let brute = m
                     .members
                     .values()

@@ -1779,6 +1779,12 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 if (dtx.value == null && hiddenPrev && hiddenPrev.value != null) {
                     dtx.value = hiddenPrev.value;
                 }
+                if (hiddenPrev && typeof hiddenPrev.flags === 'number') {
+                    dtx.flags = (dtx.flags || 0) | hiddenPrev.flags;
+                }
+                if (!dtx.op_return_text && hiddenPrev && hiddenPrev.op_return_text) {
+                    dtx.op_return_text = hiddenPrev.op_return_text;
+                }
                 _hb._hiddenTxMap.set(dtx.txid, dtx);
                 return;
             }
@@ -1792,6 +1798,12 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 }
                 if (dtx.value == null && pendingEntry && pendingEntry.tx.value != null) {
                     dtx.value = pendingEntry.tx.value;
+                }
+                if (pendingEntry && pendingEntry.tx && typeof pendingEntry.tx.flags === 'number') {
+                    dtx.flags = (dtx.flags || 0) | pendingEntry.tx.flags;
+                }
+                if (!dtx.op_return_text && pendingEntry && pendingEntry.tx && pendingEntry.tx.op_return_text) {
+                    dtx.op_return_text = pendingEntry.tx.op_return_text;
                 }
                 if (isHidden) {
                     _hb._hiddenTxMap.set(dtx.txid, dtx);
@@ -1825,6 +1837,8 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 var prevQ = _hb._txBatchQueue.get(dtx.txid);
                 if (!dtx.first_seen && prevQ && prevQ.first_seen) dtx.first_seen = prevQ.first_seen;
                 if (dtx.value == null && prevQ && prevQ.value != null) dtx.value = prevQ.value;
+                if (prevQ && typeof prevQ.flags === 'number') dtx.flags = (dtx.flags || 0) | prevQ.flags;
+                if (!dtx.op_return_text && prevQ && prevQ.op_return_text) dtx.op_return_text = prevQ.op_return_text;
                 _hb._txBatchQueue.set(dtx.txid, dtx);
                 return;
             }
@@ -1842,6 +1856,13 @@ function _hbV2ApplyEffectInner(_hb, effect) {
             // 5. Snapshot fill, carry, or reveal in flight -> stash for when placement reaches it.
             if (_hb._historyRaf || _hb._carryRaf || _hb._reveal || _hb._pendingReveal) {
                 if (!_hb._deferredDetails) _hb._deferredDetails = new Map();
+                var prevDef = _hb._deferredDetails.get(dtx.txid);
+                if (prevDef) {
+                    if (!dtx.first_seen && prevDef.first_seen) dtx.first_seen = prevDef.first_seen;
+                    if (dtx.value == null && prevDef.value != null) dtx.value = prevDef.value;
+                    if (typeof prevDef.flags === 'number') dtx.flags = (dtx.flags || 0) | prevDef.flags;
+                    if (!dtx.op_return_text && prevDef.op_return_text) dtx.op_return_text = prevDef.op_return_text;
+                }
                 _hb._deferredDetails.set(dtx.txid, dtx);
             }
             return;

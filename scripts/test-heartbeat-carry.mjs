@@ -3013,6 +3013,19 @@ runScenario('31. Packages X-Ray pill & sub-filters (All/1P1C/CPFP/Chains) match 
         'Packages X-Ray spotlight must render cyan ring for TX_PACKAGE_1P1C bricks',
     );
     s._spotlightXray = 0;
+
+    // Adversarial parity: sub-bits 12..14 require TX_PACKAGE too, and buffered tx_details ORs flags
+    assert(!timeline.txMatchesXRayMask(timeline.TX_PACKAGE_1P1C, 1 << 12), 'orphan PACKAGE_1P1C without PACKAGE must not match');
+    assert((timeline.txXRayPillMask(timeline.TX_PACKAGE_1P1C) & (1 << 12)) === 0, 'txXRayPillMask must gate sub-bits on TX_PACKAGE');
+    const qId = txid(31099);
+    s._txBatchQueue.set(qId, { txid: qId, first_seen: nowSec, fee: 0, vsize: 140, value: 50000, flags: (1 << 9) | (1 << 8), op_return_text: 'keep' });
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'tx_details',
+        tx: [qId, nowSec, 0, 140, null, timeline.TX_PACKAGE | timeline.TX_PACKAGE_1P1C, '', 0],
+    }));
+    const mergedQ = s._txBatchQueue.get(qId);
+    assert(mergedQ && (mergedQ.flags & (1 << 8)) !== 0 && (mergedQ.flags & timeline.TX_PACKAGE_1P1C) !== 0 && mergedQ.op_return_text === 'keep',
+        'buffered tx_details in _txBatchQueue must OR flags and preserve op_return_text');
 });
 
 if (failures.length > 0) {
