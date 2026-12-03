@@ -216,6 +216,19 @@ impl TxFlags {
     /// Reveals a multisig script (P2WSH/P2SH `OP_CHECKMULTISIG[VERIFY]` spend,
     /// Tapscript `OP_CHECKSIGADD`, or bare multisig output).
     pub const MULTISIG: u32 = 1 << 17;
+    /// Belongs to an active multi-tx unconfirmed mempool package
+    /// (`ancestorcount > 1 || descendantcount > 1`).
+    pub const PACKAGE: u32 = 1 << 18;
+    /// Provably entered via BIP-331 1P1C package relay (0-fee parent rescued by
+    /// a paying child, or child paying 100% of a 0-fee parent's package fee).
+    pub const PACKAGE_1P1C: u32 = 1 << 19;
+    // Bits 20..=22 reserved for Lookout v3 categories (Dormant, Non-Standard, Quantum-Safe).
+    /// Non-zero-fee CPFP fee-bump rescue where a child lifts the effective
+    /// package fee rate by at least 1.5x and +1.0 sat/vB over the parent rate.
+    pub const PACKAGE_CPFP: u32 = 1 << 23;
+    /// Multi-hop unconfirmed chain or cluster of 3+ transactions
+    /// (`ancestorcount + descendantcount > 3`).
+    pub const PACKAGE_CHAIN: u32 = 1 << 24;
 
     pub const fn new(bits: u32) -> Self {
         Self(bits)
@@ -239,12 +252,37 @@ impl TxFlags {
 
     /// Build the `META_KNOWN` + `RBF` + `SEGWIT` bits from Core mempool RPC metadata.
     pub const fn from_mempool_meta(is_rbf: bool, is_segwit: bool) -> u32 {
+        Self::from_mempool_entry(is_rbf, is_segwit, false, false, false, false)
+    }
+
+    /// Build `META_KNOWN` + `RBF` + `SEGWIT` + package membership bits from Core
+    /// `getrawmempool true` / `getmempoolentry` RPC metadata.
+    pub const fn from_mempool_entry(
+        is_rbf: bool,
+        is_segwit: bool,
+        is_package: bool,
+        is_1p1c: bool,
+        is_cpfp: bool,
+        is_chain: bool,
+    ) -> u32 {
         let mut bits = Self::META_KNOWN;
         if is_rbf {
             bits |= Self::RBF;
         }
         if is_segwit {
             bits |= Self::SEGWIT;
+        }
+        if is_package || is_1p1c || is_cpfp || is_chain {
+            bits |= Self::PACKAGE;
+        }
+        if is_1p1c {
+            bits |= Self::PACKAGE_1P1C;
+        }
+        if is_cpfp {
+            bits |= Self::PACKAGE_CPFP;
+        }
+        if is_chain {
+            bits |= Self::PACKAGE_CHAIN;
         }
         bits
     }
@@ -815,11 +853,23 @@ pub struct FeeBandSummary {
     pub bands: [FeeBandStat; FEE_BAND_COUNT],
 }
 
-/// Number of Mempool X-Ray pills (ordered identically across Rust UI & Canvas JS):
+/// Number of top-level Mempool X-Ray pills (ordered identically across Rust UI & Canvas JS):
 /// `0 = RBF`, `1 = SegWit`, `2 = Legacy`, `3 = Taproot`, `4 = P2A`,
 /// `5 = v3 / TRUC`, `6 = OP_RETURN`, `7 = Runes`, `8 = Inscriptions`,
-/// `9 = Multisig`, `10 = Notables`.
-pub const XRAY_PILL_COUNT: usize = 11;
+/// `9 = Multisig`, `10 = Notables`, `11 = Packages`.
+pub const XRAY_PILL_COUNT: usize = 12;
+
+/// Total number of X-Ray filter bits across top-level pills (`0..12`) and
+/// contextual `Packages` sub-filters (`12 = 1P1C`, `13 = CPFP`, `14 = Chains`).
+pub const XRAY_FILTER_BIT_COUNT: usize = 15;
+
+/// Bitmask constants for `Packages` (bit 11) and its contextual sub-filters.
+pub const XRAY_PKG_BIT_ALL: u32 = 1 << 11;
+pub const XRAY_PKG_BIT_1P1C: u32 = 1 << 12;
+pub const XRAY_PKG_BIT_CPFP: u32 = 1 << 13;
+pub const XRAY_PKG_BIT_CHAIN: u32 = 1 << 14;
+pub const XRAY_PKG_SUB_BITS: u32 =
+    XRAY_PKG_BIT_1P1C | XRAY_PKG_BIT_CPFP | XRAY_PKG_BIT_CHAIN;
 
 /// Live Mempool X-Ray counts with explicit inspection denominators so percentages
 /// stay honest even right after a cold server boot.
@@ -827,12 +877,18 @@ pub const XRAY_PILL_COUNT: usize = 11;
 pub struct XRaySummary {
     /// Total unconfirmed transactions in the mirrored mempool.
     pub total_txs: u64,
-    /// Transactions whose `RBF` / `SegWit` / `Legacy` metadata is known (`META_KNOWN`).
+    /// Transactions whose `RBF` / `SegWit` / `Legacy` / `Packages` metadata is known (`META_KNOWN`).
     pub meta_known_txs: u64,
     /// Transactions whose raw scripts & witness were parsed (`SCRIPT_PARSED`).
     pub script_parsed_txs: u64,
     /// Per-pill match counts ordered `0..XRAY_PILL_COUNT`.
     pub counts: [u64; XRAY_PILL_COUNT],
+    /// Package sub-filter count: BIP-331 0-fee 1P1C rescues (`TxFlags::PACKAGE_1P1C`).
+    pub pkg_1p1c_count: u64,
+    /// Package sub-filter count: meaningful non-zero-fee CPFP boosts (`TxFlags::PACKAGE_CPFP`).
+    pub pkg_cpfp_count: u64,
+    /// Package sub-filter count: multi-hop 3+ tx unconfirmed chains (`TxFlags::PACKAGE_CHAIN`).
+    pub pkg_chain_count: u64,
 }
 
 /// Evaluate whether a transaction with `flags` satisfies ALL selected pills in
@@ -877,6 +933,24 @@ pub const fn xray_matches(flags: u32, pill_mask: u32) -> bool {
         return false;
     }
     if (pill_mask & (1 << 10)) != 0 && (flags & TxFlags::NOTABLE_MASK) == 0 {
+        return false;
+    }
+    if (pill_mask & XRAY_PKG_BIT_ALL) != 0 && (flags & TxFlags::PACKAGE) == 0 {
+        return false;
+    }
+    if (pill_mask & XRAY_PKG_BIT_1P1C) != 0
+        && (flags & TxFlags::PACKAGE_1P1C) == 0
+    {
+        return false;
+    }
+    if (pill_mask & XRAY_PKG_BIT_CPFP) != 0
+        && (flags & TxFlags::PACKAGE_CPFP) == 0
+    {
+        return false;
+    }
+    if (pill_mask & XRAY_PKG_BIT_CHAIN) != 0
+        && (flags & TxFlags::PACKAGE_CHAIN) == 0
+    {
         return false;
     }
     true
@@ -1020,6 +1094,18 @@ impl MirrorStats {
         if (f & TxFlags::NOTABLE_MASK) != 0 {
             self.xray.counts[10] += 1;
         }
+        if (f & TxFlags::PACKAGE) != 0 {
+            self.xray.counts[11] += 1;
+        }
+        if (f & TxFlags::PACKAGE_1P1C) != 0 {
+            self.xray.pkg_1p1c_count += 1;
+        }
+        if (f & TxFlags::PACKAGE_CPFP) != 0 {
+            self.xray.pkg_cpfp_count += 1;
+        }
+        if (f & TxFlags::PACKAGE_CHAIN) != 0 {
+            self.xray.pkg_chain_count += 1;
+        }
     }
 
     fn remove_tx(&mut self, tx: &CompactTx) {
@@ -1084,6 +1170,21 @@ impl MirrorStats {
         }
         if (f & TxFlags::NOTABLE_MASK) != 0 {
             self.xray.counts[10] = self.xray.counts[10].saturating_sub(1);
+        }
+        if (f & TxFlags::PACKAGE) != 0 {
+            self.xray.counts[11] = self.xray.counts[11].saturating_sub(1);
+        }
+        if (f & TxFlags::PACKAGE_1P1C) != 0 {
+            self.xray.pkg_1p1c_count =
+                self.xray.pkg_1p1c_count.saturating_sub(1);
+        }
+        if (f & TxFlags::PACKAGE_CPFP) != 0 {
+            self.xray.pkg_cpfp_count =
+                self.xray.pkg_cpfp_count.saturating_sub(1);
+        }
+        if (f & TxFlags::PACKAGE_CHAIN) != 0 {
+            self.xray.pkg_chain_count =
+                self.xray.pkg_chain_count.saturating_sub(1);
         }
     }
 }
@@ -1863,7 +1964,7 @@ impl HeartbeatMirror {
         self.stats.fee_bands
     }
 
-    /// Return both the 7 fee bands and the 11 Mempool X-Ray counts in O(1) from
+    /// Return both the 7 fee bands and the 12 Mempool X-Ray counts in O(1) from
     /// incrementally maintained counters.
     pub fn mempool_breakdown(&self) -> (FeeBandSummary, XRaySummary) {
         (self.stats.fee_bands, self.stats.xray)
@@ -1879,7 +1980,7 @@ impl HeartbeatMirror {
         band: Option<usize>,
         xray_mask: u32,
     ) -> u64 {
-        let effective_mask = xray_mask & 0x7ff;
+        let effective_mask = xray_mask & ((1u32 << XRAY_FILTER_BIT_COUNT) - 1);
         if band.is_none() && effective_mask == 0 {
             return self.members.len() as u64;
         }
@@ -1897,9 +1998,20 @@ impl HeartbeatMirror {
             return match pill {
                 0 => self.stats.raw_rbf_count,
                 1 => self.stats.raw_segwit_count,
-                2..=10 => self.stats.xray.counts[pill],
+                2..XRAY_PILL_COUNT => self.stats.xray.counts[pill],
+                12 => self.stats.xray.pkg_1p1c_count,
+                13 => self.stats.xray.pkg_cpfp_count,
+                14 => self.stats.xray.pkg_chain_count,
                 _ => self.members.len() as u64,
             };
+        } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C) {
+            // Every PACKAGE_1P1C/CPFP/CHAIN tx also carries PACKAGE, so the
+            // contextual Packages sub-filter resolves in O(1).
+            return self.stats.xray.pkg_1p1c_count;
+        } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP) {
+            return self.stats.xray.pkg_cpfp_count;
+        } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN) {
+            return self.stats.xray.pkg_chain_count;
         }
         let mut count = 0u64;
         for member in self.members.values() {
@@ -4265,6 +4377,18 @@ mod tests {
                 if (f & TxFlags::NOTABLE_MASK) != 0 {
                     expected_xray.counts[10] += 1;
                 }
+                if (f & TxFlags::PACKAGE) != 0 {
+                    expected_xray.counts[11] += 1;
+                }
+                if (f & TxFlags::PACKAGE_1P1C) != 0 {
+                    expected_xray.pkg_1p1c_count += 1;
+                }
+                if (f & TxFlags::PACKAGE_CPFP) != 0 {
+                    expected_xray.pkg_cpfp_count += 1;
+                }
+                if (f & TxFlags::PACKAGE_CHAIN) != 0 {
+                    expected_xray.pkg_chain_count += 1;
+                }
             }
             assert_eq!(m.fee_band_summary(), expected_bands);
             assert_eq!(m.mempool_breakdown(), (expected_bands, expected_xray));
@@ -4292,7 +4416,7 @@ mod tests {
                     .count() as u64;
                 assert_eq!(m.count_matching_spotlight(Some(band), 0), brute);
             }
-            for pill in 0..11 {
+            for pill in 0..XRAY_FILTER_BIT_COUNT {
                 let mask = 1u32 << pill;
                 let brute = m
                     .members
@@ -4406,5 +4530,139 @@ mod tests {
         assert_eq!(mirror.known_vbytes(), Some(0));
         assert_eq!(mirror.exact_vbytes(), Some(0));
         assert_eq!(mirror.pending_details_count(), 0);
+    }
+
+    #[test]
+    fn packages_xray_pill_and_1p1c_flags_and_parent_upgrade() {
+        let standalone =
+            TxFlags::from_mempool_entry(true, true, false, false, false, false);
+        let pkg =
+            TxFlags::from_mempool_entry(true, true, true, false, false, false);
+        let pkg_1p1c =
+            TxFlags::from_mempool_entry(true, true, true, true, false, false);
+        let pkg_cpfp =
+            TxFlags::from_mempool_entry(true, true, true, false, true, false);
+        let pkg_chain =
+            TxFlags::from_mempool_entry(true, true, true, false, false, true);
+
+        assert!(!xray_matches(standalone, XRAY_PKG_BIT_ALL));
+        assert!(xray_matches(pkg, XRAY_PKG_BIT_ALL));
+        assert!(xray_matches(pkg_1p1c, XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C));
+        assert!(!xray_matches(
+            pkg_cpfp,
+            XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C
+        ));
+        assert!(xray_matches(pkg_cpfp, XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP));
+        assert!(xray_matches(
+            pkg_chain,
+            XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN
+        ));
+        assert!(xray_matches(pkg_1p1c, (1 << 0) | XRAY_PKG_BIT_1P1C)); // RBF + 1P1C
+        assert_eq!(pkg & TxFlags::PACKAGE_1P1C, 0);
+        assert_ne!(pkg_1p1c & TxFlags::PACKAGE_1P1C, 0);
+
+        // Standalone parent starts unflagged, then live child arrival upgrades
+        // it via hydrate_member_details with PACKAGE | PACKAGE_1P1C without
+        // clobbering its existing fee/vsize/value.
+        let mut mirror = HeartbeatMirror::default();
+        let parent = CompactTx {
+            txid: hex_id(10),
+            first_seen: 100,
+            fee: Some(0),
+            vsize: Some(140),
+            value: Some(50_000),
+            flags: standalone,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let child = CompactTx {
+            txid: hex_id(11),
+            first_seen: 101,
+            fee: Some(560),
+            vsize: Some(140),
+            value: Some(49_440),
+            flags: pkg_1p1c,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let cpfp_tx = CompactTx {
+            txid: hex_id(12),
+            first_seen: 102,
+            fee: Some(1_000),
+            vsize: Some(200),
+            value: Some(10_000),
+            flags: pkg_cpfp,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let chain_tx = CompactTx {
+            txid: hex_id(13),
+            first_seen: 103,
+            fee: Some(200),
+            vsize: Some(200),
+            value: Some(10_000),
+            flags: pkg_chain,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        mirror
+            .install_snapshot(base_snapshot(
+                1,
+                vec![parent, child, cpfp_tx, chain_tx],
+            ))
+            .expect("install");
+
+        let xr = mirror.mempool_breakdown().1;
+        assert_eq!(xr.counts[11], 3);
+        assert_eq!(xr.pkg_1p1c_count, 1);
+        assert_eq!(xr.pkg_cpfp_count, 1);
+        assert_eq!(xr.pkg_chain_count, 1);
+        assert_eq!(mirror.count_matching_spotlight(None, XRAY_PKG_BIT_ALL), 3);
+        assert_eq!(
+            mirror.count_matching_spotlight(
+                None,
+                XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C
+            ),
+            1
+        );
+        assert_eq!(
+            mirror.count_matching_spotlight(
+                None,
+                XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP
+            ),
+            1
+        );
+        assert_eq!(
+            mirror.count_matching_spotlight(
+                None,
+                XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN
+            ),
+            1
+        );
+
+        assert!(mirror.hydrate_member_details(&TxMetadataHydration {
+            txid: hex_id(10),
+            first_seen: None,
+            fee: None,
+            vsize: None,
+            value: None,
+            flags: TxFlags::PACKAGE | TxFlags::PACKAGE_1P1C,
+            op_return_text: None,
+        }));
+        assert_eq!(mirror.mempool_breakdown().1.counts[11], 4);
+        assert_eq!(mirror.mempool_breakdown().1.pkg_1p1c_count, 2);
+        assert_eq!(
+            mirror.count_matching_spotlight(
+                None,
+                XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C
+            ),
+            2
+        );
+        let parent_after = &mirror.members.get(&hex_id(10)).expect("parent").tx;
+        assert_eq!(parent_after.fee, Some(0));
+        assert_eq!(parent_after.vsize, Some(140));
+        assert_eq!(parent_after.value, Some(50_000));
+        assert_ne!(parent_after.flags & TxFlags::PACKAGE, 0);
+        assert_ne!(parent_after.flags & TxFlags::PACKAGE_1P1C, 0);
     }
 }

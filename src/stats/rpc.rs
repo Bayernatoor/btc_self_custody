@@ -476,11 +476,112 @@ struct RawMempoolEntry {
     wtxid: String,
     #[serde(default, rename = "bip125-replaceable")]
     bip125_replaceable: bool,
+    #[serde(default)]
+    ancestorcount: u32,
+    #[serde(default)]
+    ancestorsize: u32,
+    #[serde(default)]
+    descendantcount: u32,
+    #[serde(default)]
+    descendantsize: u32,
 }
 
 #[derive(serde::Deserialize)]
 struct RawMempoolFees {
     base: f64,
+    #[serde(default)]
+    ancestor: Option<f64>,
+    #[serde(default)]
+    descendant: Option<f64>,
+}
+
+/// Breakdown of a mempool transaction's unconfirmed package membership computed
+/// directly from Bitcoin Core's `getrawmempool(true)` / `getmempoolentry` fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackageFlags {
+    /// Any unconfirmed parent/child relationship (`ancestorcount > 1 || descendantcount > 1`).
+    pub is_package: bool,
+    /// Provable 0-fee BIP-331 1P1C rescue (0-sat parent with descendant, or child
+    /// paying 100% of a 0-fee ancestor package).
+    pub is_1p1c: bool,
+    /// Meaningful non-zero-fee CPFP boost (`>= 1.5x` and `>= +1.0 sat/vB` effective
+    /// lift over the parent/ancestor rate, symmetric on both parent and child).
+    pub is_cpfp: bool,
+    /// Multi-hop unconfirmed chain or cluster of 3+ transactions
+    /// (`ancestorcount + descendantcount > 3`).
+    pub is_chain: bool,
+}
+
+/// Classify a mempool entry into All Packages, 0-fee 1P1C rescue, CPFP fee-rate
+/// boost, and 3+ tx unconfirmed chain using only fields Core already returns.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_mempool_package(
+    fee_sats: u64,
+    vsize: u32,
+    ancestor_count: u32,
+    ancestor_vsize: u32,
+    ancestor_fee_sats: Option<u64>,
+    descendant_count: u32,
+    descendant_vsize: u32,
+    descendant_fee_sats: Option<u64>,
+) -> PackageFlags {
+    let is_package = ancestor_count > 1 || descendant_count > 1;
+    if !is_package {
+        return PackageFlags::default();
+    }
+    let zero_fee_parent = descendant_count > 1 && fee_sats == 0;
+    let rescuing_child = ancestor_count > 1
+        && fee_sats > 0
+        && ancestor_fee_sats.is_some_and(|anc| anc == fee_sats);
+    let is_1p1c = zero_fee_parent || rescuing_child;
+
+    // Symmetric CPFP boost check: require both a >= 1.5x relative multiplier
+    // AND >= +1.0 sat/vB absolute lift so flat-rate Runes chains with 1.00 vs
+    // 1.02 sat/vB rounding jitter never false-positive as CPFP rescues.
+    let mut is_cpfp = false;
+    if !is_1p1c && vsize > 0 {
+        let own_rate = fee_sats as f64 / vsize as f64;
+        // Parent side: descendant package lifts this parent's effective rate.
+        if descendant_count > 1 && fee_sats > 0 && descendant_vsize > vsize {
+            if let Some(desc_fee) = descendant_fee_sats {
+                let desc_pkg_rate = desc_fee as f64 / descendant_vsize as f64;
+                if desc_pkg_rate >= own_rate * 1.5
+                    && (desc_pkg_rate - own_rate) >= 1.0
+                {
+                    is_cpfp = true;
+                }
+            }
+        }
+        // Child side: this child lifts its non-zero-fee ancestors' effective rate.
+        if !is_cpfp && ancestor_count > 1 && ancestor_vsize > vsize {
+            if let Some(anc_fee) = ancestor_fee_sats {
+                let anc_only_fee = anc_fee.saturating_sub(fee_sats);
+                let anc_only_vsize = ancestor_vsize.saturating_sub(vsize);
+                if anc_only_fee > 0 && anc_only_vsize > 0 {
+                    let anc_only_rate =
+                        anc_only_fee as f64 / anc_only_vsize as f64;
+                    let anc_pkg_rate = anc_fee as f64 / ancestor_vsize as f64;
+                    if anc_pkg_rate >= anc_only_rate * 1.5
+                        && (anc_pkg_rate - anc_only_rate) >= 1.0
+                    {
+                        is_cpfp = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Core counts the tx itself in both ancestorcount and descendantcount, so
+    // an isolated 2-tx pair has anc+desc == 3 while any 3+ tx chain/cluster
+    // has anc+desc >= 4.
+    let is_chain = ancestor_count.saturating_add(descendant_count) > 3;
+
+    PackageFlags {
+        is_package,
+        is_1p1c,
+        is_cpfp,
+        is_chain,
+    }
 }
 
 /// Typed entry returned by [`BitcoinRpc::get_raw_mempool_verbose`].
@@ -492,6 +593,10 @@ pub struct VerboseMempoolEntry {
     pub time: u64,
     pub is_rbf: bool,
     pub is_segwit: bool,
+    pub is_package: bool,
+    pub is_1p1c: bool,
+    pub is_cpfp: bool,
+    pub is_chain: bool,
 }
 
 /// Core captures both fields under the mempool lock. `mempool_sequence` is
@@ -657,8 +762,9 @@ pub struct PriceInfo {
     pub time: u64,
 }
 
-/// Fee and size data for a single mempool transaction from `getmempoolentry` RPC.
-#[derive(Debug)]
+/// Fee, size, and package membership data for a single mempool transaction from
+/// `getmempoolentry` RPC.
+#[derive(Debug, Clone)]
 pub struct MempoolEntryInfo {
     /// Transaction fee in satoshis.
     pub fee: u64,
@@ -668,6 +774,17 @@ pub struct MempoolEntryInfo {
     pub is_rbf: bool,
     /// SegWit witness presence (`wtxid != txid`).
     pub is_segwit: bool,
+    /// Belongs to a multi-tx unconfirmed package (`ancestorcount > 1 || descendantcount > 1`).
+    pub is_package: bool,
+    /// Provably entered via 0-fee BIP-331 1P1C package relay.
+    pub is_1p1c: bool,
+    /// Non-zero-fee CPFP fee-rate boost (`>= 1.5x` and `+1 sat/vB` effective lift).
+    pub is_cpfp: bool,
+    /// Multi-hop unconfirmed chain or cluster of 3+ transactions.
+    pub is_chain: bool,
+    /// Direct unconfirmed parent txids (`depends` from `getmempoolentry`), used to
+    /// propagate package flags onto already-mirrored parents in real time.
+    pub depends: Vec<String>,
 }
 
 /// Block metadata and transaction ID list from `getblock` verbosity=1.
@@ -2617,11 +2734,48 @@ impl BitcoinRpc {
         let is_segwit = result["wtxid"]
             .as_str()
             .is_some_and(|w| !w.is_empty() && w != txid);
+        let ancestor_count =
+            result["ancestorcount"].as_u64().unwrap_or(1) as u32;
+        let ancestor_vsize =
+            result["ancestorsize"].as_u64().unwrap_or(vsize as u64) as u32;
+        let descendant_count =
+            result["descendantcount"].as_u64().unwrap_or(1) as u32;
+        let descendant_vsize =
+            result["descendantsize"].as_u64().unwrap_or(vsize as u64) as u32;
+        let ancestor_fee_sats = result["fees"]["ancestor"]
+            .as_f64()
+            .map(|b| (b * 100_000_000.0).round() as u64);
+        let descendant_fee_sats = result["fees"]["descendant"]
+            .as_f64()
+            .map(|b| (b * 100_000_000.0).round() as u64);
+        let pkg = classify_mempool_package(
+            fee_sats,
+            vsize,
+            ancestor_count,
+            ancestor_vsize,
+            ancestor_fee_sats,
+            descendant_count,
+            descendant_vsize,
+            descendant_fee_sats,
+        );
+        let depends: Vec<String> = result["depends"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(MempoolEntryInfo {
             fee: fee_sats,
             vsize,
             is_rbf,
             is_segwit,
+            is_package: pkg.is_package,
+            is_1p1c: pkg.is_1p1c,
+            is_cpfp: pkg.is_cpfp,
+            is_chain: pkg.is_chain,
+            depends,
         })
     }
 
@@ -2876,6 +3030,24 @@ impl BitcoinRpc {
             if entry.vsize > 0 {
                 // BIP-141: a transaction carries witness data iff `wtxid != txid`.
                 let is_segwit = !entry.wtxid.is_empty() && entry.wtxid != txid;
+                let ancestor_fee_sats = entry
+                    .fees
+                    .ancestor
+                    .map(|b| (b * 100_000_000.0).round() as u64);
+                let descendant_fee_sats = entry
+                    .fees
+                    .descendant
+                    .map(|b| (b * 100_000_000.0).round() as u64);
+                let pkg = classify_mempool_package(
+                    fee_sats,
+                    entry.vsize,
+                    entry.ancestorcount,
+                    entry.ancestorsize,
+                    ancestor_fee_sats,
+                    entry.descendantcount,
+                    entry.descendantsize,
+                    descendant_fee_sats,
+                );
                 entries.push(VerboseMempoolEntry {
                     txid,
                     fee: fee_sats,
@@ -2883,6 +3055,10 @@ impl BitcoinRpc {
                     time: entry.time,
                     is_rbf: entry.bip125_replaceable,
                     is_segwit,
+                    is_package: pkg.is_package,
+                    is_1p1c: pkg.is_1p1c,
+                    is_cpfp: pkg.is_cpfp,
+                    is_chain: pkg.is_chain,
                 });
             }
         }
@@ -4468,6 +4644,133 @@ mod raw_parity {
             mismatches.is_empty(),
             "{} field(s) differ between the raw and JSON paths",
             mismatches.len()
+        );
+    }
+
+    #[test]
+    fn classify_mempool_package_cases() {
+        // Standalone priced tx
+        assert_eq!(
+            classify_mempool_package(
+                500,
+                200,
+                1,
+                200,
+                Some(500),
+                1,
+                200,
+                Some(500)
+            ),
+            PackageFlags::default()
+        );
+        // Standalone 0-fee tx (not a package)
+        assert_eq!(
+            classify_mempool_package(0, 200, 1, 200, Some(0), 1, 200, Some(0)),
+            PackageFlags::default()
+        );
+        // Flat-rate 2-tx pair (1.0 vs 1.02 sat/vB) -> All Packages only, not CPFP/1P1C/Chain
+        assert_eq!(
+            classify_mempool_package(
+                200,
+                200,
+                1,
+                200,
+                Some(200),
+                2,
+                400,
+                Some(404)
+            ),
+            PackageFlags {
+                is_package: true,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
+            }
+        );
+        // Symmetric CPFP boost: parent 1 sat/vB (200 sat/200 vB), child 5 sat/vB (1000 sat/200 vB)
+        // Combined = 3.0 sat/vB (>= 1.5x and +2.0 >= +1.0 sat/vB) -> BOTH parent and child get is_cpfp
+        let cpfp_parent = classify_mempool_package(
+            200,
+            200,
+            1,
+            200,
+            Some(200),
+            2,
+            400,
+            Some(1_200),
+        );
+        let cpfp_child = classify_mempool_package(
+            1_000,
+            200,
+            2,
+            400,
+            Some(1_200),
+            1,
+            200,
+            Some(1_000),
+        );
+        assert_eq!(
+            cpfp_parent,
+            PackageFlags {
+                is_package: true,
+                is_1p1c: false,
+                is_cpfp: true,
+                is_chain: false,
+            }
+        );
+        assert_eq!(cpfp_child, cpfp_parent);
+
+        // BIP-331 0-fee 1P1C parent & child -> is_1p1c = true, is_cpfp = false (distinct)
+        let p1c_parent = classify_mempool_package(
+            0,
+            140,
+            1,
+            140,
+            Some(0),
+            2,
+            280,
+            Some(650),
+        );
+        let p1c_child = classify_mempool_package(
+            650,
+            140,
+            2,
+            280,
+            Some(650),
+            1,
+            140,
+            Some(650),
+        );
+        assert_eq!(
+            p1c_parent,
+            PackageFlags {
+                is_package: true,
+                is_1p1c: true,
+                is_cpfp: false,
+                is_chain: false,
+            }
+        );
+        assert_eq!(p1c_child, p1c_parent);
+
+        // 3-tx flat-rate Runes chain (middle tx: anc=2, desc=2 -> anc+desc == 4 > 3)
+        let runes_chain = classify_mempool_package(
+            200,
+            200,
+            2,
+            400,
+            Some(400),
+            2,
+            400,
+            Some(400),
+        );
+        assert_eq!(
+            runes_chain,
+            PackageFlags {
+                is_package: true,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: true,
+            }
         );
     }
 }

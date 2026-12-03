@@ -2950,6 +2950,71 @@ runScenario('30. Post-perf audit hardening (LOD bitmasks, settled-col anchor, li
     );
 });
 
+// ── Scenario 31: Packages X-Ray pill (bit 11) + sub-filters (12..14) + 1P1C ring ─
+runScenario('31. Packages X-Ray pill & sub-filters (All/1P1C/CPFP/Chains) match flags and draw cyan 1P1C ring', () => {
+    const pkgFlags = (1 << 9) | (1 << 7) | timeline.TX_PACKAGE; // META_KNOWN | RBF | PACKAGE
+    const rescueFlags = pkgFlags | timeline.TX_PACKAGE_1P1C;
+    const cpfpFlags = pkgFlags | timeline.TX_PACKAGE_CPFP;
+    const chainFlags = pkgFlags | timeline.TX_PACKAGE_CHAIN;
+    const soloFlags = (1 << 9) | (1 << 7);
+
+    assert(timeline.TX_PACKAGE === (1 << 18), 'TX_PACKAGE must equal 1 << 18');
+    assert(timeline.TX_PACKAGE_1P1C === (1 << 19), 'TX_PACKAGE_1P1C must equal 1 << 19');
+    assert(timeline.TX_PACKAGE_CPFP === (1 << 23), 'TX_PACKAGE_CPFP must equal 1 << 23');
+    assert(timeline.TX_PACKAGE_CHAIN === (1 << 24), 'TX_PACKAGE_CHAIN must equal 1 << 24');
+    assert((timeline.txXRayPillMask(soloFlags) & (1 << 11)) === 0, 'solo tx must not set pill 11');
+    assert((timeline.txXRayPillMask(pkgFlags) & (1 << 11)) !== 0, 'package tx must set pill 11');
+    assert((timeline.txXRayPillMask(rescueFlags) & (1 << 12)) !== 0, '1P1C rescue tx must set sub-bit 12');
+    assert((timeline.txXRayPillMask(cpfpFlags) & (1 << 13)) !== 0, 'CPFP tx must set sub-bit 13');
+    assert((timeline.txXRayPillMask(chainFlags) & (1 << 14)) !== 0, 'Chains tx must set sub-bit 14');
+    assert(timeline.txMatchesXRayMask(pkgFlags, 1 << 11), 'txMatchesXRayMask pill 11 must match TX_PACKAGE');
+    assert(timeline.txMatchesXRayMask(rescueFlags, (1 << 11) | (1 << 12)), 'Packages: 1P1C must match rescue tx');
+    assert(!timeline.txMatchesXRayMask(cpfpFlags, (1 << 11) | (1 << 12)), 'Packages: 1P1C must reject non-1P1C CPFP tx');
+    assert(timeline.txMatchesXRayMask(cpfpFlags, (1 << 11) | (1 << 13)), 'Packages: CPFP must match CPFP tx');
+    assert(timeline.txMatchesXRayMask(chainFlags, (1 << 11) | (1 << 14)), 'Packages: Chains must match 3+ chain tx');
+    assert(timeline.txMatchesXRayMask(rescueFlags, (1 << 0) | (1 << 11) | (1 << 12)), 'RBF + Packages: 1P1C AND mask must match');
+    assert(!timeline.txMatchesXRayMask(soloFlags, 1 << 11), 'txMatchesXRayMask pill 11 must reject solo tx');
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ virtualX: 500, width: 1000, height: 500, zoom: 1.0, viewOffset: 0 });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+
+    const bSolo = sse.buildBlip({ txid: txid(31001), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 20, flags: soloFlags }, 100, 100, 0, nowSec - 20, false);
+    const bRescue = sse.buildBlip({ txid: txid(31002), fee: 0, vsize: 140, value: 50000, first_seen: nowSec - 20, flags: rescueFlags }, 150, 150, 0, nowSec - 20, false);
+    sse.registerBlipInSeg(seg, bSolo);
+    sse.registerBlipInSeg(seg, bRescue);
+
+    // Overview batched render with Packages pill active should stroke a cyan (#22d3ee) ring around bRescue
+    const strokes = [];
+    let curStroke = '';
+    let curPathRects = [];
+    const spyCtx = {
+        save() {}, restore() {}, moveTo() {}, lineTo() {}, closePath() {},
+        fill() {}, fillRect() {}, setLineDash() {}, createLinearGradient() { return { addColorStop() {} }; },
+        beginPath() { curPathRects = []; },
+        rect(x, y, w, h) { curPathRects.push({ x, y, w, h }); },
+        stroke() {
+            if (curPathRects.length > 0) {
+                strokes.push({ style: curStroke, rects: curPathRects.slice() });
+            }
+        },
+        get fillStyle() { return ''; }, set fillStyle(_) {},
+        get strokeStyle() { return curStroke; }, set strokeStyle(v) { curStroke = v; },
+        set lineWidth(_) {},
+        strokeRect(x, y, w, h) { strokes.push({ style: curStroke, rects: [{ x, y, w, h }] }); },
+    };
+
+    s._spotlightBand = -1;
+    s._spotlightXray = 1 << 11;
+    render.drawFlatlineSegment(spyCtx, seg, 500, -500, 1000, 300, '#00e676', true, nowSec, 60, false);
+    assert(
+        strokes.some((st) => st.style.includes('34, 211, 238') && st.rects.length === 1),
+        'Packages X-Ray spotlight must render cyan ring for TX_PACKAGE_1P1C bricks',
+    );
+    s._spotlightXray = 0;
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

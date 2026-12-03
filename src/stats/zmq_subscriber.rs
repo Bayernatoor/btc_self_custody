@@ -33,6 +33,7 @@ use zeromq::{Socket, SocketRecv, SubSocket};
 use super::api::StatsState;
 use super::db;
 use super::error::StatsError;
+use super::heartbeat_sync::TxFlags;
 use super::notable::{
     classify_tx, extract_readable_op_return, hash_script_pubkey,
     ClassifyContext, Outpoint, ParsedTx, TxInputView, TxOutputView,
@@ -861,12 +862,12 @@ async fn process_rawtx_batch(
     }
     let txids: Vec<String> =
         batch.iter().map(|(p, _)| p.txid.clone()).collect();
-    let rpc_results: Vec<Option<(u64, u32)>> =
+    let rpc_results: Vec<Option<super::rpc::MempoolEntryInfo>> =
         match state.rpc.get_mempool_entries_batch(&txids).await {
             Ok(entries) if entries.len() == batch.len() => entries
                 .into_iter()
                 .map(|(txid, opt)| match opt {
-                    Some(entry) => Some((entry.fee, entry.vsize)),
+                    Some(entry) => Some(entry),
                     None => {
                         let n = rpc_fail.fetch_add(1, Ordering::Relaxed) + 1;
                         if n <= 5 {
@@ -919,8 +920,9 @@ async fn process_rawtx_batch(
             || parsed.value >= WHALE_THRESHOLD_BTC_SATS)
             && !parsed.inputs.is_empty()
             && parsed.inputs.len() <= 20;
-        let is_fee_candidate = mempool_meta.is_some_and(|(fee, vsize)| {
-            vsize > 0 && (fee as f64 / vsize as f64 >= 50.0 || fee >= 500_000)
+        let is_fee_candidate = mempool_meta.as_ref().is_some_and(|e| {
+            e.vsize > 0
+                && (e.fee as f64 / e.vsize as f64 >= 50.0 || e.fee >= 500_000)
         });
         if is_whale_candidate || is_fee_candidate {
             slow_items.push((parsed, now, mempool_meta));
@@ -965,15 +967,29 @@ async fn finalize_rawtx(
     persist_tx: &mpsc::Sender<PersistTxJob>,
     mut parsed: ParsedTx,
     now: u64,
-    mempool_meta: Option<(u64, u32)>,
+    mempool_meta: Option<super::rpc::MempoolEntryInfo>,
     tx_count: &AtomicU64,
     rpc_fail: &AtomicU64,
     persist_dropped: &AtomicU64,
 ) {
-    let (fee_opt, vsize) = match mempool_meta {
-        Some((f, v)) => (Some(f), v),
+    let (fee_opt, vsize) = match &mempool_meta {
+        Some(e) => (Some(e.fee), e.vsize),
         None => (None, parsed.computed_vsize),
     };
+    if let Some(e) = &mempool_meta {
+        if e.is_package || e.is_1p1c || e.is_cpfp || e.is_chain {
+            parsed.protocol_flags |= TxFlags::PACKAGE;
+        }
+        if e.is_1p1c {
+            parsed.protocol_flags |= TxFlags::PACKAGE_1P1C;
+        }
+        if e.is_cpfp {
+            parsed.protocol_flags |= TxFlags::PACKAGE_CPFP;
+        }
+        if e.is_chain {
+            parsed.protocol_flags |= TxFlags::PACKAGE_CHAIN;
+        }
+    }
 
     let price_usd = state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
 
@@ -1075,7 +1091,8 @@ async fn finalize_rawtx(
 
     // Only publish to Heartbeat v2 store & SSE when `getmempoolentry` succeeded
     // (preserving Heartbeat membership/fee invariants).
-    if let Some((fee, vsize)) = mempool_meta {
+    if let Some(entry) = &mempool_meta {
+        let (fee, vsize) = (entry.fee, entry.vsize);
         state.heartbeat_store.enrich_tx(
             parsed.txid.clone(),
             fee,
@@ -1084,6 +1101,41 @@ async fn finalize_rawtx(
             enriched.flags_bits,
             parsed.op_return_text.clone(),
         );
+
+        // Live parent package propagation: when a child arrives spending an
+        // unconfirmed parent already sitting in HeartbeatStore, immediately
+        // tag those direct parents with `TxFlags::PACKAGE` (plus `PACKAGE_1P1C`,
+        // `PACKAGE_CPFP`, or `PACKAGE_CHAIN` when applicable) so both parent
+        // and child light up together in the Packages X-Ray spotlight with
+        // zero extra RPCs.
+        if !entry.depends.is_empty() {
+            let mut parent_flags = TxFlags::PACKAGE;
+            if entry.is_1p1c {
+                parent_flags |= TxFlags::PACKAGE_1P1C;
+            }
+            if entry.is_cpfp {
+                parent_flags |= TxFlags::PACKAGE_CPFP;
+            }
+            if entry.is_chain {
+                parent_flags |= TxFlags::PACKAGE_CHAIN;
+            }
+            let parent_updates: Vec<
+                super::heartbeat_sync::TxMetadataHydration,
+            > = entry
+                .depends
+                .iter()
+                .map(|parent_txid| super::heartbeat_sync::TxMetadataHydration {
+                    txid: parent_txid.clone(),
+                    first_seen: None,
+                    fee: None,
+                    vsize: None,
+                    value: None,
+                    flags: parent_flags,
+                    op_return_text: None,
+                })
+                .collect();
+            state.heartbeat_store.hydrate_details(&parent_updates);
+        }
 
         if sender.receiver_count() > 0 {
             let _ = sender.send(enriched.event);
@@ -1106,7 +1158,8 @@ async fn finalize_rawtx(
     // (`mempool_meta.is_some()` proves it passed mempool acceptance and evicted
     // any conflicting earlier mempool transaction spending the same outpoint).
     let detected_rbf_replacements: Vec<super::notable::DetectedRbfReplacement> =
-        if let Some((fee, vsize)) = mempool_meta {
+        if let Some(entry) = &mempool_meta {
+            let (fee, vsize) = (entry.fee, entry.vsize);
             let input_ops: Vec<super::notable::Outpoint> = parsed
                 .inputs
                 .iter()
@@ -1183,7 +1236,7 @@ async fn finalize_rawtx(
     // ZMQ/SSE fan-out during a SQLite WAL checkpoint.
     let job = PersistTxJob {
         txid: parsed.txid,
-        mempool_meta,
+        mempool_meta: mempool_meta.map(|e| (e.fee, e.vsize)),
         fee_opt,
         vsize,
         value: parsed.value,

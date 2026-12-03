@@ -971,9 +971,13 @@ pub fn spawn_background_tasks(
                                             fee: Some(entry.fee),
                                             vsize: Some(entry.vsize),
                                             value: None,
-                                            flags: super::heartbeat_sync::TxFlags::from_mempool_meta(
+                                            flags: super::heartbeat_sync::TxFlags::from_mempool_entry(
                                                 entry.is_rbf,
                                                 entry.is_segwit,
+                                                entry.is_package,
+                                                entry.is_1p1c,
+                                                entry.is_cpfp,
+                                                entry.is_chain,
                                             ),
                                             op_return_text: None,
                                             first_seen: None,
@@ -1153,9 +1157,13 @@ fn verbose_entries_to_hydration(
             fee: Some(e.fee),
             vsize: Some(e.vsize),
             value: None,
-            flags: super::heartbeat_sync::TxFlags::from_mempool_meta(
+            flags: super::heartbeat_sync::TxFlags::from_mempool_entry(
                 e.is_rbf,
                 e.is_segwit,
+                e.is_package,
+                e.is_1p1c,
+                e.is_cpfp,
+                e.is_chain,
             ),
             op_return_text: None,
         })

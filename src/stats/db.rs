@@ -3634,6 +3634,14 @@ pub fn insert_missing_mempool_txs(
                 fee: entry.fee,
                 vsize: entry.vsize,
                 first_seen,
+                tx_flags: super::heartbeat_sync::TxFlags::from_mempool_entry(
+                    entry.is_rbf,
+                    entry.is_segwit,
+                    entry.is_package,
+                    entry.is_1p1c,
+                    entry.is_cpfp,
+                    entry.is_chain,
+                ),
                 ..Default::default()
             },
         )?;
@@ -8229,6 +8237,10 @@ mod tests {
                 time: 1700000000,
                 is_rbf: false,
                 is_segwit: true,
+                is_package: false,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
             },
             crate::stats::rpc::VerboseMempoolEntry {
                 txid: "tx2".to_string(),
@@ -8237,6 +8249,10 @@ mod tests {
                 time: 1700000500,
                 is_rbf: true,
                 is_segwit: true,
+                is_package: true,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
             },
             crate::stats::rpc::VerboseMempoolEntry {
                 txid: "tx3".to_string(),
@@ -8245,6 +8261,10 @@ mod tests {
                 time: 0,
                 is_rbf: false,
                 is_segwit: false,
+                is_package: false,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
             },
         ];
         let inserted =
@@ -8283,6 +8303,10 @@ mod tests {
                 time: 1700000100 + i,
                 is_rbf: false,
                 is_segwit: true,
+                is_package: false,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
             })
             .collect();
         let capped =

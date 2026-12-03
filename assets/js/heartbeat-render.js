@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
@@ -316,10 +316,22 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     } else {
         lines.push('First seen: Already waiting (time unknown)');
     }
+    // Show package membership badge in hover tooltip so visitors can spot CPFP
+    // boosts, multi-tx chains, and provable 0-fee 1P1C rescues immediately.
+    var bFlags = blip.flags || 0;
+    if (bFlags & TX_PACKAGE_1P1C) {
+        lines.push({ text: 'Package: 0-fee 1P1C rescue (click to inspect tree)', color: '#22d3ee' });
+    } else if (bFlags & TX_PACKAGE_CPFP) {
+        lines.push({ text: 'Package: CPFP fee boost (click to inspect tree)', color: '#34d399' });
+    } else if (bFlags & TX_PACKAGE_CHAIN) {
+        lines.push({ text: 'Package: multi-tx chain 3+ (click to inspect tree)', color: '#94a3b8' });
+    } else if (bFlags & TX_PACKAGE) {
+        lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#22d3ee' });
+    }
     // When a script-level X-Ray filter (bits 3..9) is active on a cold-boot brick
     // whose raw scripts were not yet parsed (SCRIPT_PARSED = 1 << 10), say so honestly.
     var spotXrayTip = _hb && _hb._spotlightXray ? (_hb._spotlightXray | 0) : 0;
-    if ((spotXrayTip & 0x3f8) !== 0 && !((blip.flags || 0) & (1 << 10))) {
+    if ((spotXrayTip & 0x3f8) !== 0 && !(bFlags & (1 << 10))) {
         lines.push({ text: 'Script not inspected (predates restart)', color: 'rgba(148, 163, 184, 0.9)' });
     }
     // Show the "open detail" hint only when the live PinnedTxPanel callback isn't wired.
@@ -1736,6 +1748,7 @@ var _poolMid = createColorPool();
 var _poolSettled = createColorPool();
 var _poolNotable = createColorPool();
 var _poolNotableEdges = createRectBucket();
+var _poolPkg1p1cRings = createRectBucket();
 var _poolAbsorbing = [];
 // 4 quantized alpha tiers for shatter particles (turns ~6,000 CSS parses & fillRects
 // during block confirmation into ~16-32 batched beginPath()+rect()+fill() calls).
@@ -2103,6 +2116,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
     _poolNotableEdges.len = 0;
+    _poolPkg1p1cRings.len = 0;
     var absCount = 0;
 
     // Below ~0.56x zoom, 5px columns are < 2.8 screen px wide: draw bricks seamlessly
@@ -2240,6 +2254,12 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
             pushColorRect(_poolSettled, baseColor, rx, ry, rw, rh);
         }
 
+        // Highlight provable 0-fee 1P1C package-relayed rescues with a crisp cyan
+        // accent ring when the Packages X-Ray pill (bit 11) is active.
+        if (!dimmedBySpot && (spotXray & (1 << 11)) !== 0 && ((blip.flags || 0) & TX_PACKAGE_1P1C) !== 0 && rw >= 2 && rh >= 3) {
+            pushRect(_poolPkg1p1cRings, rx, ry, rw, rh);
+        }
+
         if (isPinnedHere) {
             hasPinned = true;
             pinnedRx = rx; pinnedRy = ry; pinnedRw = rw; pinnedRh = rh;
@@ -2277,6 +2297,19 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
             }
         }
         ctx.fill();
+    }
+
+    // 3. Batched cyan accent rings for provable 0-fee 1P1C package rescues
+    var pkg1p1cLen = _poolPkg1p1cRings.len;
+    if (pkg1p1cLen > 0) {
+        var pkgBuf = _poolPkg1p1cRings.buf;
+        ctx.strokeStyle = 'rgba(34, 211, 238, ' + (0.92 * rf).toFixed(2) + ')';
+        ctx.lineWidth = Math.max(1.0, Math.min(1.8, zoom * 0.45));
+        ctx.beginPath();
+        for (var pi = 0; pi < pkg1p1cLen; pi += 4) {
+            ctx.rect(pkgBuf[pi] - 0.5, pkgBuf[pi + 1] - 0.5, pkgBuf[pi + 2] + 1, pkgBuf[pi + 3] + 1);
+        }
+        ctx.stroke();
     }
 
     // 4. Alpha-bucketed batched block-inclusion shatter particles
@@ -2710,6 +2743,22 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                                 // Inset by half lineWidth so stroke stays inside the rect
                                 ctx.strokeRect(rx + ins, ry + ins, rw - lw, rh - lw);
                             }
+                        }
+                    }
+
+                    // Cyan accent ring on BIP-331 0-fee 1P1C package rescues when
+                    // the Packages X-Ray pill (bit 11) is active at zoom >= 4.
+                    if (!dimmedZoom && (spotXrayZoom & (1 << 11)) !== 0 && ((blip.flags || 0) & TX_PACKAGE_1P1C) !== 0) {
+                        var pkgLw = Math.max(1.5, Math.min(2.5, zoom * 0.35));
+                        var pkgIns = pkgLw / 2;
+                        ctx.strokeStyle = 'rgba(34, 211, 238, 0.95)';
+                        ctx.lineWidth = pkgLw;
+                        if (useRound) {
+                            ctx.beginPath();
+                            roundRect(ctx, rx + pkgIns, ry + pkgIns, Math.max(0.5, rw - pkgLw), Math.max(0.5, rh - pkgLw), Math.max(cornerR - pkgIns, 0));
+                            ctx.stroke();
+                        } else {
+                            ctx.strokeRect(rx + pkgIns, ry + pkgIns, Math.max(0.5, rw - pkgLw), Math.max(0.5, rh - pkgLw));
                         }
                     }
 

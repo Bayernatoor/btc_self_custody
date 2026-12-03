@@ -38,6 +38,8 @@ use crate::stats::heartbeat_client::{
 };
 use crate::stats::heartbeat_sync::{
     FeeBandStat, FeeBandSummary, QueuePosition, XRaySummary, XRAY_PILL_COUNT,
+    XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL, XRAY_PKG_BIT_CHAIN, XRAY_PKG_BIT_CPFP,
+    XRAY_PKG_SUB_BITS,
 };
 use crate::stats::types::HofCategory;
 
@@ -892,7 +894,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     view! {
         <Title text="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"/>
-        <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks colored by fee band, cardiac block spikes, 11-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
+        <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks colored by fee band, cardiac block spikes, 12-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
 
         // On large screens (>1800px viewport) the whole heartbeat page breaks out
@@ -2927,7 +2929,15 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     }
                                 }
                                 on:click=move |_| {
-                                    let next_mask = spotlight_xray.get_untracked() ^ bit;
+                                    let cur = spotlight_xray.get_untracked();
+                                    let next_mask = if bit == XRAY_PKG_BIT_ALL
+                                        && (cur & XRAY_PKG_BIT_ALL) != 0
+                                    {
+                                        // Turning off Packages also clears any active sub-filter bit.
+                                        cur & !(XRAY_PKG_BIT_ALL | XRAY_PKG_SUB_BITS)
+                                    } else {
+                                        cur ^ bit
+                                    };
                                     set_spotlight_xray.set(next_mask);
                                     let band = spotlight_band.get_untracked();
                                     #[cfg(feature = "hydrate")]
@@ -2954,6 +2964,97 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }
                     }).collect_view()}
                 </div>
+
+                // Contextual Packages sub-filter row: appears only while the
+                // Packages pill is active so visitors can cut through Runes
+                // chains in 1 click without bloating the top X-Ray strip.
+                {move || {
+                    if spotlight_tab.get() != 1
+                        || (spotlight_xray.get() & XRAY_PKG_BIT_ALL) == 0
+                    {
+                        return None;
+                    }
+                    let xr = xray_summary.get();
+                    let cur_sub = spotlight_xray.get() & XRAY_PKG_SUB_BITS;
+                    let sub_options: [(u32, &str, &str, u64, &str); 4] = [
+                        (
+                            0,
+                            "All",
+                            "#22d3ee",
+                            xr.counts[11],
+                            "All unconfirmed parent/child packages (ancestorcount > 1 or descendantcount > 1).",
+                        ),
+                        (
+                            XRAY_PKG_BIT_1P1C,
+                            "1P1C (0-fee)",
+                            "#22d3ee",
+                            xr.pkg_1p1c_count,
+                            "BIP-331 0-fee 1-parent-1-child rescues: a 0-sat parent sponsored by a paying child (both v3/TRUC and v2).",
+                        ),
+                        (
+                            XRAY_PKG_BIT_CPFP,
+                            "CPFP Boost",
+                            "#34d399",
+                            xr.pkg_cpfp_count,
+                            "Non-zero-fee CPFP fee-bump rescues where a child lifts the effective package fee rate by at least 1.5x and +1 sat/vB.",
+                        ),
+                        (
+                            XRAY_PKG_BIT_CHAIN,
+                            "Chains (3+)",
+                            "#94a3b8",
+                            xr.pkg_chain_count,
+                            "Multi-hop unconfirmed chains or clusters of 3+ transactions (such as Runes minting or batched payout chains).",
+                        ),
+                    ];
+                    Some(view! {
+                        <div class="flex flex-wrap items-center gap-1.5 pt-1.5 mt-1 border-t border-white/[0.08] text-[11px] sm:text-xs">
+                            <span class="text-[10px] sm:text-[11px] uppercase tracking-wider text-white/55 font-semibold mr-1">
+                                "Package type"
+                            </span>
+                            {sub_options.into_iter().map(|(sub_bit, lbl, accent, count, tip)| {
+                                let is_active = cur_sub == sub_bit;
+                                let count_txt = format_compact_count(count);
+                                view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=if is_active { "true" } else { "false" }
+                                        data-tip=tip
+                                        class=if is_active {
+                                            "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
+                                        } else {
+                                            "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
+                                        }
+                                        style=if is_active {
+                                            format!("border-color:{accent};background:{accent}24;color:#ffffff")
+                                        } else {
+                                            String::new()
+                                        }
+                                        on:click=move |_| {
+                                            let base = spotlight_xray.get_untracked()
+                                                & !XRAY_PKG_SUB_BITS;
+                                            let next_mask = base | XRAY_PKG_BIT_ALL | sub_bit;
+                                            set_spotlight_xray.set(next_mask);
+                                            let band = spotlight_band.get_untracked();
+                                            #[cfg(feature = "hydrate")]
+                                            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                                                c.set_spotlight(band, next_mask);
+                                                return;
+                                            }
+                                            hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
+                                        }
+                                    >
+                                        <span
+                                            class="w-1.5 h-1.5 rounded-full shrink-0"
+                                            style=format!("background-color:{accent}")
+                                        ></span>
+                                        <span>{lbl}</span>
+                                        <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">{count_txt}</span>
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+                    })
+                }}
             </div>
 
             // ── Phase 2: Vital Signs Panel ────────────────────
@@ -3509,7 +3610,7 @@ struct XRayPillMeta {
 }
 
 /// Fixed Mempool X-Ray pill definitions ordered identically to
-/// `heartbeat_sync::xray_matches` and JS `txMatchesXRayMask` (`0..11`).
+/// `heartbeat_sync::xray_matches` and JS `txMatchesXRayMask` (`0..12`).
 const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
     XRayPillMeta {
         label: "RBF",
@@ -3576,6 +3677,12 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
         color: "#ffd700",
         denom: XRayDenominator::Total,
         description: "Whales, round-number BTC transfers, consolidations, fan-outs, fee outliers, large inscriptions, and OP_RETURN messages.",
+    },
+    XRayPillMeta {
+        label: "Packages",
+        color: "#22d3ee",
+        denom: XRayDenominator::MetaKnown,
+        description: "Unconfirmed transactions in a multi-tx parent/child package or CPFP chain (100% mempool coverage from Core).\n\nZero-fee 1P1C package-relayed rescues show a cyan ring; click any brick to inspect its full lineage tree.",
     },
 ];
 
@@ -3645,6 +3752,15 @@ fn format_xray_chip_tooltip(
     format!("{}\n\n{stat_line}", meta.description)
 }
 
+/// Format a count concisely for compact sub-filter badges (`0`, `42`, `12.4k`).
+fn format_compact_count(count: u64) -> String {
+    if count >= 1_000 {
+        format!("{:.1}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
 /// Honest coverage indicator shown in the X-Ray header whenever fewer than 99%
 /// of the mempool has had raw scripts inspected (e.g. shortly after a restart).
 fn format_xray_coverage_note(xr: XRaySummary) -> Option<(String, String)> {
@@ -3657,7 +3773,7 @@ fn format_xray_coverage_note(xr: XRaySummary) -> Option<(String, String)> {
     }
     let badge = format!("{pct:.0}% scripts inspected");
     let tip = format!(
-        "RBF, SegWit, and Legacy cover all {} mempool txs from Core.\n\nScript features (Taproot, P2A, v3, OP_RETURN, Runes, Inscriptions, Multisig) are parsed from live rawtx since restart; uninspected older backlog txs are excluded from script %.\n\n{} of {} txs script-inspected ({pct:.1}%)",
+        "RBF, SegWit, Legacy, and Packages cover all {} mempool txs from Core.\n\nScript features (Taproot, P2A, v3, OP_RETURN, Runes, Inscriptions, Multisig) are parsed from live rawtx since restart; uninspected older backlog txs are excluded from script %.\n\n{} of {} txs script-inspected ({pct:.1}%)",
         super::helpers::format_number(xr.meta_known_txs),
         super::helpers::format_number(xr.script_parsed_txs),
         super::helpers::format_number(xr.total_txs),
@@ -3666,7 +3782,7 @@ fn format_xray_coverage_note(xr: XRaySummary) -> Option<(String, String)> {
 }
 
 /// Unified active spotlight pill label combining optional Fee Band + 1..N X-Ray
-/// pills + exact matched transaction count.
+/// pills (including contextual Packages sub-filters) + exact matched tx count.
 fn format_active_spotlight_label(
     band: Option<usize>,
     xray_mask: u32,
@@ -3679,8 +3795,22 @@ fn format_active_spotlight_label(
         }
     }
     for (idx, meta) in XRAY_PILL_META.iter().enumerate() {
-        if (xray_mask & (1u32 << idx)) != 0 {
-            parts.push(meta.label);
+        let bit = 1u32 << idx;
+        if (xray_mask & bit) != 0 {
+            if bit == XRAY_PKG_BIT_ALL {
+                let pkg_label = if (xray_mask & XRAY_PKG_BIT_1P1C) != 0 {
+                    "Packages: 1P1C"
+                } else if (xray_mask & XRAY_PKG_BIT_CPFP) != 0 {
+                    "Packages: CPFP"
+                } else if (xray_mask & XRAY_PKG_BIT_CHAIN) != 0 {
+                    "Packages: Chains"
+                } else {
+                    meta.label
+                };
+                parts.push(pkg_label);
+            } else {
+                parts.push(meta.label);
+            }
         }
     }
     let joined = parts.join(" + ");
@@ -5299,12 +5429,20 @@ mod tests {
             total_txs: 10_000,
             meta_known_txs: 10_000,
             script_parsed_txs: 4_200,
-            counts: [0; 11],
+            counts: [0; crate::stats::heartbeat_sync::XRAY_PILL_COUNT],
+            pkg_1p1c_count: 14,
+            pkg_cpfp_count: 85,
+            pkg_chain_count: 1_100,
         };
         xr.counts[0] = 6_500; // RBF: 65% of 10k meta_known
         xr.counts[7] = 420; // Runes: 10% of 4.2k script_parsed (NOT 4.2% of 10k!)
+        xr.counts[11] = 1_200; // Packages: 12% of 10k meta_known
         assert_eq!(super::format_xray_chip_metrics(0, xr), "6.5k \u{00b7} 65%");
         assert_eq!(super::format_xray_chip_metrics(7, xr), "420 \u{00b7} 10%");
+        assert_eq!(
+            super::format_xray_chip_metrics(11, xr),
+            "1.2k \u{00b7} 12%"
+        );
         let (cov_badge, _) = super::format_xray_coverage_note(xr).unwrap();
         assert_eq!(cov_badge, "42% scripts inspected");
         xr.script_parsed_txs = 9_950;
@@ -5317,6 +5455,25 @@ mod tests {
                 Some(142),
             ),
             "Spotlight: < 1 + P2A + v3 / TRUC (142 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                None,
+                (1 << 5)
+                    | crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
+                    | crate::stats::heartbeat_sync::XRAY_PKG_BIT_1P1C,
+                Some(4),
+            ),
+            "Spotlight: v3 / TRUC + Packages: 1P1C (4 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                None,
+                crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
+                    | crate::stats::heartbeat_sync::XRAY_PKG_BIT_CPFP,
+                Some(85),
+            ),
+            "Spotlight: Packages: CPFP (85 txs)"
         );
     }
 }
