@@ -2371,19 +2371,18 @@ mod tests {
         assert_eq!(store.snapshot().stream_epoch, epoch_before);
 
         // Priced parent emitted an incremental TxDetails delta (not Resync).
-        match rx.try_recv().expect("delta for priced parent") {
-            ev => match ev.as_ref() {
-                StoreEvent::Delta(d) => match &d.delta.kind {
-                    DeltaKind::TxDetails { txid, flags, .. } => {
-                        assert_eq!(txid, &priced_parent);
-                        assert_eq!(*flags & pkg_flags, pkg_flags);
-                    }
-                    other => panic!("expected TxDetails, got {other:?}"),
-                },
-                StoreEvent::Resync(r) => {
-                    panic!("unexpected ResyncRequired: {r:?}")
+        let ev = rx.try_recv().expect("delta for priced parent");
+        match ev.as_ref() {
+            StoreEvent::Delta(d) => match &d.delta.kind {
+                DeltaKind::TxDetails { txid, flags, .. } => {
+                    assert_eq!(txid, &priced_parent);
+                    assert_eq!(*flags & pkg_flags, pkg_flags);
                 }
+                other => panic!("expected TxDetails, got {other:?}"),
             },
+            StoreEvent::Resync(r) => {
+                panic!("unexpected ResyncRequired: {r:?}")
+            }
         }
         assert!(rx.try_recv().is_err(), "no Resync or spurious delta");
 
@@ -2397,18 +2396,17 @@ mod tests {
             TxFlags::META_KNOWN | TxFlags::SEGWIT,
             None,
         );
-        match rx.try_recv().expect("delta for pending parent enrich") {
-            ev => match ev.as_ref() {
-                StoreEvent::Delta(d) => match &d.delta.kind {
-                    DeltaKind::TxDetails { txid, flags, .. } => {
-                        assert_eq!(txid, &pending_parent);
-                        assert_eq!(*flags & pkg_flags, pkg_flags);
-                        assert_ne!(*flags & TxFlags::SEGWIT, 0);
-                    }
-                    other => panic!("expected TxDetails, got {other:?}"),
-                },
-                StoreEvent::Resync(r) => panic!("unexpected Resync: {r:?}"),
+        let ev = rx.try_recv().expect("delta for pending parent enrich");
+        match ev.as_ref() {
+            StoreEvent::Delta(d) => match &d.delta.kind {
+                DeltaKind::TxDetails { txid, flags, .. } => {
+                    assert_eq!(txid, &pending_parent);
+                    assert_eq!(*flags & pkg_flags, pkg_flags);
+                    assert_ne!(*flags & TxFlags::SEGWIT, 0);
+                }
+                other => panic!("expected TxDetails, got {other:?}"),
             },
+            StoreEvent::Resync(r) => panic!("unexpected Resync: {r:?}"),
         }
 
         // Now staged parent gets sequence A -> observe_add delivers merged flags!
