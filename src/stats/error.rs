@@ -16,6 +16,39 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+/// Format a `reqwest::Error` with timeout/connect classification and its full
+/// `Error::source()` chain so logs show why an upstream RPC failed (e.g. timeout
+/// vs connection reset vs closed keep-alive socket) instead of reqwest's bare
+/// `"error sending request for url (...)"`.
+fn format_http_error(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    use std::fmt::Write as _;
+
+    let mut out = err.to_string();
+    let mut tags = Vec::new();
+    if err.is_timeout() {
+        tags.push("timeout");
+    }
+    if err.is_connect() {
+        tags.push("connect");
+    }
+    if err.is_body() {
+        tags.push("body");
+    }
+    if err.is_decode() {
+        tags.push("decode");
+    }
+    if !tags.is_empty() {
+        let _ = write!(out, " [{}]", tags.join(","));
+    }
+    let mut src = err.source();
+    while let Some(s) = src {
+        let _ = write!(out, " (caused by: {s})");
+        src = s.source();
+    }
+    out
+}
+
 /// Unified error enum covering all failure modes in the stats module.
 /// Implements `IntoResponse` so it can be returned directly from Axum handlers.
 #[derive(Debug, thiserror::Error)]
@@ -32,8 +65,8 @@ pub enum StatsError {
     #[error("Database error: {0}")]
     Db(#[from] rusqlite::Error),
 
-    /// External HTTP request failed (e.g. price API).
-    #[error("HTTP client error: {0}")]
+    /// External HTTP request failed (e.g. price API or Bitcoin Core RPC).
+    #[error("HTTP client error: {}", format_http_error(.0))]
     Http(#[from] reqwest::Error),
 
     /// Missing or invalid configuration.

@@ -430,6 +430,16 @@ pub fn spawn_background_tasks(
     // At 90s against a 60s TTL that was 114,557 misses in production, on a
     // cache with one key and a live refresher.
     //
+    // Pre-warm the 5 live dashboard RPC slots (blockchain, mempool, hashrate,
+    // 1-block & 6-block fee estimates) once at boot so the first visitor after
+    // a restart hits SWR immediately instead of waiting on a cold upstream fetch.
+    {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            state.rpc.warm_live_caches().await;
+        });
+    }
+
     // Refreshing inside the TTL also leaves slack for a failed fetch: at 45s
     // against 60s, one failure still leaves a valid entry.
     {

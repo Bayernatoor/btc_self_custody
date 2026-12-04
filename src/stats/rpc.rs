@@ -622,8 +622,10 @@ fn valid_id_list(ids: &[String]) -> bool {
 /// connection pooling, configurable timeouts, and per-method response caches
 /// (see [`rpc_cache`](super::rpc_cache)) that protect Core from request floods
 /// during `cs_main` stalls at block validation time.
+#[derive(Clone)]
 pub struct BitcoinRpc {
     client: Client,
+    request_timeout: Duration,
     url: String,
     user: String,
     password: String,
@@ -1435,9 +1437,9 @@ impl BitcoinRpc {
         Self {
             client: Client::builder()
                 .timeout(timeout)
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .pool_idle_timeout(std::time::Duration::from_secs(30))
-                .tcp_keepalive(std::time::Duration::from_secs(30))
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .pool_idle_timeout(std::time::Duration::from_secs(8))
+                .tcp_keepalive(std::time::Duration::from_secs(10))
                 // Bind the local socket to IPv4, which confines every
                 // connection to IPv4.
                 //
@@ -1459,6 +1461,7 @@ impl BitcoinRpc {
                 ))
                 .build()
                 .expect("Failed to build HTTP client"),
+            request_timeout: timeout,
             url,
             user,
             password,
@@ -1565,6 +1568,122 @@ impl BitcoinRpc {
             .clone()
     }
 
+    /// Per-attempt timeout cap for lightweight interactive read RPCs
+    /// (`getblockcount`, `getblockchaininfo`, `getmempoolinfo`,
+    /// `estimatesmartfee`, `getrawtransaction`, etc.). Bounds dead-socket
+    /// hangs to 10s so a single fresh-socket retry recovers quickly instead of
+    /// stalling the caller for a full 30s.
+    const LIGHTWEIGHT_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// Offload JSON deserialization above 256 KiB (`getblock` v2/v3,
+    /// `getrawmempool`) onto Tokio's blocking pool so multi-megabyte parses
+    /// never starve Axum request workers on the 2-vCPU droplet.
+    const OFFLOAD_JSON_THRESHOLD_BYTES: usize = 256 * 1024;
+
+    fn is_lightweight_rpc(method: &str) -> bool {
+        !matches!(
+            method,
+            "getblock" | "getrawmempool" | "gettxoutsetinfo" | "scantxoutset"
+        )
+    }
+
+    async fn parse_json_bytes<T, B>(bytes: B) -> Result<T, StatsError>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+        B: AsRef<[u8]> + Send + 'static,
+    {
+        if bytes.as_ref().len() > Self::OFFLOAD_JSON_THRESHOLD_BYTES {
+            tokio::task::spawn_blocking(move || {
+                serde_json::from_slice::<T>(bytes.as_ref())
+            })
+            .await
+            .map_err(|e| {
+                StatsError::Rpc(format!("RPC JSON parse task failed: {e}"))
+            })?
+            .map_err(|e| StatsError::Rpc(format!("invalid RPC JSON: {e}")))
+        } else {
+            serde_json::from_slice::<T>(bytes.as_ref())
+                .map_err(|e| StatsError::Rpc(format!("invalid RPC JSON: {e}")))
+        }
+    }
+
+    /// Execute one read-only JSON-RPC HTTP POST, returning the raw response
+    /// bytes. Retries once on a fresh TCP connection (`Connection: close`)
+    /// when a pooled keep-alive socket dies or a lightweight RPC times out.
+    async fn send_rpc_bytes(
+        &self,
+        method: &str,
+        body: &Value,
+    ) -> Result<impl AsRef<[u8]> + Send + 'static, StatsError> {
+        let lightweight = Self::is_lightweight_rpc(method);
+        let attempt_timeout = if lightweight {
+            self.request_timeout.min(Self::LIGHTWEIGHT_RPC_TIMEOUT)
+        } else {
+            self.request_timeout
+        };
+
+        let mut fresh_connection = false;
+        for attempt in 0..2u8 {
+            let started = std::time::Instant::now();
+            let mut req = self
+                .client
+                .post(&self.url)
+                .basic_auth(&self.user, Some(&self.password))
+                .timeout(attempt_timeout)
+                .json(body);
+            if fresh_connection {
+                req = req.header(reqwest::header::CONNECTION, "close");
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    if !resp.status().is_success() {
+                        return Err(StatsError::Rpc(format!(
+                            "RPC returned status {}",
+                            resp.status()
+                        )));
+                    }
+                    match resp.bytes().await {
+                        Ok(bytes) => return Ok(bytes),
+                        Err(e)
+                            if attempt == 0
+                                && (lightweight
+                                    || started.elapsed()
+                                        < Duration::from_secs(5)) =>
+                        {
+                            tracing::debug!(
+                                method,
+                                elapsed_ms = started.elapsed().as_millis(),
+                                "RPC body read failed ({e}); retrying on fresh connection"
+                            );
+                            fresh_connection = true;
+                        }
+                        Err(e) => return Err(StatsError::Http(e)),
+                    }
+                }
+                Err(e)
+                    if attempt == 0
+                        && (e.is_timeout()
+                            || e.is_connect()
+                            || e.is_request()
+                            || e.is_body())
+                        && (lightweight
+                            || started.elapsed() < Duration::from_secs(5)) =>
+                {
+                    tracing::debug!(
+                        method,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        timeout = e.is_timeout(),
+                        connect = e.is_connect(),
+                        "RPC transport error ({e}); retrying on fresh connection"
+                    );
+                    fresh_connection = true;
+                }
+                Err(e) => return Err(StatsError::Http(e)),
+            }
+        }
+        unreachable!("loop returns on attempt 1")
+    }
+
     /// Send a JSON-RPC 1.0 request to Bitcoin Core.
     async fn call(
         &self,
@@ -1578,22 +1697,8 @@ impl BitcoinRpc {
             "params": params,
         });
 
-        let resp = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&body)
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            return Err(StatsError::Rpc(format!(
-                "RPC returned status {}",
-                resp.status()
-            )));
-        }
-
-        let mut result: Value = resp.json().await?;
+        let bytes = self.send_rpc_bytes(method, &body).await?;
+        let mut result: Value = Self::parse_json_bytes(bytes).await?;
 
         if let Some(error) = result.get("error") {
             if !error.is_null() {
@@ -1612,7 +1717,7 @@ impl BitcoinRpc {
     /// fields: a full Value tree of that is a ~50-90MB transient spike on the
     /// memory-tight droplet. `call` stays for the small / dynamically-shaped
     /// responses where a Value is fine.
-    async fn call_typed<T: serde::de::DeserializeOwned>(
+    async fn call_typed<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         method: &str,
         params: &[Value],
@@ -1624,24 +1729,8 @@ impl BitcoinRpc {
             "params": params,
         });
 
-        let resp = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&body)
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            return Err(StatsError::Rpc(format!(
-                "RPC returned status {}",
-                resp.status()
-            )));
-        }
-
-        // reqwest buffers the body then `from_slice`s straight into T, no
-        // intermediate Value tree.
-        let parsed: RpcResponse<T> = resp.json().await?;
+        let bytes = self.send_rpc_bytes(method, &body).await?;
+        let parsed: RpcResponse<T> = Self::parse_json_bytes(bytes).await?;
         if let Some(error) = parsed.error {
             if !error.is_null() {
                 return Err(StatsError::Rpc(format!("RPC error: {error}")));
@@ -1652,20 +1741,30 @@ impl BitcoinRpc {
         })
     }
 
+    /// Pre-warm all five live dashboard RPC slots once at startup so the first
+    /// visitor after a restart never waits on a cold upstream fetch.
+    pub async fn warm_live_caches(&self) {
+        let _ = tokio::join!(
+            self.get_blockchain_info(),
+            self.get_mempool_info(),
+            self.get_network_hashps(),
+            self.estimate_smart_fee(1),
+            self.estimate_smart_fee(6),
+        );
+    }
+
     /// Call `getblockchaininfo` - returns chain state, tip height, difficulty.
-    /// Cached with a 30s TTL acting as a backstop; the primary freshness
-    /// mechanism is explicit invalidation from the ZMQ `hashblock` handler
-    /// (see [`Self::invalidate_tip_caches`]) which fires every time a new
-    /// block arrives. Returns `(info, is_stale)` where `is_stale` is true
-    /// when the upstream call failed and the cache fell back to the last known
-    /// value. Use [`Self::get_blockchain_info_fresh`] for paths that must
-    /// bypass the cache (ingest, ZMQ refreshes).
+    /// Cached with a 30s TTL + non-blocking stale-while-revalidate; ZMQ
+    /// `hashblock` marks the slot stale via [`Self::invalidate_tip_caches`]
+    /// without discarding the last reading. Use [`Self::get_blockchain_info_fresh`]
+    /// for paths that must bypass the cache (ingest, ZMQ refreshes).
     pub async fn get_blockchain_info(
         &self,
     ) -> Result<(BlockchainInfo, bool), StatsError> {
+        let rpc = self.clone();
         self.blockchain_info_cache
-            .get_or_fetch(BLOCKCHAIN_INFO_TTL, || {
-                self.get_blockchain_info_fresh()
+            .get_or_fetch_swr(BLOCKCHAIN_INFO_TTL, move || async move {
+                rpc.get_blockchain_info_fresh().await
             })
             .await
     }
@@ -1679,12 +1778,13 @@ impl BitcoinRpc {
             .map_err(|e| StatsError::Rpc(e.to_string()))
     }
 
-    /// Estimated network hash rate (hashes per second). Cached with a 60s TTL.
-    /// Returns `(hashrate, is_stale)`.
+    /// Estimated network hash rate (hashes per second). Cached with a 60s TTL
+    /// and non-blocking stale-while-revalidate. Returns `(hashrate, is_stale)`.
     pub async fn get_network_hashps(&self) -> Result<(f64, bool), StatsError> {
+        let rpc = self.clone();
         self.network_hashps_cache
-            .get_or_fetch(NETWORK_HASHPS_TTL, || {
-                self.get_network_hashps_fresh()
+            .get_or_fetch_swr(NETWORK_HASHPS_TTL, move || async move {
+                rpc.get_network_hashps_fresh().await
             })
             .await
     }
@@ -1698,14 +1798,16 @@ impl BitcoinRpc {
     }
 
     /// Estimate fee rate (sat/vB) to confirm within `target` blocks.
-    /// Cached per target with a 10s TTL. Returns `(rate, is_stale)`.
+    /// Cached per target with a 10s TTL and non-blocking stale-while-revalidate.
+    /// Returns `(rate, is_stale)`.
     pub async fn estimate_smart_fee(
         &self,
         target: u64,
     ) -> Result<(f64, bool), StatsError> {
         let slot = self.smart_fee_slot(target);
-        slot.get_or_fetch(SMART_FEE_TTL, || {
-            self.estimate_smart_fee_fresh(target)
+        let rpc = self.clone();
+        slot.get_or_fetch_swr(SMART_FEE_TTL, move || async move {
+            rpc.estimate_smart_fee_fresh(target).await
         })
         .await
     }
@@ -2874,16 +2976,16 @@ impl BitcoinRpc {
     /// Live poll ingestion already needs verbosity 2. Reuse its txids (plus exact
     /// per-tx fee sum and miner when available) instead of making a second large
     /// call or stalling live Heartbeat reveals if `getblockstats` hangs.
-    pub(crate) async fn fetch_polled_block(
-        &self,
+    /// Parse a verbosity-2 or verbosity-3 `getblock` JSON payload into a
+    /// [`Block`] and [`PolledBlockSeed`] without mutating `raw`, so callers
+    /// that fetched verbosity 3 can hand the exact same JSON straight to
+    /// Lookout / `block_extended_stats` reconciliation without a second RPC.
+    fn parse_polled_block_json(
+        raw: &Value,
         height: u64,
-    ) -> Result<(Block, Option<PolledBlockSeed>), StatsError> {
-        let hash = self.get_block_hash_fresh(height).await?;
-        if let Some(block) = self.block_data_cache.get(&hash) {
-            return Ok((block, None));
-        }
-        let mut raw = self.call("getblock", &[json!(&hash), json!(2)]).await?;
-        let block = Self::parse_block_value(&raw);
+        hash: &str,
+    ) -> Result<(Block, PolledBlockSeed), StatsError> {
+        let block = Self::parse_block_value(raw);
         let exact_fees = raw["tx"].as_array().and_then(|txs| {
             let mut sum: u64 = 0;
             for tx in txs.iter().skip(1) {
@@ -2900,29 +3002,90 @@ impl BitcoinRpc {
         });
         let miner = (!block.miner.is_empty() && block.miner != "Unknown")
             .then(|| block.miner.clone());
-        if let Some(txs) = raw["tx"].as_array_mut() {
-            for tx in txs {
-                *tx =
-                    tx.get_mut("txid").map(Value::take).unwrap_or(Value::Null);
-            }
+        let txids: Vec<String> = raw["tx"]
+            .as_array()
+            .ok_or_else(|| StatsError::Rpc("getblock missing tx array".into()))?
+            .iter()
+            .map(|tx| {
+                tx["txid"]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| StatsError::Rpc("tx missing txid".into()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let exact = BlockTxids {
+            hash: raw["hash"]
+                .as_str()
+                .ok_or_else(|| StatsError::Rpc("getblock missing hash".into()))?
+                .to_string(),
+            confirmations: raw["confirmations"].as_i64().unwrap_or(0),
+            height: raw["height"].as_u64().unwrap_or(0),
+            timestamp: raw["time"].as_u64().unwrap_or(0),
+            size: raw["size"].as_u64().unwrap_or(0),
+            weight: raw["weight"].as_u64().unwrap_or(0),
+            tx_count: raw["nTx"].as_u64().unwrap_or(0),
+            txids,
         }
-        let exact: BlockTxids = serde_json::from_value(raw)
-            .map_err(|e| StatsError::Rpc(e.to_string()))?;
-        let exact = exact.validate(&hash)?;
+        .validate(hash)?;
         if exact.height != height {
             return Err(StatsError::Rpc(
                 "unexpected polled block height".into(),
             ));
         }
-        self.block_data_cache.put(hash, block.clone());
         Ok((
             block,
-            Some(PolledBlockSeed {
+            PolledBlockSeed {
                 ids: exact,
                 exact_fees,
                 miner,
-            }),
+            },
         ))
+    }
+
+    /// Fetch a live tip block once at verbosity 3 (`getblock(hash, 3)`),
+    /// returning `(Block, Option<PolledBlockSeed>, Option<Value>)`.
+    ///
+    /// Reusing this single verbosity-3 payload for both `blocks` / Heartbeat
+    /// seeding AND `block_extended_stats` + Lookout v2 reconciliation avoids
+    /// downloading a ~20 MB v2 payload followed immediately by a ~35 MB v3
+    /// payload over WireGuard on every new block.
+    pub(crate) async fn fetch_polled_block_v3(
+        &self,
+        height: u64,
+    ) -> Result<(Block, Option<PolledBlockSeed>, Option<Value>), StatsError>
+    {
+        let hash = self.get_block_hash_fresh(height).await?;
+        if let Some(block) = self.block_data_cache.get(&hash) {
+            return Ok((block, None, None));
+        }
+        let raw = self.call("getblock", &[json!(&hash), json!(3)]).await?;
+        let hash_for_parse = hash.clone();
+        let (block, seed, raw) = tokio::task::spawn_blocking(move || {
+            let (block, seed) =
+                Self::parse_polled_block_json(&raw, height, &hash_for_parse)?;
+            Ok::<_, StatsError>((block, seed, raw))
+        })
+        .await
+        .map_err(|e| {
+            StatsError::Rpc(format!("block parse task failed: {e}"))
+        })??;
+        self.block_data_cache.put(hash, block.clone());
+        Ok((block, Some(seed), Some(raw)))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn fetch_polled_block(
+        &self,
+        height: u64,
+    ) -> Result<(Block, Option<PolledBlockSeed>), StatsError> {
+        let hash = self.get_block_hash_fresh(height).await?;
+        if let Some(block) = self.block_data_cache.get(&hash) {
+            return Ok((block, None));
+        }
+        let raw = self.call("getblock", &[json!(&hash), json!(2)]).await?;
+        let (block, seed) = Self::parse_polled_block_json(&raw, height, &hash)?;
+        self.block_data_cache.put(hash, block.clone());
+        Ok((block, Some(seed)))
     }
 
     /// A restart between two independent RPCs can pair the old process's
@@ -3121,8 +3284,11 @@ impl BitcoinRpc {
     pub async fn get_mempool_info(
         &self,
     ) -> Result<(MempoolInfo, bool), StatsError> {
+        let rpc = self.clone();
         self.mempool_info_cache
-            .get_or_fetch(MEMPOOL_INFO_TTL, || self.get_mempool_info_fresh())
+            .get_or_fetch_swr(MEMPOOL_INFO_TTL, move || async move {
+                rpc.get_mempool_info_fresh().await
+            })
             .await
     }
 
@@ -4786,5 +4952,47 @@ mod raw_parity {
                 is_chain: true,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn call_retries_once_on_dropped_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // Connection 1: accept and drop immediately (simulates dead keep-alive / NAT reset).
+            if let Ok((mut s1, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s1.read(&mut buf).await;
+                drop(s1);
+            }
+            // Connection 2: respond cleanly with a valid JSON-RPC reply.
+            if let Ok((mut s2, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s2.read(&mut buf).await;
+                let body =
+                    r#"{"result":978774,"error":null,"id":"bitcoin_stats"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s2.write_all(resp.as_bytes()).await;
+                let _ = s2.shutdown().await;
+            }
+        });
+
+        let rpc = BitcoinRpc::new(
+            format!("http://{addr}"),
+            String::new(),
+            String::new(),
+        );
+        let tip = rpc.call("getblockcount", &[]).await.expect(
+            "retry on fresh connection should recover from dropped socket",
+        );
+        assert_eq!(tip.as_u64(), Some(978_774));
+        server.await.unwrap();
     }
 }

@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
@@ -45,7 +45,17 @@ pub struct CachedSlot<T: Clone + Send + 'static> {
 struct SlotInner<T> {
     last: Option<(T, Instant)>,
     in_flight: bool,
+    /// Marked true by `invalidate()` so the next access refreshes upstream
+    /// without discarding `last` as a stale-on-error / SWR fallback.
+    invalidated: bool,
+    /// Timestamp of the most recent upstream refresh error; cleared on the
+    /// next successful refresh. Also throttles rapid SWR retry storms if the
+    /// node rejects connections immediately (e.g. during a Core restart).
+    last_error_at: Option<Instant>,
 }
+
+/// Minimum wait between background SWR retry attempts after an upstream error.
+const SWR_ERROR_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// Snapshot of a slot's counters for the `/api/stats/cache-stats` endpoint.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -65,6 +75,8 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
             inner: Mutex::new(SlotInner {
                 last: None,
                 in_flight: false,
+                invalidated: false,
+                last_error_at: None,
             }),
             notify: Notify::new(),
             hits: AtomicU64::new(0),
@@ -128,7 +140,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                     e.into_inner()
                 });
                 if let Some((val, t)) = &state.last {
-                    if t.elapsed() < ttl {
+                    if !state.invalidated && t.elapsed() < ttl {
                         self.hits.fetch_add(1, Ordering::Relaxed);
                         return Ok((val.clone(), false));
                     }
@@ -172,12 +184,15 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                     match result {
                         Ok(val) => {
                             state.last = Some((val.clone(), Instant::now()));
+                            state.invalidated = false;
+                            state.last_error_at = None;
                             // `state` drops first (releases lock), then
                             // `_guard` drops (clears in_flight + notifies).
                             return Ok((val, false));
                         }
                         Err(e) => {
                             self.errors.fetch_add(1, Ordering::Relaxed);
+                            state.last_error_at = Some(Instant::now());
                             // Stale-on-error: if there's a previous value,
                             // hand it back with is_stale=true. The TTL is
                             // NOT extended: next caller will try upstream
@@ -201,12 +216,105 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
         }
     }
 
-    /// Forcibly invalidates the cached entry so the next caller refetches.
-    /// Used by ZMQ `hashblock` handlers to refresh tip-dependent caches as
-    /// soon as a new block arrives.
+    /// Stale-while-revalidate variant of [`Self::get_or_fetch`].
+    ///
+    /// - **Fresh hit** (`!invalidated && age < ttl`): returns immediately with
+    ///   `is_stale = false`.
+    /// - **Warm expired / invalidated hit**: returns the last known value
+    ///   immediately without blocking the HTTP handler, and spawns at most one
+    ///   background refresh task (singleflight) to update the slot. Marks
+    ///   `is_stale = true` only when the most recent refresh errored or the
+    ///   cached reading is well past its TTL (`max(3 * ttl, 90s)`).
+    /// - **True cold start** (`last == None`): falls back to foreground
+    ///   singleflight via [`Self::get_or_fetch`] so the very first caller
+    ///   receives real data rather than an empty placeholder.
+    pub async fn get_or_fetch_swr<F, Fut>(
+        self: &Arc<Self>,
+        ttl: Duration,
+        fetch: F,
+    ) -> Result<(T, bool), StatsError>
+    where
+        T: Sync,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, StatsError>> + Send + 'static,
+    {
+        let (cached_result, spawn_refresh) = {
+            let mut state =
+                self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((val, t)) = &state.last {
+                let age = t.elapsed();
+                if !state.invalidated && age < ttl {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    return Ok((val.clone(), false));
+                }
+                let val_clone = val.clone();
+                let grace = ttl.saturating_mul(3).max(Duration::from_secs(90));
+                let is_stale = state.last_error_at.is_some() || age > grace;
+                let in_cooldown = state
+                    .last_error_at
+                    .is_some_and(|at| at.elapsed() < SWR_ERROR_RETRY_COOLDOWN);
+                let should_spawn = !state.in_flight && !in_cooldown;
+                if should_spawn {
+                    state.in_flight = true;
+                    self.misses.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                }
+                if is_stale {
+                    self.stale_served.fetch_add(1, Ordering::Relaxed);
+                }
+                (Some((val_clone, is_stale)), should_spawn)
+            } else {
+                (None, false)
+            }
+        };
+
+        if let Some(res) = cached_result {
+            if spawn_refresh {
+                let slot = Arc::clone(self);
+                tokio::spawn(async move {
+                    let _guard = InFlightGuard {
+                        inner: &slot.inner,
+                        notify: &slot.notify,
+                    };
+                    match fetch().await {
+                        Ok(fresh) => {
+                            let mut state = slot
+                                .inner
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            state.last = Some((fresh, Instant::now()));
+                            state.invalidated = false;
+                            state.last_error_at = None;
+                        }
+                        Err(e) => {
+                            slot.errors.fetch_add(1, Ordering::Relaxed);
+                            let mut state = slot
+                                .inner
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            state.last_error_at = Some(Instant::now());
+                            drop(state);
+                            tracing::warn!(
+                                "RPC background refresh failed, serving cached value: {e}"
+                            );
+                        }
+                    }
+                });
+            }
+            return Ok(res);
+        }
+
+        // Cold start: no previous value exists yet, so wait for the first fetch.
+        self.get_or_fetch(ttl, fetch).await
+    }
+
+    /// Marks the cached entry stale so the next caller refreshes upstream,
+    /// while preserving `last` as a stale-on-error / SWR fallback if Core is
+    /// momentarily busy right after a new block lands.
     pub fn invalidate(&self) {
         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        state.last = None;
+        state.invalidated = true;
     }
 
     pub fn stats(&self) -> SlotStats {
@@ -628,6 +736,97 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn invalidate_preserves_stale_fallback_on_error() {
+        let slot = CachedSlot::<i32>::new();
+        slot.get_or_fetch(Duration::from_secs(60), || async { Ok(77) })
+            .await
+            .unwrap();
+
+        slot.invalidate();
+
+        let (v, stale) = slot
+            .get_or_fetch(Duration::from_secs(60), || async {
+                Err(StatsError::Rpc("busy validating block".into()))
+            })
+            .await
+            .expect("invalidate must preserve last known value as fallback");
+        assert_eq!(v, 77);
+        assert!(stale);
+        assert_eq!(slot.stats().stale_served, 1);
+    }
+
+    #[tokio::test]
+    async fn swr_returns_cached_value_immediately_while_refreshing() {
+        let slot = Arc::new(CachedSlot::<i32>::new());
+
+        // Cold start populates synchronously.
+        let (v0, s0) = slot
+            .get_or_fetch_swr(Duration::from_millis(30), || async { Ok(10) })
+            .await
+            .unwrap();
+        assert_eq!(v0, 10);
+        assert!(!s0);
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Expired hit returns cached 10 immediately without waiting on a slow
+        // upstream refresh, while refreshing in the background.
+        let start = Instant::now();
+        let (v1, s1) = slot
+            .get_or_fetch_swr(Duration::from_millis(30), || async {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                Ok(20)
+            })
+            .await
+            .unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "SWR caller should not block on slow upstream refresh"
+        );
+        assert_eq!(v1, 10);
+        assert!(!s1);
+
+        // Wait for the background refresh to settle, then verify fresh value.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let (v2, s2) = slot
+            .get_or_fetch_swr(Duration::from_secs(60), || async { Ok(99) })
+            .await
+            .unwrap();
+        assert_eq!(v2, 20);
+        assert!(!s2);
+    }
+
+    #[tokio::test]
+    async fn swr_marks_stale_after_background_error() {
+        let slot = Arc::new(CachedSlot::<i32>::new());
+        slot.get_or_fetch_swr(Duration::from_millis(20), || async { Ok(5) })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // Trigger a background refresh that fails.
+        let (v1, _) = slot
+            .get_or_fetch_swr(Duration::from_millis(20), || async {
+                Err(StatsError::Rpc("node hiccup".into()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(v1, 5);
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Subsequent caller sees cached value flagged stale while cooldown holds.
+        let (v2, s2) = slot
+            .get_or_fetch_swr(Duration::from_millis(20), || async { Ok(99) })
+            .await
+            .unwrap();
+        assert_eq!(v2, 5);
+        assert!(s2);
+        assert_eq!(slot.stats().errors, 1);
     }
 
     // ---- LruSlot tests ----

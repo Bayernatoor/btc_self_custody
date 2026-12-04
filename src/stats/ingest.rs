@@ -237,26 +237,35 @@ pub(crate) async fn poll_new_blocks(
     tracing::info!("Poll: ingesting {count} new blocks ({start} -> {tip})");
 
     let live_batch = count <= MAX_POLLER_BROADCAST as u64;
-    let results: Vec<Result<Block, _>> = stream::iter(start..=tip)
-        .map(|height| async move {
-            if live_batch {
-                let (block, seed) = rpc.fetch_polled_block(height).await?;
-                if let Some(seed) = seed {
-                    state.heartbeat_blocks.seed_polled(seed);
+    let results: Vec<Result<(Block, Option<serde_json::Value>), _>> =
+        stream::iter(start..=tip)
+            .map(|height| async move {
+                if live_batch {
+                    let (block, seed, v3_json) =
+                        rpc.fetch_polled_block_v3(height).await?;
+                    if let Some(seed) = seed {
+                        state.heartbeat_blocks.seed_polled(seed);
+                    }
+                    Ok((block, v3_json))
+                } else {
+                    rpc.fetch_block_by_height(height).await.map(|b| (b, None))
                 }
-                Ok(block)
-            } else {
-                rpc.fetch_block_by_height(height).await
-            }
-        })
-        .buffer_unordered(concurrency())
-        .collect()
-        .await;
+            })
+            .buffer_unordered(concurrency())
+            .collect()
+            .await;
 
     let mut blocks = Vec::with_capacity(results.len());
+    let mut preloaded_v3: std::collections::HashMap<u64, serde_json::Value> =
+        std::collections::HashMap::new();
     for result in results {
         match result {
-            Ok(b) => blocks.push(b),
+            Ok((b, v3_json)) => {
+                if let Some(json) = v3_json {
+                    preloaded_v3.insert(b.height, json);
+                }
+                blocks.push(b);
+            }
             Err(e) => tracing::warn!("Poll: block fetch error: {e}"),
         }
     }
@@ -272,20 +281,20 @@ pub(crate) async fn poll_new_blocks(
     publish_polled(state, chain, &announce).await;
 
     // Lookout v2 + `block_extended_stats` canonical reconciliation for newly
-    // confirmed blocks via `getblock(..., 3)`. Reconcile up to 500 blocks so
-    // post-outage catch-ups and backfilled-DB swap-ins leave zero gaps in
-    // `block_extended_stats` or `notable_txs`.
+    // confirmed blocks via `getblock(..., 3)`. Reuses the v3 JSON already
+    // fetched above for live blocks (zero duplicate WireGuard transfer).
     if blocks.len() <= 500 {
         let live_price =
             state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
         for b in &blocks {
-            super::notable_ingest::reconcile_live_block(
+            super::notable_ingest::reconcile_live_block_with_json(
                 &state.rpc,
                 &state.db,
                 b.height,
                 &b.hash,
                 live_price,
                 &state.peel_tracker,
+                preloaded_v3.remove(&b.height),
             )
             .await;
         }

@@ -553,8 +553,8 @@ pub fn ObservatoryOverview() -> impl IntoView {
             .unwrap_or_else(|| "live queue".to_string())
     });
 
-    let hero_mempool_sub = Signal::derive(move || {
-        if let Some(s) = cached_live.get().filter(|s| s.mempool_available) {
+    let hero_mempool_sub = Signal::derive(move || match cached_live.get() {
+        Some(s) if s.mempool_available => {
             let ram_pct = if s.mempool.maxmempool > 0 {
                 s.mempool.usage as f64 / s.mempool.maxmempool as f64 * 100.0
             } else {
@@ -565,9 +565,9 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 "{} waiting \u{00b7} {ram_pct:.0}% RAM ({fees} fees)",
                 format_number(s.mempool.size)
             )
-        } else {
-            "Mempool unavailable".to_string()
         }
+        Some(_) => "Mempool unavailable".to_string(),
+        None => "Connecting to node...".to_string(),
     });
 
     let hero_price = Signal::derive(move || {

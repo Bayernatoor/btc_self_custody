@@ -459,6 +459,11 @@ pub fn provide_observatory_state() -> ObservatoryState {
 
     let (countdown, set_countdown) = signal(5u32);
     let (_last_updated, set_last_updated) = signal("connecting...".to_string());
+    // Track in-flight state so a slow response never causes overlapping 6s
+    // refetches to stack up or falsely stamps "updated" before data arrives.
+    // Capped at 15 ticks so a dropped fetch can never stall polling forever.
+    let (live_in_flight, set_live_in_flight) = signal(true);
+    let (live_in_flight_secs, set_live_in_flight_secs) = signal(0u32);
 
     leptos_use::use_interval_fn(
         move || {
@@ -470,14 +475,22 @@ pub fn provide_observatory_state() -> ObservatoryState {
                     return;
                 }
             }
+            if live_in_flight.get_untracked() {
+                let waited = live_in_flight_secs.get_untracked() + 1;
+                if waited < 15 {
+                    set_live_in_flight_secs.set(waited);
+                    return;
+                }
+                // Safety valve: allow a fresh retry if a request vanished.
+                set_live_in_flight.set(false);
+                set_live_in_flight_secs.set(0);
+            }
             set_countdown.update(|c| {
                 if *c == 0 {
                     *c = 5;
+                    set_live_in_flight.set(true);
+                    set_live_in_flight_secs.set(0);
                     live.refetch();
-                    set_last_updated.set(format!(
-                        "updated {}",
-                        chrono::Local::now().format("%H:%M:%S")
-                    ));
                 } else {
                     *c -= 1;
                 }
@@ -491,6 +504,8 @@ pub fn provide_observatory_state() -> ObservatoryState {
     Effect::new(move |_| {
         match live.get() {
             Some(Ok(stats)) => {
+                set_live_in_flight.set(false);
+                set_live_in_flight_secs.set(0);
                 set_cached_live.set(Some(stats));
                 set_connected.set(true);
                 set_last_updated.set(format!(
@@ -499,6 +514,8 @@ pub fn provide_observatory_state() -> ObservatoryState {
                 ));
             }
             Some(Err(_)) => {
+                set_live_in_flight.set(false);
+                set_live_in_flight_secs.set(0);
                 set_connected.set(false);
             }
             None => {} // still loading

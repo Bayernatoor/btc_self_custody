@@ -438,24 +438,50 @@ pub async fn reconcile_live_block(
     live_price_usd: f64,
     peel_tracker: &Arc<Mutex<PeelTracker>>,
 ) {
+    reconcile_live_block_with_json(
+        rpc,
+        pool,
+        height,
+        hash,
+        live_price_usd,
+        peel_tracker,
+        None,
+    )
+    .await;
+}
+
+/// Same as [`reconcile_live_block`], but accepts a pre-fetched `getblock(hash, 3)`
+/// JSON payload from `poll_new_blocks` so live blocks are downloaded once over
+/// WireGuard instead of twice.
+pub async fn reconcile_live_block_with_json(
+    rpc: &BitcoinRpc,
+    pool: &DbPool,
+    height: u64,
+    hash: &str,
+    live_price_usd: f64,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
+    preloaded_v3: Option<Value>,
+) {
     // Retry transient RPC hiccups so live tip blocks don't leave permanent
     // holes in `block_extended_stats` or `notable_txs`.
-    let mut block_json = None;
-    for attempt in 1..=3u32 {
-        match rpc.get_block_v3(hash).await {
-            Ok(v) => {
-                block_json = Some(v);
-                break;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Lookout v2: getblock(v3) failed at height {height} (attempt {attempt}/3): {e}"
-                );
-                if attempt < 3 {
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        500 * u64::from(attempt),
-                    ))
-                    .await;
+    let mut block_json = preloaded_v3;
+    if block_json.is_none() {
+        for attempt in 1..=3u32 {
+            match rpc.get_block_v3(hash).await {
+                Ok(v) => {
+                    block_json = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Lookout v2: getblock(v3) failed at height {height} (attempt {attempt}/3): {e}"
+                    );
+                    if attempt < 3 {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            500 * u64::from(attempt),
+                        ))
+                        .await;
+                    }
                 }
             }
         }
