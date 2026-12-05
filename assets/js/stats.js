@@ -2399,6 +2399,21 @@
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
     };
+
+    // Generic client-side text file download helper (CSV / JSON exports from Observatory tables).
+    window.downloadTextFile = function(filename, mime, content) {
+        try {
+            var blob = new Blob([String(content || '')], { type: mime || 'text/plain;charset=utf-8' });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = filename || 'export.txt';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        } catch (e) {}
+    };
     // ── Custom tooltip system (data-tip) ──────────────────────────
     // Appends a single tooltip element to <body> so it's never clipped
     // by overflow:hidden ancestors. Shows on hover (desktop) and tap (mobile).

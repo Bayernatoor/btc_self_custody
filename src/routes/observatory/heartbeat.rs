@@ -2697,6 +2697,19 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     </svg>
                                     <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Block sound (M)"</span>
                                 </button>
+                                <button
+                                    id="heartbeat-btn-sound-notable"
+                                    aria-label="Sound only on notable transactions"
+                                    aria-pressed="false"
+                                    data-tip="Switch to sound only on notable txs"
+                                    onclick="handleControlClick('sound_notable')"
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.4 5.2L20 9l-4.1 3.8 1.1 5.7L12 15.8 7 18.5l1.1-5.7L4 9l5.6-.8L12 3z"/>
+                                    </svg>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Notable-only sound"</span>
+                                </button>
                                 <button aria-label="How to read this and keyboard shortcuts" title="Guide & shortcuts"
                                     on:click=move |_| set_show_hint.set(true)
                                     class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">

@@ -2,7 +2,7 @@
 import { getState, HEAD_POSITION_FRAC, FLATLINE_PX_PER_SEC } from './heartbeat-state.js';
 import { canvasToVirtual, virtualToCanvas, blockAtCanvasXY, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { brickHeightScale } from './heartbeat-timeline.js';
-import { isSoundEnabled, toggleSound, unlockAudioOnGesture } from './heartbeat-audio.js';
+import { isSoundEnabled, getSoundMode, toggleSound, toggleNotableOnly, unlockAudioOnGesture } from './heartbeat-audio.js';
 
 // Clamp vertical pan (viewOffsetY shifts the baseline DOWN when positive).
 // Allows freely panning up/down so that even at 30x+ zoom (where brick stacks
@@ -677,9 +677,11 @@ export function setupInputHandlers(canvas) {
     });
 }
 
-// Speaker icon reflects the current state. Toggles pre-rendered SVG icons
-// (with text fallback if legacy span markup is present) so zero innerHTML is needed.
-function syncSoundButton(on) {
+// Speaker icon and Notable-only desk toggle reflect the current audio mode.
+function syncSoundButton() {
+    var mode = getSoundMode();
+    var on = mode !== 'off';
+    var notableOnly = mode === 'notable';
     var onSvg = document.getElementById('heartbeat-sound-on-svg');
     var offSvg = document.getElementById('heartbeat-sound-off-svg');
     if (onSvg && offSvg) {
@@ -692,30 +694,54 @@ function syncSoundButton(on) {
     var btn = document.getElementById('heartbeat-btn-sound');
     if (btn) {
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-        btn.title = on ? 'Block sound on (M)' : 'Block sound off (M)';
-        if (on) {
+        btn.setAttribute('data-tip', mode === 'notable'
+            ? 'Sound on: notable txs only (M to mute)'
+            : (on ? 'Block sound on (M)' : 'Sound muted (M)'));
+        if (mode === 'all') {
             btn.style.color = '#00e676';
             btn.style.background = 'rgba(0,230,118,0.14)';
+        } else if (notableOnly) {
+            btn.style.color = '#fbbf24';
+            btn.style.background = 'rgba(251,191,36,0.14)';
         } else {
             btn.style.color = '';
             btn.style.background = '';
+        }
+    }
+    var notableBtn = document.getElementById('heartbeat-btn-sound-notable');
+    if (notableBtn) {
+        notableBtn.setAttribute('aria-pressed', notableOnly ? 'true' : 'false');
+        notableBtn.setAttribute('data-tip', notableOnly
+            ? 'Notable-only sound active (blocks muted)'
+            : 'Switch to sound only on notable txs');
+        if (notableOnly) {
+            notableBtn.style.color = '#fbbf24';
+            notableBtn.style.background = 'rgba(251,191,36,0.16)';
+        } else {
+            notableBtn.style.color = '';
+            notableBtn.style.background = '';
         }
     }
 }
 
 export function initSoundButton() {
     var on = isSoundEnabled();
-    syncSoundButton(on);
+    syncSoundButton();
     if (on) unlockAudioOnGesture();
 }
 
 export function handleControlClick(id) {
-    // Handled before the preamble below: the sound toggle changes no view state, so it
+    // Handled before the preamble below: the sound toggles change no view state, so they
     // must not cancel an in-progress reveal the way a zoom or pause press does.
     if (id === 'sound') {
         var on = toggleSound();
-        syncSoundButton(on);
+        syncSoundButton();
         return on; // window._hbToggleSound() reports this
+    }
+    if (id === 'sound_notable') {
+        var mode = toggleNotableOnly();
+        syncSoundButton();
+        return mode;
     }
     var _hb = getState();
     if (!_hb) return;

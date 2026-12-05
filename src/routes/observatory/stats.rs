@@ -14,22 +14,59 @@
 use leptos::prelude::*;
 use leptos_meta::*;
 
-use super::components::{show_block_detail, DataLoadError};
+use super::components::{show_block_detail, show_tx_detail, DataLoadError};
 use super::helpers::*;
 use super::shared::ObservatoryState;
 use crate::stats::server_fns::*;
-use crate::stats::types::{ExtremesData, MiningPriceSummary, RangeSummary};
+use crate::stats::types::{
+    ExtremesData, MiningPriceSummary, OldestDormantRecord, RangeSummary,
+};
 
 // ---------------------------------------------------------------------------
 // Stat card component
 // ---------------------------------------------------------------------------
 
-/// Single stat card displaying a label, value, optional subtitle, and optional tooltip.
+/// Period-over-period delta badge payload (`text`, `positive` = `Some(true)` up,
+/// `Some(false)` down, `None` flat).
+#[derive(Clone, Debug, PartialEq)]
+struct DeltaBadge {
+    text: String,
+    direction: Option<bool>,
+}
+
+fn compute_delta(cur: f64, prev: f64) -> Option<DeltaBadge> {
+    if !cur.is_finite() || !prev.is_finite() || prev <= 0.0 {
+        return None;
+    }
+    let pct = (cur - prev) / prev * 100.0;
+    if !pct.is_finite() || pct.abs() > 9999.0 {
+        return None;
+    }
+    let direction = if pct > 0.05 {
+        Some(true)
+    } else if pct < -0.05 {
+        Some(false)
+    } else {
+        None
+    };
+    let text = if pct >= 0.05 {
+        format!("+{pct:.1}%")
+    } else if pct <= -0.05 {
+        format!("{pct:.1}%")
+    } else {
+        "0.0%".to_string()
+    };
+    Some(DeltaBadge { text, direction })
+}
+
+/// Single stat card displaying a label, value, optional period-over-period
+/// delta badge, optional subtitle, and optional tooltip.
 #[component]
 fn StatCard(
     #[prop(into)] label: &'static str,
     #[prop(into)] value: Signal<String>,
     #[prop(optional, into)] sub: Option<Signal<String>>,
+    #[prop(optional, into)] delta: Option<Signal<Option<DeltaBadge>>>,
     #[prop(optional, into)] tooltip: Option<&'static str>,
 ) -> impl IntoView {
     view! {
@@ -38,7 +75,21 @@ fn StatCard(
             data-tip=tooltip.unwrap_or("")
             tabindex=if tooltip.is_some() { "0" } else { "-1" }
         >
-            <p class="text-[10px] sm:text-xs text-white/70 uppercase tracking-wider mb-1">{label}</p>
+            <div class="flex items-start justify-between gap-1.5 mb-1">
+                <p class="text-[10px] sm:text-xs text-white/70 uppercase tracking-wider">{label}</p>
+                {delta.map(|ds| view! {
+                    {move || ds.get().map(|d| {
+                        let cls = match d.direction {
+                            Some(true) => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 shrink-0",
+                            Some(false) => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-400/25 shrink-0",
+                            None => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-white/65 border border-white/10 shrink-0",
+                        };
+                        view! {
+                            <span class=cls data-tip="Change vs. immediately preceding equal window">{d.text}</span>
+                        }
+                    })}
+                })}
+            </div>
             <p class="text-base sm:text-lg font-semibold text-[#f7931a] font-mono tabular-nums truncate" title=move || value.get()>
                 {move || value.get()}
             </p>
@@ -136,11 +187,64 @@ fn ExtremeCard(
 // Extremes hero section
 // ---------------------------------------------------------------------------
 
-/// Hero section showing record-breaking blocks as a grid of clickable ExtremeCards.
-/// Filters out zero-value entries and includes empty block count if nonzero.
+/// Clickable card for the oldest dormant coin moved in the selected range.
 #[component]
-fn ExtremesHero(data: ExtremesData) -> impl IntoView {
+fn OldestDormantCard(rec: OldestDormantRecord) -> impl IntoView {
+    let years = rec.coin_age_blocks as f64 / 52_596.0;
+    let age_str = if years >= 1.0 {
+        format!("{years:.1}y dormant")
+    } else {
+        format!("{} blocks", format_number(rec.coin_age_blocks))
+    };
+    let val_str = fmt_btc(rec.value_sats);
+    let date_str = fmt_date(rec.timestamp);
+    let txid = rec.txid.clone();
+    let origin_str = if rec.origin_height > 0 {
+        format!("From #{}", format_number(rec.origin_height))
+    } else if rec.height > 0 {
+        format!("Block #{}", format_number(rec.height))
+    } else {
+        "Confirmed tx".to_string()
+    };
+
+    view! {
+        <button
+            type="button"
+            class="w-full text-left bg-[#112d4a] border border-amber-400/25 rounded-xl p-3 sm:p-4 hover:border-amber-300/60 hover:bg-[#153556] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 transition-all cursor-pointer"
+            data-tip="Oldest 10y+ dormant coin wake observed in this range (click to inspect transaction)"
+            on:click=move |_| show_tx_detail(&txid)
+        >
+            <div class="flex items-center justify-between mb-1.5">
+                <p class="text-[10px] sm:text-xs text-amber-200/85 uppercase tracking-wider font-medium">"Oldest Dormant Coin"</p>
+            </div>
+            <p class="text-lg sm:text-xl font-bold text-amber-300 font-mono tabular-nums truncate mb-2">{age_str}</p>
+            <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] text-white/80 font-mono tabular-nums truncate">{origin_str}</span>
+                <span class="text-[11px] text-amber-300/90 truncate text-right font-mono">{val_str}</span>
+            </div>
+            <div class="text-[10px] text-white/60 mt-0.5">{date_str}</div>
+        </button>
+    }
+}
+
+/// Hero section showing record-breaking blocks as a grid of clickable ExtremeCards.
+/// Filters out zero-value entries and includes an interactive Empty Blocks drawer.
+#[component]
+fn ExtremesHero(data: ExtremesData, from_ts: u64, to_ts: u64) -> impl IntoView {
     let d = data;
+    let (empty_open, set_empty_open) = signal(false);
+
+    let empty_blocks_res = LocalResource::new(move || {
+        let open = empty_open.get();
+        async move {
+            if !open {
+                return Ok(Vec::new());
+            }
+            fetch_empty_blocks(from_ts, to_ts, 50)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    });
 
     // Build the card list, filtering out zero-value entries
     struct Card {
@@ -231,7 +335,7 @@ fn ExtremesHero(data: ExtremesData) -> impl IntoView {
             height: d.most_taproot.height,
             miner: d.most_taproot.miner.clone(),
             date: fmt_date(d.most_taproot.timestamp),
-            tooltip: "Block that created the most P2TR (Taproot) outputs. The stored column counts outputs created, not inputs spending them",
+            tooltip: "Block that created the most P2TR (Taproot) outputs. Counts outputs created, not inputs spending them",
         },
         Card {
             label: "Most OP_RETURNs",
@@ -265,12 +369,59 @@ fn ExtremesHero(data: ExtremesData) -> impl IntoView {
             date: fmt_date(d.highest_value.timestamp),
             tooltip: "Block with the highest total output value (settlement volume)",
         },
+        Card {
+            label: "Highest Unclaimed Reward",
+            value: fmt_btc(d.highest_unclaimed_reward.value),
+            height: d.highest_unclaimed_reward.height,
+            miner: d.highest_unclaimed_reward.miner.clone(),
+            date: fmt_date(d.highest_unclaimed_reward.timestamp),
+            tooltip: "Block where the miner claimed less than the allowed subsidy plus fees, permanently burning the difference",
+        },
+        Card {
+            label: "Most Sub-1 sat/vB Txs",
+            value: format_number(d.most_sub1_satvb.value),
+            height: d.most_sub1_satvb.height,
+            miner: d.most_sub1_satvb.miner.clone(),
+            date: fmt_date(d.most_sub1_satvb.timestamp),
+            tooltip: "Block containing the most non-zero-fee transactions paying strictly under 1 sat/vB",
+        },
+        Card {
+            label: "Most Zero-Fee Txs",
+            value: format_number(d.most_zero_fee.value),
+            height: d.most_zero_fee.height,
+            miner: d.most_zero_fee.miner.clone(),
+            date: fmt_date(d.most_zero_fee.timestamp),
+            tooltip: "Block containing the most non-coinbase transactions paying 0 sats in fees",
+        },
+        Card {
+            label: "Highest CoinJoin Block",
+            value: format_number(d.most_coinjoins.value),
+            height: d.most_coinjoins.height,
+            miner: d.most_coinjoins.miner.clone(),
+            date: fmt_date(d.most_coinjoins.timestamp),
+            tooltip: "Block containing the most heuristic-detected equal-output CoinJoin transactions",
+        },
+        Card {
+            label: "Most Dust Outputs",
+            value: format_number(d.most_dust_outputs.value),
+            height: d.most_dust_outputs.height,
+            miner: d.most_dust_outputs.miner.clone(),
+            date: fmt_date(d.most_dust_outputs.timestamp),
+            tooltip: "Block creating the most spendable sub-dust outputs (<= 546 sats, excluding OP_RETURN)",
+        },
     ];
 
     // Filter out zero-value cards
     cards.retain(|c| {
-        c.value != "0" && c.value != "0.0 sat/vB" && c.value != "0 B"
+        c.value != "0"
+            && c.value != "0 sats"
+            && c.value != "0.0 sat/vB"
+            && c.value != "0 B"
+            && c.value != "0 BTC"
     });
+
+    let empty_count = d.empty_block_count;
+    let total_blocks = d.block_count;
 
     view! {
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 mb-2">
@@ -287,28 +438,86 @@ fn ExtremesHero(data: ExtremesData) -> impl IntoView {
                 }
             }).collect::<Vec<_>>()}
 
-            // Empty blocks: not a link, just a stat
-            {if d.empty_block_count > 0 {
+            {d.oldest_dormant.map(|rec| view! { <OldestDormantCard rec=rec/> })}
+
+            // Empty blocks: clickable card expanding a list of recent empty blocks
+            {(empty_count > 0).then(|| {
                 let pct = format!(
                     "{:.2}% of {} blocks",
-                    d.empty_block_count as f64 / d.block_count.max(1) as f64 * 100.0,
-                    format_number(d.block_count),
+                    empty_count as f64 / total_blocks.max(1) as f64 * 100.0,
+                    format_number(total_blocks),
                 );
-                Some(view! {
-                    <div
-                        class="bg-[#112d4a] border border-[#f7931a]/15 rounded-xl p-3 sm:p-4"
-                        data-tip="Blocks with only a coinbase transaction (no user transactions)"
-                        tabindex="0"
+                view! {
+                    <button
+                        type="button"
+                        class="text-left bg-[#112d4a] border border-[#f7931a]/15 rounded-xl p-3 sm:p-4 hover:border-[#f7931a]/50 hover:bg-[#153556] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
+                        data-tip="Blocks with only a coinbase transaction (click to browse recent empty blocks in this range)"
+                        aria-expanded=move || if empty_open.get() { "true" } else { "false" }
+                        on:click=move |_| set_empty_open.update(|v| *v = !*v)
                     >
-                        <p class="text-[10px] sm:text-xs text-[#8899aa] uppercase tracking-wider font-medium mb-1.5">"Empty Blocks"</p>
-                        <p class="text-lg sm:text-xl font-bold text-[#f7931a] font-mono">{format_number(d.empty_block_count)}</p>
-                        <p class="text-[11px] text-white/50 mt-1">{pct}</p>
-                    </div>
-                })
-            } else {
-                None
-            }}
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <p class="text-[10px] sm:text-xs text-[#a3b5c7] uppercase tracking-wider font-medium">"Empty Blocks"</p>
+                            <span class="text-[10px] text-[#f7931a]/90 font-medium">
+                                {move || if empty_open.get() { "Hide \u{25b4}" } else { "List \u{25be}" }}
+                            </span>
+                        </div>
+                        <p class="text-lg sm:text-xl font-bold text-[#f7931a] font-mono tabular-nums">{format_number(empty_count)}</p>
+                        <p class="text-[11px] text-white/60 mt-1">{pct}</p>
+                    </button>
+                }
+            })}
         </div>
+
+        // Expandable Empty Blocks list (lazy-loaded on click)
+        {move || empty_open.get().then(|| view! {
+            <div class="mt-4 bg-[#0a1a2e] border border-white/10 rounded-xl p-3 sm:p-4">
+                <div class="flex items-center justify-between gap-2 mb-2.5">
+                    <p class="text-xs font-semibold text-white/90 uppercase tracking-wider">
+                        {format!("Recent Empty Blocks in Range (showing up to 50 of {})", format_number(empty_count))}
+                    </p>
+                    <button
+                        type="button"
+                        class="text-xs text-white/65 hover:text-white cursor-pointer px-2 py-0.5 rounded hover:bg-white/10 transition-colors"
+                        on:click=move |_| set_empty_open.set(false)
+                    >
+                        "Close"
+                    </button>
+                </div>
+                {move || match empty_blocks_res.get() {
+                    None => view! {
+                        <p class="text-xs text-white/60 py-4 text-center animate-pulse">"Loading empty blocks..."</p>
+                    }.into_any(),
+                    Some(Err(_)) => view! {
+                        <p class="text-xs text-rose-300 py-3 text-center">"Failed to load empty blocks."</p>
+                    }.into_any(),
+                    Some(Ok(rows)) if rows.is_empty() => view! {
+                        <p class="text-xs text-white/60 py-3 text-center">"No empty blocks found in this range."</p>
+                    }.into_any(),
+                    Some(Ok(rows)) => view! {
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-64 overflow-y-auto pr-1">
+                            {rows.into_iter().map(|b| {
+                                let h = b.height;
+                                let date = fmt_date(b.timestamp);
+                                let miner = if b.miner.is_empty() { "Unknown".to_string() } else { b.miner };
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.07] hover:border-[#f7931a]/45 text-left transition-colors cursor-pointer"
+                                        on:click=move |_| show_block_detail(h)
+                                    >
+                                        <span class="text-xs font-mono tabular-nums text-[#f7931a] font-medium">
+                                            {format!("#{}", format_number(h))}
+                                        </span>
+                                        <span class="text-[11px] text-white/75 truncate flex-1 text-center">{miner}</span>
+                                        <span class="text-[10px] font-mono text-white/55 shrink-0">{date}</span>
+                                    </button>
+                                }
+                            }).collect::<Vec<_>>()}
+                        </div>
+                    }.into_any(),
+                }}
+            </div>
+        })}
     }
 }
 
@@ -367,6 +576,31 @@ pub fn StatsSummaryPage() -> impl IntoView {
 
     let data = Signal::derive(move || summary.get().and_then(|r| r.ok()));
 
+    // Immediately preceding equal-length window for period-over-period delta
+    // badges. Omitted on ALL range (`from == 0`) or when the prior window would
+    // reach before Bitcoin genesis (2009-01-03), which would compare a full
+    // period against a truncated or empty pre-genesis window.
+    let prev_summary = LocalResource::new(move || {
+        let (from, to) = ts_range.get();
+        async move {
+            const GENESIS_TS: u64 = 1_231_006_505;
+            if from == 0 || to <= from {
+                return None;
+            }
+            let span = to - from;
+            let prev_to = from.saturating_sub(1);
+            let prev_from = prev_to.saturating_sub(span);
+            if prev_from < GENESIS_TS || prev_from >= prev_to {
+                return None;
+            }
+            fetch_range_summary(prev_from, prev_to)
+                .await
+                .ok()
+                .filter(|s| s.block_count > 0)
+        }
+    });
+    let prev_data = Signal::derive(move || prev_summary.get().flatten());
+
     // Fetch mining + price context
     let mining_price = LocalResource::new(move || {
         let (from, to) = ts_range.get();
@@ -394,6 +628,16 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 .unwrap_or_else(|| "\u{2014}".to_string())
         })
     };
+    let delta_stat =
+        move |f: fn(&RangeSummary) -> f64| -> Signal<Option<DeltaBadge>> {
+            let cur = data;
+            let prev = prev_data;
+            Signal::derive(move || {
+                let c = cur.get()?;
+                let p = prev.get()?;
+                compute_delta(f(&c), f(&p))
+            })
+        };
     let mp_stat =
         move |f: fn(&MiningPriceSummary) -> String| -> Signal<String> {
             let d = mp_data;
@@ -625,6 +869,125 @@ pub fn StatsSummaryPage() -> impl IntoView {
         }
     });
 
+    // === Extended Adoption, Privacy & Script Features ===
+    let net_utxo_change = stat(|s| {
+        let n = s.net_utxo_change;
+        if n > 0 {
+            format!("+{}", format_compact(n as u64))
+        } else if n < 0 {
+            format!("-{}", format_compact(n.unsigned_abs()))
+        } else {
+            "0".to_string()
+        }
+    });
+    let net_utxo_sub = stat(|s| {
+        let n = s.net_utxo_change;
+        let sign = if n > 0 {
+            "+"
+        } else if n < 0 {
+            "-"
+        } else {
+            ""
+        };
+        format!("{sign}{} UTXOs", format_number(n.unsigned_abs()))
+    });
+    let same_tx_reuse = stat(|s| format_compact(s.total_same_tx_reuse_txs));
+    let same_tx_reuse_sub = stat(|s| {
+        format!(
+            "\u{20bf}{} volume",
+            format_number_f64(s.total_same_tx_reuse_value as f64 / 1e8, 1)
+        )
+    });
+    let coinjoin_vol = stat(|s| {
+        format!(
+            "\u{20bf}{}",
+            format_number_f64(s.total_coinjoin_value as f64 / 1e8, 1)
+        )
+    });
+    let coinjoin_sub =
+        stat(|s| format!("{} txs", format_compact(s.total_coinjoin_txs)));
+    let uncompressed_pubkeys =
+        stat(|s| format_compact(s.total_uncompressed_pubkeys));
+    let p2a_spends = stat(|s| format_compact(s.total_p2a_spends));
+    let timelocks = stat(|s| format_compact(s.total_timelock_txs));
+    let timelocks_sub =
+        stat(|s| format!("{} CSV inputs", format_compact(s.total_csv_inputs)));
+    let witness_split = stat(|s| {
+        let total = s
+            .total_taproot_witness_bytes
+            .saturating_add(s.total_segwit_v0_witness_bytes);
+        if total > 0 {
+            let tr_pct =
+                s.total_taproot_witness_bytes as f64 / total as f64 * 100.0;
+            let v0_pct = 100.0 - tr_pct;
+            format!("{tr_pct:.1}% / {v0_pct:.1}%")
+        } else {
+            "\u{2014}".to_string()
+        }
+    });
+    let witness_split_sub = stat(|s| {
+        format!(
+            "TR {} | v0 {}",
+            format_data_size(s.total_taproot_witness_bytes),
+            format_data_size(s.total_segwit_v0_witness_bytes)
+        )
+    });
+    let merged_mining_share = stat(|s| {
+        if s.block_count > 0 {
+            format!(
+                "{:.1}%",
+                s.merged_mining_blocks as f64 / s.block_count as f64 * 100.0
+            )
+        } else {
+            "\u{2014}".to_string()
+        }
+    });
+    let merged_mining_sub = stat(|s| {
+        format!("{} blocks tagged", format_number(s.merged_mining_blocks))
+    });
+
+    // === Period-over-Period Deltas ===
+    let d_blocks = delta_stat(|s| s.block_count as f64);
+    let d_txs = delta_stat(|s| s.total_tx as f64);
+    let d_avg_size = delta_stat(|s| {
+        if s.block_count > 0 {
+            s.total_size as f64 / s.block_count as f64
+        } else {
+            0.0
+        }
+    });
+    let d_weight_util = delta_stat(|s| {
+        if s.block_count > 0 {
+            s.total_weight as f64 / s.block_count as f64
+        } else {
+            0.0
+        }
+    });
+    let d_volume = delta_stat(|s| s.total_output_value as f64);
+    let d_total_fees = delta_stat(|s| s.total_fees as f64);
+    let d_avg_fee_rate = delta_stat(|s| s.avg_fee_rate);
+    let d_segwit = delta_stat(|s| {
+        let utx = s.total_tx.saturating_sub(s.block_count);
+        if utx > 0 {
+            s.total_segwit_txs as f64 / utx as f64
+        } else {
+            0.0
+        }
+    });
+    let d_taproot = delta_stat(|s| s.total_taproot_outputs as f64);
+    let d_rbf = delta_stat(|s| {
+        let utx = s.total_tx.saturating_sub(s.block_count);
+        if utx > 0 {
+            s.total_rbf as f64 / utx as f64
+        } else {
+            0.0
+        }
+    });
+    let d_inscriptions = delta_stat(|s| s.total_inscriptions as f64);
+    let d_runes = delta_stat(|s| s.total_runes as f64);
+    let d_coinjoin = delta_stat(|s| s.total_coinjoin_value as f64);
+    let d_reuse = delta_stat(|s| s.total_same_tx_reuse_txs as f64);
+
     // === Mining ===
     let top_pool = mp_stat(|s| s.top_pool_name.clone());
     let top_pool_sub = mp_stat(|s| {
@@ -747,8 +1110,9 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 </div>
             }>
                 {move || {
+                    let (from, to) = ts_range.get();
                     let ext = extremes_res.get().flatten();
-                    ext.map(|d| view! { <ExtremesHero data=d/> })
+                    ext.map(|d| view! { <ExtremesHero data=d from_ts=from to_ts=to/> })
                 }}
             </Suspense>
         </div>
@@ -758,29 +1122,29 @@ pub fn StatsSummaryPage() -> impl IntoView {
         // ===================================================================
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             <SectionHeader title="Network" subtitle="Block production, size, throughput, and chain growth"/>
-            <StatCard label="Blocks" value=blocks
+            <StatCard label="Blocks" value=blocks delta=d_blocks
                 tooltip="Total number of blocks mined in this range"/>
-            <StatCard label="Transactions" value=txs sub=txs_sub
+            <StatCard label="Transactions" value=txs sub=txs_sub delta=d_txs
                 tooltip="Total transactions including one coinbase per block"/>
-            <StatCard label="Avg Block Size" value=avg_size
+            <StatCard label="Avg Block Size" value=avg_size delta=d_avg_size
                 tooltip="Average raw block size in megabytes (not weight-adjusted)"/>
             <StatCard label="Avg Block Time" value=avg_block_time
                 tooltip="Average time between consecutive blocks (target: 10:00)"/>
             <StatCard label="Avg Txs/Block" value=avg_tx_per_block
                 tooltip="Average number of transactions per block including coinbase"/>
-            <StatCard label="Weight Utilization" value=weight_util
+            <StatCard label="Weight Utilization" value=weight_util delta=d_weight_util
                 tooltip="How full blocks are on average, as % of the 4 MWU consensus limit"/>
             <StatCard label="Chain Growth" value=chain_growth
                 tooltip="Total raw block data added to the chain in this range"/>
             <StatCard label="Avg TPS" value=avg_tps
                 tooltip="Average transactions per second, derived from avg txs/block divided by avg block time"/>
-            <StatCard label="Transaction Volume" value=total_btc_transferred
+            <StatCard label="Transaction Volume" value=total_btc_transferred delta=d_volume
                 tooltip="Sum of all non-coinbase output values. Includes change outputs, so the same BTC can be counted multiple times"/>
 
             <SectionHeader title="Fees" subtitle="Miner revenue from transaction fees"/>
-            <StatCard label="Total Fees" value=total_fees_btc sub=total_fees_sub
+            <StatCard label="Total Fees" value=total_fees_btc sub=total_fees_sub delta=d_total_fees
                 tooltip="Sum of all transaction fees paid to miners in this range"/>
-            <StatCard label="Avg Fee Rate" value=avg_fee_rate
+            <StatCard label="Avg Fee Rate" value=avg_fee_rate delta=d_avg_fee_rate
                 tooltip="Average of per-block vbyte-weighted median fee rates (Bitcoin Core method, excluding empty coinbase-only blocks) in satoshis per virtual byte"/>
             <StatCard label="Avg Fee/Tx" value=avg_fee_per_tx
                 tooltip="Total fees divided by non-coinbase transaction count"/>
@@ -791,26 +1155,40 @@ pub fn StatsSummaryPage() -> impl IntoView {
             <StatCard label="Median Fees/Block" value=median_fees_per_block_btc sub=median_fees_per_block_sub
                 tooltip="Median of per-block total fees across blocks in this range"/>
 
-            <SectionHeader title="Adoption" subtitle="SegWit, Taproot, witness data, and UTXO activity"/>
-            <StatCard label="SegWit Transactions" value=segwit_pct
+            <SectionHeader title="Adoption & Privacy" subtitle="SegWit, Taproot, UTXO set changes, CoinJoins, timelocks, and script features"/>
+            <StatCard label="SegWit Transactions" value=segwit_pct delta=d_segwit
                 tooltip="Percentage of transactions with at least one SegWit input. A transaction counts even if it also creates legacy outputs, so this is higher than SegWit's share of total outputs"/>
-            <StatCard label="Taproot Outputs" value=taproot_outputs sub=taproot_sub
+            <StatCard label="Taproot Outputs" value=taproot_outputs sub=taproot_sub delta=d_taproot
                 tooltip="Total P2TR outputs created. Key-path is simple spends, script-path enables smart contracts"/>
             <StatCard label="Witness Data" value=witness_pct sub=Signal::derive(|| "of total block data".to_string())
                 tooltip="Witness bytes as percentage of total block size. Higher = more SegWit usage"/>
+            <StatCard label="Witness Split (TR / v0)" value=witness_split sub=witness_split_sub
+                tooltip="Share of total witness bytes between Taproot (SegWit v1) and SegWit v0 inputs"/>
             <StatCard label="Total Inputs" value=total_inputs
                 tooltip="Total transaction inputs consumed (UTXOs spent)"/>
             <StatCard label="Total Outputs" value=total_outputs
                 tooltip="Total transaction outputs created (new UTXOs)"/>
-            <StatCard label="RBF Usage" value=rbf_pct
+            <StatCard label="Net UTXO Set Change" value=net_utxo_change sub=net_utxo_sub
+                tooltip="Net change in unspent transaction outputs across all spendable script types in this range (outputs created minus inputs spent)"/>
+            <StatCard label="RBF Usage" value=rbf_pct delta=d_rbf
                 tooltip="Percentage of non-coinbase transactions signaling Replace-By-Fee (nSequence < 0xFFFFFFFE)"/>
+            <StatCard label="Same-TX Address Reuse" value=same_tx_reuse sub=same_tx_reuse_sub delta=d_reuse
+                tooltip="Transactions sending change or funds back to a scriptPubKey already spent in an input of the same transaction"/>
+            <StatCard label="CoinJoin Volume" value=coinjoin_vol sub=coinjoin_sub delta=d_coinjoin
+                tooltip="Heuristic-detected equal-output CoinJoin transactions and their equal-output volume"/>
+            <StatCard label="Uncompressed Pubkeys" value=uncompressed_pubkeys
+                tooltip="Inputs revealing legacy 65-byte uncompressed public keys instead of modern 33-byte compressed keys"/>
+            <StatCard label="P2A Spends" value=p2a_spends
+                tooltip="Inputs spending Pay-to-Anchor (BIP-431 / Core 28+ ephemeral anchor) outputs"/>
+            <StatCard label="Timelocks & CSV" value=timelocks sub=timelocks_sub
+                tooltip="Transactions with non-zero nLockTime (block height or timestamp) plus inputs using BIP-68 CSV relative timelocks"/>
 
             <SectionHeader title="Embedded Data" subtitle="Non-financial protocols using block space"/>
-            <StatCard label="Inscriptions" value=inscriptions sub=inscriptions_sub
+            <StatCard label="Inscriptions" value=inscriptions sub=inscriptions_sub delta=d_inscriptions
                 tooltip="Ordinals inscriptions parsed from Taproot witness script envelopes (OP_FALSE OP_IF 'ord' ... OP_ENDIF), including multi-envelope witnesses"/>
             <StatCard label="BRC-20" value=brc20 sub=brc20_sub
                 tooltip="BRC-20 token operations (a subset of inscriptions with JSON payload)"/>
-            <StatCard label="Runes" value=runes sub=runes_sub
+            <StatCard label="Runes" value=runes sub=runes_sub delta=d_runes
                 tooltip="Runes protocol outputs (OP_RETURN OP_13 runestones, active since block 840,000)"/>
             <StatCard label="OP_RETURN Outputs" value=op_return sub=op_return_sub
                 tooltip="All non-coinbase OP_RETURN outputs across all protocols (Runes + Omni + Counterparty + other data carriers)"/>
@@ -821,11 +1199,13 @@ pub fn StatsSummaryPage() -> impl IntoView {
             <StatCard label="Bitcoin Stamps" value=stamps
                 tooltip="Bitcoin Stamps and SRC-20 transactions (bare-multisig STAMP: images and SRC-20 token payloads)"/>
 
-            <SectionHeader title="Mining" subtitle="Pool distribution and block production"/>
+            <SectionHeader title="Mining" subtitle="Pool distribution, merged mining, and block production"/>
             <StatCard label="Top Pool" value=top_pool sub=top_pool_sub
                 tooltip="Named mining pool that found the most blocks in this range (OCEAN sub-miners grouped under OCEAN)"/>
             <StatCard label="Unique Pools" value=pool_count
                 tooltip="Distinct named mining pools identified via payout addresses and coinbase signatures (mempool.space pool catalog)"/>
+            <StatCard label="Merged Mining Share" value=merged_mining_share sub=merged_mining_sub
+                tooltip="Percentage of blocks carrying a coinbase OP_RETURN merged-mining commitment (Rootstock, CoreDAO, exSat, Hathor, or Syscoin)"/>
 
             <SectionHeader title="Price" subtitle="BTC/USD at the boundaries of the selected range"/>
             <StatCard label="Start Price" value=price_start
@@ -835,5 +1215,30 @@ pub fn StatsSummaryPage() -> impl IntoView {
             <StatCard label="Change" value=price_change
                 tooltip="Percentage price change from start to end of range. May show 0% on 1D range due to daily price granularity"/>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_delta_handles_growth_decline_flat_and_zero_prev() {
+        let up = compute_delta(120.0, 100.0).unwrap();
+        assert_eq!(up.text, "+20.0%");
+        assert_eq!(up.direction, Some(true));
+
+        let down = compute_delta(75.0, 100.0).unwrap();
+        assert_eq!(down.text, "-25.0%");
+        assert_eq!(down.direction, Some(false));
+
+        let flat = compute_delta(100.02, 100.0).unwrap();
+        assert_eq!(flat.text, "0.0%");
+        assert_eq!(flat.direction, None);
+
+        assert!(compute_delta(10.0, 0.0).is_none());
+        assert!(compute_delta(10.0, -5.0).is_none());
+        assert!(compute_delta(f64::NAN, 10.0).is_none());
+        assert!(compute_delta(200_000.0, 1.0).is_none());
     }
 }

@@ -13,7 +13,7 @@ import {
     registerBlipInSeg, txidSkylineOffset, buildBlip, updateBlipMetadata,
     rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch
 } from './heartbeat-sse.js';
-import { playBlockCue, tuneSound, soundSettings, setSoundPreset } from './heartbeat-audio.js';
+import { playBlockCue, playNotableCue, tuneSound, soundSettings, setSoundPreset } from './heartbeat-audio.js';
 import { drawFrame } from './heartbeat-render.js';
 import {
     getHeartbeatVitals, renderRhythmStrip, getHeartbeatRecentBlocks,
@@ -1329,6 +1329,10 @@ window._hbToggleLod = function() {
 //   setTimeout(window._hbPlayBlockCue, 5000)
 window._hbPlayBlockCue = function() {
     playBlockCue();
+};
+
+window._hbPlayNotableCue = function() {
+    playNotableCue(null, true);
 };
 
 // Tune the cue live, without a rebuild. Values are not persisted, so a reload restores

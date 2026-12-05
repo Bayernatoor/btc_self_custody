@@ -448,6 +448,14 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     const PAGE_SIZE: u64 = 50;
 
+    let on_select_category = Callback::new(move |f: TypeFilter| {
+        set_page.set(0);
+        set_active_filter.set(f);
+        if active_search.get_untracked().is_some() {
+            set_search_input.set(String::new());
+        }
+    });
+
     // Reset page to 0 when filter, window, status, or active search changes
     Effect::new(move || {
         let _ = active_filter.get();
@@ -844,6 +852,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                 set_show_all=set_top_show_all
                 copied_txid=copied_txid
                 set_copied_txid=set_copied_txid
+                on_select_category=on_select_category
             />
         })}
 
@@ -882,25 +891,61 @@ pub fn WhaleWatchPage() -> impl IntoView {
                         }
                     })}
                 </div>
-                <span class="text-xs font-mono tabular-nums text-white/70" aria-live="polite">
-                    {move || match tx_list.get() {
-                        Some(Ok(p)) => {
-                            if p.total == 0 {
-                                "0 total".to_string()
-                            } else {
-                                let start = p.offset + 1;
-                                let end = (p.offset + p.items.len() as u64).min(p.total);
-                                format!(
-                                    "{}-{} of {}",
-                                    format_number(start),
-                                    format_number(end),
-                                    format_number(p.total)
-                                )
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-xs font-mono tabular-nums text-white/70" aria-live="polite">
+                        {move || match tx_list.get() {
+                            Some(Ok(p)) => {
+                                if p.total == 0 {
+                                    "0 total".to_string()
+                                } else {
+                                    let start = p.offset + 1;
+                                    let end = (p.offset + p.items.len() as u64).min(p.total);
+                                    format!(
+                                        "{}-{} of {}",
+                                        format_number(start),
+                                        format_number(end),
+                                        format_number(p.total)
+                                    )
+                                }
                             }
+                            _ => "Loading...".to_string(),
+                        }}
+                    </span>
+                    {move || tx_list.get().and_then(|r| r.ok()).filter(|p| !p.items.is_empty()).map(|p| {
+                        let items_csv = p.items.clone();
+                        let items_json = p.items;
+                        let slug = active_filter.get_untracked().slug();
+                        let win_slug = window.get_untracked().slug();
+                        let csv_name = format!("wehodlbtc-lookout-{slug}-{win_slug}.csv");
+                        let json_name = format!("wehodlbtc-lookout-{slug}-{win_slug}.json");
+                        view! {
+                            <div class="inline-flex items-center gap-1" role="group" aria-label="Export current view">
+                                <button
+                                    type="button"
+                                    data-tip="Download current table page as CSV"
+                                    on:click=move |_| {
+                                        let body = notable_txs_to_csv(&items_csv);
+                                        trigger_text_download(&csv_name, "text/csv;charset=utf-8", &body);
+                                    }
+                                    class="px-2 py-0.5 rounded-md text-[11px] font-mono text-white/75 hover:text-[#f7931a] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                >
+                                    "CSV"
+                                </button>
+                                <button
+                                    type="button"
+                                    data-tip="Download current table page as JSON"
+                                    on:click=move |_| {
+                                        let body = notable_txs_to_json(&items_json);
+                                        trigger_text_download(&json_name, "application/json;charset=utf-8", &body);
+                                    }
+                                    class="px-2 py-0.5 rounded-md text-[11px] font-mono text-white/75 hover:text-[#f7931a] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                >
+                                    "JSON"
+                                </button>
+                            </div>
                         }
-                        _ => "Loading...".to_string(),
-                    }}
-                </span>
+                    })}
+                </div>
             </div>
 
             <Suspense fallback=|| view! {
@@ -993,6 +1038,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                                         highlight_metric=None
                                                         copied_txid=copied_txid
                                                         set_copied_txid=set_copied_txid
+                                                        on_select_category=on_select_category
                                                     />
                                                 }).collect::<Vec<_>>()}
                                             </tbody>
@@ -1006,6 +1052,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                                 tx=tx
                                                 rank=None
                                                 highlight_metric=None
+                                                on_select_category=on_select_category
                                             />
                                         }).collect::<Vec<_>>()}
                                     </div>
@@ -1217,6 +1264,7 @@ fn TopLeaderboard(
     set_show_all: WriteSignal<bool>,
     copied_txid: ReadSignal<Option<String>>,
     set_copied_txid: WriteSignal<Option<String>>,
+    on_select_category: Callback<TypeFilter>,
 ) -> impl IntoView {
     view! {
         {move || {
@@ -1348,6 +1396,7 @@ fn TopLeaderboard(
                                                                 highlight_metric=Some(metric)
                                                                 copied_txid=copied_txid
                                                                 set_copied_txid=set_copied_txid
+                                                                on_select_category=on_select_category
                                                             />
                                                         }).collect::<Vec<_>>()}
                                                     </tbody>
@@ -1359,6 +1408,7 @@ fn TopLeaderboard(
                                                         tx=tx
                                                         rank=Some(i + 1)
                                                         highlight_metric=Some(metric)
+                                                        on_select_category=on_select_category
                                                     />
                                                 }).collect::<Vec<_>>()}
                                             </div>
@@ -1394,6 +1444,7 @@ fn TxTableRows(
     highlight_metric: Option<TopMetric>,
     copied_txid: ReadSignal<Option<String>>,
     set_copied_txid: WriteSignal<Option<String>>,
+    on_select_category: Callback<TypeFilter>,
 ) -> impl IntoView {
     let tx_for_click = tx.clone();
     let txid_for_click = tx.txid.clone();
@@ -1490,10 +1541,25 @@ fn TxTableRows(
                     </span>
                     {secondary.into_iter().map(|slug| {
                         let lbl = pretty_type(slug);
+                        let tip = format!("Filter by {lbl}");
+                        let target = TypeFilter::from_slug(slug);
                         view! {
-                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.03] text-white/75 border border-white/10">
+                            <button
+                                type="button"
+                                data-tip=tip
+                                on:click=move |ev| {
+                                    ev.stop_propagation();
+                                    on_select_category.run(target);
+                                }
+                                on:keydown=move |ev| {
+                                    if ev.key() == "Enter" || ev.key() == " " {
+                                        ev.stop_propagation();
+                                    }
+                                }
+                                class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.04] text-white/80 border border-white/10 hover:bg-[#f7931a]/15 hover:text-[#f7931a] hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                            >
                                 {lbl}
-                            </span>
+                            </button>
                         }
                     }).collect::<Vec<_>>()}
                 </div>
@@ -1635,9 +1701,12 @@ fn TxMobileCard(
     tx: NotableTxInfo,
     rank: Option<usize>,
     highlight_metric: Option<TopMetric>,
+    on_select_category: Callback<TypeFilter>,
 ) -> impl IntoView {
     let tx_for_click = tx.clone();
     let txid_for_click = tx.txid.clone();
+    let tx_for_key = tx.clone();
+    let txid_for_key = tx.txid.clone();
     let type_label = pretty_type(&tx.notable_type);
     let primary_badge_cls = primary_badge_class(&tx.notable_type);
     let secondary = secondary_tags(tx.flags, &tx.notable_type);
@@ -1698,13 +1767,21 @@ fn TxMobileCard(
         "text-white/85 truncate"
     };
 
+    let txid_aria = format!(
+        "Inspect transaction {}…",
+        &txid_for_key[..txid_for_key.len().min(12)]
+    );
+    let _ = tx_for_key;
+
     view! {
-        <button
-            type="button"
-            class="w-full text-left px-4 py-3 text-xs cursor-pointer hover:bg-white/[0.04] active:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#f7931a]/70 transition-colors space-y-1.5"
-            on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
-        >
-            <div class="flex items-center justify-between gap-2">
+        <div class="relative w-full text-left px-4 py-3 text-xs hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors space-y-1.5">
+            <button
+                type="button"
+                aria-label=txid_aria
+                class="absolute inset-0 w-full h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#f7931a]/70"
+                on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
+            ></button>
+            <div class="relative flex items-center justify-between gap-2 pointer-events-none">
                 <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                     {rank.map(|r| view! {
                         <span class="font-mono tabular-nums text-white/65 text-xs">{format!("#{r}")}</span>
@@ -1712,16 +1789,29 @@ fn TxMobileCard(
                     <span class=primary_badge_cls>
                         {type_label}
                     </span>
-                    {secondary.into_iter().map(|slug| view! {
-                        <span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.03] text-white/75 border border-white/10">
-                            {pretty_type(slug)}
-                        </span>
+                    {secondary.into_iter().map(|slug| {
+                        let lbl = pretty_type(slug);
+                        let tip = format!("Filter by {lbl}");
+                        let target = TypeFilter::from_slug(slug);
+                        view! {
+                            <button
+                                type="button"
+                                data-tip=tip
+                                on:click=move |ev| {
+                                    ev.stop_propagation();
+                                    on_select_category.run(target);
+                                }
+                                class="pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.04] text-white/80 border border-white/10 hover:bg-[#f7931a]/15 hover:text-[#f7931a] hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                            >
+                                {lbl}
+                            </button>
+                        }
                     }).collect::<Vec<_>>()}
                 </div>
                 <span class=usd_cls>{usd_str}</span>
             </div>
 
-            <div class="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+            <div class="relative pointer-events-none flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
                 <div class="flex items-center gap-1.5 min-w-0">
                     <span class=metric_cls>{sub_metric}</span>
                     <span class="text-white/40 shrink-0">"\u{00b7}"</span>
@@ -1748,7 +1838,7 @@ fn TxMobileCard(
                     </div>
                 }
             })}
-        </button>
+        </div>
     }
 }
 
@@ -2110,9 +2200,138 @@ fn show_tx_detail(txid: &str) {
     }
 }
 
+#[cfg(feature = "hydrate")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = downloadTextFile)]
+    fn js_download_text_file(filename: &str, mime: &str, content: &str);
+}
+
+fn trigger_text_download(filename: &str, mime: &str, content: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        js_download_text_file(filename, mime, content);
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = (filename, mime, content);
+    }
+}
+
+/// Escape a single CSV cell per RFC 4180 and neutralize spreadsheet formula
+/// prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, including after leading
+/// whitespace) for attacker-controlled OP_RETURN text.
+fn csv_cell(raw: &str) -> String {
+    let starts_ctrl = raw
+        .as_bytes()
+        .first()
+        .is_some_and(|b| matches!(b, b'\t' | b'\r' | b'\n'));
+    let starts_formula = raw
+        .trim_start()
+        .as_bytes()
+        .first()
+        .is_some_and(|b| matches!(b, b'=' | b'+' | b'-' | b'@'));
+    let safe = if starts_ctrl || starts_formula {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
+/// Serialize a slice of Lookout transactions as RFC-4180 CSV.
+fn notable_txs_to_csv(items: &[NotableTxInfo]) -> String {
+    let mut out = String::from(
+        "txid,primary_category,secondary_categories,effective_btc,effective_usd,raw_btc,fee_sats,vsize,fee_rate_sat_vb,inputs,outputs,confirmed_height,first_seen_utc,coin_age_blocks,nonstandard_reason,op_return_text\n",
+    );
+    for tx in items {
+        let sec = secondary_tags(tx.flags, &tx.notable_type).join("|");
+        let eff_sats = effective_display_sats(tx);
+        let eff_usd = effective_display_usd(tx);
+        let fee_rate = if tx.vsize > 0 {
+            tx.fee as f64 / tx.vsize as f64
+        } else {
+            0.0
+        };
+        let conf = tx
+            .confirmed_height
+            .map(|h| h.to_string())
+            .unwrap_or_default();
+        let ns = tx.nonstandard_reason.as_deref().unwrap_or("");
+        let opret = tx.op_return_text.as_deref().unwrap_or("");
+        let row = [
+            csv_cell(&tx.txid),
+            csv_cell(&tx.notable_type),
+            csv_cell(&sec),
+            format!("{:.8}", eff_sats as f64 / 1e8),
+            format!("{:.2}", eff_usd),
+            format!("{:.8}", tx.value as f64 / 1e8),
+            tx.fee.to_string(),
+            tx.vsize.to_string(),
+            format!("{:.2}", fee_rate),
+            tx.input_count.to_string(),
+            tx.output_count.to_string(),
+            conf,
+            tx.first_seen.to_string(),
+            tx.coin_age_blocks.to_string(),
+            csv_cell(ns),
+            csv_cell(opret),
+        ];
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// Serialize a slice of Lookout transactions as pretty-printed JSON.
+fn notable_txs_to_json(items: &[NotableTxInfo]) -> String {
+    serde_json::to_string_pretty(items).unwrap_or_else(|_| "[]".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_export_escapes_quotes_commas_and_formula_prefixes() {
+        let tx = NotableTxInfo {
+            txid: "a".repeat(64),
+            notable_type: "op_return_msg".to_string(),
+            flags: (1 << 6) | (1 << 0),
+            value: 100_000_000,
+            effective_value: 100_000_000,
+            value_usd: 90_000.0,
+            effective_value_usd: 90_000.0,
+            fee: 1_000,
+            vsize: 200,
+            input_count: 1,
+            output_count: 2,
+            first_seen: 1_700_000_000,
+            confirmed_height: Some(840_000),
+            confirmed_at: Some(1_700_000_600),
+            op_return_text: Some("=SUM(A1), \"hello\"\nworld".to_string()),
+            max_output_value: 100_000_000,
+            matched_output_value: 100_000_000,
+            inscription_bytes: 0,
+            inscription_mime: None,
+            witness_bytes: 0,
+            coin_age_blocks: 0,
+            nonstandard_reason: None,
+            detail_meta: None,
+        };
+        let csv = notable_txs_to_csv(std::slice::from_ref(&tx));
+        assert!(csv.starts_with("txid,primary_category,secondary_categories,"));
+        assert!(csv.contains("\"'=SUM(A1), \"\"hello\"\"\nworld\""));
+        assert!(csv.contains(",whale,"));
+        assert_eq!(csv_cell(" =SUM(A1)"), "' =SUM(A1)");
+        assert_eq!(csv_cell("\n=1+1"), "\"'\n=1+1\"");
+        let json = notable_txs_to_json(&[tx]);
+        assert!(json.contains("\"op_return_msg\""));
+    }
 
     #[test]
     fn parse_search_handles_txid_prefix_exact_and_heights() {

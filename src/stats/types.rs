@@ -459,6 +459,43 @@ pub struct RangeSummary {
     // -- Derived percentages --
     /// Witness data as a percentage of total block size.
     pub witness_pct: f64,
+    // -- Extended stats aggregates (from `block_extended_stats` + `blocks`) --
+    /// Net change in total UTXO count across all script types in this range.
+    #[serde(default)]
+    pub net_utxo_change: i64,
+    /// Transactions with same-transaction address reuse (input spk == output spk).
+    #[serde(default)]
+    pub total_same_tx_reuse_txs: u64,
+    /// Total output value (sats) in same-transaction address reuse txs.
+    #[serde(default)]
+    pub total_same_tx_reuse_value: u64,
+    /// Detected CoinJoin transactions in this range.
+    #[serde(default)]
+    pub total_coinjoin_txs: u64,
+    /// Total equal-output CoinJoin value (sats) in this range.
+    #[serde(default)]
+    pub total_coinjoin_value: u64,
+    /// Inputs revealing legacy uncompressed 65-byte public keys.
+    #[serde(default)]
+    pub total_uncompressed_pubkeys: u64,
+    /// Inputs spending Pay-to-Anchor (`OP_1 0x02 0x4e73`) outputs.
+    #[serde(default)]
+    pub total_p2a_spends: u64,
+    /// Transactions with non-zero `nLockTime` (height- or time-based).
+    #[serde(default)]
+    pub total_timelock_txs: u64,
+    /// Inputs carrying BIP-68 relative timelocks (`CSV`).
+    #[serde(default)]
+    pub total_csv_inputs: u64,
+    /// Total Taproot (SegWit v1) witness bytes in this range.
+    #[serde(default)]
+    pub total_taproot_witness_bytes: u64,
+    /// Total SegWit v0 witness bytes in this range.
+    #[serde(default)]
+    pub total_segwit_v0_witness_bytes: u64,
+    /// Number of blocks carrying a merged-mining coinbase OP_RETURN tag.
+    #[serde(default)]
+    pub merged_mining_blocks: u64,
 }
 
 /// A single extreme record: the peak integer value and the block where it occurred.
@@ -478,6 +515,25 @@ pub struct ExtremeRecord {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExtremeRecordF64 {
     pub value: f64,
+    pub height: u64,
+    pub timestamp: u64,
+    pub miner: String,
+}
+
+/// Record for the oldest dormant coin moved in a time range (from `notable_txs`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct OldestDormantRecord {
+    pub coin_age_blocks: u64,
+    pub value_sats: u64,
+    pub txid: String,
+    pub height: u64,
+    pub timestamp: u64,
+    pub origin_height: u64,
+}
+
+/// Summary row for a single empty (coinbase-only) block in a range.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EmptyBlockEntry {
     pub height: u64,
     pub timestamp: u64,
     pub miner: String,
@@ -515,6 +571,24 @@ pub struct ExtremesData {
     pub most_taproot: ExtremeRecord,
     /// Block with the highest total output value (largest settlement volume).
     pub highest_value: ExtremeRecord,
+    /// Block with the largest unclaimed subsidy+fee reward in satoshis.
+    #[serde(default)]
+    pub highest_unclaimed_reward: ExtremeRecord,
+    /// Block with the most sub-1 sat/vB transactions.
+    #[serde(default)]
+    pub most_sub1_satvb: ExtremeRecord,
+    /// Block with the most zero-fee transactions.
+    #[serde(default)]
+    pub most_zero_fee: ExtremeRecord,
+    /// Block with the most detected CoinJoin transactions.
+    #[serde(default)]
+    pub most_coinjoins: ExtremeRecord,
+    /// Block with the most dust outputs created.
+    #[serde(default)]
+    pub most_dust_outputs: ExtremeRecord,
+    /// Oldest dormant coin wake recorded in `notable_txs` during this range.
+    #[serde(default)]
+    pub oldest_dormant: Option<OldestDormantRecord>,
     /// Total empty blocks (coinbase-only) in the range.
     pub empty_block_count: u64,
     /// Total blocks in the range.
@@ -632,12 +706,27 @@ pub struct HallOfFameEntry {
     pub source: Option<(&'static str, &'static str)>,
 }
 
-/// A notable event with title and context.
+/// A notable event with title, context, optional block height, and optional txid.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NotableEvent {
     pub title: String,
     pub context: String,
     pub block: Option<u64>,
+    #[serde(default)]
+    pub txid: Option<String>,
+}
+
+/// Compact notable transaction summary displayed inside an Almanac year card.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AlmanacNotableTx {
+    pub txid: String,
+    pub notable_type: String,
+    pub value: u64,
+    pub effective_value: u64,
+    pub effective_value_usd: f64,
+    pub coin_age_blocks: u64,
+    pub nonstandard_reason: Option<String>,
+    pub op_return_text: Option<String>,
 }
 
 /// A single year's aggregated data for the "On This Day" feature.
@@ -669,6 +758,9 @@ pub struct OnThisDayYear {
     pub price_usd: f64,
     /// Notable events that occurred on this exact date in this year.
     pub events: Vec<NotableEvent>,
+    /// Top notable transactions confirmed on this date in this year (up to 3).
+    #[serde(default)]
+    pub notable_txs: Vec<AlmanacNotableTx>,
     /// First block height on this date.
     pub first_block: u64,
     /// Last block height on this date.

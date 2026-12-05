@@ -13,11 +13,95 @@ use leptos::prelude::*;
 use leptos_meta::*;
 use leptos_router::hooks::use_query_map;
 
-use super::components::DataLoadError;
+use super::components::{show_tx_detail, DataLoadError};
 use super::helpers::*;
+use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::server_fns::*;
-use crate::stats::types::calc_supply;
-use crate::stats::types::OnThisDayYear;
+use crate::stats::types::{calc_supply, AlmanacNotableTx, OnThisDayYear};
+
+fn almanac_notable_badge(slug: &str) -> (&'static str, &'static str) {
+    match slug {
+        "quantum_safe" => (
+            "PQ Spend",
+            "bg-cyan-500/15 text-cyan-200 border-cyan-400/35",
+        ),
+        "dormant_coin" => (
+            "Dormant",
+            "bg-amber-500/15 text-amber-200 border-amber-400/35",
+        ),
+        "non_standard" => {
+            ("Non-Std", "bg-rose-500/15 text-rose-200 border-rose-400/35")
+        }
+        "whale" => (
+            "Whale",
+            "bg-[#f7931a]/15 text-[#f7931a] border-[#f7931a]/35",
+        ),
+        "fee_outlier" => (
+            "Fee Outlier",
+            "bg-red-500/15 text-red-200 border-red-400/35",
+        ),
+        "large_inscription" => (
+            "Inscription",
+            "bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/35",
+        ),
+        "round_number" => (
+            "Round #",
+            "bg-emerald-500/15 text-emerald-200 border-emerald-400/35",
+        ),
+        "op_return_msg" => (
+            "Message",
+            "bg-orange-500/15 text-orange-200 border-orange-400/35",
+        ),
+        "consolidation" => (
+            "Consolidation",
+            "bg-purple-500/15 text-purple-200 border-purple-400/35",
+        ),
+        "fan_out" => {
+            ("Fan-out", "bg-sky-500/15 text-sky-200 border-sky-400/35")
+        }
+        _ => ("Notable", "bg-white/10 text-white/80 border-white/15"),
+    }
+}
+
+fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
+    let sats = if tx.effective_value > 0 {
+        tx.effective_value
+    } else {
+        tx.value
+    };
+    let btc = sats as f64 / 1e8;
+    match tx.notable_type.as_str() {
+        "dormant_coin" if tx.coin_age_blocks > 0 => {
+            let years = tx.coin_age_blocks as f64 / 52_596.0;
+            format!("{years:.1}y dormant \u{00b7} {:.2} BTC", btc)
+        }
+        "op_return_msg" => {
+            if let Some(ref msg) = tx.op_return_text {
+                let clipped: String = msg.chars().take(48).collect();
+                if msg.chars().count() > 48 {
+                    format!("\"{clipped}\u{2026}\"")
+                } else {
+                    format!("\"{clipped}\"")
+                }
+            } else {
+                format!("{:.2} BTC", btc)
+            }
+        }
+        _ => {
+            if tx.effective_value_usd >= 1_000_000.0 {
+                format!(
+                    "${:.1}M ({:.1} BTC)",
+                    tx.effective_value_usd / 1e6,
+                    btc
+                )
+            } else if btc >= 1.0 {
+                format!("{:.2} BTC", btc)
+            } else {
+                format!("{} sats", format_number(sats))
+            }
+        }
+    }
+}
 
 /// Color temperature based on fee density (fees per block in BTC).
 /// Returns a CSS color ranging from cold blue (low fees) to hot red (high fees).
@@ -133,21 +217,32 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
                     let events = year.events.iter().map(|e| {
                         view! {
                             <div class="bg-[#f7931a]/10 border border-[#f7931a]/25 rounded-xl p-3 sm:p-4">
-                                <div class="flex items-center gap-2 mb-1.5">
+                                <div class="flex flex-wrap items-center gap-2 mb-1.5">
                                     <svg class="w-4 h-4 text-[#f7931a] shrink-0" fill="currentColor" viewBox="0 0 20 20">
                                         <path fill-rule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm.75-11.25a.75.75 0 0 0-1.5 0v2.5h-2.5a.75.75 0 0 0 0 1.5h2.5v2.5a.75.75 0 0 0 1.5 0v-2.5h2.5a.75.75 0 0 0 0-1.5h-2.5v-2.5Z" clip-rule="evenodd"/>
                                     </svg>
                                     <span class="text-sm font-semibold text-[#f7931a]">{e.title.clone()}</span>
-                                    {e.block.map(|height| view! {
-                                        <button
-                                            type="button"
-                                            class="text-[11px] font-mono text-[#f7931a]/90 hover:text-[#f7931a] bg-[#f7931a]/10 hover:bg-[#f7931a]/20 border border-[#f7931a]/30 px-2 py-0.5 rounded-md transition-colors ml-auto cursor-pointer"
-                                            on:click=move |_| super::components::show_block_detail(height)
-                                        >
-                                            {format!("Block #{}", super::helpers::format_number(height))}
-                                            " \u{2192}"
-                                        </button>
-                                    })}
+                                    <div class="flex items-center gap-1.5 ml-auto">
+                                        {e.txid.clone().map(|txid| view! {
+                                            <button
+                                                type="button"
+                                                class="text-[11px] font-mono text-white/85 hover:text-[#f7931a] bg-white/[0.06] hover:bg-white/12 border border-white/15 hover:border-[#f7931a]/45 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                                                on:click=move |_| show_tx_detail(&txid)
+                                            >
+                                                "TX \u{2192}"
+                                            </button>
+                                        })}
+                                        {e.block.map(|height| view! {
+                                            <button
+                                                type="button"
+                                                class="text-[11px] font-mono text-[#f7931a]/90 hover:text-[#f7931a] bg-[#f7931a]/10 hover:bg-[#f7931a]/20 border border-[#f7931a]/30 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                                                on:click=move |_| super::components::show_block_detail(height)
+                                            >
+                                                {format!("Block #{}", super::helpers::format_number(height))}
+                                                " \u{2192}"
+                                            </button>
+                                        })}
+                                    </div>
                                 </div>
                                 <p class="text-xs text-white/80 leading-relaxed pl-6" inner_html=e.context.clone()></p>
                             </div>
@@ -225,6 +320,41 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
                         <span data-tip="Bitcoin Stamps & SRC-20 transactions on this day" tabindex="0">{format!("Stamps: {}", format_compact(year.total_stamps))}</span>
                     })}
                 </div>
+
+                // Top notable transactions confirmed on this date in this year
+                {(!year.notable_txs.is_empty()).then(|| {
+                    let txs = year.notable_txs.clone();
+                    view! {
+                        <div class="mt-2.5 pt-2.5 border-t border-white/10">
+                            <p class="text-[10px] uppercase tracking-wider text-white/55 font-semibold mb-1.5">"Notable Transactions on This Day"</p>
+                            <div class="flex flex-wrap gap-1.5">
+                                {txs.into_iter().map(|ntx| {
+                                    let (badge_lbl, badge_cls) = almanac_notable_badge(&ntx.notable_type);
+                                    let summary = almanac_notable_summary(&ntx);
+                                    let txid = ntx.txid.clone();
+                                    let short_id = if ntx.txid.len() > 12 {
+                                        format!("{}...", &ntx.txid[..8])
+                                    } else {
+                                        ntx.txid.clone()
+                                    };
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.10] border border-white/10 hover:border-[#f7931a]/45 text-xs text-white/85 transition-colors cursor-pointer max-w-full"
+                                            data-tip=format!("Inspect notable transaction {short_id}")
+                                            on:click=move |_| show_tx_detail(&txid)
+                                        >
+                                            <span class=format!("px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0 {badge_cls}")>
+                                                {badge_lbl}
+                                            </span>
+                                            <span class="font-mono text-[11px] text-white/85 truncate">{summary}</span>
+                                        </button>
+                                    }
+                                }).collect::<Vec<_>>()}
+                            </div>
+                        </div>
+                    }
+                })}
             </div>
         </div>
     }
@@ -247,6 +377,8 @@ pub fn OnThisDayPage() -> impl IntoView {
 
     let (selected_date, set_selected_date) = signal(initial_date);
     let (sort_by, set_sort_by) = signal("year_desc".to_string());
+    #[allow(unused_variables)]
+    let (link_copied, set_link_copied) = signal(false);
 
     // Scroll to year card on initial load (when linked from Hall of Fame)
     #[cfg(feature = "hydrate")]
@@ -371,6 +503,90 @@ pub fn OnThisDayPage() -> impl IntoView {
                 "",
                 Some(&url),
             );
+        }
+    };
+
+    let nav_random = move |_| {
+        let cur = selected_date.get_untracked();
+        let candidates: Vec<(&str, &str)> = HALL_OF_FAME
+            .iter()
+            .filter(|e| e.almanac && e.date.len() == 10 && e.date[5..] != *cur)
+            .map(|e| (&e.date[5..], &e.date[..4]))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        #[cfg(feature = "hydrate")]
+        let idx = {
+            let r = leptos::web_sys::js_sys::Math::random();
+            ((r * candidates.len() as f64) as usize).min(candidates.len() - 1)
+        };
+        #[cfg(not(feature = "hydrate"))]
+        let idx = 0usize;
+
+        #[allow(unused_variables)]
+        let (md, yr) = candidates[idx];
+        let new_date = md.to_string();
+        set_selected_date.set(new_date.clone());
+        reset_notable();
+        #[cfg(feature = "hydrate")]
+        {
+            let window = leptos::prelude::window();
+            let pathname = window.location().pathname().unwrap_or_default();
+            let url = format!("{pathname}?date={new_date}&year={yr}");
+            let _ = window.history().expect("history").replace_state_with_url(
+                &wasm_bindgen::JsValue::NULL,
+                "",
+                Some(&url),
+            );
+            let target_id = format!("year-{yr}");
+            leptos::prelude::set_timeout(
+                move || {
+                    if let Some(el) = leptos::prelude::document()
+                        .get_element_by_id(&target_id)
+                    {
+                        let rect = el.get_bounding_client_rect();
+                        let offset =
+                            leptos::prelude::window().scroll_y().unwrap_or(0.0)
+                                + rect.top()
+                                - 80.0;
+                        leptos::prelude::window()
+                            .scroll_to_with_x_and_y(0.0, offset);
+                    }
+                },
+                std::time::Duration::from_millis(550),
+            );
+        }
+    };
+
+    let copy_permalink = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let md = selected_date.get_untracked();
+            let window = leptos::prelude::window();
+            let origin = window
+                .location()
+                .origin()
+                .unwrap_or_else(|_| "https://www.wehodlbtc.com".to_string());
+            let url = format!("{origin}/observatory/almanac?date={md}");
+            let nav = window.navigator();
+            let has_clipboard = leptos::web_sys::js_sys::Reflect::get(
+                &nav,
+                &wasm_bindgen::JsValue::from_str("clipboard"),
+            )
+            .ok()
+            .is_some_and(|v| !v.is_undefined() && !v.is_null());
+            if has_clipboard {
+                let clipboard = nav.clipboard();
+                let _ = clipboard.write_text(&url);
+                let _ = set_link_copied.try_set(true);
+                leptos::prelude::set_timeout(
+                    move || {
+                        let _ = set_link_copied.try_set(false);
+                    },
+                    std::time::Duration::from_millis(1600),
+                );
+            }
         }
     };
 
@@ -541,7 +757,29 @@ pub fn OnThisDayPage() -> impl IntoView {
                     }.into_any()
                 }
             }}
-            <div class="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+            <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+                <button
+                    type="button"
+                    on:click=nav_random
+                    data-tip="Jump to a random landmark date in Bitcoin history"
+                    class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#f7931a]/12 hover:bg-[#f7931a]/22 text-[#f7931a] border border-[#f7931a]/35 hover:border-[#f7931a]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>
+                    </svg>
+                    "Random Date"
+                </button>
+                <button
+                    type="button"
+                    on:click=copy_permalink
+                    data-tip="Copy shareable permalink for this date"
+                    class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#0a1a2e] hover:bg-white/10 text-white/85 hover:text-white border border-white/15 hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                    <svg class="w-3.5 h-3.5 shrink-0 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+                    </svg>
+                    {move || if link_copied.get() { "Copied!" } else { "Copy Link" }}
+                </button>
                 <div class="relative min-w-0">
                     <select
                         node_ref=notable_select_ref
@@ -593,12 +831,17 @@ pub fn OnThisDayPage() -> impl IntoView {
                         <option class="bg-[#0a1a2e] text-white" value="02-09:2011">"Feb 9 \u{2013} BTC Reaches $1 (2011)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="06-19:2011">"Jun 19 \u{2013} Mt. Gox Hack (2011)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="11-28:2012">"Nov 28 \u{2013} First Halving (2012)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="03-11:2013">"Mar 11 \u{2013} BerkeleyDB Split (2013)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="03-28:2013">"Mar 28 \u{2013} $1B Market Cap (2013)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="10-02:2013">"Oct 2 \u{2013} Silk Road Shutdown (2013)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="07-09:2016">"Jul 9 \u{2013} Second Halving (2016)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="08-02:2016">"Aug 2 \u{2013} Bitfinex Hack (2016)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="08-01:2017">"Aug 1 \u{2013} BCH Fork (2017)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="08-24:2017">"Aug 24 \u{2013} SegWit Activates (2017)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="11-08:2017">"Nov 8 \u{2013} SegWit2x Cancelled (2017)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="12-17:2017">"Dec 17 \u{2013} BTC $20K (2017)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="03-15:2018">"Mar 15 \u{2013} Lightning Mainnet Beta (2018)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="09-18:2018">"Sep 18 \u{2013} CVE-2018-17144 Patched (2018)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="03-12:2020">"Mar 12 \u{2013} Black Thursday (2020)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="05-11:2020">"May 11 \u{2013} Third Halving (2020)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="05-19:2021">"May 19 \u{2013} China Mining Ban (2021)"</option>
@@ -607,8 +850,12 @@ pub fn OnThisDayPage() -> impl IntoView {
                         <option class="bg-[#0a1a2e] text-white" value="11-11:2022">"Nov 11 \u{2013} FTX Bankruptcy (2022)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="01-10:2024">"Jan 10 \u{2013} Spot ETFs Approved (2024)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="04-20:2024">"Apr 20 \u{2013} Fourth Halving + Runes (2024)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="10-02:2024">"Oct 2 \u{2013} Bitcoin Core 28.0 (2024)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="12-05:2024">"Dec 5 \u{2013} BTC $100K (2024)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="05-10:2025">"May 10 \u{2013} First Taproot Annex (2025)"</option>
                         <option class="bg-[#0a1a2e] text-white" value="10-06:2025">"Oct 6 \u{2013} BTC ATH $126K (2025)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="03-09:2026">"Mar 9 \u{2013} 20M BTC Mined (2026)"</option>
+                        <option class="bg-[#0a1a2e] text-white" value="12-02:2026">"Dec 2 \u{2013} First Grind-PQ P2WSH (2026)"</option>
                     </select>
                     <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>

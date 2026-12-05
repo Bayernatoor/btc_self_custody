@@ -216,7 +216,7 @@ pub fn HallOfFamePage() -> impl IntoView {
 
     view! {
         <Title text="The Archives: Remarkable Blocks & Transactions | We Hodl BTC"/>
-        <Meta name="description" content="The Archives: 64 searchable landmark Bitcoin blocks and transactions from 2009 to present, with in-app block and transaction inspectors. Genesis block, Pizza Day, SegWit, Taproot, the 184 billion BTC bug, record blocks, and more."/>
+        <Meta name="description" content="The Archives: 77 searchable landmark Bitcoin blocks and transactions from 2009 to present, with in-app block and transaction inspectors. Genesis block, Pizza Day, SegWit, Taproot, 20M BTC, Grind-PQ, the 184 billion BTC bug, record blocks, and more."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/archives"/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader

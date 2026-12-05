@@ -117,7 +117,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             data_carrier_count  INTEGER NOT NULL DEFAULT 0,
             data_carrier_bytes  INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS idx_blocks_timestamp ON blocks(timestamp);",
+        CREATE INDEX IF NOT EXISTS idx_blocks_timestamp ON blocks(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_blocks_empty_height ON blocks(height DESC) WHERE tx_count <= 1;",
     )?;
 
     // Collect existing column names with a single PRAGMA query (replaces 15+ SELECT probes)
@@ -2179,6 +2180,48 @@ pub fn query_on_this_day(
     rows.collect()
 }
 
+/// Query top notable transactions confirmed inside a single Almanac day's
+/// block height range `[first_block, last_block]` (uses `idx_notable_confirmed_height`).
+pub fn query_almanac_notable_txs(
+    conn: &Connection,
+    first_block: u64,
+    last_block: u64,
+    limit: usize,
+) -> rusqlite::Result<Vec<super::types::AlmanacNotableTx>> {
+    let cap = limit.clamp(1, 10) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT txid, notable_type, value, effective_value, effective_value_usd,
+                coin_age_blocks, nonstandard_reason, op_return_text
+         FROM notable_txs
+         WHERE confirmed_height >= ?1 AND confirmed_height <= ?2
+         ORDER BY
+            CASE
+                WHEN (flags & 4194304) != 0 THEN 0
+                WHEN (flags & 1048576) != 0 THEN 1
+                WHEN (flags & 2097152) != 0 THEN 2
+                WHEN (flags & 2) != 0 THEN 3
+                ELSE 4
+            END ASC,
+            effective_value_usd DESC,
+            value DESC
+         LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![first_block, last_block, cap], |r| {
+        Ok(super::types::AlmanacNotableTx {
+            txid: r.get(0)?,
+            notable_type: r.get(1)?,
+            value: r.get::<_, i64>(2)?.max(0) as u64,
+            effective_value: r.get::<_, i64>(3)?.max(0) as u64,
+            effective_value_usd: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+            coin_age_blocks: r.get::<_, Option<i64>>(5)?.unwrap_or(0).max(0)
+                as u64,
+            nonstandard_reason: r.get(6)?,
+            op_return_text: r.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// Per-block OP_RETURN data returned by `query_op_returns`.
 #[derive(serde::Serialize)]
 pub struct OpReturnRow {
@@ -2890,6 +2933,11 @@ pub fn query_range_summary(
     from_ts: u64,
     to_ts: u64,
 ) -> rusqlite::Result<super::types::RangeSummary> {
+    // Single deferred read transaction so median, height bounds, extended
+    // aggregates, and main block sums all observe one consistent snapshot.
+    let tx = conn.unchecked_transaction()?;
+    let conn = &*tx;
+
     // Median of per-block total_fees over the range.
     // For n rows, the median is the average of rows at ranks (n+1)/2 and (n+2)/2
     // (1-indexed): collapses to a single row for odd n, two middle rows for even n.
@@ -2909,6 +2957,104 @@ pub fn query_range_summary(
             |row| row.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0) as u64),
         )
         .unwrap_or(0);
+
+    // Aggregate extended block-level metrics from `block_extended_stats`.
+    // For wide ranges (>25k blocks), use a contiguous PK range scan over
+    // `block_extended_stats` (~5x faster on ALL than 978k random-access PK
+    // probes in timestamp order); for narrower ranges, join directly on
+    // `blocks.timestamp` for exact timestamp-boundary handling.
+    let height_bounds: Option<(u64, u64)> = conn
+        .query_row(
+            "SELECT MIN(height), MAX(height) FROM blocks
+             WHERE timestamp >= ?1 AND timestamp <= ?2",
+            params![from_ts, to_ts],
+            |r| Ok((r.get::<_, Option<u64>>(0)?, r.get::<_, Option<u64>>(1)?)),
+        )
+        .ok()
+        .and_then(|(lo, hi)| Some((lo?, hi?)));
+
+    let parse_ext_summary = |r: &rusqlite::Row<'_>| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?.max(0) as u64,
+            r.get::<_, i64>(2)?.max(0) as u64,
+            r.get::<_, i64>(3)?.max(0) as u64,
+            r.get::<_, i64>(4)?.max(0) as u64,
+            r.get::<_, i64>(5)?.max(0) as u64,
+            r.get::<_, i64>(6)?.max(0) as u64,
+            r.get::<_, i64>(7)?.max(0) as u64,
+            r.get::<_, i64>(8)?.max(0) as u64,
+            r.get::<_, i64>(9)?.max(0) as u64,
+            r.get::<_, i64>(10)?.max(0) as u64,
+        ))
+    };
+
+    let (
+        net_utxo_change,
+        total_same_tx_reuse_txs,
+        total_same_tx_reuse_value,
+        total_coinjoin_txs,
+        total_coinjoin_value,
+        total_uncompressed_pubkeys,
+        total_p2a_spends,
+        total_timelock_txs,
+        total_csv_inputs,
+        total_taproot_witness_bytes,
+        total_segwit_v0_witness_bytes,
+    ): (i64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) =
+        match height_bounds {
+            Some((min_h, max_h)) if max_h.saturating_sub(min_h) > 25_000 => {
+                conn.query_row(
+                    "SELECT
+                        COALESCE(SUM(
+                            net_p2pk_count + net_p2pkh_count + net_p2sh_count
+                            + net_p2wpkh_count + net_p2wsh_count + net_p2tr_count
+                            + net_multisig_count + net_p2a_count + net_other_count
+                        ), 0),
+                        COALESCE(SUM(same_tx_reuse_tx_count), 0),
+                        COALESCE(SUM(same_tx_reuse_value), 0),
+                        COALESCE(SUM(coinjoin_tx_count), 0),
+                        COALESCE(SUM(coinjoin_value), 0),
+                        COALESCE(SUM(uncompressed_pubkey_count), 0),
+                        COALESCE(SUM(p2a_spend_count), 0),
+                        COALESCE(SUM(timelock_height_count + timelock_time_count), 0),
+                        COALESCE(SUM(csv_input_count), 0),
+                        COALESCE(SUM(taproot_witness_bytes), 0),
+                        COALESCE(SUM(segwit_v0_witness_bytes), 0)
+                     FROM block_extended_stats
+                     WHERE height >= ?1 AND height <= ?2",
+                    params![min_h, max_h],
+                    parse_ext_summary,
+                )
+                .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+            }
+            Some(_) => conn
+                .query_row(
+                    "SELECT
+                        COALESCE(SUM(
+                            e.net_p2pk_count + e.net_p2pkh_count + e.net_p2sh_count
+                            + e.net_p2wpkh_count + e.net_p2wsh_count + e.net_p2tr_count
+                            + e.net_multisig_count + e.net_p2a_count + e.net_other_count
+                        ), 0),
+                        COALESCE(SUM(e.same_tx_reuse_tx_count), 0),
+                        COALESCE(SUM(e.same_tx_reuse_value), 0),
+                        COALESCE(SUM(e.coinjoin_tx_count), 0),
+                        COALESCE(SUM(e.coinjoin_value), 0),
+                        COALESCE(SUM(e.uncompressed_pubkey_count), 0),
+                        COALESCE(SUM(e.p2a_spend_count), 0),
+                        COALESCE(SUM(e.timelock_height_count + e.timelock_time_count), 0),
+                        COALESCE(SUM(e.csv_input_count), 0),
+                        COALESCE(SUM(e.taproot_witness_bytes), 0),
+                        COALESCE(SUM(e.segwit_v0_witness_bytes), 0)
+                     FROM blocks b
+                     JOIN block_extended_stats e ON e.height = b.height
+                     WHERE b.timestamp >= ?1 AND b.timestamp <= ?2",
+                    params![from_ts, to_ts],
+                    parse_ext_summary,
+                )
+                .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+            None => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        };
 
     conn.query_row(
         "SELECT COUNT(*),
@@ -2932,7 +3078,13 @@ pub fn query_range_summary(
                 COALESCE(AVG(median_fee) FILTER (WHERE tx_count > 1), 0.0),
                 MAX(weighted_median_fee_rate),
                 SUM(inscription_envelope_bytes),
-                SUM(stamps_count)
+                SUM(stamps_count),
+                SUM(CASE WHEN (',' || coinbase_op_return_tags || ',') GLOB '*,RSKBLOCK,*'
+                           OR (',' || coinbase_op_return_tags || ',') GLOB '*,CORE,*'
+                           OR (',' || coinbase_op_return_tags || ',') GLOB '*,EXSAT,*'
+                           OR (',' || coinbase_op_return_tags || ',') GLOB '*,Hathor,*'
+                           OR (',' || coinbase_op_return_tags || ',') GLOB '*,Syscoin,*'
+                         THEN 1 ELSE 0 END)
          FROM blocks
          WHERE timestamp >= ?1 AND timestamp <= ?2",
         params![from_ts, to_ts],
@@ -2945,14 +3097,17 @@ pub fn query_range_summary(
             } else {
                 0.0
             };
-            let total_tx: u64 = row.get(1)?;
-            let total_fees: u64 = row.get(4)?;
+            let total_tx: u64 = row.get::<_, Option<u64>>(1)?.unwrap_or(0);
+            let total_size: u64 = row.get::<_, Option<u64>>(2)?.unwrap_or(0);
+            let total_fees: u64 = row.get::<_, Option<u64>>(4)?.unwrap_or(0);
+            let total_witness_bytes: u64 =
+                row.get::<_, Option<u64>>(20)?.unwrap_or(0);
             let user_tx = total_tx.saturating_sub(block_count);
             Ok(super::types::RangeSummary {
                 block_count,
                 total_tx,
-                total_size: row.get(2)?,
-                total_weight: row.get(3)?,
+                total_size,
+                total_weight: row.get::<_, Option<u64>>(3)?.unwrap_or(0),
                 total_fees,
                 avg_fee_rate: row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
                 avg_fee_per_tx: if user_tx > 0 {
@@ -2965,43 +3120,69 @@ pub fn query_range_summary(
                 avg_block_time,
                 min_timestamp: min_ts,
                 max_timestamp: max_ts,
-                total_segwit_txs: row.get(8)?,
-                total_taproot_outputs: row.get(9)?,
-                total_taproot_keypath: row.get(10)?,
-                total_taproot_scriptpath: row.get(11)?,
-                total_p2pkh: row.get(12)?,
-                total_p2sh: row.get(13)?,
-                total_p2wpkh: row.get(14)?,
-                total_p2wsh: row.get(15)?,
-                total_p2tr: row.get(16)?,
-                total_inputs: row.get(17)?,
-                total_outputs: row.get(18)?,
-                total_rbf: row.get(19)?,
-                total_witness_bytes: row.get(20)?,
-                total_inscriptions: row.get(21)?,
-                total_inscription_bytes: row.get(22)?,
-                total_inscription_envelope_bytes: row.get::<_, Option<u64>>(37)?.unwrap_or(0),
-                total_brc20: row.get(23)?,
-                total_op_return_count: row.get(24)?,
-                total_op_return_bytes: row.get(25)?,
-                total_runes: row.get(26)?,
-                total_runes_bytes: row.get(27)?,
-                total_omni: row.get(28)?,
-                total_counterparty: row.get(29)?,
+                total_segwit_txs: row.get::<_, Option<u64>>(8)?.unwrap_or(0),
+                total_taproot_outputs: row
+                    .get::<_, Option<u64>>(9)?
+                    .unwrap_or(0),
+                total_taproot_keypath: row
+                    .get::<_, Option<u64>>(10)?
+                    .unwrap_or(0),
+                total_taproot_scriptpath: row
+                    .get::<_, Option<u64>>(11)?
+                    .unwrap_or(0),
+                total_p2pkh: row.get::<_, Option<u64>>(12)?.unwrap_or(0),
+                total_p2sh: row.get::<_, Option<u64>>(13)?.unwrap_or(0),
+                total_p2wpkh: row.get::<_, Option<u64>>(14)?.unwrap_or(0),
+                total_p2wsh: row.get::<_, Option<u64>>(15)?.unwrap_or(0),
+                total_p2tr: row.get::<_, Option<u64>>(16)?.unwrap_or(0),
+                total_inputs: row.get::<_, Option<u64>>(17)?.unwrap_or(0),
+                total_outputs: row.get::<_, Option<u64>>(18)?.unwrap_or(0),
+                total_rbf: row.get::<_, Option<u64>>(19)?.unwrap_or(0),
+                total_witness_bytes,
+                total_inscriptions: row.get::<_, Option<u64>>(21)?.unwrap_or(0),
+                total_inscription_bytes: row
+                    .get::<_, Option<u64>>(22)?
+                    .unwrap_or(0),
+                total_inscription_envelope_bytes: row
+                    .get::<_, Option<u64>>(37)?
+                    .unwrap_or(0),
+                total_brc20: row.get::<_, Option<u64>>(23)?.unwrap_or(0),
+                total_op_return_count: row
+                    .get::<_, Option<u64>>(24)?
+                    .unwrap_or(0),
+                total_op_return_bytes: row
+                    .get::<_, Option<u64>>(25)?
+                    .unwrap_or(0),
+                total_runes: row.get::<_, Option<u64>>(26)?.unwrap_or(0),
+                total_runes_bytes: row.get::<_, Option<u64>>(27)?.unwrap_or(0),
+                total_omni: row.get::<_, Option<u64>>(28)?.unwrap_or(0),
+                total_counterparty: row.get::<_, Option<u64>>(29)?.unwrap_or(0),
                 total_stamps: row.get::<_, Option<u64>>(38)?.unwrap_or(0),
-                total_data_carrier: row.get(30)?,
+                total_data_carrier: row.get::<_, Option<u64>>(30)?.unwrap_or(0),
                 total_output_value: row.get::<_, Option<u64>>(31)?.unwrap_or(0),
                 max_block_size: row.get::<_, Option<u64>>(32)?.unwrap_or(0),
                 max_block_fees: row.get::<_, Option<u64>>(33)?.unwrap_or(0),
                 empty_block_count: row.get::<_, Option<u64>>(34)?.unwrap_or(0),
                 max_fee_rate: row.get::<_, Option<f64>>(36)?.unwrap_or(0.0),
-                witness_pct: if row.get::<_, Option<u64>>(2)?.unwrap_or(0) > 0 {
-                    row.get::<_, Option<u64>>(20)?.unwrap_or(0) as f64
-                        / row.get::<_, Option<u64>>(2)?.unwrap_or(1) as f64
-                        * 100.0
+                witness_pct: if total_size > 0 {
+                    total_witness_bytes as f64 / total_size as f64 * 100.0
                 } else {
                     0.0
                 },
+                net_utxo_change,
+                total_same_tx_reuse_txs,
+                total_same_tx_reuse_value,
+                total_coinjoin_txs,
+                total_coinjoin_value,
+                total_uncompressed_pubkeys,
+                total_p2a_spends,
+                total_timelock_txs,
+                total_csv_inputs,
+                total_taproot_witness_bytes,
+                total_segwit_v0_witness_bytes,
+                merged_mining_blocks: row
+                    .get::<_, Option<u64>>(39)?
+                    .unwrap_or(0),
             })
         },
     )
@@ -5064,14 +5245,15 @@ pub fn query_extremes_with_heights(
     let tx = conn.unchecked_transaction()?;
     let conn = &*tx;
 
-    // Pass 1: single scan to get all MAX values + counts
+    // Pass 1: single scan to get all MAX values + counts + height bounds
     let row = conn.query_row(
         "SELECT
             MAX(size), MAX(total_fees), MAX(median_fee_rate), MAX(fee_rate_p90),
             MAX(tx_count), MAX(largest_tx_size), MAX(input_count), MAX(output_count),
             MAX(inscription_count), MAX(runes_count), MAX(op_return_count),
             MAX(rbf_count), MAX(taproot_spend_count), MAX(total_output_value),
-            SUM(CASE WHEN tx_count <= 1 THEN 1 ELSE 0 END), COUNT(*)
+            SUM(CASE WHEN tx_count <= 1 THEN 1 ELSE 0 END), COUNT(*),
+            MIN(height), MAX(height)
          FROM blocks WHERE timestamp >= ?1 AND timestamp <= ?2",
         params![from_ts, to_ts],
         |row| {
@@ -5092,6 +5274,8 @@ pub fn query_extremes_with_heights(
                 row.get::<_, Option<u64>>(13)?.unwrap_or(0),  // max_output_value
                 row.get::<_, Option<u64>>(14)?.unwrap_or(0),  // empty_count
                 row.get::<_, Option<u64>>(15)?.unwrap_or(0),  // block_count
+                row.get::<_, Option<u64>>(16)?,               // min_height
+                row.get::<_, Option<u64>>(17)?,               // max_height
             ))
         },
     )?;
@@ -5113,6 +5297,8 @@ pub fn query_extremes_with_heights(
         max_val,
         empty_count,
         block_count,
+        min_height,
+        max_height,
     ) = row;
 
     // Pass 2: look up the block that holds each maximum (index-assisted)
@@ -5186,6 +5372,202 @@ pub fn query_extremes_with_heights(
         })
     }
 
+    fn lookup_block_record(
+        conn: &Connection,
+        val: u64,
+        height: Option<u64>,
+    ) -> rusqlite::Result<ExtremeRecord> {
+        let Some(h) = height.filter(|_| val > 0) else {
+            return Ok(ExtremeRecord::default());
+        };
+        conn.query_row(
+            "SELECT height, timestamp, miner FROM blocks WHERE height = ?1",
+            params![h],
+            |r| {
+                Ok(ExtremeRecord {
+                    value: val,
+                    height: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    miner: r.get(2)?,
+                })
+            },
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                Ok(ExtremeRecord::default())
+            }
+            other => Err(other),
+        })
+    }
+
+    type ExtMaxima = [u64; 5];
+    type ExtWinners = [Option<u64>; 5];
+
+    // Extended block records: compute all 5 maxima in one pass and find all 5
+    // earliest winning heights in a single second pass (avoiding 5 separate
+    // full-range JOIN scans over `block_extended_stats`).
+    let (
+        [max_unclaimed, max_sub1, max_zerofee, max_cj, max_dust],
+        [h_unclaimed, h_sub1, h_zerofee, h_cj, h_dust],
+    ): (ExtMaxima, ExtWinners) = match (min_height, max_height) {
+        (Some(min_h), Some(max_h)) if max_h.saturating_sub(min_h) > 25_000 => {
+            let maxes = conn
+                .query_row(
+                    "SELECT
+                        MAX(unclaimed_reward_sats),
+                        MAX(sub1_satvb_tx_count),
+                        MAX(zero_fee_tx_count),
+                        MAX(coinjoin_tx_count),
+                        MAX(dust_output_count)
+                     FROM block_extended_stats
+                     WHERE height >= ?1 AND height <= ?2",
+                    params![min_h, max_h],
+                    |r| {
+                        Ok([
+                            r.get::<_, Option<u64>>(0)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(1)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(2)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(3)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(4)?.unwrap_or(0),
+                        ])
+                    },
+                )
+                .unwrap_or([0; 5]);
+            let winners = conn
+                .query_row(
+                    "SELECT
+                        MIN(CASE WHEN unclaimed_reward_sats = ?3 AND ?3 > 0 THEN height END),
+                        MIN(CASE WHEN sub1_satvb_tx_count = ?4 AND ?4 > 0 THEN height END),
+                        MIN(CASE WHEN zero_fee_tx_count = ?5 AND ?5 > 0 THEN height END),
+                        MIN(CASE WHEN coinjoin_tx_count = ?6 AND ?6 > 0 THEN height END),
+                        MIN(CASE WHEN dust_output_count = ?7 AND ?7 > 0 THEN height END)
+                     FROM block_extended_stats
+                     WHERE height >= ?1 AND height <= ?2",
+                    params![
+                        min_h, max_h, maxes[0], maxes[1], maxes[2], maxes[3],
+                        maxes[4]
+                    ],
+                    |r| {
+                        Ok([
+                            r.get::<_, Option<u64>>(0)?,
+                            r.get::<_, Option<u64>>(1)?,
+                            r.get::<_, Option<u64>>(2)?,
+                            r.get::<_, Option<u64>>(3)?,
+                            r.get::<_, Option<u64>>(4)?,
+                        ])
+                    },
+                )
+                .unwrap_or([None; 5]);
+            (maxes, winners)
+        }
+        (Some(_), Some(_)) => {
+            let maxes = conn
+                .query_row(
+                    "SELECT
+                        MAX(e.unclaimed_reward_sats),
+                        MAX(e.sub1_satvb_tx_count),
+                        MAX(e.zero_fee_tx_count),
+                        MAX(e.coinjoin_tx_count),
+                        MAX(e.dust_output_count)
+                     FROM blocks b
+                     JOIN block_extended_stats e ON e.height = b.height
+                     WHERE b.timestamp >= ?1 AND b.timestamp <= ?2",
+                    params![from_ts, to_ts],
+                    |r| {
+                        Ok([
+                            r.get::<_, Option<u64>>(0)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(1)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(2)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(3)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(4)?.unwrap_or(0),
+                        ])
+                    },
+                )
+                .unwrap_or([0; 5]);
+            let winners = conn
+                .query_row(
+                    "SELECT
+                        MIN(CASE WHEN e.unclaimed_reward_sats = ?3 AND ?3 > 0 THEN b.height END),
+                        MIN(CASE WHEN e.sub1_satvb_tx_count = ?4 AND ?4 > 0 THEN b.height END),
+                        MIN(CASE WHEN e.zero_fee_tx_count = ?5 AND ?5 > 0 THEN b.height END),
+                        MIN(CASE WHEN e.coinjoin_tx_count = ?6 AND ?6 > 0 THEN b.height END),
+                        MIN(CASE WHEN e.dust_output_count = ?7 AND ?7 > 0 THEN b.height END)
+                     FROM blocks b
+                     JOIN block_extended_stats e ON e.height = b.height
+                     WHERE b.timestamp >= ?1 AND b.timestamp <= ?2",
+                    params![
+                        from_ts, to_ts, maxes[0], maxes[1], maxes[2], maxes[3],
+                        maxes[4]
+                    ],
+                    |r| {
+                        Ok([
+                            r.get::<_, Option<u64>>(0)?,
+                            r.get::<_, Option<u64>>(1)?,
+                            r.get::<_, Option<u64>>(2)?,
+                            r.get::<_, Option<u64>>(3)?,
+                            r.get::<_, Option<u64>>(4)?,
+                        ])
+                    },
+                )
+                .unwrap_or([None; 5]);
+            (maxes, winners)
+        }
+        _ => ([0; 5], [None; 5]),
+    };
+
+    // Oldest confirmed dormant coin wake recorded in `notable_txs` inside this
+    // block window. Unary `+` on `confirmed_height` keeps SQLite on partial
+    // index `idx_notable_dormant_age` with zero temp B-tree sort (< 1 ms on ALL).
+    let oldest_dormant: Option<super::types::OldestDormantRecord> =
+        match (min_height, max_height) {
+            (Some(min_h), Some(max_h)) => conn
+                .query_row(
+                    "SELECT txid, coin_age_blocks,
+                            CASE WHEN effective_value > 0 THEN effective_value ELSE value END,
+                            confirmed_height,
+                            COALESCE(confirmed_at, first_seen),
+                            detail_meta
+                     FROM notable_txs
+                     WHERE (flags & 1048576) != 0
+                       AND coin_age_blocks > 0
+                       AND confirmed_height IS NOT NULL
+                       AND +confirmed_height >= ?1
+                       AND +confirmed_height <= ?2
+                     ORDER BY coin_age_blocks DESC, first_seen DESC
+                     LIMIT 1",
+                    params![min_h, max_h],
+                    |r| {
+                        let txid: String = r.get(0)?;
+                        let coin_age_blocks: u64 =
+                            r.get::<_, i64>(1)?.max(0) as u64;
+                        let value_sats: u64 = r.get::<_, i64>(2)?.max(0) as u64;
+                        let height: u64 = r.get::<_, i64>(3)?.max(0) as u64;
+                        let timestamp: u64 = r.get::<_, i64>(4)?.max(0) as u64;
+                        let meta: Option<String> = r.get(5)?;
+                        let origin_height = meta
+                            .as_deref()
+                            .and_then(|s| {
+                                serde_json::from_str::<serde_json::Value>(s)
+                                    .ok()
+                            })
+                            .and_then(|v| {
+                                v.get("origin_height").and_then(|x| x.as_u64())
+                            })
+                            .unwrap_or(0);
+                        Ok(super::types::OldestDormantRecord {
+                            coin_age_blocks,
+                            value_sats,
+                            txid,
+                            height,
+                            timestamp,
+                            origin_height,
+                        })
+                    },
+                )
+                .ok(),
+            _ => None,
+        };
+
     Ok(ExtremesData {
         largest_block: lookup_u64(conn, "size", max_size, from_ts, to_ts)?,
         highest_fee_block: lookup_u64(
@@ -5255,9 +5637,45 @@ pub fn query_extremes_with_heights(
             from_ts,
             to_ts,
         )?,
+        highest_unclaimed_reward: lookup_block_record(
+            conn,
+            max_unclaimed,
+            h_unclaimed,
+        )?,
+        most_sub1_satvb: lookup_block_record(conn, max_sub1, h_sub1)?,
+        most_zero_fee: lookup_block_record(conn, max_zerofee, h_zerofee)?,
+        most_coinjoins: lookup_block_record(conn, max_cj, h_cj)?,
+        most_dust_outputs: lookup_block_record(conn, max_dust, h_dust)?,
+        oldest_dormant,
         empty_block_count: empty_count,
         block_count,
     })
+}
+
+/// Query the newest empty (coinbase-only) blocks in a timestamp window for the
+/// Logbook's clickable Empty Blocks inspector.
+pub fn query_empty_blocks_in_range(
+    conn: &Connection,
+    from_ts: u64,
+    to_ts: u64,
+    limit: u64,
+) -> rusqlite::Result<Vec<super::types::EmptyBlockEntry>> {
+    let cap = limit.clamp(1, 200) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT height, timestamp, miner
+         FROM blocks
+         WHERE tx_count <= 1 AND timestamp >= ?1 AND timestamp <= ?2
+         ORDER BY height DESC
+         LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![from_ts, to_ts, cap], |r| {
+        Ok(super::types::EmptyBlockEntry {
+            height: r.get(0)?,
+            timestamp: r.get(1)?,
+            miner: r.get(2)?,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Get the stored hash for a block at a given height. Returns None if not found.
@@ -10143,5 +10561,169 @@ mod tests {
         let rows_blk = query_notable_txs(&conn, &f_blk, 10, 0).unwrap();
         assert_eq!(rows_blk.len(), 2);
         assert_eq!(count_notable_txs(&conn, &f_blk).unwrap(), 2);
+    }
+
+    #[test]
+    fn test_logbook_extended_summary_extremes_and_empty_blocks() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        // Block 1: normal block with extended stats + merged mining tag
+        conn.execute(
+            "INSERT INTO blocks
+                (height, hash, timestamp, tx_count, size, weight, difficulty, total_fees,
+                 median_fee, median_fee_rate, miner, output_count, input_count,
+                 op_return_count, unspendable_output_count, coinbase_op_return_tags)
+             VALUES (900001, 'hash1', 1700000000, 3000, 1800000, 3990000, 80e12, 50000000,
+                     2000, 12.5, 'Foundry USA', 6000, 5000, 100, 2, 'RSKBLOCK')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO block_extended_stats
+                (height, sub1_satvb_tx_count, zero_fee_tx_count, unclaimed_reward_sats,
+                 coinjoin_tx_count, coinjoin_value, same_tx_reuse_tx_count,
+                 same_tx_reuse_value, uncompressed_pubkey_count, p2a_spend_count,
+                 timelock_height_count, timelock_time_count, csv_input_count,
+                 dust_output_count, taproot_witness_bytes, segwit_v0_witness_bytes,
+                 net_p2wpkh_count, net_p2tr_count)
+             VALUES (900001, 450, 2, 0, 14, 1200000000, 35, 900000000, 11, 4,
+                     2100, 30, 80, 900, 120000, 480000, 600, 298)",
+            [],
+        )
+        .unwrap();
+
+        // Block 2: empty block (tx_count = 1) with unclaimed subsidy
+        conn.execute(
+            "INSERT INTO blocks
+                (height, hash, timestamp, tx_count, size, weight, difficulty, total_fees,
+                 median_fee, median_fee_rate, miner, output_count, input_count,
+                 op_return_count, unspendable_output_count, coinbase_op_return_tags)
+             VALUES (900002, 'hash2', 1700000600, 1, 250, 1000, 80e12, 0,
+                     0, 0.0, 'AntPool', 1, 1, 0, 0, '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO block_extended_stats
+                (height, sub1_satvb_tx_count, zero_fee_tx_count, unclaimed_reward_sats,
+                 coinjoin_tx_count, coinjoin_value, same_tx_reuse_tx_count,
+                 same_tx_reuse_value, uncompressed_pubkey_count, p2a_spend_count,
+                 timelock_height_count, timelock_time_count, csv_input_count,
+                 dust_output_count, taproot_witness_bytes, segwit_v0_witness_bytes,
+                 net_p2wpkh_count, net_p2tr_count)
+             VALUES (900002, 0, 0, 312500000, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+
+        // Dormant coin wake confirmed in block 900001
+        let dorm_txid = format!("dd{}", "a".repeat(62));
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height,
+                 confirmed_at, coin_age_blocks, detail_meta)
+             VALUES (?1, 'dormant_coin', ?2, 5000000000, 4500000.0, 5000000000, 4500000.0,
+                     5000, 220, 1, 2, 1700000000, 900001, 1700000000, 720000,
+                     '{\"origin_height\":180001}')",
+            params![
+                dorm_txid,
+                crate::stats::heartbeat_sync::TxFlags::DORMANT_COIN as i64
+            ],
+        )
+        .unwrap();
+
+        let summary =
+            query_range_summary(&conn, 1_699_999_000, 1_700_001_000).unwrap();
+        assert_eq!(summary.block_count, 2);
+        assert_eq!(summary.empty_block_count, 1);
+        assert_eq!(summary.merged_mining_blocks, 1);
+        assert_eq!(summary.total_coinjoin_txs, 14);
+        assert_eq!(summary.total_coinjoin_value, 1_200_000_000);
+        assert_eq!(summary.total_same_tx_reuse_txs, 35);
+        assert_eq!(summary.total_same_tx_reuse_value, 900_000_000);
+        assert_eq!(summary.total_uncompressed_pubkeys, 11);
+        assert_eq!(summary.total_p2a_spends, 4);
+        assert_eq!(summary.total_timelock_txs, 2130);
+        assert_eq!(summary.total_csv_inputs, 80);
+        assert_eq!(summary.total_taproot_witness_bytes, 120_000);
+        assert_eq!(summary.total_segwit_v0_witness_bytes, 480_000);
+        assert_eq!(summary.net_utxo_change, 898);
+
+        let extremes =
+            query_extremes_with_heights(&conn, 1_699_999_000, 1_700_001_000)
+                .unwrap();
+        assert_eq!(extremes.highest_unclaimed_reward.height, 900_002);
+        assert_eq!(extremes.highest_unclaimed_reward.value, 312_500_000);
+        assert_eq!(extremes.most_sub1_satvb.height, 900_001);
+        assert_eq!(extremes.most_zero_fee.height, 900_001);
+        assert_eq!(extremes.most_coinjoins.height, 900_001);
+        assert_eq!(extremes.most_dust_outputs.height, 900_001);
+        let dorm = extremes.oldest_dormant.as_ref().unwrap();
+        assert_eq!(dorm.txid, dorm_txid);
+        assert_eq!(dorm.coin_age_blocks, 720_000);
+        assert_eq!(dorm.height, 900_001);
+        assert_eq!(dorm.origin_height, 180_001);
+
+        let empties = query_empty_blocks_in_range(
+            &conn,
+            1_699_999_000,
+            1_700_001_000,
+            10,
+        )
+        .unwrap();
+        assert_eq!(empties.len(), 1);
+        assert_eq!(empties[0].height, 900_002);
+        assert_eq!(empties[0].miner, "AntPool");
+    }
+
+    #[test]
+    fn test_query_almanac_notable_txs() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let tx_whale = format!("11{}", "0".repeat(62));
+        let tx_pq = format!("22{}", "0".repeat(62));
+        let tx_unconf = format!("33{}", "0".repeat(62));
+
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'whale', 1, 50000000000, 45000000.0, 50000000000, 45000000.0,
+                     10000, 250, 1, 2, 1700000000, 840005, 0)",
+            params![tx_whale],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'quantum_safe', ?2, 1000000, 900.0, 1000000, 900.0,
+                     3400, 1130, 1, 1, 1700000100, 840010, 0)",
+            params![
+                tx_pq,
+                crate::stats::heartbeat_sync::TxFlags::QUANTUM_SAFE as i64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'whale', 1, 90000000000, 80000000.0, 90000000000, 80000000.0,
+                     10000, 250, 1, 2, 1700000200, NULL, 0)",
+            params![tx_unconf],
+        )
+        .unwrap();
+
+        let rows =
+            query_almanac_notable_txs(&conn, 840_000, 840_144, 3).unwrap();
+        assert_eq!(rows.len(), 2);
+        // quantum_safe ranks ahead of whale in Almanac notable highlights
+        assert_eq!(rows[0].txid, tx_pq);
+        assert_eq!(rows[1].txid, tx_whale);
     }
 }

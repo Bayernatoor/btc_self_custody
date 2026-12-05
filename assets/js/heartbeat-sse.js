@@ -2,7 +2,7 @@
 // keyed reconciliation, pending-fee grace buffer, and DOM-safe notable feed.
 import { getState, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, POINT_WIDTH } from './heartbeat-state.js';
 import { feeRateColor, formatFeeRate, fmtBtc, createFlatlineSegment, resolveInterBlockSeconds, historyFlatlineWidth, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
-import { playBlockCue } from './heartbeat-audio.js';
+import { playBlockCue, playNotableCue } from './heartbeat-audio.js';
 
 // Whether the viewer is currently watching the live tip (either auto-following OR
 // unpaused & unpinned with the live tip visibly inside the viewport), so the
@@ -1797,6 +1797,9 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     dtx.op_return_text = hiddenPrev.op_return_text;
                 }
                 _hb._hiddenTxMap.set(dtx.txid, dtx);
+                if (anyNotable(notableFlags(dtx))) {
+                    playNotableCue(dtx.txid);
+                }
                 return;
             }
 
@@ -1818,6 +1821,9 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 }
                 if (isHidden) {
                     _hb._hiddenTxMap.set(dtx.txid, dtx);
+                    if (anyNotable(notableFlags(dtx))) {
+                        playNotableCue(dtx.txid);
+                    }
                 } else {
                     _hb._txBatchQueue.set(dtx.txid, dtx);
                 }
@@ -1836,8 +1842,9 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                         var lodCol = aSeg._colBlips.get(existingBlip.gridX);
                         if (lodCol) lodCol._lod = null;
                     }
-                    if (anyNotable(notableFlags(dtx)) && window._notableFeed) {
-                        window._notableFeed(dtx);
+                    if (anyNotable(notableFlags(dtx))) {
+                        if (window._notableFeed) window._notableFeed(dtx);
+                        playNotableCue(dtx.txid);
                     }
                     return;
                 }
@@ -1858,8 +1865,9 @@ function _hbV2ApplyEffectInner(_hb, effect) {
             var inFlight = findInFlightBlip(_hb, dtx.txid);
             if (inFlight && !inFlight._removed) {
                 updateBlipMetadata(inFlight, dtx);
-                if (anyNotable(notableFlags(dtx)) && window._notableFeed) {
-                    window._notableFeed(dtx);
+                if (anyNotable(notableFlags(dtx))) {
+                    if (window._notableFeed) window._notableFeed(dtx);
+                    playNotableCue(dtx.txid);
                 }
                 return;
             }
@@ -3151,8 +3159,9 @@ export function flushTxBatch(nowMsOverride) {
 
         registerBlipInSeg(liveSeg, blip);
 
-        if (blip.notableType && window._notableFeed) {
-            window._notableFeed(tx);
+        if (blip.notableType) {
+            if (window._notableFeed) window._notableFeed(tx);
+            if (animateDrop) playNotableCue(tx.txid);
         }
     }
 

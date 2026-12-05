@@ -128,18 +128,62 @@ var _delayFb = null;
 var _delayWet = null;
 var _lastCueAt = 0;
 var _cuedHashes = new Set();
+var _lastNotableCueAt = 0;
+var _cuedNotableTxids = new Set();
+var MIN_NOTABLE_CUE_GAP_MS = 2500;
 
-var _enabled = (function () {
+// Audio modes:
+//   'all'     - cardiac block thump + chime (default)
+//   'notable' - ambient desk mode: silent on ordinary blocks, soft crystalline ping on live notable txs
+//   'off'     - completely muted
+var _soundMode = (function () {
     try {
-        return localStorage.getItem('hb_sound') !== 'off';
+        var m = localStorage.getItem('hb_sound_mode');
+        if (m === 'all' || m === 'notable' || m === 'off') return m;
+        return localStorage.getItem('hb_sound') === 'off' ? 'off' : 'all';
     } catch (e) {
-        return true;
+        return 'all';
     }
 })();
+var _lastActiveMode = _soundMode === 'notable' ? 'notable' : 'all';
+var _enabled = _soundMode !== 'off';
 var _unlockAttached = false;
+
+function persistSoundMode() {
+    _enabled = _soundMode !== 'off';
+    if (_enabled) _lastActiveMode = _soundMode;
+    try {
+        localStorage.setItem('hb_sound_mode', _soundMode);
+        localStorage.setItem('hb_sound', _enabled ? 'on' : 'off');
+    } catch (e) {}
+}
 
 export function isSoundEnabled() {
     return _enabled;
+}
+
+export function getSoundMode() {
+    return _soundMode;
+}
+
+export function setSoundMode(mode) {
+    if (mode !== 'all' && mode !== 'notable' && mode !== 'off') return _soundMode;
+    _soundMode = mode;
+    persistSoundMode();
+    if (_enabled) {
+        var ctx = ensureContext();
+        safeResume(ctx);
+        if (_soundMode === 'notable') {
+            playNotableCue(null, true);
+        } else {
+            playBlockCue(null, true);
+        }
+    }
+    return _soundMode;
+}
+
+export function toggleNotableOnly() {
+    return setSoundMode(_soundMode === 'notable' ? 'all' : 'notable');
 }
 
 // Browsers suspend AudioContext until a valid user activation gesture
@@ -307,6 +351,7 @@ function safeResume(ctx) {
 // `_lastCueAt`, so a real block arriving within 3.5s is never swallowed.
 export function playBlockCue(blockHash, isConfirmation) {
     if (!_enabled) return;
+    if (!isConfirmation && _soundMode !== 'all') return;
     // Never create an AudioContext or queue oscillators on a suspended clock
     // before the user's first activation gesture; otherwise every missed block
     // chime would fire in a simultaneous burst the moment the user clicks.
@@ -368,15 +413,52 @@ export function playBlockCue(blockHash, isConfirmation) {
     }
 }
 
-export function toggleSound() {
-    _enabled = !_enabled;
+// Soft crystalline two-note harmonic ping for live notable transactions
+// when ambient "Sound only on Notable" mode is active.
+export function playNotableCue(txid, isAudition) {
+    if (!_enabled) return;
+    if (!isAudition && _soundMode !== 'notable') return;
+    if (!isAudition && (!_ctx || _ctx.state !== 'running')) return;
+    var now = Date.now();
+    if (!isAudition && now - _lastNotableCueAt < MIN_NOTABLE_CUE_GAP_MS) return;
+    if (txid) {
+        if (_cuedNotableTxids.has(txid)) return;
+        _cuedNotableTxids.add(txid);
+        if (_cuedNotableTxids.size > 128) {
+            var oldest = _cuedNotableTxids.values().next().value;
+            _cuedNotableTxids.delete(oldest);
+        }
+    }
+    if (!isAudition) _lastNotableCueAt = now;
     try {
-        localStorage.setItem('hb_sound', _enabled ? 'on' : 'off');
-    } catch (e) {}
+        var ctx = ensureContext();
+        if (!ctx || !_bus) return;
+        safeResume(ctx);
+        if (!isAudition && ctx.state !== 'running') return;
+        var t0 = ctx.currentTime + 0.015;
+        // Warm A5 (880 Hz) + soft E6 (1318.5 Hz) shimmer
+        tone(ctx, t0, 880.0, 0.02, 0.45, 0.24, _bus);
+        tone(ctx, t0 + 0.055, 1318.51, 0.02, 0.55, 0.16, _bus);
+    } catch (e) {
+        /* audio is decoration; never let it break tx handling */
+    }
+}
+
+export function toggleSound() {
+    if (_soundMode === 'off') {
+        _soundMode = _lastActiveMode || 'all';
+    } else {
+        _soundMode = 'off';
+    }
+    persistSoundMode();
     if (_enabled) {
         var ctx = ensureContext();
         safeResume(ctx);
-        playBlockCue(null, true);
+        if (_soundMode === 'notable') {
+            playNotableCue(null, true);
+        } else {
+            playBlockCue(null, true);
+        }
     }
     return _enabled;
 }

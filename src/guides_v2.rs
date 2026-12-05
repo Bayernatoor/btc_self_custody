@@ -72,6 +72,19 @@ pub struct Step {
     pub device: Device,
 }
 
+impl Step {
+    /// Whether this step deals with setting transaction fees, broadcasting, or
+    /// UTXO fee management and should surface the live next-block fee pill.
+    pub fn shows_live_fee(&self) -> bool {
+        let t = self.title.to_ascii_lowercase();
+        t.contains("send bitcoin")
+            || t.contains("create the transaction")
+            || t.contains("broadcast the transaction")
+            || t.contains("consolidat")
+            || t.contains("fee")
+    }
+}
+
 /// The guide's opening panel.
 #[derive(Debug, Clone, Copy)]
 pub struct Intro {
@@ -2736,5 +2749,33 @@ mod content_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn live_fee_pill_targets_send_and_fee_steps_only() {
+        let cove = find_guide_v2("cove").expect("cove guide");
+        let fee_steps: Vec<&str> = cove
+            .steps
+            .iter()
+            .filter(|s| s.shows_live_fee())
+            .map(|s| s.title)
+            .collect();
+        assert!(
+            !fee_steps.is_empty(),
+            "Cove guide should surface live fee pill on its send step"
+        );
+        assert!(
+            fee_steps.iter().all(|t| {
+                let l = t.to_ascii_lowercase();
+                l.contains("send")
+                    || l.contains("fee")
+                    || l.contains("broadcast")
+            }),
+            "unexpected non-send step matched shows_live_fee: {fee_steps:?}"
+        );
+        assert!(
+            !cove.steps[0].shows_live_fee(),
+            "first wallet setup step should not show live fee pill"
+        );
     }
 }

@@ -214,6 +214,41 @@ fn download_button(d: &'static DownloadLink) -> impl IntoView {
 // ── main component ───────────────────────────────────────────────────────────
 
 #[component]
+fn LiveFeePill(live_fee: Signal<Option<(f64, f64)>>) -> impl IntoView {
+    view! {
+        {move || live_fee.get().map(|(next_fee, hour_fee)| {
+            let next_str = if next_fee >= 10.0 {
+                format!("{next_fee:.0}")
+            } else {
+                format!("{next_fee:.1}")
+            };
+            let hour_part = (hour_fee > 0.0).then(|| {
+                let h = if hour_fee >= 10.0 {
+                    format!("{hour_fee:.0}")
+                } else {
+                    format!("{hour_fee:.1}")
+                };
+                format!(" (~1 hr: {h})")
+            });
+            view! {
+                <a
+                    href="/observatory/charts/fees"
+                    class="inline-flex items-center gap-2 mb-4 px-3 py-1.5 rounded-lg bg-[#0d2137] border border-[#f7931a]/30 hover:border-[#f7931a]/60 transition-colors text-xs text-white/80 no-underline"
+                    data-tip="Live fee estimate from my archival Bitcoin Core node"
+                >
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                    <span>"Right now: "</span>
+                    <strong class="font-mono text-[#f7931a]">{next_str}" sat/vB"</strong>
+                    <span>" for next block"</span>
+                    {hour_part.map(|hp| view! { <span class="text-white/50 font-mono">{hp}</span> })}
+                    <span class="text-[#f7931a]/70 ml-0.5">"→"</span>
+                </a>
+            }
+        })}
+    }
+}
+
+#[component]
 pub fn StepperV2(
     guide: &'static GuideV2,
     downloads: Vec<&'static DownloadLink>,
@@ -222,6 +257,22 @@ pub fn StepperV2(
     let n_steps = steps.len();
     let total = n_steps + 2; // intro + steps + completion
     let last = total - 1;
+
+    // Fetch live next-block fee estimate client-side only for guides that have
+    // a sending/fee step, so SSR stays instant and offline/non-fee guides incur
+    // zero extra network calls.
+    let has_fee_step = steps.iter().any(Step::shows_live_fee);
+    let live_fee_res = LocalResource::new(move || async move {
+        if !has_fee_step {
+            return None;
+        }
+        crate::stats::server_fns::fetch_live_stats()
+            .await
+            .ok()
+            .filter(|s| s.next_block_fee > 0.0)
+            .map(|s| (s.next_block_fee, s.hour_fee))
+    });
+    let live_fee = Signal::derive(move || live_fee_res.get().flatten());
 
     // Step state from the URL query (?step=N). SSR reads the request query, so a
     // deep link renders the right panel server-side.
@@ -294,7 +345,9 @@ pub fn StepperV2(
     let step_panels = steps
         .iter()
         .enumerate()
-        .map(|(si, step)| step_panel(si, n_steps, step, go_to.clone()))
+        .map(|(si, step)| {
+            step_panel(si, n_steps, step, go_to.clone(), live_fee)
+        })
         .collect::<Vec<_>>();
 
     let completion_panel = {
@@ -391,6 +444,7 @@ fn step_panel(
     n_steps: usize,
     step: &'static Step,
     go_to: impl Fn(usize) + Clone + 'static,
+    live_fee: Signal<Option<(f64, f64)>>,
 ) -> AnyView {
     // Steps without a screenshot (e.g. many hardware/node steps) render as a
     // single centered column instead of the two-pane. Desktop steps that DO have
@@ -428,6 +482,7 @@ fn step_panel(
                 <div class="g2-left">
                     <h2 class="g2-h2">{step.title}</h2>
                     <div class="g2-goal"><span><b>"Goal: "</b>{step.goal}</span></div>
+                    {step.shows_live_fee().then(|| view! { <LiveFeePill live_fee=live_fee/> })}
                     <ol class="g2-actions">
                         {step.actions.iter().map(|a| view! { <li><span class="g2-action-txt">{inline(a)}</span></li> }).collect::<Vec<_>>()}
                     </ol>

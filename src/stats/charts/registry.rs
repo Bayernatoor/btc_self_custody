@@ -2583,7 +2583,7 @@ pub const CHARTS: &[ChartMeta] = &[
         }],
         about: Some(About {
             definition: Some("On-chain transactions confirmed per second. Over the past year, Bitcoin averaged about 7 transactions per second, with individual days ranging between 3 and 11.\n\nThis counts base-layer transactions only: Lightning payments, batched payouts inside a single transaction, and off-chain transfers are not counted separately."),
-            technical: "Per-block and daily ranges use different divisors.\n\nOn per-block ranges, each block's transaction count is divided by the seconds since the previous block's header timestamp. Short block intervals produce huge spikes: over the past year the median block is about 7 tx/s and the 95th percentile is over 100, peaking at 7,881 tx/s in block [972,934](block:972,934) (7,881 transactions stamped one second after its parent; see [Block Interval](/observatory/chart/interval) on header timestamps).\n\nOn daily ranges, each day's total transactions are divided by 86,400 seconds, smoothing out block-interval noise.",
+            technical: "Per-block and daily ranges use different divisors.\n\nOn per-block ranges, each block's transaction count is divided by the seconds since the previous block's header timestamp. Short block intervals produce huge spikes: over the past year the median block is about 7 tx/s and the 95th percentile is over 100, peaking at 8,570 tx/s in block [978,328](block:978,328) (8,570 transactions stamped one second after its parent; see [Block Interval](/observatory/chart/interval) on header timestamps).\n\nOn daily ranges, each day's total transactions are divided by 86,400 seconds, smoothing out block-interval noise.",
         }),
     },
     ChartMeta {
@@ -5183,10 +5183,10 @@ mod tests {
             ),
             (
                 "tps",
-                "block 972,934 carried 7,881 transactions",
-                "SELECT tx_count FROM blocks WHERE height = 972934",
-                7_881.0,
-                7_881.0,
+                "block 978,328 carried 8,570 transactions",
+                "SELECT tx_count FROM blocks WHERE height = 978328",
+                8_570.0,
+                8_570.0,
             ),
             // The superlative, which is the part that drifts. The two rows
             // around it pin facts about one block that can never change, so
@@ -5194,21 +5194,21 @@ mod tests {
             // moved on 2026-10-24 without anything failing.
             (
                 "tps",
-                "the highest at 7,881",
+                "the highest at 8,570",
                 "SELECT b.height FROM blocks b \
                  JOIN blocks p ON p.height = b.height-1 \
                  WHERE b.timestamp >= strftime('%s','now','-365 days') \
                  AND b.timestamp > p.timestamp \
                  ORDER BY b.tx_count*1.0/(b.timestamp-p.timestamp) DESC \
                  LIMIT 1",
-                972_934.0,
-                972_934.0,
+                978_328.0,
+                978_328.0,
             ),
             (
                 "tps",
                 "and was stamped one second after its predecessor",
                 "SELECT b.timestamp - p.timestamp FROM blocks b \
-                 JOIN blocks p ON p.height = b.height-1 WHERE b.height = 972934",
+                 JOIN blocks p ON p.height = b.height-1 WHERE b.height = 978328",
                 1.0,
                 1.0,
             ),
