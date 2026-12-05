@@ -957,34 +957,38 @@ pub fn BlockDetailModal() -> impl IntoView {
         // rather than caching a node, so moving them out of the page subtree is
         // safe.
         <Portal>
-            <div id="block-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-4" style="z-index: 10001">
-                <div class="absolute inset-0 bg-black/60" onclick="closeBlockDetail()"></div>
-                <div class="relative bg-[#0e2a47] border border-white/15 rounded-2xl shadow-2xl w-full max-w-md max-h-[80vh] overflow-y-auto overflow-x-hidden">
-                    <div class="flex items-center justify-between px-5 py-3 border-b border-white/10">
-                        <span id="block-detail-title" class="text-white font-medium">"Block"</span>
+            <div id="block-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-3 sm:p-5" style="z-index: 10001">
+                <div class="absolute inset-0 bg-black/65 backdrop-blur-[2px]" onclick="closeBlockDetail()"></div>
+                <div class="bd-modal-scroll relative bg-[#0e2a47] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] w-full max-w-[600px] max-h-[85vh] overflow-y-auto overflow-x-hidden">
+                    <div class="sticky top-0 z-10 flex items-center justify-between px-6 py-3.5 bg-[#0e2a47]/95 backdrop-blur-sm border-b border-white/10">
+                        <span id="block-detail-title" class="text-white font-semibold tracking-tight">"Block"</span>
                         <button
-                            class="text-white/40 hover:text-white text-lg cursor-pointer"
+                            type="button"
+                            aria-label="Close block details"
+                            class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-white/50 hover:text-white hover:bg-white/10 text-sm cursor-pointer transition-colors"
                             onclick="closeBlockDetail()"
                         >"\u{2715}"</button>
                     </div>
-                    <div id="block-detail-body" class="px-5 py-4 text-sm text-white/80 space-y-1"
+                    <div id="block-detail-body" class="px-6 py-4 text-sm text-white/85 space-y-1"
                         style="--bd-label: rgba(255,255,255,0.5)"
                     ></div>
                 </div>
             </div>
 
             // Transaction detail modal
-            <div id="tx-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-4" style="z-index: 10001">
-                <div class="absolute inset-0 bg-black/60" onclick="closeTxDetail()"></div>
-                <div class="relative bg-[#0e2a47] border border-white/15 rounded-2xl shadow-2xl w-full max-w-md max-h-[80vh] overflow-y-auto overflow-x-hidden">
-                    <div class="flex items-center justify-between px-5 py-3 border-b border-white/10">
-                        <span id="tx-detail-title" class="text-white font-medium">"Transaction"</span>
+            <div id="tx-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-3 sm:p-5" style="z-index: 10001">
+                <div class="absolute inset-0 bg-black/65 backdrop-blur-[2px]" onclick="closeTxDetail()"></div>
+                <div class="bd-modal-scroll relative bg-[#0e2a47] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] w-full max-w-[600px] max-h-[85vh] overflow-y-auto overflow-x-hidden">
+                    <div class="sticky top-0 z-10 flex items-center justify-between px-6 py-3.5 bg-[#0e2a47]/95 backdrop-blur-sm border-b border-white/10">
+                        <span id="tx-detail-title" class="text-white font-semibold tracking-tight">"Transaction"</span>
                         <button
-                            class="text-white/40 hover:text-white text-lg cursor-pointer"
+                            type="button"
+                            aria-label="Close transaction details"
+                            class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-white/50 hover:text-white hover:bg-white/10 text-sm cursor-pointer transition-colors"
                             onclick="closeTxDetail()"
                         >"\u{2715}"</button>
                     </div>
-                    <div id="tx-detail-body" class="px-5 py-4 text-sm text-white/80 space-y-1"
+                    <div id="tx-detail-body" class="px-6 py-4 text-sm text-white/85 space-y-1"
                         style="--bd-label: rgba(255,255,255,0.5)"
                     ></div>
                 </div>

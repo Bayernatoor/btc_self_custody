@@ -195,7 +195,7 @@ fn fmt_elapsed_live(wait_secs: u64) -> String {
 /// Map a `notable_type` slug to its concise uppercase wire label.
 fn wire_kind_label(slug: &str) -> &'static str {
     match slug {
-        "quantum_safe" => "Quantum-Safe",
+        "quantum_safe" => "PQ Script",
         "dormant_coin" => "Dormant",
         "non_standard" => "Non-Standard",
         "whale" => "Whale",

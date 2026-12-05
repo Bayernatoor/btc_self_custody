@@ -21,6 +21,12 @@ extern "C" {
     #[wasm_bindgen(js_name = showTxDetail)]
     pub fn show_tx_detail(txid: &str);
 
+    #[wasm_bindgen(js_name = scheduleTxPrefetch)]
+    pub fn schedule_tx_prefetch(txid: &str);
+
+    #[wasm_bindgen(js_name = cancelTxPrefetch)]
+    pub fn cancel_tx_prefetch();
+
     #[wasm_bindgen(js_name = downloadChartCSV)]
     fn download_chart_csv(chart_id: &str, title: &str, range: &str);
 
@@ -36,6 +42,12 @@ pub fn show_block_detail(_height: u64) {}
 
 #[cfg(not(feature = "hydrate"))]
 pub fn show_tx_detail(_txid: &str) {}
+
+#[cfg(not(feature = "hydrate"))]
+pub fn schedule_tx_prefetch(_txid: &str) {}
+
+#[cfg(not(feature = "hydrate"))]
+pub fn cancel_tx_prefetch() {}
 
 #[cfg(not(feature = "hydrate"))]
 fn download_chart_csv(_id: &str, _title: &str, _range: &str) {}

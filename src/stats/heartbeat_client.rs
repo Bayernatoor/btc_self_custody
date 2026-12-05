@@ -321,7 +321,7 @@ pub fn primary_notable_label(
     flags: u32,
 ) -> Option<(&'static str, &'static str)> {
     if TxFlags::contains(flags, TxFlags::QUANTUM_SAFE) {
-        Some(("Quantum-Safe", "#2dd4bf"))
+        Some(("PQ Script", "#2dd4bf"))
     } else if TxFlags::contains(flags, TxFlags::DORMANT_COIN) {
         Some(("Dormant Coin", "#fbbf24"))
     } else if TxFlags::contains(flags, TxFlags::NON_STANDARD) {
@@ -4317,7 +4317,7 @@ mod tests {
         assert_eq!(primary_notable_label(TxFlags::NONE), None);
         assert_eq!(
             primary_notable_label(TxFlags::ALL).map(|(l, _)| l),
-            Some("Quantum-Safe")
+            Some("PQ Script")
         );
         assert_eq!(
             primary_notable_label(TxFlags::DORMANT_COIN | TxFlags::WHALE)

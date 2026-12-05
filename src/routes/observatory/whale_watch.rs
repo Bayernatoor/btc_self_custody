@@ -102,7 +102,7 @@ impl TypeFilter {
             Self::All => "All",
             Self::Whale => "Whales",
             Self::DormantCoin => "Dormant Coins",
-            Self::QuantumSafe => "Quantum-Safe",
+            Self::QuantumSafe => "PQ Scripts",
             Self::NonStandard => "Non-Standard",
             Self::RoundNumber => "Round Numbers",
             Self::LargeInscription => "Inscriptions",
@@ -118,7 +118,7 @@ impl TypeFilter {
             Self::All => "All notable transactions",
             Self::Whale => "Effective transfer >= $10M USD or >= 1,000 BTC (self-change and peel-chain adjusted)",
             Self::DormantCoin => "Coins untouched for 10+ years: Satoshi-era or P2PK coinbase wakes (any value), P2PK spends >= 1 BTC, or any 10y+ spend >= 1 BTC",
-            Self::QuantumSafe => "Script-level post-quantum spends detected on chain (Grind-PQ P2WSH and hash-based Winternitz or Lamport signatures)",
+            Self::QuantumSafe => "Experimental post-quantum script spends detected on chain (Grind-PQ P2WSH and hash-based Winternitz or Lamport signature scripts)",
             Self::NonStandard => "Confirmed transactions violating Bitcoin Core's IsStandardTx() relay policy (Taproot annex, unknown versions, bare scripts, oversized weight, out-of-band zero-fee)",
             Self::RoundNumber => "Exact round BTC outputs from 1 to 10,000 BTC (>= $100K; CoinJoins excluded)",
             Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
@@ -134,7 +134,7 @@ impl TypeFilter {
             Self::All => Some("Top 10 by Effective Value"),
             Self::Whale => Some("Top 10 Whales by Effective Value"),
             Self::DormantCoin => Some("Top 10 Oldest Coins Moved"),
-            Self::QuantumSafe => Some("Top 10 Quantum-Safe by Value"),
+            Self::QuantumSafe => Some("Top 10 PQ Scripts by Value"),
             Self::NonStandard => Some("Top 10 Non-Standard by Value"),
             Self::RoundNumber => Some("Top 10 Round Numbers by Value"),
             Self::LargeInscription => {
@@ -670,7 +670,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     <span class="text-[#f7931a] font-semibold">"Change & peel-chain adjustment."</span>
                     " Whale classification subtracts exact same-address self-change (from spent prevout scripts) and multi-hop rotating-address peel-chain change so exchange hot-wallet churn does not inflate volume or hijack the leaderboard."
                 </p>
-                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; dormant coin wakes track coins untouched for 10+ years (Satoshi-era coinbases of any value, P2PK spends >= 1 BTC, and 10y+ spends >= 1 BTC); non-standard flags confirmed Core policy violations (excluding pure dust and Core 30 OP_RETURN sizes); quantum-safe tracks script-level PQ spends such as Grind-PQ P2WSH and hash-based signatures; OP_RETURN messages use full pushdata decoding; large inscriptions measure the largest single Taproot envelope payload."</p>
+                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; dormant coin wakes track coins untouched for 10+ years (Satoshi-era coinbases of any value, P2PK spends >= 1 BTC, and 10y+ spends >= 1 BTC); non-standard flags confirmed Core policy violations (excluding pure dust and Core 30 OP_RETURN sizes); PQ scripts track experimental post-quantum script constructions such as Grind-PQ P2WSH and hash-based signature scripts; OP_RETURN messages use full pushdata decoding; large inscriptions measure the largest single Taproot envelope payload."</p>
             </div>
         </Show>
 
@@ -1403,6 +1403,7 @@ fn TxTableRows(
     let txid_for_msg_click = tx.txid.clone();
     let txid_for_copy = tx.txid.clone();
     let txid_for_copied_check = tx.txid.clone();
+    let txid_for_prefetch = tx.txid.clone();
     let txid_short = shorten_txid(&tx.txid);
 
     let type_label = pretty_type(&tx.notable_type);
@@ -1467,6 +1468,8 @@ fn TxTableRows(
         <tr
             tabindex="0"
             class=row_border
+            on:mouseenter=move |_| super::components::schedule_tx_prefetch(&txid_for_prefetch)
+            on:mouseleave=move |_| super::components::cancel_tx_prefetch()
             on:click=move |_| show_tx_detail_with_data(&txid_for_click, &tx_for_click)
             on:keydown=move |ev| {
                 if ev.key() == "Enter" || ev.key() == " " {
@@ -1997,7 +2000,7 @@ fn pretty_type(t: &str) -> String {
         "whale" => "Whale".to_string(),
         "dormant_coin" => "Dormant Coin".to_string(),
         "non_standard" => "Non-Standard".to_string(),
-        "quantum_safe" => "Quantum-Safe".to_string(),
+        "quantum_safe" => "PQ Script".to_string(),
         "round_number" => "Round #".to_string(),
         "large_inscription" => "Inscription".to_string(),
         "consolidation" => "Consolidation".to_string(),

@@ -153,9 +153,9 @@ pub struct StatsState {
     /// when a new daily close is upserted, avoiding 5,947-row SQLite loads per request.
     pub daily_price_table_cache:
         Arc<Cache<(), super::daily_prices::PriceTable>>,
-    /// Bounded cache for `/api/stats/tx/{txid}` verbosity-2 responses (64 entries,
-    /// 5m TTL, invalidated on new block so unconfirmed -> confirmed transitions
-    /// refresh promptly). Singleflight coalesces concurrent clicks on huge txs.
+    /// Bounded cache for `/api/stats/tx/{txid}` verbosity-2 responses (256 entries,
+    /// 10m TTL, invalidated on new block, block inclusion, and RBF replacement).
+    /// Singleflight coalesces concurrent clicks and hover prefetches on the same tx.
     pub tx_detail_cache: Arc<Cache<String, serde_json::Value>>,
     /// Extended stats series cache (per-block or daily), keyed by `(from_ts, to_ts, is_daily)`.
     pub extended_series_cache:
@@ -1348,9 +1348,28 @@ pub async fn get_tx_detail(
                     _ => (false, None),
                 };
 
-            let (tx_res, speculative_lineage, speculative_rbf) =
+            // Run local SQLite lookups (`notable_txs` + `rbf_replacements`) in
+            // one pooled connection concurrently with Core's `getrawtransaction`
+            // so DB latency overlaps the RPC round-trip completely.
+            let db_for_pre = state_for_fetch.db.clone();
+            let txid_for_pre = txid_for_fetch.clone();
+            let pre_db_fut = tokio::task::spawn_blocking(move || {
+                let Ok(conn) = db_for_pre.get() else {
+                    return (None, false);
+                };
+                let notable = db::query_notable_tx_by_txid(&conn, &txid_for_pre)
+                    .ok()
+                    .flatten();
+                let has_rbf = db::query_rbf_chain(&conn, &txid_for_pre)
+                    .ok()
+                    .flatten()
+                    .is_some();
+                (notable, has_rbf)
+            });
+
+            let (tx_res, speculative_lineage, speculative_rbf, pre_db) =
                 if mirror_unconfirmed {
-                    let (raw_res, lin_res, rbf_res) = tokio::join!(
+                    let (raw_res, lin_res, rbf_res, db_res) = tokio::join!(
                         state_for_fetch
                             .rpc
                             .get_raw_transaction(&txid_for_fetch),
@@ -1367,28 +1386,39 @@ pub async fn get_tx_detail(
                             &txid_for_fetch,
                             Some((0, None)),
                         ),
+                        pre_db_fut,
                     );
-                    (raw_res, lin_res.ok().flatten(), rbf_res)
+                    (
+                        raw_res,
+                        lin_res.ok().flatten(),
+                        rbf_res,
+                        db_res.unwrap_or((None, false)),
+                    )
                 } else {
-                    let raw_res = state_for_fetch
-                        .rpc
-                        .get_raw_transaction(&txid_for_fetch)
-                        .await;
-                    (raw_res, None, None)
+                    let (raw_res, db_res) = tokio::join!(
+                        state_for_fetch
+                            .rpc
+                            .get_raw_transaction(&txid_for_fetch),
+                        pre_db_fut,
+                    );
+                    (raw_res, None, None, db_res.unwrap_or((None, false)))
                 };
+            let (notable_row, has_rbf_record) = pre_db;
 
             let tx = match tx_res {
                 Ok(tx) => tx,
                 Err(_) => {
                     let rbf_opt = if mirror_unconfirmed {
                         speculative_rbf
-                    } else {
+                    } else if has_rbf_record {
                         resolve_rbf_timeline(
                             &state_for_fetch,
                             &txid_for_fetch,
                             None,
                         )
                         .await
+                    } else {
+                        None
                     };
                     if let Some(rbf) = rbf_opt {
                         if rbf.is_replaced {
@@ -1512,7 +1542,10 @@ pub async fn get_tx_detail(
                 String::new()
             };
             let block_height = if confirmations > 0 {
-                match tx["blockheight"].as_u64() {
+                match tx["blockheight"]
+                    .as_u64()
+                    .or_else(|| notable_row.as_ref().and_then(|r| r.confirmed_height))
+                {
                     Some(h) => Some(h),
                     None if !block_hash.is_empty() => {
                         let db = state_for_fetch.db.clone();
@@ -1772,13 +1805,15 @@ pub async fn get_tx_detail(
             // suppress the contradicted replacement record.
             let rbf = if confirmations == 0 && mirror_unconfirmed {
                 speculative_rbf
-            } else {
+            } else if has_rbf_record {
                 resolve_rbf_timeline(
                     &state_for_fetch,
                     &txid_for_fetch,
                     Some((confirmations, block_height)),
                 )
                 .await
+            } else {
+                None
             }
             .filter(|r| !(confirmations > 0 && r.is_replaced));
 
@@ -1794,23 +1829,9 @@ pub async fn get_tx_detail(
                 })
             });
 
-            // Fast PK lookup in `notable_txs` so opening any notable tx from
-            // Heartbeat, Readings, Archives, or exact TXID search still renders
-            // its Lookout badges, OP_RETURN message, and v3 Dormant/PQ/Non-Std details.
-            let lookout_meta: Option<serde_json::Value> = {
-                let db = state_for_fetch.db.clone();
-                let lookup_id = txid_for_fetch.clone();
-                tokio::task::spawn_blocking(move || {
-                    db.get().ok().and_then(|conn| {
-                        db::query_notable_tx_by_txid(&conn, &lookup_id)
-                            .ok()
-                            .flatten()
-                    })
-                })
-                .await
-                .ok()
-                .flatten()
-                .map(|row| {
+            // Reuse the `notable_txs` row already fetched concurrently above.
+            let lookout_meta: Option<serde_json::Value> =
+                notable_row.map(|row| {
                     serde_json::json!({
                         "notable_type": row.notable_type,
                         "flags": row.flags,
@@ -1819,8 +1840,7 @@ pub async fn get_tx_detail(
                         "detail_meta": row.detail_meta,
                         "op_return_text": row.op_return_text,
                     })
-                })
-            };
+                });
 
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
                 "txid": txid_for_fetch,

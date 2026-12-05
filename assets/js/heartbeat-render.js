@@ -273,7 +273,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     }
     if (blip.notableType) {
         var typeLabels = {
-            'quantum_safe': 'QUANTUM-SAFE SPEND',
+            'quantum_safe': 'PQ SCRIPT SPEND',
             'dormant_coin': 'DORMANT COINS MOVED',
             'non_standard': 'NON-STANDARD TX',
             'whale': 'WHALE',

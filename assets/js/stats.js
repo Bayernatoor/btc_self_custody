@@ -1236,8 +1236,76 @@
         if (modal) modal.classList.add('hidden');
     };
 
+    // ── Transaction detail cache + polite hover prefetch ────
+    var _txDetailCache = new Map();
+    var _txDetailInFlight = new Map();
+    var _txPrefetchTimer = null;
+    var TX_DETAIL_CACHE_MAX = 64;
+    var TX_DETAIL_CONFIRMED_TTL_MS = 60000;
+    var TX_DETAIL_UNCONFIRMED_TTL_MS = 8000;
+
+    function getCachedTxDetail(txid) {
+        var entry = _txDetailCache.get(txid);
+        if (!entry) return null;
+        var ttl = entry.tx && entry.tx.confirmed ? TX_DETAIL_CONFIRMED_TTL_MS : TX_DETAIL_UNCONFIRMED_TTL_MS;
+        if (Date.now() - entry.at > ttl) {
+            _txDetailCache.delete(txid);
+            return null;
+        }
+        return entry.tx;
+    }
+
+    function fetchTxDetailCached(txid) {
+        var hit = getCachedTxDetail(txid);
+        if (hit) return Promise.resolve(hit);
+        if (_txDetailInFlight.has(txid)) return _txDetailInFlight.get(txid);
+        var p = fetch('/api/stats/tx/' + txid)
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(tx) {
+                if (tx) {
+                    if (_txDetailCache.size >= TX_DETAIL_CACHE_MAX) {
+                        var oldestKey = _txDetailCache.keys().next().value;
+                        if (oldestKey !== undefined) _txDetailCache.delete(oldestKey);
+                    }
+                    _txDetailCache.set(txid, { tx: tx, at: Date.now() });
+                }
+                return tx;
+            })
+            .catch(function() { return null; })
+            .finally(function() { _txDetailInFlight.delete(txid); });
+        _txDetailInFlight.set(txid, p);
+        return p;
+    }
+
+    window.prefetchTxDetail = function(txid) {
+        if (!txid || txid.length !== 64) return;
+        if (getCachedTxDetail(txid) || _txDetailInFlight.has(txid)) return;
+        fetchTxDetailCached(txid);
+    };
+
+    window.scheduleTxPrefetch = function(txid) {
+        if (_txPrefetchTimer) {
+            clearTimeout(_txPrefetchTimer);
+            _txPrefetchTimer = null;
+        }
+        if (!txid || txid.length !== 64) return;
+        if (getCachedTxDetail(txid) || _txDetailInFlight.has(txid)) return;
+        _txPrefetchTimer = setTimeout(function() {
+            _txPrefetchTimer = null;
+            fetchTxDetailCached(txid);
+        }, 100);
+    };
+
+    window.cancelTxPrefetch = function() {
+        if (_txPrefetchTimer) {
+            clearTimeout(_txPrefetchTimer);
+            _txPrefetchTimer = null;
+        }
+    };
+
     // ── Transaction detail modal ────────────────────────────
     window.showTxDetail = function(txid, localData) {
+        window.cancelTxPrefetch();
         var modal = document.getElementById('tx-detail-modal');
         if (!modal) return;
         var reqId = ++_txDetailReqId;
@@ -1261,9 +1329,9 @@
         };
 
         var titleEl = document.getElementById('tx-detail-title');
-        var shortTxid = txid.substring(0, 10) + '\u2026' + txid.slice(-8);
+        var shortTxid = txid.substring(0, 14) + '\u2026' + txid.slice(-12);
         titleEl.textContent = 'Transaction';
-        titleEl.className = 'text-white font-medium';
+        titleEl.className = 'text-white font-semibold tracking-tight';
 
         var fmtTimestamp = function(ts) {
             if (!ts || !isFinite(ts) || ts <= 0) return null;
@@ -1376,7 +1444,7 @@
                 : null;
             if (!resolvedTags && lk && lk.notable_type) {
                 var ntLabelMap = {
-                    'quantum_safe': { label: 'Quantum-Safe', color: '#2dd4bf' },
+                    'quantum_safe': { label: 'PQ Script', color: '#2dd4bf' },
                     'dormant_coin': { label: 'Dormant Coin', color: '#fbbf24' },
                     'non_standard': { label: 'Non-Standard', color: '#fb7185' },
                     'whale': { label: 'Whale', color: '#f7931a' },
@@ -1490,13 +1558,13 @@
                     container.appendChild(dBox);
                 }
 
-                // 2. Quantum-Safe details (PQ family + script stats)
+                // 2. Experimental PQ script details (family + script stats)
                 if (lMeta && lMeta.pq_family) {
                     var qBox = document.createElement('div');
                     qBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.32);display:flex;flex-direction:column;gap:4px;';
                     var pqLabel = lMeta.pq_family === 'grind_pq_p2wsh' ? 'Grind-PQ P2WSH'
                         : lMeta.pq_family === 'hash_sig_pq' ? 'Hash-Sig PQ' : String(lMeta.pq_family);
-                    appendInfoLine(qBox, 'PQ Construction', pqLabel, '#99f6e4');
+                    appendInfoLine(qBox, 'Experimental PQ Script', pqLabel, '#99f6e4');
                     var pqParts = [];
                     if (typeof lMeta.pq_script_bytes === 'number') pqParts.push(lMeta.pq_script_bytes.toLocaleString() + ' B');
                     if (typeof lMeta.pq_op_count === 'number') pqParts.push(lMeta.pq_op_count.toLocaleString() + ' ops');
@@ -1645,8 +1713,8 @@
                     var st = (it && it.script_type) ? String(it.script_type) : null;
                     var rawLabel = (it && it.label) ? String(it.label) : '';
                     var showLabel = rawLabel.length > 0 && rawLabel !== st;
-                    var displayLabel = rawLabel.length > 20
-                        ? (rawLabel.substring(0, 8) + '\u2026' + rawLabel.slice(-6))
+                    var displayLabel = rawLabel.length > 28
+                        ? (rawLabel.substring(0, 14) + '\u2026' + rawLabel.slice(-10))
                         : rawLabel;
                     var valStr = (it && it.value != null)
                         ? (it.value / 1e8).toFixed(8) + ' BTC'
@@ -1738,45 +1806,8 @@
             return card;
         };
 
-        // Immediate preview while /api/stats/tx/{txid} loads
-        appendBanners(body, null);
-        body.appendChild(bdCopyRow('TXID', shortTxid, txid));
-        if (localData) {
-            if (localData.fee != null)
-                body.appendChild(bdRow('Fee', fmtFee(localData.fee)));
-            if (localData.feeRate != null)
-                body.appendChild(bdRow('Fee Rate', localData.feeRate.toFixed(1) + ' sat/vB'));
-            if (localData.vsize != null)
-                body.appendChild(bdRow('Virtual Size', localData.vsize.toLocaleString() + ' vB'));
-            var initEffSats = localData.effectiveValue && localData.effectiveValue > 0 ? localData.effectiveValue : localData.value;
-            var initEffUsd = localData.effectiveValueUsd && localData.effectiveValueUsd > 0 ? localData.effectiveValueUsd : localData.valueUsd;
-            if (initEffSats != null && initEffSats > 0) {
-                var initUsd = fmtUsd(initEffUsd);
-                body.appendChild(bdRow('Value', (initEffSats / 1e8).toFixed(8) + ' BTC' + (initUsd ? ' (' + initUsd + ')' : '')));
-            }
-            if (localFirstSeen) {
-                var lfs = fmtTimestamp(localFirstSeen);
-                if (lfs) body.appendChild(bdRow('First Seen', lfs));
-            }
-        }
-        var loadingRow = bdRow('', 'Loading node details...');
-        body.appendChild(bdDivider());
-        body.appendChild(loadingRow);
-        body.appendChild(bdDivider());
-        body.appendChild(buildFooterLink());
-
-        modal.classList.remove('hidden');
-
-        // Fetch full details via local node RPC (getrawtransaction verbosity 2)
-        fetch('/api/stats/tx/' + txid)
-            .then(function(r) { return r.ok ? r.json() : null; })
-            .then(function(tx) {
-                if (reqId !== _txDetailReqId) return;
-                if (!tx) {
-                    if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
-                    return;
-                }
-
+        var loadingRow = null;
+        var renderFullTx = function(tx) {
                 // Rebuild cleanly into unified, logically grouped sections (no duplicates)
                 body.textContent = '';
                 appendBanners(body, tx.landmarks, tx);
@@ -1905,7 +1936,7 @@
                     body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC' + (uSuf2 ? ' (' + uSuf2 + ')' : '')));
                 }
                 if (localData && localData.matchedOutputValue > 0) {
-                    body.appendChild(bdRow('Matched Output', (localData.matchedOutputValue / 1e8).toFixed(8) + ' BTC'));
+                    body.appendChild(bdRow('Round Target', (localData.matchedOutputValue / 1e8).toFixed(8) + ' BTC'));
                 }
                 if (tx.total_input && tx.total_input > 0) {
                     body.appendChild(bdRow('Total Input', (tx.total_input / 1e8).toFixed(8) + ' BTC'));
@@ -2057,10 +2088,56 @@
                 // -- Footer --
                 body.appendChild(bdDivider());
                 body.appendChild(buildFooterLink());
+        };
+
+        var cachedTx = getCachedTxDetail(txid);
+        if (cachedTx) {
+            renderFullTx(cachedTx);
+            modal.classList.remove('hidden');
+            return;
+        }
+
+        // Immediate preview while /api/stats/tx/{txid} loads (reuses in-flight hover prefetch if any)
+        appendBanners(body, null);
+        body.appendChild(bdCopyRow('TXID', shortTxid, txid));
+        if (localData) {
+            if (localData.fee != null)
+                body.appendChild(bdRow('Fee', fmtFee(localData.fee)));
+            if (localData.feeRate != null)
+                body.appendChild(bdRow('Fee Rate', localData.feeRate.toFixed(1) + ' sat/vB'));
+            if (localData.vsize != null)
+                body.appendChild(bdRow('Virtual Size', localData.vsize.toLocaleString() + ' vB'));
+            var initEffSats = localData.effectiveValue && localData.effectiveValue > 0 ? localData.effectiveValue : localData.value;
+            var initEffUsd = localData.effectiveValueUsd && localData.effectiveValueUsd > 0 ? localData.effectiveValueUsd : localData.valueUsd;
+            if (initEffSats != null && initEffSats > 0) {
+                var initUsd = fmtUsd(initEffUsd);
+                body.appendChild(bdRow('Value', (initEffSats / 1e8).toFixed(8) + ' BTC' + (initUsd ? ' (' + initUsd + ')' : '')));
+            }
+            if (localFirstSeen) {
+                var lfs = fmtTimestamp(localFirstSeen);
+                if (lfs) body.appendChild(bdRow('First Seen', lfs));
+            }
+        }
+        loadingRow = bdRow('', 'Loading node details...');
+        body.appendChild(bdDivider());
+        body.appendChild(loadingRow);
+        body.appendChild(bdDivider());
+        body.appendChild(buildFooterLink());
+
+        modal.classList.remove('hidden');
+
+        fetchTxDetailCached(txid)
+            .then(function(tx) {
+                if (reqId !== _txDetailReqId) return;
+                if (!tx) {
+                    if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
+                    return;
+                }
+                renderFullTx(tx);
             })
             .catch(function() {
                 if (reqId !== _txDetailReqId) return;
-                if (loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
+                if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
             });
     };
 

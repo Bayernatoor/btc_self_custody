@@ -3263,7 +3263,7 @@ function _buildNotableRow(tx) {
     if (isQuantumSafe) {
         feedType = 'quantum_safe';
         labelNodes = [
-            _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'QUANTUM-SAFE'),
+            _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
             _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
         ];
     } else if (isDormantCoin) {

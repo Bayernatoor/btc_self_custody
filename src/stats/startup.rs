@@ -198,9 +198,9 @@ pub async fn init() -> Option<(
         );
     let tx_detail_cache = cb.cache_with_capacity::<String, serde_json::Value>(
         "tx_detail",
-        Duration::from_secs(30),
+        Duration::from_secs(600),
         &[CacheTag::OnNewBlock],
-        Some(64),
+        Some(256),
     );
     let extended_series_cache = cb
         .cache::<(u64, u64, bool), types::ExtendedSeriesData>(

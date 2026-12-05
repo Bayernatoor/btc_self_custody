@@ -1513,7 +1513,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 // Notable category link (only when flagged)
                                                 {notable.map(|(label, color)| {
                                                     let slug = match label {
-                                                        "Quantum-Safe" => "quantum_safe",
+                                                        "PQ Script" => "quantum_safe",
                                                         "Dormant Coin" => "dormant_coin",
                                                         "Non-Standard" => "non_standard",
                                                         "Whale" => "whale",
