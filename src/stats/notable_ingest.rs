@@ -20,8 +20,8 @@ use super::heartbeat_sync::TxFlags;
 use super::notable::{
     self, classify_tx, extract_readable_op_return, hash_script_pubkey,
     parse_txid_bytes, primary_type_from_flags, ClassifyContext, Outpoint,
-    PeelTracker, TxInputView, TxOutputView, TxView, CLASSIFIER_VERSION,
-    TAPROOT_ACTIVATION_HEIGHT,
+    PeelTracker, PrevoutScriptType, TxInputView, TxOutputView, TxView,
+    CLASSIFIER_VERSION, TAPROOT_ACTIVATION_HEIGHT,
 };
 use super::rpc::BitcoinRpc;
 use super::script_parse;
@@ -52,16 +52,31 @@ pub struct BackfillReport {
     pub blocks_processed: u64,
     pub txs_scanned: u64,
     pub notable_total: u64,
-    pub by_flag: [u64; 7], // whale, fee_outlier, consol, fan_out, inscr, round, op_ret
+    /// Counts per Lookout category:
+    /// `[whale, fee_outlier, consol, fan_out, inscr, round, op_ret, dormant, non_standard, quantum_safe]`.
+    pub by_flag: [u64; 10],
     pub op_return_dups_suppressed: u64,
 }
+
+const REPORT_FLAG_BITS: [u32; 10] = [
+    TxFlags::WHALE,
+    TxFlags::FEE_OUTLIER,
+    TxFlags::CONSOLIDATION,
+    TxFlags::FAN_OUT,
+    TxFlags::LARGE_INSCRIPTION,
+    TxFlags::ROUND_NUMBER,
+    TxFlags::OP_RETURN_MSG,
+    TxFlags::DORMANT_COIN,
+    TxFlags::NON_STANDARD,
+    TxFlags::QUANTUM_SAFE,
+];
 
 impl BackfillReport {
     pub fn record_flags(&mut self, flags_bits: u32) {
         self.notable_total += 1;
-        for bit_idx in 0..7 {
-            if (flags_bits & (1u32 << bit_idx)) != 0 {
-                self.by_flag[bit_idx] += 1;
+        for (idx, &bit) in REPORT_FLAG_BITS.iter().enumerate() {
+            if (flags_bits & bit) != 0 {
+                self.by_flag[idx] += 1;
             }
         }
     }
@@ -139,11 +154,42 @@ pub fn parse_block_v3(
     Some((height, hash, timestamp, block_median, views))
 }
 
+fn push_unique_reason(reasons: &mut Vec<&'static str>, code: &'static str) {
+    if !reasons.contains(&code) {
+        reasons.push(code);
+    }
+}
+
+fn update_pq_match(
+    slot: &mut Option<script_parse::PqScriptMatch>,
+    candidate: script_parse::PqScriptMatch,
+) {
+    let replace = match slot {
+        None => true,
+        Some(existing) => candidate.script_bytes > existing.script_bytes,
+    };
+    if replace {
+        *slot = Some(candidate);
+    }
+}
+
 /// Convert a single transaction JSON entry from `getblock(..., 3)` into a
 /// unified [`TxView`].
 pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
     let txid = tx["txid"].as_str()?.to_string();
     let txid_bytes = parse_txid_bytes(&txid);
+    let version = tx["version"].as_i64().map(|v| v as i32);
+    let size = tx["size"].as_u64().unwrap_or(0);
+    let weight = tx["weight"]
+        .as_u64()
+        .unwrap_or_else(|| size.saturating_mul(4));
+    // For both SegWit (`weight = 3 * base + total`) and legacy (`weight = 4 * total`),
+    // `(weight - total) / 3` recovers the exact non-witness stripped size.
+    let stripped_size = if size > 0 && weight >= size {
+        (weight - size) / 3
+    } else {
+        size
+    };
     let vsize = tx["vsize"]
         .as_u64()
         .or_else(|| tx["size"].as_u64())
@@ -158,6 +204,8 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
     let mut witness_bytes = 0u64;
     let mut max_inscription_bytes = 0u64;
     let mut inscription_mime: Option<String> = None;
+    let mut pq_match: Option<script_parse::PqScriptMatch> = None;
+    let mut nonstandard_reasons: Vec<&'static str> = Vec::new();
 
     if let Some(vins) = vins {
         for vin in vins {
@@ -171,21 +219,65 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                     })
                 });
             let prevout = &vin["prevout"];
-            let prevout_spk_hash = prevout["scriptPubKey"]["hex"]
+            let prevout_spk_bytes = prevout["scriptPubKey"]["hex"]
                 .as_str()
-                .and_then(script_parse::decode_hex)
-                .map(|b| hash_script_pubkey(&b));
+                .and_then(script_parse::decode_hex);
+            let prevout_spk_hash =
+                prevout_spk_bytes.as_deref().map(hash_script_pubkey);
             let prevout_value = prevout["value"]
                 .as_f64()
                 .map(|v| (v * 100_000_000.0).round().max(0.0) as u64);
+            let prevout_height = prevout["height"].as_u64().filter(|&h| h > 0);
+            let prevout_coinbase =
+                prevout["generated"].as_bool().unwrap_or(false);
+            let prevout_script_type = prevout["scriptPubKey"]["type"]
+                .as_str()
+                .map(PrevoutScriptType::from_core_type);
+
+            let scriptsig_hex = vin["scriptSig"]["hex"].as_str().unwrap_or("");
+            let scriptsig_bytes = if !scriptsig_hex.is_empty() {
+                script_parse::decode_hex(scriptsig_hex).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !scriptsig_bytes.is_empty()
+                && (scriptsig_bytes.len()
+                    > notable::MAX_STANDARD_SCRIPTSIG_BYTES
+                    || !script_parse::is_push_only_script(&scriptsig_bytes))
+            {
+                push_unique_reason(
+                    &mut nonstandard_reasons,
+                    "scriptsig_policy",
+                );
+            }
+            if let Some(ref prev_spk) = prevout_spk_bytes {
+                if script_parse::is_spending_unknown_witness(
+                    prev_spk,
+                    &scriptsig_bytes,
+                ) {
+                    push_unique_reason(
+                        &mut nonstandard_reasons,
+                        "unknown_witness_v",
+                    );
+                }
+            }
+
+            let wit_opt = vin["txinwitness"].as_array();
+            let has_witness = wit_opt.is_some_and(|w| !w.is_empty());
+            let is_p2pk_scriptsig = !has_witness
+                && script_parse::is_p2pk_scriptsig(&scriptsig_bytes);
 
             inputs.push(TxInputView {
                 prev_outpoint,
                 prevout_spk_hash,
                 prevout_value,
+                prevout_height,
+                prevout_coinbase,
+                prevout_script_type,
+                is_p2pk_scriptsig,
             });
 
-            if let Some(wit) = vin["txinwitness"].as_array() {
+            if let Some(wit) = wit_opt {
                 let mut hex_items: Vec<&str> = Vec::with_capacity(wit.len());
                 for item in wit {
                     if let Some(h) = item.as_str() {
@@ -193,6 +285,8 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                         hex_items.push(h);
                     }
                 }
+
+                // Ordinals inscription envelope inspection (Taproot+).
                 if height >= TAPROOT_ACTIVATION_HEIGHT && hex_items.len() >= 2 {
                     for env in script_parse::parse_inscriptions_from_witness_hex(
                         &hex_items,
@@ -201,6 +295,113 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                         if pb > max_inscription_bytes {
                             max_inscription_bytes = pb;
                             inscription_mime = env.content_type;
+                        }
+                    }
+                }
+
+                // Taproot script-path / annex / OP_SUCCESS / PQ inspection.
+                if prevout_script_type == Some(PrevoutScriptType::P2tr)
+                    && hex_items.len() >= 2
+                {
+                    let mut eff_len = hex_items.len();
+                    if hex_items.last().is_some_and(|h| {
+                        h.len() >= 2
+                            && h.as_bytes()[0..2].eq_ignore_ascii_case(b"50")
+                    }) {
+                        push_unique_reason(
+                            &mut nonstandard_reasons,
+                            "taproot_annex",
+                        );
+                        eff_len -= 1;
+                    }
+                    if eff_len >= 2 {
+                        let ctrl_hex = hex_items[eff_len - 1];
+                        let ctrl_len = ctrl_hex.len() / 2;
+                        if ctrl_hex.is_ascii()
+                            && ctrl_hex.len().is_multiple_of(2)
+                            && ctrl_len >= 33
+                            && (ctrl_len - 33).is_multiple_of(32)
+                            && (ctrl_len - 33) / 32 <= 128
+                        {
+                            if let Some(prefix) = ctrl_hex.get(..2) {
+                                if let Ok(first_byte) =
+                                    u8::from_str_radix(prefix, 16)
+                                {
+                                    let leaf_ver = first_byte & 0xfe;
+                                    if leaf_ver != 0xc0 {
+                                        push_unique_reason(
+                                            &mut nonstandard_reasons,
+                                            "unknown_tapleaf",
+                                        );
+                                    } else {
+                                        let script_hex = hex_items[eff_len - 2];
+                                        if let Some(leaf_script) =
+                                            script_parse::decode_hex(script_hex)
+                                        {
+                                            if script_parse::tapscript_has_op_success(
+                                                &leaf_script,
+                                            ) {
+                                                push_unique_reason(
+                                                    &mut nonstandard_reasons,
+                                                    "op_success",
+                                                );
+                                            }
+                                            if leaf_script.len() >= 300 {
+                                                if let Some(m) =
+                                                    script_parse::classify_pq_script(
+                                                        &leaf_script,
+                                                    )
+                                                {
+                                                    update_pq_match(
+                                                        &mut pq_match,
+                                                        m,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Native P2WSH or P2SH-wrapped P2WSH policy & PQ script inspection.
+                let is_p2sh_p2wsh = prevout_script_type
+                    == Some(PrevoutScriptType::P2sh)
+                    && scriptsig_bytes.len() == 35
+                    && scriptsig_bytes[0] == 0x22
+                    && scriptsig_bytes[1] == 0x00
+                    && scriptsig_bytes[2] == 0x20;
+                if (prevout_script_type == Some(PrevoutScriptType::P2wsh)
+                    || is_p2sh_p2wsh)
+                    && !hex_items.is_empty()
+                {
+                    let stack_items = hex_items.len() - 1;
+                    let ws_hex = hex_items[stack_items];
+                    let ws_len = ws_hex.len() / 2;
+                    let item_too_large =
+                        hex_items[..stack_items].iter().any(|h| {
+                            h.len() / 2
+                                > notable::MAX_STANDARD_P2WSH_STACK_ITEM_SIZE
+                        });
+                    if ws_len > notable::MAX_STANDARD_P2WSH_SCRIPT_SIZE
+                        || stack_items > notable::MAX_STANDARD_P2WSH_STACK_ITEMS
+                        || item_too_large
+                    {
+                        push_unique_reason(
+                            &mut nonstandard_reasons,
+                            "p2wsh_policy",
+                        );
+                    }
+                    if ws_len >= 300 {
+                        if let Some(ws_bytes) = script_parse::decode_hex(ws_hex)
+                        {
+                            if let Some(m) =
+                                script_parse::classify_pq_script(&ws_bytes)
+                            {
+                                update_pq_match(&mut pq_match, m);
+                            }
                         }
                     }
                 }
@@ -245,6 +446,30 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                 op_return_text = extract_readable_op_return(&spk_bytes, height);
             }
 
+            // Output scriptPubKey standardness (dust and >83 B OP_RETURN excluded).
+            match script_parse::classify_output_standardness(&spk_bytes) {
+                script_parse::OutputStandardness::Standard => {}
+                script_parse::OutputStandardness::BareMultisigOver3(_) => {
+                    push_unique_reason(
+                        &mut nonstandard_reasons,
+                        "bare_multisig_gt3",
+                    );
+                }
+                script_parse::OutputStandardness::NonStandardScript => {
+                    push_unique_reason(
+                        &mut nonstandard_reasons,
+                        "nonstandard_script",
+                    );
+                }
+            }
+
+            // Bare output PQ script check (e.g. direct hash-sig output >= 300 B).
+            if !is_op_return && spk_bytes.len() >= 300 {
+                if let Some(m) = script_parse::classify_pq_script(&spk_bytes) {
+                    update_pq_match(&mut pq_match, m);
+                }
+            }
+
             outputs.push(TxOutputView {
                 vout: vout["n"].as_u64().unwrap_or(idx as u64) as u32,
                 value: sats,
@@ -272,6 +497,12 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
         inscription_mime,
         op_return_text,
         protocol_flags: 0,
+        version,
+        weight,
+        stripped_size,
+        is_confirmed: true,
+        pq_match,
+        nonstandard_reasons,
     })
 }
 
@@ -314,12 +545,45 @@ pub fn classify_block_views(
         price_usd,
         baseline_sat_vb,
     };
+
+    // Track txids whose outputs are spent by another tx in the same block so
+    // confirmed CPFP / 1P1C 0-fee parents are never misflagged as `zero_fee_solo`.
+    let spent_in_block: HashSet<[u8; 32]> =
+        if height >= notable::NONSTANDARD_ZERO_FEE_MIN_HEIGHT {
+            let mut set = HashSet::new();
+            for v in views {
+                for inp in &v.inputs {
+                    if let Some(op) = inp.prev_outpoint {
+                        set.insert(op.txid);
+                    }
+                }
+            }
+            set
+        } else {
+            HashSet::new()
+        };
+
     let mut seen_op_returns: HashSet<String> = HashSet::new();
     let mut results = Vec::new();
     let mut dups_suppressed = 0u64;
 
     for (idx, view) in views.iter().enumerate() {
-        let mut cls = classify_tx(view, &ctx, Some(peel_tracker));
+        let is_zero_fee_solo = view.is_confirmed
+            && height >= notable::NONSTANDARD_ZERO_FEE_MIN_HEIGHT
+            && view.fee == Some(0)
+            && !view
+                .txid_bytes
+                .is_some_and(|id| spent_in_block.contains(&id));
+
+        let mut cls = if is_zero_fee_solo
+            && !view.nonstandard_reasons.contains(&"zero_fee_solo")
+        {
+            let mut patched = view.clone();
+            patched.nonstandard_reasons.push("zero_fee_solo");
+            classify_tx(&patched, &ctx, Some(peel_tracker))
+        } else {
+            classify_tx(view, &ctx, Some(peel_tracker))
+        };
         if cls.flags.op_return_msg {
             if let Some(ref text) = view.op_return_text {
                 if !seen_op_returns.insert(text.clone()) {
@@ -395,6 +659,9 @@ pub fn reconcile_confirmed_block_v3(
                 confirmed_at: Some(timestamp),
                 confirmed_hash: Some(&hash),
                 classifier_version: CLASSIFIER_VERSION,
+                coin_age_blocks: cls.coin_age_blocks,
+                nonstandard_reason: cls.nonstandard_reason.as_deref(),
+                detail_meta: cls.detail_meta.as_deref(),
             },
         )?;
         notable_upserted += 1;
@@ -1092,6 +1359,90 @@ mod tests {
             plan.contains("idx_notable_flag_fee_outlier"),
             "expected SQLite to use partial index idx_notable_flag_fee_outlier, got: {plan}"
         );
+
+        for (bit, idx_name) in [
+            (TxFlags::DORMANT_COIN, "idx_notable_flag_dormant"),
+            (TxFlags::NON_STANDARD, "idx_notable_flag_non_standard"),
+            (TxFlags::QUANTUM_SAFE, "idx_notable_flag_quantum_safe"),
+        ] {
+            let p: String = conn
+                .query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN
+                         SELECT txid FROM notable_txs
+                         WHERE (flags & {bit}) != 0
+                         ORDER BY first_seen DESC
+                         LIMIT 50"
+                    ),
+                    [],
+                    |r| r.get(3),
+                )
+                .unwrap();
+            assert!(
+                p.contains(idx_name),
+                "expected SQLite to use partial index {idx_name}, got: {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_fee_solo_excludes_in_block_cpfp_parents_and_pre_400k_blocks() {
+        let parent_id = [0xaa; 32];
+        let solo_id = [0xbb; 32];
+        let child_id = [0xcc; 32];
+
+        let parent = TxView {
+            txid: "aa".repeat(32),
+            txid_bytes: Some(parent_id),
+            fee: Some(0),
+            vsize: 140,
+            is_confirmed: true,
+            ..Default::default()
+        };
+        let child = TxView {
+            txid: "cc".repeat(32),
+            txid_bytes: Some(child_id),
+            inputs: vec![TxInputView {
+                prev_outpoint: Some(Outpoint {
+                    txid: parent_id,
+                    vout: 0,
+                }),
+                ..Default::default()
+            }],
+            fee: Some(2_000),
+            vsize: 140,
+            is_confirmed: true,
+            ..Default::default()
+        };
+        let solo = TxView {
+            txid: "bb".repeat(32),
+            txid_bytes: Some(solo_id),
+            fee: Some(0),
+            vsize: 140,
+            is_confirmed: true,
+            ..Default::default()
+        };
+
+        let mut tracker = PeelTracker::with_default_capacity();
+        // Post-400k: only `solo` flags `zero_fee_solo`; `parent` is excluded!
+        let (flagged, _) = classify_block_views(
+            &[parent.clone(), child.clone(), solo.clone()],
+            950_000,
+            90_000.0,
+            2.0,
+            &mut tracker,
+        );
+        assert_eq!(flagged.len(), 1);
+        assert_eq!(flagged[0].0, 2);
+        assert_eq!(
+            flagged[0].1.nonstandard_reason.as_deref(),
+            Some("zero_fee_solo")
+        );
+
+        // Pre-400k: zero-fee free-priority txs are not flagged.
+        let (pre_flagged, _) =
+            classify_block_views(&[solo], 350_000, 400.0, 2.0, &mut tracker);
+        assert!(pre_flagged.is_empty());
     }
 
     /// Node-backed live parity test: verifies that `zmq_subscriber::parse_raw_tx`

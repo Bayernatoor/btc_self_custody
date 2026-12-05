@@ -16,12 +16,42 @@ use super::heartbeat_sync::TxFlags;
 use super::script_parse;
 
 /// Classifier schema/logic version stamped on every persisted `notable_txs` row.
-/// Legacy v1 rows have `classifier_version = 0` (or `1`).
-pub const CLASSIFIER_VERSION: u32 = 2;
+/// Legacy v1 rows have `classifier_version = 0` (or `1`); Lookout v2 = `2`;
+/// Lookout v3 (Dormant Coins, Non-Standard, Quantum-Safe) = `3`.
+pub const CLASSIFIER_VERSION: u32 = 3;
 
 /// Taproot activation height (BIP-341, Nov 2021).
 /// `large_inscription` is gated to `height >= TAPROOT_ACTIVATION_HEIGHT`.
 pub const TAPROOT_ACTIVATION_HEIGHT: u64 = 709_632;
+
+// === Lookout v3 Thresholds (Dormant Coins, Non-Standard, Quantum-Safe) ===
+
+/// 10-year dormancy threshold in blocks (~10 * 365 * 144).
+pub const DORMANT_10Y_BLOCKS: u64 = 525_600;
+/// Minimum qualifying value for 10y+ dormant spends (1.0 BTC).
+pub const DORMANT_10Y_MIN_SATS: u64 = 100_000_000;
+/// Minimum qualifying value for non-coinbase 10y+ P2PK spends (1.0 BTC).
+pub const DORMANT_P2PK_MIN_SATS: u64 = 100_000_000;
+/// First halving height: coinbases mined below this height (50 BTC era, 2009-2012)
+/// qualify as Satoshi-era coinbase wakes (aged >= 10y) with no value floor.
+pub const SATOSHI_ERA_MAX_HEIGHT: u64 = 210_000;
+/// Zero-fee solo transactions are only flagged as out-of-band `zero_fee_solo`
+/// post-2016 (Bitcoin Core 0.12 removed default free-priority relay around #400,000).
+pub const NONSTANDARD_ZERO_FEE_MIN_HEIGHT: u64 = 400_000;
+/// Bitcoin Core `MAX_STANDARD_TX_WEIGHT` (400,000 WU = 100 kvB).
+pub const MAX_STANDARD_TX_WEIGHT: u64 = 400_000;
+/// Bitcoin Core `MIN_STANDARD_TX_NONWITNESS_SIZE` (65 bytes).
+pub const MIN_STANDARD_NONWITNESS_SIZE: u64 = 65;
+/// Bitcoin Core `MAX_STANDARD_SCRIPTSIG_SIZE` (1,650 bytes).
+pub const MAX_STANDARD_SCRIPTSIG_BYTES: usize = 1_650;
+/// Bitcoin Core `MAX_STANDARD_P2WSH_SCRIPT_SIZE` (3,600 bytes).
+pub const MAX_STANDARD_P2WSH_SCRIPT_SIZE: usize = 3_600;
+/// Bitcoin Core `MAX_STANDARD_P2WSH_STACK_ITEMS` (100 items, excluding witnessScript).
+pub const MAX_STANDARD_P2WSH_STACK_ITEMS: usize = 100;
+/// Bitcoin Core `MAX_STANDARD_P2WSH_STACK_ITEM_SIZE` (80 bytes per non-script item).
+pub const MAX_STANDARD_P2WSH_STACK_ITEM_SIZE: usize = 80;
+/// BIP-431 TRUC (v3) maximum transaction virtual size (10,000 vB).
+pub const TRUC_MAX_VSIZE: u32 = 10_000;
 
 // === Thresholds ===
 
@@ -106,6 +136,33 @@ pub const ROUND_NUMBER_PRE_MARKET_SATS: u64 = 100_000_000_000;
 /// Exclude equal-output CoinJoins when any single output value repeats `>= 5`
 /// times inside the same transaction.
 pub const ROUND_NUMBER_MAX_EQUAL_OUTPUTS: usize = 5;
+
+/// Maximum decoded character count persisted in `notable_txs` for a readable
+/// `OP_RETURN` message. Bitcoin Core 30 lifted `datacarriersize` past 83 B so
+/// human messages regularly exceed 200 chars; 4,000 chars preserves complete
+/// multi-paragraph texts while bounding SQLite/DOM size against 90+ KB blobs.
+pub const MAX_OP_RETURN_TEXT_CHARS: usize = 4_000;
+
+/// Compact preview cap for `HeartbeatStore` (in-memory mirror, delta ring, SSE
+/// snapshots) and `mempool_txs` so Core 30 large-`OP_RETURN` bursts cannot
+/// inflate server RAM or SSE snapshot payloads on the 4 GB droplet. The TX
+/// Detail modal fetches the full untruncated payload from `/api/stats/tx/{txid}`.
+pub const MAX_HEARTBEAT_OP_RETURN_CHARS: usize = 200;
+
+/// Truncate an optional decoded `OP_RETURN` message to
+/// [`MAX_HEARTBEAT_OP_RETURN_CHARS`] Unicode scalar values for Heartbeat live
+/// storage and SSE transport.
+pub fn truncate_heartbeat_op_return(text: Option<&str>) -> Option<String> {
+    let s = text?;
+    let mut chars = s.chars();
+    let prefix: String =
+        chars.by_ref().take(MAX_HEARTBEAT_OP_RETURN_CHARS).collect();
+    if chars.next().is_some() {
+        Some(prefix)
+    } else {
+        Some(s.to_string())
+    }
+}
 
 /// Ordinals inscription envelope header (`OP_FALSE OP_IF OP_PUSH3 "ord"`).
 pub const INSCRIPTION_ENVELOPE: &[u8] = &[0x00, 0x63, 0x03, 0x6f, 0x72, 0x64];
@@ -528,12 +585,62 @@ pub fn parse_txid_bytes(txid_hex: &str) -> Option<[u8; 32]> {
     Some(arr)
 }
 
+/// Prevout `scriptPubKey.type` taxonomy used by Dormant Coins & Non-Standard checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrevoutScriptType {
+    P2pk,
+    P2pkh,
+    P2sh,
+    P2wpkh,
+    P2wsh,
+    P2tr,
+    BareMultisig,
+    Other,
+}
+
+impl PrevoutScriptType {
+    pub fn from_core_type(s: &str) -> Self {
+        match s {
+            "pubkey" => Self::P2pk,
+            "pubkeyhash" => Self::P2pkh,
+            "scripthash" => Self::P2sh,
+            "witness_v0_keyhash" => Self::P2wpkh,
+            "witness_v0_scripthash" => Self::P2wsh,
+            "witness_v1_taproot" => Self::P2tr,
+            "multisig" => Self::BareMultisig,
+            _ => Self::Other,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::P2pk => "pubkey",
+            Self::P2pkh => "pubkeyhash",
+            Self::P2sh => "scripthash",
+            Self::P2wpkh => "witness_v0_keyhash",
+            Self::P2wsh => "witness_v0_scripthash",
+            Self::P2tr => "witness_v1_taproot",
+            Self::BareMultisig => "multisig",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// Input representation for [`TxView`].
 #[derive(Debug, Clone, Default)]
 pub struct TxInputView {
     pub prev_outpoint: Option<Outpoint>,
     pub prevout_spk_hash: Option<[u8; 32]>,
     pub prevout_value: Option<u64>,
+    /// Block height where the spent prevout was created (`getblock(..., 3)` or live `gettxout`).
+    pub prevout_height: Option<u64>,
+    /// True if the spent prevout originated in a coinbase transaction.
+    pub prevout_coinbase: bool,
+    /// Prevout script template from Core `scriptPubKey.type`.
+    pub prevout_script_type: Option<PrevoutScriptType>,
+    /// True if raw `scriptSig` matches a bare single-DER-sig P2PK spend
+    /// (local fast-path filter for live ZMQ `gettxout` lookups).
+    pub is_p2pk_scriptsig: bool,
 }
 
 /// Output representation for [`TxView`].
@@ -583,6 +690,19 @@ pub struct TxView {
     pub op_return_text: Option<String>,
     /// Protocol & script X-Ray bitmask (`TxFlags::META_KNOWN | ...`).
     pub protocol_flags: u32,
+    /// Transaction `nVersion` (signed 32-bit, for Core `IsStandardTx` checks).
+    pub version: Option<i32>,
+    /// Transaction weight in weight units (`getblock(..., 3)` or rawtx).
+    pub weight: u64,
+    /// Non-witness (stripped) serialized size in bytes (for `< 65 B` check).
+    pub stripped_size: u64,
+    /// True when parsed from a confirmed block (`getblock(..., 3)`). Gates
+    /// confirmed-only `non_standard` detection.
+    pub is_confirmed: bool,
+    /// Script-level post-quantum construction match (Grind-PQ P2WSH, Hash-Sig PQ).
+    pub pq_match: Option<script_parse::PqScriptMatch>,
+    /// Script/witness policy violations collected during confirmed block parsing.
+    pub nonstandard_reasons: Vec<&'static str>,
 }
 
 /// Environmental context for [`classify_tx`].
@@ -604,7 +724,7 @@ pub struct ClassifyContext {
 #[derive(Debug, Clone)]
 pub struct Classification {
     pub flags: NotableFlags,
-    /// Bitmask matching `TxFlags` notable bits (`1..=64`).
+    /// Bitmask matching `TxFlags` notable bits (`0..=6` and `20..=22`).
     pub flags_bits: u32,
     /// Rarer-first primary badge slug, or `None` if not notable.
     pub primary_type: Option<&'static str>,
@@ -616,6 +736,12 @@ pub struct Classification {
     pub value_usd: f64,
     /// Matched round-number output target (sats), or `0` if not `round_number`.
     pub matched_output_value: u64,
+    /// Oldest qualifying spent prevout age in blocks (`dormant_coin`).
+    pub coin_age_blocks: u64,
+    /// Primary Core `IsStandardTx()` policy violation code (`non_standard`).
+    pub nonstandard_reason: Option<String>,
+    /// Compact structured JSON metadata for Lookout v3 category badges.
+    pub detail_meta: Option<String>,
 }
 
 /// Minimal parsed info from a raw Bitcoin transaction (preserved for
@@ -648,10 +774,12 @@ pub struct ParsedTx {
     /// Raw-computed virtual size (`ceil(weight / 4)`), available even when
     /// `getmempoolentry` RPC fails.
     pub computed_vsize: u32,
-    /// Inputs (outpoints, optionally hydrated with `prevout_spk_hash`).
+    /// Inputs (outpoints, optionally hydrated with `prevout_spk_hash` / `prevout_height`).
     pub inputs: Vec<TxInputView>,
     /// Outputs (values + `spk_hash`).
     pub outputs: Vec<TxOutputView>,
+    /// Script-level post-quantum construction match detected locally from rawtx.
+    pub pq_match: Option<script_parse::PqScriptMatch>,
 }
 
 impl ParsedTx {
@@ -718,6 +846,12 @@ impl ParsedTx {
             inscription_mime: self.inscription_mime.clone(),
             op_return_text: self.op_return_text.clone(),
             protocol_flags: self.protocol_flags,
+            version: None,
+            weight: 0,
+            stripped_size: 0,
+            is_confirmed: false,
+            pq_match: self.pq_match,
+            nonstandard_reasons: Vec::new(),
         }
     }
 }
@@ -732,16 +866,25 @@ pub struct NotableFlags {
     pub large_inscription: bool,
     pub round_number: bool,
     pub op_return_msg: bool,
+    pub dormant_coin: bool,
+    pub non_standard: bool,
+    pub quantum_safe: bool,
 }
 
 impl NotableFlags {
     /// Rarer-first primary display badge.
     ///
-    /// Prevents `whale` from cannibalizing rarer anomalies (`fee_outlier`,
-    /// `large_inscription`, `round_number`, `op_return_msg`, `fan_out`,
-    /// `consolidation`) while `flags` bitmask preserves *all* matched tags.
+    /// Places `quantum_safe` > `dormant_coin` > `non_standard` above generic
+    /// value/structural badges so a 2009 Satoshi-era coinbase wake or PQ spend
+    /// keeps its signature badge while still matching `Whales` via `flags`.
     pub fn primary_type(&self) -> Option<&'static str> {
-        if self.fee_outlier {
+        if self.quantum_safe {
+            Some("quantum_safe")
+        } else if self.dormant_coin {
+            Some("dormant_coin")
+        } else if self.non_standard {
+            Some("non_standard")
+        } else if self.fee_outlier {
             Some("fee_outlier")
         } else if self.large_inscription {
             Some("large_inscription")
@@ -764,9 +907,9 @@ impl NotableFlags {
         self.to_tx_flags() != 0
     }
 
-    /// Encode as `TxFlags` bitmask (bits 0..=6).
+    /// Encode as `TxFlags` bitmask (bits `0..=6` and `20..=22`).
     pub const fn to_tx_flags(&self) -> u32 {
-        TxFlags::from_bools(
+        let mut bits = TxFlags::from_bools(
             self.whale,
             self.fee_outlier,
             self.consolidation,
@@ -774,7 +917,17 @@ impl NotableFlags {
             self.large_inscription,
             self.round_number,
             self.op_return_msg,
-        )
+        );
+        if self.dormant_coin {
+            bits |= TxFlags::DORMANT_COIN;
+        }
+        if self.non_standard {
+            bits |= TxFlags::NON_STANDARD;
+        }
+        if self.quantum_safe {
+            bits |= TxFlags::QUANTUM_SAFE;
+        }
+        bits
     }
 
     /// Reconstruct from `TxFlags` bitmask.
@@ -787,6 +940,9 @@ impl NotableFlags {
             large_inscription: (bits & TxFlags::LARGE_INSCRIPTION) != 0,
             round_number: (bits & TxFlags::ROUND_NUMBER) != 0,
             op_return_msg: (bits & TxFlags::OP_RETURN_MSG) != 0,
+            dormant_coin: (bits & TxFlags::DORMANT_COIN) != 0,
+            non_standard: (bits & TxFlags::NON_STANDARD) != 0,
+            quantum_safe: (bits & TxFlags::QUANTUM_SAFE) != 0,
         }
     }
 }
@@ -802,6 +958,9 @@ pub const fn flag_bit_for_slug(slug: &str) -> Option<u32> {
         b"large_inscription" => Some(TxFlags::LARGE_INSCRIPTION),
         b"round_number" => Some(TxFlags::ROUND_NUMBER),
         b"op_return_msg" => Some(TxFlags::OP_RETURN_MSG),
+        b"dormant_coin" => Some(TxFlags::DORMANT_COIN),
+        b"non_standard" => Some(TxFlags::NON_STANDARD),
+        b"quantum_safe" => Some(TxFlags::QUANTUM_SAFE),
         _ => None,
     }
 }
@@ -932,6 +1091,28 @@ pub fn classify_tx(
     // 7. OP_RETURN message: already parsed & filtered cleanly.
     let op_return_msg = tx.op_return_text.is_some();
 
+    // 8. Dormant Coin: 10y+ Satoshi-era/P2PK coinbases (no value floor),
+    //    10y+ P2PK spends (>= 1.0 BTC), or 10y+ coins of any script (>= 1.0 BTC).
+    let dormant_match = detect_dormant_coin(tx, ctx);
+    let dormant_coin = dormant_match.is_some();
+    let coin_age_blocks = dormant_match.map_or(0, |m| m.age_blocks);
+
+    // 9. Non-Standard (confirmed-only): Core IsStandardTx() policy violations.
+    let ns_match = collect_non_standard_reasons(tx);
+    let non_standard = ns_match.is_some();
+    let nonstandard_reason =
+        ns_match.as_ref().map(|(primary, _)| (*primary).to_string());
+
+    // 10. Quantum-Safe: script-level post-quantum constructions (Grind-PQ P2WSH,
+    //     Hash-Sig PQ Winternitz/Lamport).
+    let quantum_safe = tx.pq_match.is_some();
+
+    let detail_meta = build_detail_meta(
+        dormant_match.as_ref(),
+        ns_match.as_ref().map(|(_, all)| all.as_slice()),
+        tx.pq_match.as_ref(),
+    );
+
     let flags = NotableFlags {
         whale,
         fee_outlier,
@@ -940,6 +1121,9 @@ pub fn classify_tx(
         large_inscription,
         round_number,
         op_return_msg,
+        dormant_coin,
+        non_standard,
+        quantum_safe,
     };
     let flags_bits = flags.to_tx_flags();
     let primary_type = flags.primary_type();
@@ -952,7 +1136,258 @@ pub fn classify_tx(
         effective_value_usd,
         value_usd,
         matched_output_value,
+        coin_age_blocks,
+        nonstandard_reason,
+        detail_meta,
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DormantCoinMatch {
+    tier: &'static str,
+    origin_height: u64,
+    age_blocks: u64,
+    value_sats: u64,
+    origin_script_type: PrevoutScriptType,
+    is_coinbase: bool,
+}
+
+/// Detect dormant coin wakes across 3 strictly 10y+ tiers.
+///
+/// Requires `age >= DORMANT_10Y_BLOCKS` (~10 years) across every tier so normal
+/// early-era miner spends and mid-term (~5y) cold-storage rotations do not flood
+/// `Dormant Coins`. Multi-input sums qualify for the P2PK / 10y+ 1.0 BTC floors
+/// so splitting a dormant stash across sibling inputs still counts.
+fn detect_dormant_coin(
+    tx: &TxView,
+    ctx: &ClassifyContext,
+) -> Option<DormantCoinMatch> {
+    // Track (oldest_origin_height, oldest_age, oldest_script_type, summed_sats)
+    let mut satoshi_cb: Option<(u64, u64, PrevoutScriptType, u64)> = None;
+    let mut p2pk_oldest: Option<(u64, u64, bool)> = None;
+    let mut p2pk_sats: u64 = 0;
+    let mut ten_y_oldest: Option<(u64, u64, PrevoutScriptType, bool)> = None;
+    let mut ten_y_sats: u64 = 0;
+
+    for inp in &tx.inputs {
+        let Some(origin_h) = inp.prevout_height else {
+            continue;
+        };
+        // Block 0's coinbase is consensus-unspendable and absent from the UTXO
+        // set; `0` can only arrive from pre-0.15 `rev*.dat` non-final undo
+        // records or missing JSON heights, never a real spendable prevout.
+        if origin_h == 0 || ctx.height <= origin_h {
+            continue;
+        }
+        let age = ctx.height - origin_h;
+        if age < DORMANT_10Y_BLOCKS {
+            continue;
+        }
+        let val = inp.prevout_value.unwrap_or(0);
+        let stype = inp.prevout_script_type.unwrap_or(PrevoutScriptType::Other);
+
+        // Tier 1: Satoshi-era (pre-first-halving) or P2PK coinbase wake (10y+, no value floor).
+        if inp.prevout_coinbase
+            && (origin_h < SATOSHI_ERA_MAX_HEIGHT
+                || stype == PrevoutScriptType::P2pk)
+        {
+            match &mut satoshi_cb {
+                Some((oh, oa, os, sum)) => {
+                    *sum = sum.saturating_add(val);
+                    if age > *oa {
+                        *oh = origin_h;
+                        *oa = age;
+                        *os = stype;
+                    }
+                }
+                None => {
+                    satoshi_cb = Some((origin_h, age, stype, val));
+                }
+            }
+        }
+
+        // Tier 2: P2PK spend aged >= 10 years, >= 1.0 BTC.
+        if stype == PrevoutScriptType::P2pk {
+            p2pk_sats = p2pk_sats.saturating_add(val);
+            if p2pk_oldest.is_none_or(|(_, oa, _)| age > oa) {
+                p2pk_oldest = Some((origin_h, age, inp.prevout_coinbase));
+            }
+        }
+
+        // Tier 3: Any script type aged >= 10 years, >= 1.0 BTC.
+        ten_y_sats = ten_y_sats.saturating_add(val);
+        if ten_y_oldest.is_none_or(|(_, oa, _, _)| age > oa) {
+            ten_y_oldest = Some((origin_h, age, stype, inp.prevout_coinbase));
+        }
+    }
+
+    if let Some((origin_height, age_blocks, origin_script_type, value_sats)) =
+        satoshi_cb
+    {
+        return Some(DormantCoinMatch {
+            tier: "satoshi_coinbase",
+            origin_height,
+            age_blocks,
+            value_sats,
+            origin_script_type,
+            is_coinbase: true,
+        });
+    }
+
+    if p2pk_sats >= DORMANT_P2PK_MIN_SATS {
+        if let Some((origin_height, age_blocks, is_coinbase)) = p2pk_oldest {
+            return Some(DormantCoinMatch {
+                tier: "p2pk_spend",
+                origin_height,
+                age_blocks,
+                value_sats: p2pk_sats,
+                origin_script_type: PrevoutScriptType::P2pk,
+                is_coinbase,
+            });
+        }
+    }
+
+    if ten_y_sats >= DORMANT_10Y_MIN_SATS {
+        if let Some((
+            origin_height,
+            age_blocks,
+            origin_script_type,
+            is_coinbase,
+        )) = ten_y_oldest
+        {
+            return Some(DormantCoinMatch {
+                tier: "10y_plus",
+                origin_height,
+                age_blocks,
+                value_sats: ten_y_sats,
+                origin_script_type,
+                is_coinbase,
+            });
+        }
+    }
+
+    None
+}
+
+/// Priority order for Core `IsStandardTx()` policy violations (rarest first).
+const NONSTANDARD_PRIORITY: &[&str] = &[
+    "taproot_annex",
+    "unknown_tapleaf",
+    "op_success",
+    "unknown_witness_v",
+    "nonstandard_script",
+    "bare_multisig_gt3",
+    "oversized_weight",
+    "p2wsh_policy",
+    "invalid_version",
+    "undersized_tx",
+    "scriptsig_policy",
+    "zero_fee_solo",
+];
+
+/// Collect confirmed-only Core `IsStandardTx()` policy violations.
+///
+/// Returns `(primary_reason, ordered_unique_reasons)` or `None` if standard or
+/// unconfirmed. Pure dust outputs and Core 30 `>83 B` OP_RETURN outputs are
+/// intentionally excluded.
+fn collect_non_standard_reasons(
+    tx: &TxView,
+) -> Option<(&'static str, Vec<&'static str>)> {
+    if !tx.is_confirmed {
+        return None;
+    }
+
+    let mut collected: Vec<&'static str> =
+        Vec::with_capacity(tx.nonstandard_reasons.len() + 3);
+    for &r in &tx.nonstandard_reasons {
+        if !collected.contains(&r) {
+            collected.push(r);
+        }
+    }
+
+    if let Some(ver) = tx.version {
+        if !(1..=3).contains(&ver) && !collected.contains(&"invalid_version") {
+            collected.push("invalid_version");
+        }
+        if ver == 3
+            && tx.vsize > TRUC_MAX_VSIZE
+            && !collected.contains(&"oversized_weight")
+        {
+            collected.push("oversized_weight");
+        }
+    }
+    if tx.weight > MAX_STANDARD_TX_WEIGHT
+        && !collected.contains(&"oversized_weight")
+    {
+        collected.push("oversized_weight");
+    }
+    if tx.stripped_size > 0
+        && tx.stripped_size < MIN_STANDARD_NONWITNESS_SIZE
+        && !collected.contains(&"undersized_tx")
+    {
+        collected.push("undersized_tx");
+    }
+
+    if collected.is_empty() {
+        return None;
+    }
+
+    // Order by rarest-first priority so primary_reason is deterministic.
+    let mut ordered: Vec<&'static str> = Vec::with_capacity(collected.len());
+    for &prio in NONSTANDARD_PRIORITY {
+        if collected.contains(&prio) {
+            ordered.push(prio);
+        }
+    }
+    for &r in &collected {
+        if !ordered.contains(&r) {
+            ordered.push(r);
+        }
+    }
+    let primary = ordered[0];
+    Some((primary, ordered))
+}
+
+/// Build compact structured JSON for Lookout v3 category badges.
+/// Returns `None` for v2-only rows to avoid storing empty JSON objects.
+fn build_detail_meta(
+    dormant: Option<&DormantCoinMatch>,
+    ns_reasons: Option<&[&'static str]>,
+    pq_match: Option<&script_parse::PqScriptMatch>,
+) -> Option<String> {
+    if dormant.is_none() && ns_reasons.is_none() && pq_match.is_none() {
+        return None;
+    }
+
+    let mut obj = serde_json::Map::new();
+    if let Some(d) = dormant {
+        obj.insert("dormant_tier".into(), serde_json::json!(d.tier));
+        obj.insert("origin_height".into(), serde_json::json!(d.origin_height));
+        obj.insert(
+            "origin_script".into(),
+            serde_json::json!(d.origin_script_type.slug()),
+        );
+        obj.insert("dormant_sats".into(), serde_json::json!(d.value_sats));
+        obj.insert("origin_coinbase".into(), serde_json::json!(d.is_coinbase));
+    }
+    if let Some(reasons) = ns_reasons {
+        obj.insert("ns_reasons".into(), serde_json::json!(reasons));
+    }
+    if let Some(pq) = pq_match {
+        obj.insert("pq_family".into(), serde_json::json!(pq.family.slug()));
+        obj.insert(
+            "pq_script_bytes".into(),
+            serde_json::json!(pq.script_bytes),
+        );
+        obj.insert("pq_op_count".into(), serde_json::json!(pq.opcodes));
+        obj.insert("pq_hash_ops".into(), serde_json::json!(pq.hash_ops));
+        obj.insert("pq_commitments".into(), serde_json::json!(pq.commitments));
+        obj.insert(
+            "pq_checksig_ops".into(),
+            serde_json::json!(pq.checksig_ops),
+        );
+    }
+    Some(serde_json::Value::Object(obj).to_string())
 }
 
 /// Stateless exact self-change subtraction (used when no `PeelTracker` is active).
@@ -1170,7 +1605,9 @@ pub fn filter_human_message(raw_payload: &[u8]) -> Option<String> {
     // Path 1: CJK / Kana / Hangul scripts (do not use spaces between words).
     let cjk_count = normalized.chars().filter(|&c| is_cjk_or_hangul(c)).count();
     if cjk_count >= 4 {
-        return Some(normalized.chars().take(200).collect());
+        return Some(
+            normalized.chars().take(MAX_OP_RETURN_TEXT_CHARS).collect(),
+        );
     }
 
     // Path 2: Space-delimited natural language (Latin, Cyrillic, Greek, etc.).
@@ -1247,7 +1684,7 @@ pub fn filter_human_message(raw_payload: &[u8]) -> Option<String> {
         return None;
     }
 
-    Some(normalized.chars().take(200).collect())
+    Some(normalized.chars().take(MAX_OP_RETURN_TEXT_CHARS).collect())
 }
 
 fn is_cjk_or_hangul(c: char) -> bool {
@@ -1383,6 +1820,7 @@ mod tests {
                 }),
                 prevout_spk_hash: Some([0x10; 32]),
                 prevout_value: Some(100_000),
+                ..Default::default()
             }],
             outputs: vec![
                 TxOutputView {
@@ -1411,6 +1849,7 @@ mod tests {
             inscription_mime: None,
             op_return_text: None,
             protocol_flags: 0,
+            ..Default::default()
         }
     }
 
@@ -2031,6 +2470,17 @@ mod tests {
             Some("https://tinyurl.com/mrywt5te - Important legal notice concerning bitcoin assets")
         );
 
+        // Core 30 long OP_RETURN message (>200 chars, OP_PUSHDATA2) must NOT be clipped at 200 chars!
+        let long_msg = b"The Refund Procedure Has Been Completed; Transfer Of Funds To Blockchain's Correspondent Wallet Due To A Mismatch Between The Sender's And Recipient's Wallet Types. The Combined Balances Of Wallet 1 And Wallet 2 Have Been Consolidated Into The Designated Recovery Output Without Further Delay.";
+        assert!(long_msg.len() > 250);
+        let mut spk_long = vec![0x6a, 0x4d];
+        spk_long.extend_from_slice(&(long_msg.len() as u16).to_le_bytes());
+        spk_long.extend_from_slice(long_msg);
+        assert_eq!(
+            extract_readable_op_return(&spk_long, 978_473).as_deref(),
+            Some(std::str::from_utf8(long_msg).unwrap())
+        );
+
         // Chinese UTF-8 message without spaces must pass!
         let zh = "比特币让世界更自由".as_bytes();
         let spk_zh = make_op_return_spk(zh);
@@ -2071,5 +2521,172 @@ mod tests {
             b'r', b'l', b'd',
         ];
         assert_eq!(extract_readable_op_return(&runestone, 840_000), None);
+    }
+
+    // --- Lookout v3: Dormant Coins, Non-Standard, Quantum-Safe ---
+
+    #[test]
+    fn dormant_coin_tiers_and_early_block_guard() {
+        // 1. Satoshi-era 2009 P2PK coinbase spent in 2026 (#32,000 -> #978,500)
+        //    with 3 recent dust inputs (real Dec 30 2009 50 BTC sweep shape).
+        let mut tx = TxView {
+            txid: "aa".repeat(32),
+            inputs: vec![
+                TxInputView {
+                    prevout_value: Some(5_000_000_000),
+                    prevout_height: Some(32_000),
+                    prevout_coinbase: true,
+                    prevout_script_type: Some(PrevoutScriptType::P2pk),
+                    ..Default::default()
+                },
+                TxInputView {
+                    prevout_value: Some(546),
+                    prevout_height: Some(978_000),
+                    prevout_coinbase: false,
+                    prevout_script_type: Some(PrevoutScriptType::P2pkh),
+                    ..Default::default()
+                },
+            ],
+            value: 5_000_000_000,
+            input_count: 2,
+            output_count: 1,
+            vsize: 705,
+            is_confirmed: true,
+            ..Default::default()
+        };
+        let ctx = ClassifyContext {
+            height: 978_500,
+            price_usd: 90_000.0,
+            baseline_sat_vb: 2.0,
+        };
+        let cls = classify_tx(&tx, &ctx, None);
+        assert!(cls.flags.dormant_coin);
+        assert_eq!(cls.primary_type, Some("dormant_coin"));
+        assert_eq!(cls.coin_age_blocks, 978_500 - 32_000);
+        let meta: serde_json::Value =
+            serde_json::from_str(cls.detail_meta.as_deref().unwrap()).unwrap();
+        assert_eq!(meta["dormant_tier"], "satoshi_coinbase");
+        assert_eq!(meta["origin_height"], 32_000);
+        assert_eq!(meta["origin_coinbase"], true);
+
+        // 2. Early-era 2009 same-week coinbase spend (<10y old) must NOT trigger
+        //    during historical backfill.
+        let early_ctx = ClassifyContext {
+            height: 33_000,
+            price_usd: 0.0,
+            baseline_sat_vb: 0.0,
+        };
+        let early_cls = classify_tx(&tx, &early_ctx, None);
+        assert!(!early_cls.flags.dormant_coin);
+
+        // 3. 6-year-old 17.85 BTC spend (< 10y) must NOT trigger: only 10y+ counts as dormant.
+        tx.inputs = vec![TxInputView {
+            prevout_value: Some(1_785_311_468),
+            prevout_height: Some(649_203),
+            prevout_coinbase: false,
+            prevout_script_type: Some(PrevoutScriptType::P2sh),
+            ..Default::default()
+        }];
+        tx.value = 1_785_310_539;
+        assert!(!classify_tx(&tx, &ctx, None).flags.dormant_coin);
+
+        // 4. Multi-input sum for 10y+ tier: 4 x 0.3 BTC = 1.2 BTC (>= 1.0 BTC).
+        tx.inputs = (0..4)
+            .map(|_| TxInputView {
+                prevout_value: Some(30_000_000),
+                prevout_height: Some(978_500 - DORMANT_10Y_BLOCKS - 100),
+                prevout_coinbase: false,
+                prevout_script_type: Some(PrevoutScriptType::P2pkh),
+                ..Default::default()
+            })
+            .collect();
+        tx.value = 120_000_000;
+        let cls_10y_multi = classify_tx(&tx, &ctx, None);
+        assert!(cls_10y_multi.flags.dormant_coin);
+        let meta_10y_multi: serde_json::Value =
+            serde_json::from_str(cls_10y_multi.detail_meta.as_deref().unwrap())
+                .unwrap();
+        assert_eq!(meta_10y_multi["dormant_tier"], "10y_plus");
+        assert_eq!(meta_10y_multi["dormant_sats"], 120_000_000);
+
+        // 5. 10y+ P2PKH / P2PK floor guard: 0.5 BTC (< 1.0 BTC) does NOT fire,
+        //    while 1.0 BTC DOES fire with its matching tier.
+        tx.inputs = vec![TxInputView {
+            prevout_value: Some(50_000_000),
+            prevout_height: Some(978_500 - DORMANT_10Y_BLOCKS - 10),
+            prevout_coinbase: false,
+            prevout_script_type: Some(PrevoutScriptType::P2pk),
+            ..Default::default()
+        }];
+        assert!(!classify_tx(&tx, &ctx, None).flags.dormant_coin);
+
+        tx.inputs[0].prevout_value = Some(DORMANT_P2PK_MIN_SATS);
+        let cls_p2pk = classify_tx(&tx, &ctx, None);
+        assert!(cls_p2pk.flags.dormant_coin);
+        let meta_p2pk: serde_json::Value =
+            serde_json::from_str(cls_p2pk.detail_meta.as_deref().unwrap())
+                .unwrap();
+        assert_eq!(meta_p2pk["dormant_tier"], "p2pk_spend");
+    }
+
+    #[test]
+    fn non_standard_is_confirmed_only_and_prioritized() {
+        let mut tx = TxView {
+            txid: "bb".repeat(32),
+            version: Some(99),
+            weight: MAX_STANDARD_TX_WEIGHT + 4,
+            stripped_size: 64,
+            is_confirmed: false,
+            nonstandard_reasons: vec!["zero_fee_solo", "taproot_annex"],
+            ..Default::default()
+        };
+        let ctx = ctx_modern(90_000.0, 2.0);
+        // Unconfirmed mempool tx must NEVER flag non_standard.
+        assert!(!classify_tx(&tx, &ctx, None).flags.non_standard);
+
+        // Confirmed tx picks highest-priority reason (`taproot_annex`) and
+        // preserves all reasons in `detail_meta.ns_reasons`.
+        tx.is_confirmed = true;
+        let cls = classify_tx(&tx, &ctx, None);
+        assert!(cls.flags.non_standard);
+        assert_eq!(cls.primary_type, Some("non_standard"));
+        assert_eq!(cls.nonstandard_reason.as_deref(), Some("taproot_annex"));
+        let meta: serde_json::Value =
+            serde_json::from_str(cls.detail_meta.as_deref().unwrap()).unwrap();
+        let arr = meta["ns_reasons"].as_array().unwrap();
+        assert_eq!(arr[0], "taproot_annex");
+        assert!(arr.iter().any(|v| v == "oversized_weight"));
+        assert!(arr.iter().any(|v| v == "invalid_version"));
+        assert!(arr.iter().any(|v| v == "undersized_tx"));
+        assert!(arr.iter().any(|v| v == "zero_fee_solo"));
+    }
+
+    #[test]
+    fn quantum_safe_takes_top_primary_priority_and_writes_detail_meta() {
+        let tx = TxView {
+            txid: "cc".repeat(32),
+            is_confirmed: true,
+            nonstandard_reasons: vec!["p2wsh_policy"],
+            pq_match: Some(script_parse::PqScriptMatch {
+                family: script_parse::PqScriptFamily::GrindPqP2wsh,
+                script_bytes: 1_852,
+                opcodes: 420,
+                commitments: 12,
+                checksig_ops: 12,
+                hash_ops: 24,
+            }),
+            ..Default::default()
+        };
+        let cls = classify_tx(&tx, &ctx_modern(90_000.0, 2.0), None);
+        assert!(cls.flags.quantum_safe);
+        assert!(cls.flags.non_standard);
+        assert_eq!(cls.primary_type, Some("quantum_safe"));
+        assert_ne!(cls.flags_bits & TxFlags::QUANTUM_SAFE, 0);
+        assert_ne!(cls.flags_bits & TxFlags::NON_STANDARD, 0);
+        let meta: serde_json::Value =
+            serde_json::from_str(cls.detail_meta.as_deref().unwrap()).unwrap();
+        assert_eq!(meta["pq_family"], "grind_pq_p2wsh");
+        assert_eq!(meta["pq_script_bytes"], 1_852);
+        assert_eq!(meta["pq_commitments"], 12);
     }
 }

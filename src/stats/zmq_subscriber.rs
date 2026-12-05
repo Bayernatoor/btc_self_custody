@@ -543,6 +543,12 @@ struct EnrichedTx {
     effective_value_usd: f64,
     /// Matched round-number output target (sats), or 0.
     matched_output_value: u64,
+    /// Oldest qualifying dormant coin age in blocks, or 0.
+    coin_age_blocks: u64,
+    /// Primary Core IsStandardTx violation code (confirmed only; None in mempool).
+    nonstandard_reason: Option<String>,
+    /// Compact structured JSON metadata for Lookout v3 badges.
+    detail_meta: Option<String>,
 }
 
 #[cfg(test)]
@@ -630,6 +636,9 @@ fn enrich_tx_with_context(
         effective_value: cls.effective_value,
         effective_value_usd,
         matched_output_value: cls.matched_output_value,
+        coin_age_blocks: cls.coin_age_blocks,
+        nonstandard_reason: cls.nonstandard_reason,
+        detail_meta: cls.detail_meta,
     }
 }
 
@@ -653,6 +662,9 @@ struct PersistTxJob {
     effective_value: u64,
     effective_value_usd: f64,
     matched_output_value: u64,
+    coin_age_blocks: u64,
+    nonstandard_reason: Option<String>,
+    detail_meta: Option<String>,
     notable_flags_bits: u32,
     tx_flags: u32,
     detected_rbf_replacements: Vec<super::notable::DetectedRbfReplacement>,
@@ -746,6 +758,9 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
                     } else {
                         None
                     };
+                let hb_op_return = super::notable::truncate_heartbeat_op_return(
+                    job.op_return_text.as_deref(),
+                );
                 let _ = db::insert_mempool_tx(
                     &db_tx,
                     &db::MempoolTxInsert {
@@ -758,7 +773,7 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
                         value_usd: value_usd_opt,
                         input_count: job.input_count,
                         output_count: job.output_count,
-                        op_return_text: job.op_return_text.as_deref(),
+                        op_return_text: hb_op_return.as_deref(),
                         tx_flags: job.tx_flags,
                     },
                 );
@@ -820,6 +835,9 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
                     confirmed_at: None,
                     confirmed_hash: None,
                     classifier_version: 0,
+                    coin_age_blocks: job.coin_age_blocks,
+                    nonstandard_reason: job.nonstandard_reason.as_deref(),
+                    detail_meta: job.detail_meta.as_deref(),
                 },
             );
         }
@@ -920,11 +938,13 @@ async fn process_rawtx_batch(
             || parsed.value >= WHALE_THRESHOLD_BTC_SATS)
             && !parsed.inputs.is_empty()
             && parsed.inputs.len() <= 20;
+        let is_p2pk_candidate =
+            parsed.inputs.iter().any(|inp| inp.is_p2pk_scriptsig);
         let is_fee_candidate = mempool_meta.as_ref().is_some_and(|e| {
             e.vsize > 0
                 && (e.fee as f64 / e.vsize as f64 >= 50.0 || e.fee >= 500_000)
         });
-        if is_whale_candidate || is_fee_candidate {
+        if is_whale_candidate || is_p2pk_candidate || is_fee_candidate {
             slow_items.push((parsed, now, mempool_meta));
         } else {
             finalize_rawtx(
@@ -993,77 +1013,118 @@ async fn finalize_rawtx(
 
     let price_usd = state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
 
-    // For candidate whales (~10-30/hour), look up input prevout scriptPubKeys
-    // via `gettxout` (capped at <= 20 inputs) so exact same-address self-change
-    // is subtracted in real time with parity to confirmed `getblock(..., 3)`.
+    // Determine which inputs (if any) need live `gettxout(..., false)` metadata:
+    // - Whale candidates (<= 20 inputs): all inputs (self-change + dormancy).
+    // - Rare P2PK scriptSig spends (e.g. Satoshi-era coinbase wakes): matching
+    //   inputs only, capped at 5 per tx.
     let raw_usd = if price_usd > 0.0 {
         parsed.value as f64 * price_usd / 100_000_000.0
     } else {
         0.0
     };
-    if (raw_usd >= WHALE_THRESHOLD_USD
+    let is_whale_candidate = (raw_usd >= WHALE_THRESHOLD_USD
         || parsed.value >= WHALE_THRESHOLD_BTC_SATS)
         && !parsed.inputs.is_empty()
-        && parsed.inputs.len() <= 20
-    {
-        // Resolve up to 20 prevout scriptPubKeys concurrently instead of
-        // 20 sequential WireGuard RPC round-trips.
+        && parsed.inputs.len() <= 20;
+    let p2pk_indices: Vec<usize> = if !is_whale_candidate {
+        parsed
+            .inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, inp)| inp.is_p2pk_scriptsig.then_some(i))
+            .take(5)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let needs_prevout_lookup = is_whale_candidate || !p2pk_indices.is_empty();
+    let is_fee_candidate = fee_opt.is_some_and(|fee| {
+        vsize > 0 && (fee as f64 / vsize as f64 >= 50.0 || fee >= 500_000)
+    });
+
+    // Only touch SQLite for tip height / rolling 144-block fee baseline when
+    // the tx actually needs it (avoids DB reads on 99.9% of ZMQ txs).
+    // Track `known_tip: Option<u64>` separately from the Taproot-era fallback
+    // so prevout origin-height subtraction never uses a stale hardcoded height.
+    let (baseline_sat_vb, known_tip) =
+        if is_fee_candidate || needs_prevout_lookup {
+            let db = state.db.clone();
+            tokio::task::spawn_blocking(move || {
+                let Ok(conn) = db.get() else {
+                    return (5.0, None);
+                };
+                let tip = db::max_height(&conn).ok().flatten();
+                let med = if is_fee_candidate {
+                    let h = tip
+                        .unwrap_or(TAPROOT_ACTIVATION_HEIGHT + 200_000)
+                        .saturating_add(1);
+                    db::query_rolling_median_fee_rate(
+                        &conn,
+                        h,
+                        super::notable_ingest::FEE_BASELINE_WINDOW_BLOCKS,
+                    )
+                    .unwrap_or(5.0)
+                } else {
+                    5.0
+                };
+                (med, tip)
+            })
+            .await
+            .unwrap_or((5.0, None))
+        } else {
+            (5.0, None)
+        };
+    let approx_height = known_tip
+        .map(|t| t.saturating_add(1))
+        .unwrap_or(TAPROOT_ACTIVATION_HEIGHT + 200_000);
+
+    if needs_prevout_lookup {
+        let target_indices: Vec<usize> = if is_whale_candidate {
+            (0..parsed.inputs.len()).collect()
+        } else {
+            p2pk_indices
+        };
         let mut lookups = tokio::task::JoinSet::new();
-        for (idx, inp) in parsed.inputs.iter().enumerate() {
-            if let Some(op) = inp.prev_outpoint {
+        for idx in target_indices {
+            if let Some(op) = parsed.inputs[idx].prev_outpoint {
                 let st = Arc::clone(state);
                 let prev_hex: String =
                     op.txid.iter().map(|b| format!("{b:02x}")).collect();
                 let vout = op.vout;
                 lookups.spawn(async move {
-                    let spk_hash = st
+                    let meta = st
                         .rpc
-                        .get_txout_spk_hex(&prev_hex, vout)
+                        .get_txout_prevout_meta(&prev_hex, vout)
                         .await
                         .ok()
-                        .flatten()
-                        .and_then(|spk_hex| script_parse::decode_hex(&spk_hex))
-                        .map(|spk_bytes| hash_script_pubkey(&spk_bytes));
-                    (idx, spk_hash)
+                        .flatten();
+                    (idx, meta)
                 });
             }
         }
         while let Some(res) = lookups.join_next().await {
-            if let Ok((idx, Some(h))) = res {
-                parsed.inputs[idx].prevout_spk_hash = Some(h);
+            if let Ok((idx, Some(meta))) = res {
+                if let Some(spk_bytes) = script_parse::decode_hex(&meta.spk_hex)
+                {
+                    parsed.inputs[idx].prevout_spk_hash =
+                        Some(hash_script_pubkey(&spk_bytes));
+                }
+                parsed.inputs[idx].prevout_value = Some(meta.value_sats);
+                if let Some(tip) = known_tip {
+                    let next_h = tip.saturating_add(1);
+                    if meta.confirmations > 0 && next_h > meta.confirmations {
+                        parsed.inputs[idx].prevout_height =
+                            Some(next_h - meta.confirmations);
+                    }
+                }
+                parsed.inputs[idx].prevout_coinbase = meta.coinbase;
+                parsed.inputs[idx].prevout_script_type =
+                    Some(super::notable::PrevoutScriptType::from_core_type(
+                        &meta.spk_type,
+                    ));
             }
         }
     }
-
-    // Only query rolling 144-block fee baseline when the tx's fee could
-    // plausibly trigger `fee_outlier` (avoids DB reads on 99.9% of ZMQ txs).
-    let (baseline_sat_vb, approx_height) = match fee_opt {
-        Some(fee)
-            if vsize > 0
-                && (fee as f64 / vsize as f64 >= 50.0 || fee >= 500_000) =>
-        {
-            let db = state.db.clone();
-            tokio::task::spawn_blocking(move || {
-                let Ok(conn) = db.get() else {
-                    return (5.0, TAPROOT_ACTIVATION_HEIGHT + 200_000);
-                };
-                let tip = db::max_height(&conn)
-                    .ok()
-                    .flatten()
-                    .unwrap_or(TAPROOT_ACTIVATION_HEIGHT + 200_000);
-                let med = db::query_rolling_median_fee_rate(
-                    &conn,
-                    tip.saturating_add(1),
-                    super::notable_ingest::FEE_BASELINE_WINDOW_BLOCKS,
-                )
-                .unwrap_or(5.0);
-                (med, tip.saturating_add(1))
-            })
-            .await
-            .unwrap_or((5.0, TAPROOT_ACTIVATION_HEIGHT + 200_000))
-        }
-        _ => (5.0, TAPROOT_ACTIVATION_HEIGHT + 200_000),
-    };
 
     let enriched = enrich_tx_with_context(
         &parsed,
@@ -1093,13 +1154,16 @@ async fn finalize_rawtx(
     // (preserving Heartbeat membership/fee invariants).
     if let Some(entry) = &mempool_meta {
         let (fee, vsize) = (entry.fee, entry.vsize);
+        let hb_op_return = super::notable::truncate_heartbeat_op_return(
+            parsed.op_return_text.as_deref(),
+        );
         state.heartbeat_store.enrich_tx(
             parsed.txid.clone(),
             fee,
             vsize,
             parsed.value,
             enriched.flags_bits,
-            parsed.op_return_text.clone(),
+            hb_op_return,
         );
 
         // Live parent package propagation: when a child arrives spending an
@@ -1244,6 +1308,9 @@ async fn finalize_rawtx(
         effective_value: enriched.effective_value,
         effective_value_usd: enriched.effective_value_usd,
         matched_output_value: enriched.matched_output_value,
+        coin_age_blocks: enriched.coin_age_blocks,
+        nonstandard_reason: enriched.nonstandard_reason,
+        detail_meta: enriched.detail_meta,
         notable_flags_bits: enriched.notable_flags_bits,
         tx_flags: enriched.flags_bits,
         detected_rbf_replacements,
@@ -1393,6 +1460,14 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
             data[cursor + 34],
             data[cursor + 35],
         ]);
+        cursor += 36;
+        let script_len = read_varint(data, &mut cursor)? as usize;
+        let script_end = cursor.checked_add(script_len)?;
+        if script_end > data.len() {
+            return None;
+        }
+        let scriptsig = &data[cursor..script_end];
+        let is_p2pk_scriptsig = script_parse::is_p2pk_scriptsig(scriptsig);
         inputs.push(TxInputView {
             prev_outpoint: Some(Outpoint {
                 txid: prev_txid,
@@ -1400,15 +1475,13 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
             }),
             prevout_spk_hash: None,
             prevout_value: None,
+            prevout_height: None,
+            prevout_coinbase: false,
+            prevout_script_type: None,
+            is_p2pk_scriptsig,
         });
-        cursor += 36;
-        let script_len = read_varint(data, &mut cursor)? as usize;
-        let script_end = cursor.checked_add(script_len)?;
-        if script_end > data.len() {
-            return None;
-        }
         if !has_multisig && script_len >= 37 {
-            if let Some(redeem) = last_push_slice(&data[cursor..script_end]) {
+            if let Some(redeem) = last_push_slice(scriptsig) {
                 if redeem.len() >= 37
                     && script_has_opcode(redeem, &[0xae, 0xaf])
                 {
@@ -1435,6 +1508,7 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     let mut value_output_count = 0u64;
     let mut non_dust_output_count = 0u64;
     let mut op_return_text: Option<String> = None;
+    let mut pq_match: Option<script_parse::PqScriptMatch> = None;
     let mut outputs = Vec::with_capacity((output_count as usize).min(4096));
     for vout_idx in 0..output_count {
         let value = read_u64_le(data, &mut cursor)?;
@@ -1471,8 +1545,18 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                     TAPROOT_ACTIVATION_HEIGHT + 200_000,
                 );
             }
-        } else if !has_multisig && is_bare_multisig_bytes(spk) {
-            has_multisig = true;
+        } else {
+            if !has_multisig && is_bare_multisig_bytes(spk) {
+                has_multisig = true;
+            }
+            if spk.len() >= 300 {
+                if let Some(m) = script_parse::classify_pq_script(spk) {
+                    if pq_match.is_none_or(|e| m.script_bytes > e.script_bytes)
+                    {
+                        pq_match = Some(m);
+                    }
+                }
+            }
         }
         outputs.push(TxOutputView {
             vout: vout_idx as u32,
@@ -1503,10 +1587,15 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
         stripped.extend_from_slice(&data[6..cursor]); // skip marker + flag
 
         // Walk witness data to find locktime, tracking total witness bytes,
-        // BIP-341 Ordinals inscription envelopes, and revealed multisig spends.
+        // BIP-341 Ordinals inscription envelopes, PQ scripts, and revealed multisig spends.
         let mut wit_cursor = cursor;
-        for _ in 0..input_count {
+        for in_idx in 0..(input_count as usize) {
             let wit_count = read_varint(data, &mut wit_cursor)?;
+            if wit_count > 0 {
+                if let Some(inp) = inputs.get_mut(in_idx) {
+                    inp.is_p2pk_scriptsig = false;
+                }
+            }
             let mut wit_items: Vec<&[u8]> =
                 Vec::with_capacity((wit_count as usize).min(64));
             for _ in 0..wit_count {
@@ -1520,7 +1609,15 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 wit_items.push(item);
                 wit_cursor = item_end;
             }
-            if wit_items.len() >= 2 {
+            if wit_items.len() == 1 && wit_items[0].len() >= 300 {
+                if let Some(m) = script_parse::classify_pq_script(wit_items[0])
+                {
+                    if pq_match.is_none_or(|e| m.script_bytes > e.script_bytes)
+                    {
+                        pq_match = Some(m);
+                    }
+                }
+            } else if wit_items.len() >= 2 {
                 for env in
                     script_parse::parse_inscriptions_from_witness(&wit_items)
                 {
@@ -1531,19 +1628,38 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                         inscription_mime = env.content_type;
                     }
                 }
-                if !has_multisig {
-                    if let Some(leaf) =
-                        script_parse::extract_tapscript(&wit_items)
-                    {
-                        if script_has_opcode(leaf, &[0xba]) {
-                            has_multisig = true;
-                        }
-                    } else if wit_items.len() >= 3 {
-                        let last = wit_items[wit_items.len() - 1];
-                        if last.len() >= 37
-                            && script_has_opcode(last, &[0xae, 0xaf])
+                if let Some(leaf) = script_parse::extract_tapscript(&wit_items)
+                {
+                    if !has_multisig && script_has_opcode(leaf, &[0xba]) {
+                        has_multisig = true;
+                    }
+                    if leaf.len() >= 300 {
+                        if let Some(m) = script_parse::classify_pq_script(leaf)
                         {
-                            has_multisig = true;
+                            if pq_match
+                                .is_none_or(|e| m.script_bytes > e.script_bytes)
+                            {
+                                pq_match = Some(m);
+                            }
+                        }
+                    }
+                } else {
+                    let last = wit_items[wit_items.len() - 1];
+                    if !has_multisig
+                        && wit_items.len() >= 3
+                        && last.len() >= 37
+                        && script_has_opcode(last, &[0xae, 0xaf])
+                    {
+                        has_multisig = true;
+                    }
+                    if last.len() >= 300 {
+                        if let Some(m) = script_parse::classify_pq_script(last)
+                        {
+                            if pq_match
+                                .is_none_or(|e| m.script_bytes > e.script_bytes)
+                            {
+                                pq_match = Some(m);
+                            }
                         }
                     }
                 }
@@ -1589,6 +1705,7 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
         computed_vsize,
         inputs,
         outputs,
+        pq_match,
     })
 }
 
@@ -2568,6 +2685,9 @@ mod tests {
                 effective_value: 0,
                 effective_value_usd: 0.0,
                 matched_output_value: 0,
+                coin_age_blocks: 0,
+                nonstandard_reason: None,
+                detail_meta: None,
                 notable_flags_bits: 0,
                 tx_flags: 0x03,
                 detected_rbf_replacements: Vec::new(),
@@ -2593,6 +2713,9 @@ mod tests {
                 effective_value: 50_000,
                 effective_value_usd: 2_000_000.0,
                 matched_output_value: 50_000,
+                coin_age_blocks: 0,
+                nonstandard_reason: None,
+                detail_meta: None,
                 notable_flags_bits: 1,
                 tx_flags: 0x07,
                 detected_rbf_replacements: vec![
@@ -2670,6 +2793,9 @@ mod tests {
             effective_value: 50_000,
             effective_value_usd: 0.0,
             matched_output_value: 0,
+            coin_age_blocks: 0,
+            nonstandard_reason: None,
+            detail_meta: None,
             notable_flags_bits: 0,
             tx_flags: 0,
             detected_rbf_replacements: Vec::new(),

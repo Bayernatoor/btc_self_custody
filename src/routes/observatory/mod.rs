@@ -116,14 +116,10 @@ pub fn ObservatoryPage() -> impl IntoView {
         <ObservatoryNav/>
         <section
             class=move || if solo_chart.get() {
-                // `pl-7` and `pb-24` below `sm` reserve the space two fixed
-                // elements occupy: the drawer handle, a `w-5` sliver there, and
-                // the settings button (`fixed right-4 bottom-4`). Neither is
-                // in the flow, so on a phone they sat on top of the cards,
-                // clipping "observations" and "OVERLAYS" on the left and
-                // covering the export row at the bottom. Desktop never showed
-                // it because the margins are wide enough to absorb both.
-                "max-w-none mx-auto pl-7 pr-2 sm:px-3 lg:px-5 pt-3 sm:pt-4 pb-24 sm:pb-12"
+                // Reserve left gutter across all breakpoints so the fixed
+                // `left-0` CHARTS drawer tab (`~36px`) never overlaps the
+                // single-chart card on compact laptops or phones.
+                "max-w-none mx-auto pl-7 pr-2 sm:pl-11 sm:pr-4 lg:pl-12 lg:pr-5 pt-2.5 sm:pt-3.5 pb-12"
             } else if on_chart_section.get() {
                 "max-w-[1750px] mx-auto pl-7 pr-3 sm:pl-11 sm:pr-4 lg:pl-11 lg:pr-8 xl:pl-12 pt-3.5 xl:pt-5 pb-20 xl:pb-24"
             } else if on_heartbeat.get() {

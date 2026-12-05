@@ -41,8 +41,9 @@ const CALIBRATION_HEIGHTS: &[u64] = &[
     680_000, 709_632, 720_000, 750_000, 767_430,
     // 2023-2024 Ordinals, BRC-20, Runes halving, fee blunders
     774_628, 790_000, 807_057, 818_087, 840_000, 840_001, 850_000,
-    // 2025-2026 modern mainnet
+    // 2025-2026 modern mainnet (including #978,456 Grind-PQ P2WSH tx aa73b481...)
     880_000, 900_000, 920_000, 940_000, 950_000, 960_000, 970_000, 975_000,
+    978_456,
 ];
 
 #[tokio::main]
@@ -102,7 +103,7 @@ async fn main() {
         let mut report = BackfillReport::default();
         let mut tracker = PeelTracker::with_default_capacity();
         println!(
-            "Running read-only Lookout v2 calibration across {} stratified blocks...",
+            "Running read-only Lookout v3 calibration across {} stratified blocks...",
             CALIBRATION_HEIGHTS.len()
         );
         for &h in CALIBRATION_HEIGHTS {
@@ -142,7 +143,7 @@ async fn main() {
                 report.record_flags(cls.flags_bits);
                 let v = &views[*idx];
                 println!(
-                    "  h={bh:7} [{:<17} flags=0x{:02x}] {} eff={:.2}BTC(${:.0}) raw={:.2}BTC fee={}s({:.0}s/vB base={:.1}) {}in/{}out inscr={}B {:?} msg={:?}",
+                    "  h={bh:7} [{:<17} flags=0x{:06x}] {} eff={:.2}BTC(${:.0}) raw={:.2}BTC fee={}s({:.0}s/vB base={:.1}) {}in/{}out age={}b ns={:?} inscr={}B msg={:?} meta={:?}",
                     cls.primary_type.unwrap_or(""),
                     cls.flags_bits,
                     &v.txid[..12],
@@ -154,11 +155,13 @@ async fn main() {
                     eff_base,
                     v.input_count,
                     v.output_count,
+                    cls.coin_age_blocks,
+                    cls.nonstandard_reason.as_deref(),
                     v.max_inscription_bytes,
-                    v.inscription_mime,
                     v.op_return_text
                         .as_deref()
                         .map(|s| s.chars().take(60).collect::<String>()),
+                    cls.detail_meta.as_deref(),
                 );
             }
         }
@@ -170,7 +173,7 @@ async fn main() {
             report.op_return_dups_suppressed
         );
         println!(
-            "  whale={} fee_outlier={} consolidation={} fan_out={} large_inscription={} round_number={} op_return_msg={}",
+            "  whale={} fee_outlier={} consolidation={} fan_out={} large_inscription={} round_number={} op_return_msg={} dormant_coin={} non_standard={} quantum_safe={}",
             report.by_flag[0],
             report.by_flag[1],
             report.by_flag[2],
@@ -178,6 +181,9 @@ async fn main() {
             report.by_flag[4],
             report.by_flag[5],
             report.by_flag[6],
+            report.by_flag[7],
+            report.by_flag[8],
+            report.by_flag[9],
         );
     }
 

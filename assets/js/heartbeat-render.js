@@ -19,6 +19,9 @@ var CTRL_BTN_SIZE = 32;
 var CTRL_BTN_GAP = 6;
 
 var NOTABLE_OUTLINE_COLORS = {
+    'quantum_safe': 'rgba(45, 212, 191, 0.9)',
+    'dormant_coin': 'rgba(251, 191, 36, 0.85)',
+    'non_standard': 'rgba(251, 113, 133, 0.85)',
     'whale': 'rgba(255, 215, 0, 0.8)',
     'fee_outlier': 'rgba(255, 68, 68, 0.7)',
     'consolidation': 'rgba(168, 85, 247, 0.7)',
@@ -270,6 +273,9 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     }
     if (blip.notableType) {
         var typeLabels = {
+            'quantum_safe': 'QUANTUM-SAFE SPEND',
+            'dormant_coin': 'DORMANT COINS MOVED',
+            'non_standard': 'NON-STANDARD TX',
             'whale': 'WHALE',
             'fee_outlier': 'FEE OUTLIER',
             'consolidation': 'CONSOLIDATION',
@@ -341,6 +347,9 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
         lines.push(_hb._isTouch ? '\u2192 Tap again for details' : '\u2192 Click again to view on mempool.space');
     }
     var tooltipColors = {
+        'quantum_safe': 'rgba(45,212,191,0.9)',
+        'dormant_coin': 'rgba(251,191,36,0.85)',
+        'non_standard': 'rgba(251,113,133,0.85)',
         'whale': 'rgba(255,215,0,0.8)',
         'fee_outlier': 'rgba(255,68,68,0.8)',
         'consolidation': 'rgba(168,85,247,0.8)',

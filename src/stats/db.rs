@@ -414,6 +414,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             ("inscription_bytes", "INTEGER NOT NULL DEFAULT 0"),
             ("inscription_mime", "TEXT"),
             ("classifier_version", "INTEGER NOT NULL DEFAULT 0"),
+            // Lookout v3 additive columns (Dormant Coins, Non-Standard, Quantum-Safe).
+            ("coin_age_blocks", "INTEGER NOT NULL DEFAULT 0"),
+            ("nonstandard_reason", "TEXT"),
+            ("detail_meta", "TEXT"),
         ] {
             if conn
                 .prepare(&format!("SELECT {col} FROM notable_txs LIMIT 0"))
@@ -424,18 +428,22 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
                 ))?;
             }
         }
-        // Seven partial indexes matching literal bitmask predicates in
+        // Ten partial indexes matching literal bitmask predicates in
         // query_notable_txs / count_notable_txs for sub-ms category seeks,
-        // plus effective_value_usd leaderboard index.
+        // plus effective_value_usd and dormant coin-age leaderboard indexes.
         conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_notable_flag_whale       ON notable_txs(first_seen DESC) WHERE (flags & 1)  != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_fee_outlier ON notable_txs(first_seen DESC) WHERE (flags & 2)  != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_consol      ON notable_txs(first_seen DESC) WHERE (flags & 4)  != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_fan_out     ON notable_txs(first_seen DESC) WHERE (flags & 8)  != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_inscription ON notable_txs(first_seen DESC) WHERE (flags & 16) != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_round       ON notable_txs(first_seen DESC) WHERE (flags & 32) != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_op_return   ON notable_txs(first_seen DESC) WHERE (flags & 64) != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_eff_value_usd    ON notable_txs(effective_value_usd DESC, first_seen DESC);
+            "CREATE INDEX IF NOT EXISTS idx_notable_flag_whale        ON notable_txs(first_seen DESC) WHERE (flags & 1)       != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_fee_outlier  ON notable_txs(first_seen DESC) WHERE (flags & 2)       != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_consol       ON notable_txs(first_seen DESC) WHERE (flags & 4)       != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_fan_out      ON notable_txs(first_seen DESC) WHERE (flags & 8)       != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_inscription  ON notable_txs(first_seen DESC) WHERE (flags & 16)      != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_round        ON notable_txs(first_seen DESC) WHERE (flags & 32)      != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_op_return    ON notable_txs(first_seen DESC) WHERE (flags & 64)      != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_dormant      ON notable_txs(first_seen DESC) WHERE (flags & 1048576) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_non_standard ON notable_txs(first_seen DESC) WHERE (flags & 2097152) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_quantum_safe ON notable_txs(first_seen DESC) WHERE (flags & 4194304) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_dormant_age       ON notable_txs(coin_age_blocks DESC, first_seen DESC) WHERE (flags & 1048576) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_eff_value_usd     ON notable_txs(effective_value_usd DESC, first_seen DESC);
              CREATE TABLE IF NOT EXISTS daily_prices (
                  date      TEXT PRIMARY KEY,
                  price_usd REAL NOT NULL,
@@ -4049,6 +4057,11 @@ pub struct NotableTx {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_hash: Option<String>,
     pub classifier_version: u32,
+    pub coin_age_blocks: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonstandard_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail_meta: Option<String>,
 }
 
 /// Input data for [`insert_notable_tx`] and [`upsert_notable_tx`].
@@ -4077,6 +4090,9 @@ pub struct NotableTxInsert<'a> {
     pub confirmed_at: Option<u64>,
     pub confirmed_hash: Option<&'a str>,
     pub classifier_version: u32,
+    pub coin_age_blocks: u64,
+    pub nonstandard_reason: Option<&'a str>,
+    pub detail_meta: Option<&'a str>,
 }
 
 const NOTABLE_SELECT_COLS: &str =
@@ -4084,7 +4100,8 @@ const NOTABLE_SELECT_COLS: &str =
      effective_value, effective_value_usd, matched_output_value,
      input_count, output_count, witness_bytes, inscription_bytes,
      inscription_mime, op_return_text, first_seen, confirmed_height,
-     confirmed_at, confirmed_hash, classifier_version";
+     confirmed_at, confirmed_hash, classifier_version,
+     coin_age_blocks, nonstandard_reason, detail_meta";
 
 fn notable_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NotableTx> {
     Ok(NotableTx {
@@ -4110,6 +4127,9 @@ fn notable_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NotableTx> {
         confirmed_at: row.get(19)?,
         confirmed_hash: row.get(20)?,
         classifier_version: row.get::<_, i64>(21)? as u32,
+        coin_age_blocks: row.get::<_, i64>(22)?.max(0) as u64,
+        nonstandard_reason: row.get(23)?,
+        detail_meta: row.get(24)?,
     })
 }
 
@@ -4146,8 +4166,9 @@ pub fn insert_notable_tx(
           effective_value, effective_value_usd, matched_output_value,
           input_count, output_count, witness_bytes, inscription_bytes,
           inscription_mime, op_return_text, first_seen,
-          confirmed_height, confirmed_at, confirmed_hash, classifier_version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+          confirmed_height, confirmed_at, confirmed_hash, classifier_version,
+          coin_age_blocks, nonstandard_reason, detail_meta)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         params![
             tx.txid,
             tx.notable_type,
@@ -4171,6 +4192,9 @@ pub fn insert_notable_tx(
             tx.confirmed_at,
             tx.confirmed_hash,
             tx.classifier_version as i64,
+            tx.coin_age_blocks as i64,
+            tx.nonstandard_reason,
+            tx.detail_meta,
         ],
     )?;
     Ok(())
@@ -4192,8 +4216,9 @@ pub fn upsert_notable_tx(
           effective_value, effective_value_usd, matched_output_value,
           input_count, output_count, witness_bytes, inscription_bytes,
           inscription_mime, op_return_text, first_seen,
-          confirmed_height, confirmed_at, confirmed_hash, classifier_version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+          confirmed_height, confirmed_at, confirmed_hash, classifier_version,
+          coin_age_blocks, nonstandard_reason, detail_meta)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
          ON CONFLICT(txid) DO UPDATE SET
            notable_type         = excluded.notable_type,
            flags                = excluded.flags,
@@ -4215,7 +4240,10 @@ pub fn upsert_notable_tx(
            confirmed_height     = COALESCE(excluded.confirmed_height, notable_txs.confirmed_height),
            confirmed_at         = COALESCE(excluded.confirmed_at, notable_txs.confirmed_at),
            confirmed_hash       = COALESCE(excluded.confirmed_hash, notable_txs.confirmed_hash),
-           classifier_version   = excluded.classifier_version",
+           classifier_version   = excluded.classifier_version,
+           coin_age_blocks      = excluded.coin_age_blocks,
+           nonstandard_reason   = excluded.nonstandard_reason,
+           detail_meta          = excluded.detail_meta",
         params![
             tx.txid,
             tx.notable_type,
@@ -4239,6 +4267,9 @@ pub fn upsert_notable_tx(
             tx.confirmed_at,
             tx.confirmed_hash,
             tx.classifier_version as i64,
+            tx.coin_age_blocks as i64,
+            tx.nonstandard_reason,
+            tx.detail_meta,
         ],
     )?;
     Ok(())
@@ -4392,6 +4423,9 @@ fn notable_type_predicate(notable_type: &str) -> Option<&'static str> {
         "large_inscription" => Some("(flags & 16) != 0"),
         "round_number" => Some("(flags & 32) != 0"),
         "op_return_msg" => Some("(flags & 64) != 0"),
+        "dormant_coin" => Some("(flags & 1048576) != 0"),
+        "non_standard" => Some("(flags & 2097152) != 0"),
+        "quantum_safe" => Some("(flags & 4194304) != 0"),
         _ => None,
     }
 }
@@ -4693,6 +4727,9 @@ impl From<NotableTx> for super::types::NotableTxInfo {
             first_seen: r.first_seen,
             confirmed_height: r.confirmed_height,
             confirmed_at: r.confirmed_at,
+            coin_age_blocks: r.coin_age_blocks,
+            nonstandard_reason: r.nonstandard_reason,
+            detail_meta: r.detail_meta,
         }
     }
 }
@@ -4756,6 +4793,21 @@ pub fn query_notable_top(
             notable_type_predicate("fee_outlier"),
             "fee DESC, effective_value_usd DESC",
             false,
+        ),
+        Some("dormant_coin") => (
+            notable_type_predicate("dormant_coin"),
+            "coin_age_blocks DESC, first_seen DESC",
+            true,
+        ),
+        Some("non_standard") => (
+            notable_type_predicate("non_standard"),
+            "effective_value_usd DESC, first_seen DESC",
+            false,
+        ),
+        Some("quantum_safe") => (
+            notable_type_predicate("quantum_safe"),
+            "effective_value_usd DESC, first_seen DESC",
+            true,
         ),
         // op_return_msg and unknown categories do not have a numeric leaderboard.
         _ => return Ok(Vec::new()),
@@ -4829,27 +4881,39 @@ pub fn query_notable_stats(
            COALESCE(SUM(CASE WHEN (flags & 16) != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 32) != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 32) != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 64) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 64) != 0 THEN effective_value_usd ELSE 0 END), 0)
+           SUM(CASE WHEN (flags & 64)      != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 64)      != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 1048576) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 1048576) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 2097152) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 2097152) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 4194304) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 4194304) != 0 THEN effective_value_usd ELSE 0 END), 0)
          FROM notable_txs"
     } else {
         "SELECT
            COUNT(*),
            COALESCE(SUM(effective_value_usd), 0),
-           SUM(CASE WHEN (flags & 1)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 1)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 2)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 2)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 4)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 4)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 8)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 8)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 16) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 16) != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 32) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 32) != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 64) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 64) != 0 THEN effective_value_usd ELSE 0 END), 0)
+           SUM(CASE WHEN (flags & 1)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 1)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 2)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 2)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 4)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 4)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 8)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 8)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 16)      != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 16)      != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 32)      != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 32)      != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 64)      != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 64)      != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 1048576) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 1048576) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 2097152) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 2097152) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 4194304) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 4194304) != 0 THEN effective_value_usd ELSE 0 END), 0)
          FROM notable_txs WHERE first_seen >= ?1"
     };
 
@@ -4864,6 +4928,9 @@ pub fn query_notable_stats(
             "large_inscription",
             "round_number",
             "op_return_msg",
+            "dormant_coin",
+            "non_standard",
+            "quantum_safe",
         ];
         let mut by_type = Vec::new();
         for (i, slug) in slugs.iter().enumerate() {
@@ -4910,6 +4977,33 @@ pub fn query_notable_stats(
         top_value_usd: top.as_ref().map(|(_, v)| *v).unwrap_or(0.0),
         top_txid: top.map(|(t, _)| t),
     })
+}
+
+/// Fast PK lookup for a single `notable_txs` row (used by `/api/stats/tx/{txid}`
+/// to surface Lookout badges and v3 metadata regardless of where the modal was opened).
+pub fn query_notable_tx_by_txid(
+    conn: &Connection,
+    txid: &str,
+) -> rusqlite::Result<Option<NotableTx>> {
+    let sql = format!(
+        "SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE txid = ?1"
+    );
+    match conn.query_row(&sql, params![txid], notable_from_row) {
+        Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Fast count of detected script-level post-quantum transactions in `notable_txs`
+/// using the `idx_notable_flag_quantum_safe` partial index (`flags & 4194304`).
+pub fn count_quantum_safe_notables(conn: &Connection) -> rusqlite::Result<u64> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM notable_txs WHERE (flags & 4194304) != 0",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(count.max(0) as u64)
 }
 
 /// Query txids that are still unconfirmed (survived block confirmation).
@@ -7038,6 +7132,12 @@ pub fn query_readings_snapshot(
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 32) != 0 ORDER BY first_seen DESC LIMIT 4)
              UNION ALL
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 64) != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 1048576) != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 2097152) != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 4194304) != 0 ORDER BY first_seen DESC LIMIT 4)
          )
          GROUP BY txid
          ORDER BY first_seen DESC

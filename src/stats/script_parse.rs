@@ -428,6 +428,515 @@ pub fn extract_op_return_pushes(script_pubkey: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(pushes)
 }
 
+// ---------------------------------------------------------------------------
+// Lookout v3 script & witness detectors (Quantum-Safe, Non-Standard, P2PK)
+// ---------------------------------------------------------------------------
+
+const OP_1NEGATE: u8 = 0x4f;
+const OP_RESERVED: u8 = 0x50;
+const OP_SIZE: u8 = 0x82;
+const OP_EQUAL: u8 = 0x87;
+const OP_EQUALVERIFY: u8 = 0x88;
+const OP_SHA256: u8 = 0xa8;
+const OP_HASH160: u8 = 0xa9;
+const OP_HASH256: u8 = 0xaa;
+const OP_CODESEPARATOR: u8 = 0xab;
+const OP_CHECKSIG: u8 = 0xac;
+const OP_CHECKSIGVERIFY: u8 = 0xad;
+const OP_CHECKMULTISIG: u8 = 0xae;
+const OP_CHECKSIGADD: u8 = 0xba;
+
+/// Detected script-level post-quantum construction family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PqScriptFamily {
+    /// Short-signature grinding P2WSH lock (e.g. mononaut's tx `aa73b481...`
+    /// in block 978,456): table of 20B/32B hash commitments + `OP_CODESEPARATOR`
+    /// + `OP_SIZE` + repeated `OP_CHECKSIG[VERIFY]` + hash equality checks.
+    GrindPqP2wsh,
+    /// Hash-based signature scheme in Bitcoin Script (PQB, QSB, Winternitz OTS,
+    /// Lamport): large script with dense hash opcodes paired with `OP_SIZE`
+    /// preimage checks or `OP_IF`/`OP_NOTIF` hash-ladder branches.
+    HashSigPq,
+}
+
+impl PqScriptFamily {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::GrindPqP2wsh => "grind_pq_p2wsh",
+            Self::HashSigPq => "hash_sig_pq",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::GrindPqP2wsh => "Grind-PQ P2WSH",
+            Self::HashSigPq => "Hash-Sig / Winternitz",
+        }
+    }
+}
+
+/// Summary of a detected script-level post-quantum construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PqScriptMatch {
+    pub family: PqScriptFamily,
+    pub script_bytes: usize,
+    pub opcodes: u32,
+    pub commitments: u32,
+    pub checksig_ops: u32,
+    pub hash_ops: u32,
+}
+
+/// Single-pass opcode walk classifying script-level post-quantum constructions
+/// (Grind-PQ P2WSH and PQB / QSB / Winternitz / Lamport hash-based schemes).
+///
+/// Explicitly skips unexecuted Ordinals inscription envelopes (`OP_FALSE OP_IF
+/// "ord" ... OP_ENDIF`) so arbitrary data pushes never trigger false positives.
+pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
+    if script.len() < 300 {
+        return None;
+    }
+
+    let mut pos = 0usize;
+    let mut opcodes = 0u32;
+    let mut commitments = 0u32;
+    let mut has_codeseparator = false;
+    let mut size_ops = 0u32;
+    let mut checksig_ops = 0u32;
+    let mut hash_ops = 0u32;
+    let mut has_hash_equalverify = false;
+    let mut if_ops = 0u32;
+    // Allow either `OP_HASH* OP_EQUAL[VERIFY]` (table-indexed layout) or
+    // `OP_HASH* <20B|32B digest> OP_EQUAL[VERIFY]` (inline commitment layout).
+    let mut hash_eq_window: u8 = 0;
+
+    while pos < script.len() {
+        let Some((op, push, next_pos)) = next_script_op(script, pos) else {
+            break;
+        };
+
+        // Skip unexecuted Ordinals inscription envelopes (`OP_FALSE OP_IF "ord" ... OP_ENDIF`).
+        if op == OP_0 {
+            if let Some((op2, _, p2)) = next_script_op(script, next_pos) {
+                if op2 == OP_IF {
+                    if let Some((_, Some(marker), p3)) =
+                        next_script_op(script, p2)
+                    {
+                        if marker == b"ord" {
+                            if let Some((_, after_endif)) =
+                                parse_single_envelope(
+                                    script,
+                                    pos,
+                                    p3,
+                                    script.len(),
+                                )
+                            {
+                                pos = after_endif;
+                                hash_eq_window = 0;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        opcodes += 1;
+        if let Some(data) = push {
+            if data.len() == 20 || data.len() == 32 {
+                commitments += 1;
+                hash_eq_window = if hash_eq_window == 2 { 1 } else { 0 };
+            } else {
+                hash_eq_window = 0;
+            }
+        } else {
+            match op {
+                OP_CODESEPARATOR => {
+                    has_codeseparator = true;
+                    hash_eq_window = 0;
+                }
+                OP_SIZE => {
+                    size_ops += 1;
+                    hash_eq_window = 0;
+                }
+                OP_CHECKSIG | OP_CHECKSIGVERIFY | OP_CHECKSIGADD => {
+                    checksig_ops += 1;
+                    hash_eq_window = 0;
+                }
+                OP_HASH160 | OP_SHA256 | OP_HASH256 => {
+                    hash_ops += 1;
+                    hash_eq_window = 2;
+                }
+                OP_EQUAL | OP_EQUALVERIFY => {
+                    if hash_eq_window > 0 {
+                        has_hash_equalverify = true;
+                    }
+                    hash_eq_window = 0;
+                }
+                OP_IF | OP_NOTIF => {
+                    if_ops += 1;
+                    hash_eq_window = 0;
+                }
+                _ => {
+                    hash_eq_window = 0;
+                }
+            }
+        }
+
+        pos = next_pos;
+    }
+
+    // 1. Grind-PQ P2WSH (mononaut's aa73b481... construction and generalizations)
+    if commitments >= 10
+        && has_codeseparator
+        && size_ops >= 1
+        && checksig_ops >= 4
+        && has_hash_equalverify
+    {
+        return Some(PqScriptMatch {
+            family: PqScriptFamily::GrindPqP2wsh,
+            script_bytes: script.len(),
+            opcodes,
+            commitments,
+            checksig_ops,
+            hash_ops,
+        });
+    }
+
+    // 2. Hash-based PQ signatures (PQB, QSB, Winternitz OTS, Lamport).
+    // Guard against ordinary large `pkh()` Miniscript trees (`OP_IF ... OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG ...`)
+    // where `hash_ops` tracks `checksig_ops` 1:1.
+    if script.len() >= 500
+        && hash_ops >= 16
+        && (size_ops >= 8 || if_ops >= 8)
+        && (checksig_ops <= 2 || hash_ops >= checksig_ops.saturating_mul(4))
+    {
+        return Some(PqScriptMatch {
+            family: PqScriptFamily::HashSigPq,
+            script_bytes: script.len(),
+            opcodes,
+            commitments,
+            checksig_ops,
+            hash_ops,
+        });
+    }
+
+    None
+}
+
+/// True iff `script_sig` consists solely of a single DER-encoded ECDSA
+/// signature push (`65..=73` bytes beginning with `0x30`), the exact signature
+/// of a legacy P2PK input spend (used as a low-volume local filter for live
+/// ZMQ `gettxout` dormant-coin lookups).
+pub fn is_p2pk_scriptsig(script_sig: &[u8]) -> bool {
+    let Some((_, Some(data), next_pos)) = next_script_op(script_sig, 0) else {
+        return false;
+    };
+    next_pos == script_sig.len()
+        && (65..=73).contains(&data.len())
+        && data[0] == 0x30
+}
+
+/// True iff a Taproot input's witness stack carries a BIP-341 annex (at least
+/// 2 stack items and the final item begins with `0x50`).
+#[inline]
+pub fn has_taproot_annex(witness: &[&[u8]]) -> bool {
+    witness.len() >= 2
+        && witness.last().is_some_and(|w| w.first() == Some(&0x50))
+}
+
+/// Extract `(leaf_version, tapscript)` from a Taproot script-path witness stack,
+/// regardless of leaf version (returning `None` for key-path spends or invalid
+/// control block lengths). Strips an optional trailing annex (`0x50`).
+pub fn taproot_script_path_leaf<'a>(
+    witness: &'a [&'a [u8]],
+) -> Option<(u8, &'a [u8])> {
+    if witness.len() < 2 {
+        return None;
+    }
+    let stack = if has_taproot_annex(witness) {
+        &witness[..witness.len() - 1]
+    } else {
+        witness
+    };
+    if stack.len() < 2 {
+        return None;
+    }
+    let cb = stack[stack.len() - 1];
+    if cb.len() < 33
+        || !(cb.len() - 33).is_multiple_of(32)
+        || (cb.len() - 33) / 32 > 128
+    {
+        return None;
+    }
+    Some((cb[0] & 0xfe, stack[stack.len() - 2]))
+}
+
+/// True iff a BIP-342 tapscript leaf contains any `OP_SUCCESSx` opcode.
+pub fn tapscript_has_op_success(tapscript: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < tapscript.len() {
+        let Some((op, push, next_pos)) = next_script_op(tapscript, pos) else {
+            return false;
+        };
+        if push.is_none()
+            && matches!(
+                op,
+                0x50 | 0x62
+                    | 0x7e..=0x81
+                    | 0x83..=0x86
+                    | 0x89..=0x8a
+                    | 0x8d..=0x8e
+                    | 0x95..=0x99
+                    | 0xbb..=0xfe
+            )
+        {
+            return true;
+        }
+        pos = next_pos;
+    }
+    false
+}
+
+/// Exact Bitcoin Core `CScript::IsPushOnly()` check (every instruction is a
+/// valid pushdata opcode `<= OP_16`, including `OP_RESERVED = 0x50`).
+pub fn is_push_only_script(script: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < script.len() {
+        let Some((op, _, next_pos)) = next_script_op(script, pos) else {
+            return false;
+        };
+        if op > OP_16 {
+            return false;
+        }
+        pos = next_pos;
+    }
+    true
+}
+
+/// True iff `key` passes Bitcoin Core `CPubKey::ValidSize` (33B compressed
+/// with `0x02`/`0x03` prefix, or 65B uncompressed/hybrid with `0x04`/`0x06`/`0x07`).
+#[inline]
+fn is_valid_pubkey_bytes(key: &[u8]) -> bool {
+    (key.len() == 33 && (key[0] == 0x02 || key[0] == 0x03))
+        || (key.len() == 65
+            && (key[0] == 0x04 || key[0] == 0x06 || key[0] == 0x07))
+}
+
+/// Decode a multisig small-integer `m` or `n` (`1..=20`) matching Bitcoin Core's
+/// `Solver()` (`OP_1..=OP_16` or 1-byte push `[0x01, 17..=20]`).
+#[inline]
+fn decode_multisig_num(script: &[u8], pos: usize) -> Option<(u8, usize)> {
+    let (op, push, next_pos) = next_script_op(script, pos)?;
+    if (OP_1..=OP_16).contains(&op) {
+        return Some((op - 0x50, next_pos));
+    }
+    if let Some(bytes) = push {
+        if bytes.len() == 1 && (17..=20).contains(&bytes[0]) {
+            return Some((bytes[0], next_pos));
+        }
+    }
+    None
+}
+
+/// Return `Some(version)` when `spk` is a valid BIP-141/341 unknown witness
+/// program (`TxoutType::WITNESS_UNKNOWN` in Bitcoin Core): `OP_2..=OP_16 <2..=40B>`,
+/// or `OP_1 <2..=40B>` that is neither 32-byte P2TR nor 2-byte P2A (`0x4e73`).
+///
+/// Creating outputs of this form is standard in Core `IsStandard()` (since
+/// v0.19 PR #15846 for forward-compatible softfork sends), while **spending**
+/// one is rejected as non-standard by `AreInputsStandard()`.
+pub fn unknown_witness_version(spk: &[u8]) -> Option<u8> {
+    if spk.len() < 4 || spk.len() > 42 {
+        return None;
+    }
+    let ver_op = spk[0];
+    if !(OP_1..=OP_16).contains(&ver_op) {
+        return None;
+    }
+    let prog_len = spk[1] as usize;
+    if !(2..=40).contains(&prog_len) || prog_len != spk.len() - 2 {
+        return None;
+    }
+    if ver_op == OP_1
+        && (prog_len == 32
+            || (prog_len == 2 && spk[2] == 0x4e && spk[3] == 0x73))
+    {
+        return None;
+    }
+    Some(ver_op - 0x50)
+}
+
+/// True iff an input is spending an unknown SegWit witness program (either
+/// directly via `prev_spk` or wrapped inside a P2SH `redeemScript` at the end
+/// of `script_sig`), matching Bitcoin Core `AreInputsStandard()`.
+pub fn is_spending_unknown_witness(prev_spk: &[u8], script_sig: &[u8]) -> bool {
+    if unknown_witness_version(prev_spk).is_some() {
+        return true;
+    }
+    // Check P2SH-wrapped unknown witness program: last push in scriptSig is the redeemScript.
+    let is_p2sh = prev_spk.len() == 23
+        && prev_spk[0] == OP_HASH160
+        && prev_spk[1] == 0x14
+        && prev_spk[22] == OP_EQUAL;
+    if is_p2sh && !script_sig.is_empty() {
+        let mut pos = 0usize;
+        let mut last_push: Option<&[u8]> = None;
+        while pos < script_sig.len() {
+            let Some((_, push, next_pos)) = next_script_op(script_sig, pos)
+            else {
+                return false;
+            };
+            last_push = push;
+            pos = next_pos;
+        }
+        if let Some(redeem) = last_push {
+            if unknown_witness_version(redeem).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Bitcoin Core `IsStandard()` output `scriptPubKey` classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStandardness {
+    Standard,
+    /// Bare multisig with `n > 3` public keys (`> 3`-of-`n`).
+    BareMultisigOver3(u8),
+    /// Any other non-standard output script (`TxoutType::NONSTANDARD`).
+    NonStandardScript,
+}
+
+/// Classify a `scriptPubKey` against Bitcoin Core's default `IsStandard()`
+/// output templates (`src/policy/policy.cpp`). Pure dust and `>83 B`
+/// `OP_RETURN` policies are excluded by design (Core v30 lifted
+/// `datacarriersize`).
+///
+/// Per Core `IsStandard()`:
+/// - Bare P2PK (`TxoutType::PUBKEY`) is standard.
+/// - Unknown SegWit witness versions (`TxoutType::WITNESS_UNKNOWN`) are
+///   standard to create (and flagged as `unknown_witness_v` when *spent*).
+pub fn classify_output_standardness(spk: &[u8]) -> OutputStandardness {
+    // P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
+    if spk.len() == 25
+        && spk[0] == 0x76
+        && spk[1] == OP_HASH160
+        && spk[2] == 0x14
+        && spk[23] == OP_EQUALVERIFY
+        && spk[24] == OP_CHECKSIG
+    {
+        return OutputStandardness::Standard;
+    }
+    // P2SH: OP_HASH160 <20> OP_EQUAL
+    if spk.len() == 23
+        && spk[0] == OP_HASH160
+        && spk[1] == 0x14
+        && spk[22] == OP_EQUAL
+    {
+        return OutputStandardness::Standard;
+    }
+    // P2WPKH: OP_0 <20>
+    if spk.len() == 22 && spk[0] == OP_0 && spk[1] == 0x14 {
+        return OutputStandardness::Standard;
+    }
+    // P2WSH: OP_0 <32>
+    if spk.len() == 34 && spk[0] == OP_0 && spk[1] == 0x20 {
+        return OutputStandardness::Standard;
+    }
+    // P2TR: OP_1 <32>
+    if spk.len() == 34 && spk[0] == OP_1 && spk[1] == 0x20 {
+        return OutputStandardness::Standard;
+    }
+    // P2A (Pay-to-Anchor, Core 28+): OP_1 PUSH2 0x4e73
+    if spk == [OP_1, 0x02, 0x4e, 0x73] {
+        return OutputStandardness::Standard;
+    }
+    // Future/unknown SegWit witness programs (`TxoutType::WITNESS_UNKNOWN`):
+    // standard to create per Core v0.19+ `IsStandard()`.
+    if unknown_witness_version(spk).is_some() {
+        return OutputStandardness::Standard;
+    }
+    // OP_RETURN data carrier (push-only after OP_RETURN; Core 30 standard)
+    if spk.first() == Some(&OP_RETURN) && is_push_only_script(&spk[1..]) {
+        return OutputStandardness::Standard;
+    }
+    // Bare P2PK (`TxoutType::PUBKEY`): standard in Core `IsStandard()`.
+    if (spk.len() == 35
+        && spk[0] == 0x21
+        && (spk[1] == 0x02 || spk[1] == 0x03)
+        && spk[34] == OP_CHECKSIG)
+        || (spk.len() == 67
+            && spk[0] == 0x41
+            && (spk[1] == 0x04 || spk[1] == 0x06 || spk[1] == 0x07)
+            && spk[66] == OP_CHECKSIG)
+    {
+        return OutputStandardness::Standard;
+    }
+    // Bare multisig: <m> <pk1> .. <pkn> <n> OP_CHECKMULTISIG (m,n in 1..=20)
+    if spk.len() >= 37 && *spk.last().unwrap() == OP_CHECKMULTISIG {
+        if let Some((m, mut pos)) = decode_multisig_num(spk, 0) {
+            let mut key_count = 0u8;
+            let mut valid_keys = true;
+            // Walk 33B/65B valid pubkey pushes until the trailing `<n> OP_CHECKMULTISIG`.
+            while pos + 2 < spk.len() {
+                // If the remaining slice is `<n> OP_CHECKMULTISIG`, stop collecting keys.
+                if let Some((n, after_n)) = decode_multisig_num(spk, pos) {
+                    if after_n + 1 == spk.len() {
+                        if valid_keys
+                            && key_count >= 1
+                            && n == key_count
+                            && m >= 1
+                            && m <= n
+                        {
+                            return if n <= 3 {
+                                OutputStandardness::Standard
+                            } else {
+                                OutputStandardness::BareMultisigOver3(n)
+                            };
+                        }
+                        valid_keys = false;
+                        break;
+                    }
+                }
+                let Some((_, Some(key), next_pos)) = next_script_op(spk, pos)
+                else {
+                    valid_keys = false;
+                    break;
+                };
+                if !is_valid_pubkey_bytes(key) {
+                    valid_keys = false;
+                    break;
+                }
+                key_count = key_count.saturating_add(1);
+                if key_count > 20 {
+                    valid_keys = false;
+                    break;
+                }
+                pos = next_pos;
+            }
+            if valid_keys && key_count >= 1 {
+                if let Some((n, after_n)) = decode_multisig_num(spk, pos) {
+                    if after_n + 1 == spk.len()
+                        && n == key_count
+                        && m >= 1
+                        && m <= n
+                    {
+                        return if n <= 3 {
+                            OutputStandardness::Standard
+                        } else {
+                            OutputStandardness::BareMultisigOver3(n)
+                        };
+                    }
+                }
+            }
+        }
+    }
+    // Keep unused-const warnings silent for documentation constants.
+    let _ = (OP_1NEGATE, OP_RESERVED);
+    OutputStandardness::NonStandardScript
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,5 +1160,237 @@ mod tests {
         assert_eq!(envs.len(), 1);
         assert_eq!(envs[0].payload_bytes, 4);
         assert_eq!(envs[0].content_type.as_deref(), Some("image/png"));
+    }
+
+    #[test]
+    fn classify_pq_script_detects_mononaut_grind_pq_p2wsh_and_hash_sig() {
+        // Reconstruct mononaut's aa73b481... Grind-PQ P2WSH witness script layout:
+        // 90 x <20B> (1,890 B, 90 ops) + 10 commitment checks + 40 x 2DROP +
+        // 10 grinding rounds (OVER 3 PICK CHECKSIGVERIFY 3 PICK SIZE <58> EQUALVERIFY
+        // OVER CHECKSIGVERIFY CODESEPARATOR CHECKSIGVERIFY CHECKSIGVERIFY) + <33B> CHECKSIG.
+        let mut s = Vec::new();
+        for i in 0u8..90 {
+            push_bytes(&mut s, &[i; 20]);
+        }
+        for r in 0u8..10 {
+            push_bytes(&mut s, &[90 + r]);
+            s.push(0x7a); // OP_ROLL
+            s.push(0x7a); // OP_ROLL
+            push_bytes(&mut s, &[91 + r]);
+            s.push(0x79); // OP_PICK
+            s.push(OP_HASH160);
+            s.push(OP_EQUALVERIFY);
+        }
+        s.extend(std::iter::repeat_n(0x6d, 40)); // OP_2DROP
+        for _ in 0..10 {
+            s.push(0x78); // OP_OVER
+            s.push(0x53); // OP_3
+            s.push(0x79); // OP_PICK
+            s.push(OP_CHECKSIGVERIFY);
+            s.push(0x53); // OP_3
+            s.push(0x79); // OP_PICK
+            s.push(OP_SIZE);
+            push_bytes(&mut s, &[58]);
+            s.push(OP_EQUALVERIFY);
+            s.push(0x78); // OP_OVER
+            s.push(OP_CHECKSIGVERIFY);
+            s.push(OP_CODESEPARATOR);
+            s.push(OP_CHECKSIGVERIFY);
+            s.push(OP_CHECKSIGVERIFY);
+        }
+        push_bytes(&mut s, &[0x03; 33]);
+        s.push(OP_CHECKSIG);
+
+        let m = classify_pq_script(&s).expect("must detect Grind-PQ P2WSH");
+        assert_eq!(m.family, PqScriptFamily::GrindPqP2wsh);
+        assert_eq!(m.commitments, 90);
+        assert_eq!(m.checksig_ops, 41);
+        assert_eq!(m.hash_ops, 10);
+
+        // Hash-based PQ (Winternitz / Lamport style >= 500B, >= 16 hash ops, >= 8 OP_SIZE)
+        let mut wots = Vec::new();
+        for i in 0u8..20 {
+            wots.push(OP_SIZE);
+            push_bytes(&mut wots, &[32]);
+            wots.push(OP_EQUALVERIFY);
+            wots.push(OP_SHA256);
+            push_bytes(&mut wots, &[i; 32]);
+            wots.push(OP_EQUALVERIFY);
+        }
+        let wm = classify_pq_script(&wots).expect("must detect Hash-Sig PQ");
+        assert_eq!(wm.family, PqScriptFamily::HashSigPq);
+        assert_eq!(wm.hash_ops, 20);
+    }
+
+    #[test]
+    fn classify_pq_script_ignores_ordinals_envelopes_multisig_and_htlcs() {
+        // Large Ordinals inscription whose payload happens to contain raw opcode bytes
+        let fake_payload = vec![OP_SHA256; 600];
+        let mut ins = vec![0x20];
+        ins.extend_from_slice(&[0x11; 32]);
+        ins.push(OP_CHECKSIG);
+        ins.extend_from_slice(&build_envelope(
+            Some("application/octet-stream"),
+            &[&fake_payload],
+        ));
+        assert!(classify_pq_script(&ins).is_none());
+
+        // Inline-digest Grind-PQ layout (`OP_HASH160 <20B> OP_EQUALVERIFY`) must also match
+        let mut inline_grind = Vec::new();
+        for i in 0u8..12 {
+            inline_grind.push(OP_HASH160);
+            push_bytes(&mut inline_grind, &[i; 20]);
+            inline_grind.push(OP_EQUALVERIFY);
+        }
+        for _ in 0..5 {
+            inline_grind.push(OP_SIZE);
+            push_bytes(&mut inline_grind, &[58]);
+            inline_grind.push(OP_EQUALVERIFY);
+            inline_grind.push(OP_CODESEPARATOR);
+            inline_grind.push(OP_CHECKSIGVERIFY);
+        }
+        inline_grind.push(OP_1);
+        let im = classify_pq_script(&inline_grind)
+            .expect("must detect inline-digest Grind-PQ");
+        assert_eq!(im.family, PqScriptFamily::GrindPqP2wsh);
+
+        // Large 16-branch `pkh()` Miniscript tree (>500B, 16 hash_ops, 16 if_ops, 16 checksigs)
+        // must NOT false-positive as Hash-Sig PQ!
+        let mut pkh_tree = Vec::new();
+        for i in 0u8..16 {
+            pkh_tree.push(OP_IF);
+            pkh_tree.push(0x76); // OP_DUP
+            pkh_tree.push(OP_HASH160);
+            push_bytes(&mut pkh_tree, &[i; 20]);
+            pkh_tree.push(OP_EQUALVERIFY);
+            pkh_tree.push(OP_CHECKSIG);
+            pkh_tree.push(OP_ENDIF);
+        }
+        assert!(pkh_tree.len() >= 400);
+        // Pad with a few more branches so len >= 500
+        for i in 16u8..22 {
+            pkh_tree.push(OP_IF);
+            pkh_tree.push(0x76);
+            pkh_tree.push(OP_HASH160);
+            push_bytes(&mut pkh_tree, &[i; 20]);
+            pkh_tree.push(OP_EQUALVERIFY);
+            pkh_tree.push(OP_CHECKSIG);
+            pkh_tree.push(OP_ENDIF);
+        }
+        assert!(pkh_tree.len() >= 500);
+        assert!(classify_pq_script(&pkh_tree).is_none());
+
+        // 15-of-15 P2WSH multisig (>500B, 15 pubkeys, 0 hash ops)
+        let mut ms = vec![0x5f]; // OP_15
+        for i in 0u8..15 {
+            push_bytes(&mut ms, &[i; 33]);
+        }
+        ms.push(0x5f);
+        ms.push(OP_CHECKMULTISIG);
+        assert!(classify_pq_script(&ms).is_none());
+    }
+
+    #[test]
+    fn standardness_and_p2pk_scriptsig_helpers() {
+        // P2PK DER sig push only
+        let mut p2pk_sig = Vec::new();
+        let mut der = vec![0x30, 0x44];
+        der.extend_from_slice(&[0x01; 69]);
+        push_bytes(&mut p2pk_sig, &der);
+        assert!(is_p2pk_scriptsig(&p2pk_sig));
+
+        // P2PKH (sig + pubkey) must NOT match P2PK scriptsig
+        let mut p2pkh_sig = p2pk_sig.clone();
+        push_bytes(&mut p2pkh_sig, &[0x02; 33]);
+        assert!(!is_p2pk_scriptsig(&p2pkh_sig));
+
+        // Output standardness cases (matching Bitcoin Core `IsStandard`)
+        let p2a = [OP_1, 0x02, 0x4e, 0x73];
+        assert_eq!(
+            classify_output_standardness(&p2a),
+            OutputStandardness::Standard
+        );
+        // Bare P2PK is STANDARD in Bitcoin Core `IsStandard()`.
+        let mut p2pk = vec![0x21];
+        p2pk.extend_from_slice(&[0x02; 33]);
+        p2pk.push(OP_CHECKSIG);
+        assert_eq!(
+            classify_output_standardness(&p2pk),
+            OutputStandardness::Standard
+        );
+        // OP_RETURN OP_RESERVED is push-only in Core `CScript::IsPushOnly()`.
+        assert_eq!(
+            classify_output_standardness(&[OP_RETURN, OP_RESERVED, 0x02, 1, 2]),
+            OutputStandardness::Standard
+        );
+        // Creating a future witness v2 output is STANDARD in Core `IsStandard()`;
+        // SPENDING it is flagged via `is_spending_unknown_witness`.
+        let wit_v2 = [
+            0x52, 0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+            17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+        ];
+        assert_eq!(
+            classify_output_standardness(&wit_v2),
+            OutputStandardness::Standard
+        );
+        assert_eq!(unknown_witness_version(&wit_v2), Some(2));
+        assert!(is_spending_unknown_witness(&wit_v2, &[]));
+        // Non-32B / non-P2A witness v1 program is also WITNESS_UNKNOWN.
+        let wit_v1_20 = [
+            OP_1, 0x14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+            17, 18, 19, 20,
+        ];
+        assert_eq!(unknown_witness_version(&wit_v1_20), Some(1));
+        assert_eq!(
+            classify_output_standardness(&wit_v1_20),
+            OutputStandardness::Standard
+        );
+        // P2SH-wrapped unknown witness spend
+        let mut p2sh_spk = vec![OP_HASH160, 0x14];
+        p2sh_spk.extend_from_slice(&[0xaa; 20]);
+        p2sh_spk.push(OP_EQUAL);
+        let mut p2sh_sig = Vec::new();
+        push_bytes(&mut p2sh_sig, &wit_v2);
+        assert!(is_spending_unknown_witness(&p2sh_spk, &p2sh_sig));
+        assert_eq!(
+            classify_output_standardness(&[OP_1]),
+            OutputStandardness::NonStandardScript
+        );
+        // 4-of-4 bare multisig
+        let mut ms4 = vec![0x54];
+        for i in 0u8..4 {
+            push_bytes(&mut ms4, &[if i % 2 == 0 { 0x02 } else { 0x03 }; 33]);
+        }
+        ms4.push(0x54);
+        ms4.push(OP_CHECKMULTISIG);
+        assert_eq!(
+            classify_output_standardness(&ms4),
+            OutputStandardness::BareMultisigOver3(4)
+        );
+        // 1-of-17 bare multisig (Core 1-byte push `[0x01, 17]`)
+        let mut ms17 = vec![OP_1];
+        for _ in 0..17 {
+            push_bytes(&mut ms17, &[0x02; 33]);
+        }
+        ms17.extend_from_slice(&[0x01, 17, OP_CHECKMULTISIG]);
+        assert_eq!(
+            classify_output_standardness(&ms17),
+            OutputStandardness::BareMultisigOver3(17)
+        );
+        // 1-of-2 bare multisig with invalid pubkey prefix (`0x00`) is NonStandardScript
+        let mut bad_ms = vec![OP_1];
+        push_bytes(&mut bad_ms, &[0x00; 33]);
+        push_bytes(&mut bad_ms, &[0x02; 33]);
+        bad_ms.extend_from_slice(&[0x52, OP_CHECKMULTISIG]);
+        assert_eq!(
+            classify_output_standardness(&bad_ms),
+            OutputStandardness::NonStandardScript
+        );
+
+        // Taproot annex + OP_SUCCESS
+        assert!(has_taproot_annex(&[&[0xaa; 64], &[0x50, 0x01]]));
+        assert!(!has_taproot_annex(&[&[0x50; 64]])); // 1-item keypath sig is NOT an annex!
+        assert!(tapscript_has_op_success(&[0x51, 0xbb, 0x51]));
+        assert!(!tapscript_has_op_success(&[0x01, 0xbb, 0x51])); // 0xbb inside pushdata!
     }
 }

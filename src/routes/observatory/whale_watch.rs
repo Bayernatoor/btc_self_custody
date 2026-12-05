@@ -62,12 +62,16 @@ enum TopMetric {
     Outputs,
     InscriptionBytes,
     Fee,
+    CoinAge,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TypeFilter {
     All,
     Whale,
+    DormantCoin,
+    QuantumSafe,
+    NonStandard,
     RoundNumber,
     LargeInscription,
     Consolidation,
@@ -81,6 +85,9 @@ impl TypeFilter {
         match self {
             Self::All => "all",
             Self::Whale => "whale",
+            Self::DormantCoin => "dormant_coin",
+            Self::QuantumSafe => "quantum_safe",
+            Self::NonStandard => "non_standard",
             Self::RoundNumber => "round_number",
             Self::LargeInscription => "large_inscription",
             Self::Consolidation => "consolidation",
@@ -94,6 +101,9 @@ impl TypeFilter {
         match self {
             Self::All => "All",
             Self::Whale => "Whales",
+            Self::DormantCoin => "Dormant Coins",
+            Self::QuantumSafe => "Quantum-Safe",
+            Self::NonStandard => "Non-Standard",
             Self::RoundNumber => "Round Numbers",
             Self::LargeInscription => "Inscriptions",
             Self::Consolidation => "Consolidations",
@@ -107,6 +117,9 @@ impl TypeFilter {
         match self {
             Self::All => "All notable transactions",
             Self::Whale => "Effective transfer >= $10M USD or >= 1,000 BTC (self-change and peel-chain adjusted)",
+            Self::DormantCoin => "Coins untouched for 10+ years: Satoshi-era or P2PK coinbase wakes (any value), P2PK spends >= 1 BTC, or any 10y+ spend >= 1 BTC",
+            Self::QuantumSafe => "Script-level post-quantum spends detected on chain (Grind-PQ P2WSH and hash-based Winternitz or Lamport signatures)",
+            Self::NonStandard => "Confirmed transactions violating Bitcoin Core's IsStandardTx() relay policy (Taproot annex, unknown versions, bare scripts, oversized weight, out-of-band zero-fee)",
             Self::RoundNumber => "Exact round BTC outputs from 1 to 10,000 BTC (>= $100K; CoinJoins excluded)",
             Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
             Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, non-dust)",
@@ -120,6 +133,9 @@ impl TypeFilter {
         match self {
             Self::All => Some("Top 10 by Effective Value"),
             Self::Whale => Some("Top 10 Whales by Effective Value"),
+            Self::DormantCoin => Some("Top 10 Oldest Coins Moved"),
+            Self::QuantumSafe => Some("Top 10 Quantum-Safe by Value"),
+            Self::NonStandard => Some("Top 10 Non-Standard by Value"),
             Self::RoundNumber => Some("Top 10 Round Numbers by Value"),
             Self::LargeInscription => {
                 Some("Top 10 Inscriptions by Payload Size")
@@ -135,6 +151,9 @@ impl TypeFilter {
         match self {
             Self::All => Some("Top 10 \u{00b7} Value"),
             Self::Whale => Some("Top 10 \u{00b7} Whales"),
+            Self::DormantCoin => Some("Top 10 \u{00b7} Oldest"),
+            Self::QuantumSafe => Some("Top 10 \u{00b7} PQ"),
+            Self::NonStandard => Some("Top 10 \u{00b7} Non-Std"),
             Self::RoundNumber => Some("Top 10 \u{00b7} Round #"),
             Self::LargeInscription => Some("Top 10 \u{00b7} Size"),
             Self::Consolidation => Some("Top 10 \u{00b7} Inputs"),
@@ -145,14 +164,21 @@ impl TypeFilter {
     }
 
     fn leaderboard_supports_all_time(self) -> bool {
-        matches!(self, Self::All | Self::Whale)
+        matches!(
+            self,
+            Self::All | Self::Whale | Self::DormantCoin | Self::QuantumSafe
+        )
     }
 
     fn leaderboard_metric(self) -> TopMetric {
         match self {
-            Self::All | Self::Whale | Self::RoundNumber | Self::OpReturnMsg => {
-                TopMetric::Usd
-            }
+            Self::All
+            | Self::Whale
+            | Self::QuantumSafe
+            | Self::NonStandard
+            | Self::RoundNumber
+            | Self::OpReturnMsg => TopMetric::Usd,
+            Self::DormantCoin => TopMetric::CoinAge,
             Self::Consolidation => TopMetric::Inputs,
             Self::FanOut => TopMetric::Outputs,
             Self::LargeInscription => TopMetric::InscriptionBytes,
@@ -163,6 +189,9 @@ impl TypeFilter {
     fn from_slug(s: &str) -> Self {
         match s {
             "whale" => Self::Whale,
+            "dormant_coin" => Self::DormantCoin,
+            "quantum_safe" => Self::QuantumSafe,
+            "non_standard" => Self::NonStandard,
             "round_number" => Self::RoundNumber,
             "large_inscription" => Self::LargeInscription,
             "consolidation" => Self::Consolidation,
@@ -185,6 +214,9 @@ impl TypeFilter {
 const FILTERS: &[TypeFilter] = &[
     TypeFilter::All,
     TypeFilter::Whale,
+    TypeFilter::DormantCoin,
+    TypeFilter::QuantumSafe,
+    TypeFilter::NonStandard,
     TypeFilter::RoundNumber,
     TypeFilter::LargeInscription,
     TypeFilter::Consolidation,
@@ -241,6 +273,28 @@ impl TimeWindow {
             Self::Week => "7D",
             Self::Month => "30D",
             Self::AllTime => "All",
+        }
+    }
+
+    #[allow(dead_code)] // used in #[cfg(feature = "hydrate")] URL sync
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Hour => "1h",
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+            Self::AllTime => "all",
+        }
+    }
+
+    fn from_slug(s: &str) -> Option<Self> {
+        match s {
+            "1h" | "1H" => Some(Self::Hour),
+            "24h" | "24H" | "1d" | "1D" => Some(Self::Day),
+            "7d" | "7D" => Some(Self::Week),
+            "30d" | "30D" => Some(Self::Month),
+            "all" | "ALL" => Some(Self::AllTime),
+            _ => None,
         }
     }
 
@@ -354,8 +408,24 @@ pub fn WhaleWatchPage() -> impl IntoView {
         .map(|s| TypeFilter::from_slug(&s))
         .unwrap_or(TypeFilter::All);
 
+    let default_window = if matches!(
+        initial_filter,
+        TypeFilter::QuantumSafe | TypeFilter::DormantCoin
+    ) {
+        // Ultra-rare historical categories default to All time when opened
+        // directly via deep link so readers never land on an empty 24H view.
+        TimeWindow::AllTime
+    } else {
+        TimeWindow::Day
+    };
+    let initial_window = query
+        .read_untracked()
+        .get("window")
+        .and_then(|s| TimeWindow::from_slug(&s))
+        .unwrap_or(default_window);
+
     let (active_filter, set_active_filter) = signal(initial_filter);
-    let (window, set_window) = signal(TimeWindow::Day);
+    let (window, set_window) = signal(initial_window);
     let (status_filter, set_status_filter) = signal(StatusFilter::All);
     let (search_input, set_search_input) = signal(String::new());
     let (page, set_page) = signal(0u64);
@@ -469,13 +539,21 @@ pub fn WhaleWatchPage() -> impl IntoView {
     {
         Effect::new(move || {
             let f = active_filter.get();
+            let w = window.get();
             if let Some(win) = web_sys::window() {
                 if let Ok(history) = win.history() {
                     let slug = f.slug();
-                    let search = if slug == "all" {
+                    let mut params = Vec::new();
+                    if slug != "all" {
+                        params.push(format!("type={slug}"));
+                    }
+                    if w != TimeWindow::Day {
+                        params.push(format!("window={}", w.slug()));
+                    }
+                    let search = if params.is_empty() {
                         String::new()
                     } else {
-                        format!("?type={slug}")
+                        format!("?{}", params.join("&"))
                     };
                     let path = format!("/observatory/lookout{search}");
                     let _ = history.replace_state_with_url(
@@ -492,12 +570,12 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     view! {
         <Title text="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"/>
-        <Meta name="description" content="The Lookout: full-history and live archive of notable Bitcoin transactions from 2009 to present. Tracks whale transfers with self-change and peel-chain filtering, fee outliers, large inscriptions, consolidations, fan-outs, round numbers, and readable OP_RETURN messages."/>
+        <Meta name="description" content="The Lookout: full-history and live archive of notable Bitcoin transactions from 2009 to present. Tracks whale transfers, dormant coin wakes, script-level post-quantum spends, non-standard policy transactions, fee outliers, large inscriptions, consolidations, fan-outs, round numbers, and readable OP_RETURN messages."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/lookout"/>
         <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_LOOKOUT/>
 
         // SEO text (hidden, crawlable)
-        <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time. It detects million-dollar transfers, round-number amounts, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages as they enter the mempool. Browse historical data with filters, leaderboards, and aggregated statistics."</p>
+        <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time and across full block history. It detects whale transfers, Satoshi-era and long-dormant coin wakes, script-level post-quantum spends, confirmed non-standard policy transactions, round-number amounts, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages. Browse historical data with filters, leaderboards, and aggregated statistics."</p>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="The Lookout"
@@ -592,7 +670,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     <span class="text-[#f7931a] font-semibold">"Change & peel-chain adjustment."</span>
                     " Whale classification subtracts exact same-address self-change (from spent prevout scripts) and multi-hop rotating-address peel-chain change so exchange hot-wallet churn does not inflate volume or hijack the leaderboard."
                 </p>
-                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; OP_RETURN messages are extracted with full Bitcoin Script pushdata decoding and protocol filtering; large inscriptions measure the largest single Taproot envelope payload."</p>
+                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; dormant coin wakes track coins untouched for 10+ years (Satoshi-era coinbases of any value, P2PK spends >= 1 BTC, and 10y+ spends >= 1 BTC); non-standard flags confirmed Core policy violations (excluding pure dust and Core 30 OP_RETURN sizes); quantum-safe tracks script-level PQ spends such as Grind-PQ P2WSH and hash-based signatures; OP_RETURN messages use full pushdata decoding; large inscriptions measure the largest single Taproot envelope payload."</p>
             </div>
         </Show>
 
@@ -605,9 +683,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
         // Category filter pills + indexed TXID / #block search
         <div class="mb-4">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-                <div class="relative min-w-0">
-                    <div class="flex items-center gap-2 overflow-x-auto pb-1 pr-8 lg:pb-0 lg:pr-0 scrollbar-hide" role="group" aria-label="Category filter">
+            <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-2.5">
+                <div class="relative min-w-0 flex-1">
+                    <div class="flex items-center gap-2 overflow-x-auto lg:flex-wrap lg:overflow-visible pb-1 pr-8 lg:pb-0 lg:pr-0 scrollbar-hide" role="group" aria-label="Category filter">
                         {FILTERS.iter().map(|&f| {
                             let label = f.label();
                             let desc = f.description();
@@ -873,8 +951,17 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                     }.into_any()
                                 }
                                 _ => view! {
-                                    <div class="px-4 py-12 text-center text-white/70 text-sm italic">
-                                        "No notable transactions match the current filters."
+                                    <div class="px-4 py-12 text-center text-white/70 text-sm">
+                                        <p class="italic">"No notable transactions match the current filters."</p>
+                                        {(window.get() != TimeWindow::AllTime).then(|| view! {
+                                            <button
+                                                type="button"
+                                                on:click=move |_| set_window.set(TimeWindow::AllTime)
+                                                class="mt-3 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/40 hover:bg-[#f7931a]/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                            >
+                                                "Switch to All time"
+                                            </button>
+                                        })}
                                     </div>
                                 }.into_any(),
                             }
@@ -1319,10 +1406,12 @@ fn TxTableRows(
     let txid_short = shorten_txid(&tx.txid);
 
     let type_label = pretty_type(&tx.notable_type);
+    let primary_badge_cls = primary_badge_class(&tx.notable_type);
     let secondary = secondary_tags(tx.flags, &tx.notable_type);
     let disp_usd = effective_display_usd(&tx);
     let usd_str = format!("${}", fmt_usd_short(disp_usd));
-    let (detail_main, detail_title, mime_badge) = format_detail_cell(&tx);
+    let (detail_main, detail_title, detail_chip, origin_block) =
+        format_detail_cell(&tx);
 
     let io_in = format_number(tx.input_count);
     let io_out = format_number(tx.output_count);
@@ -1345,7 +1434,10 @@ fn TxTableRows(
     } else {
         "px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-white group-hover:text-[#f7931a] transition-colors whitespace-nowrap"
     };
-    let detail_cls = if highlight_metric == Some(TopMetric::InscriptionBytes) {
+    let detail_cls = if matches!(
+        highlight_metric,
+        Some(TopMetric::InscriptionBytes | TopMetric::CoinAge)
+    ) {
         "px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-[#f7931a] whitespace-nowrap"
     } else {
         "px-3 py-2.5 text-right font-mono tabular-nums text-white/85 whitespace-nowrap"
@@ -1390,7 +1482,7 @@ fn TxTableRows(
             })}
             <td class=if rank.is_some() { "px-3 py-2.5 whitespace-nowrap" } else { "px-4 py-2.5 whitespace-nowrap" }>
                 <div class="inline-flex items-center gap-1.5 flex-wrap">
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15">
+                    <span class=primary_badge_cls>
                         {type_label}
                     </span>
                     {secondary.into_iter().map(|slug| {
@@ -1408,7 +1500,25 @@ fn TxTableRows(
             </td>
             <td class=detail_cls title=detail_title>
                 <span>{detail_main}</span>
-                {mime_badge.map(|m| view! {
+                {origin_block.map(|oh| view! {
+                    <button
+                        type="button"
+                        title=format!("Inspect origin block #{}", format_number(oh))
+                        on:click=move |ev| {
+                            ev.stop_propagation();
+                            show_block_detail(oh);
+                        }
+                        on:keydown=move |ev| {
+                            if ev.key() == "Enter" || ev.key() == " " {
+                                ev.stop_propagation();
+                            }
+                        }
+                        class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-amber-500/10 text-amber-200 border border-amber-400/30 hover:bg-amber-500/20 hover:border-amber-300/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                    >
+                        {format!("Created #{}", format_number(oh))}
+                    </button>
+                })}
+                {detail_chip.map(|m| view! {
                     <span class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] bg-white/[0.06] text-white/80 border border-white/15">
                         {m}
                     </span>
@@ -1490,7 +1600,14 @@ fn TxTableRows(
             </td>
         </tr>
         {has_msg.then(|| {
-            let quoted = format!("\"{}\"", msg_text.chars().take(160).collect::<String>());
+            let quoted = if msg_text.chars().count() > 160 {
+                format!(
+                    "\"{}\u{2026}\"",
+                    msg_text.chars().take(160).collect::<String>()
+                )
+            } else {
+                format!("\"{msg_text}\"")
+            };
             view! {
                 <tr
                     class="border-b border-white/[0.06] last:border-b-0 cursor-pointer hover:bg-white/[0.04] transition-colors"
@@ -1519,10 +1636,11 @@ fn TxMobileCard(
     let tx_for_click = tx.clone();
     let txid_for_click = tx.txid.clone();
     let type_label = pretty_type(&tx.notable_type);
+    let primary_badge_cls = primary_badge_class(&tx.notable_type);
     let secondary = secondary_tags(tx.flags, &tx.notable_type);
     let disp_usd = effective_display_usd(&tx);
     let usd_str = format!("${}", fmt_usd_short(disp_usd));
-    let (detail_main, _, _) = format_detail_cell(&tx);
+    let (detail_main, _, detail_chip, origin_block) = format_detail_cell(&tx);
 
     // Pick the single most meaningful mobile headline detail for this category.
     let sub_metric = match tx.notable_type.as_str() {
@@ -1532,6 +1650,20 @@ fn TxMobileCard(
             format_number(tx.output_count)
         ),
         "fee_outlier" => format!("{} fee", fmt_btc(tx.fee)),
+        "dormant_coin" => {
+            if let Some(oh) = origin_block {
+                format!("{detail_main} \u{00b7} #{}", format_number(oh))
+            } else {
+                detail_main
+            }
+        }
+        "non_standard" | "quantum_safe" => {
+            if let Some(chip) = detail_chip {
+                format!("{chip} \u{00b7} {detail_main}")
+            } else {
+                detail_main
+            }
+        }
         _ => detail_main,
     };
     let time_str = fmt_time_ago(tx.first_seen);
@@ -1555,6 +1687,7 @@ fn TxMobileCard(
                 | TopMetric::Outputs
                 | TopMetric::InscriptionBytes
                 | TopMetric::Fee
+                | TopMetric::CoinAge
         )
     ) {
         "text-[#f7931a] font-semibold truncate"
@@ -1573,7 +1706,7 @@ fn TxMobileCard(
                     {rank.map(|r| view! {
                         <span class="font-mono tabular-nums text-white/65 text-xs">{format!("#{r}")}</span>
                     })}
-                    <span class="px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15">
+                    <span class=primary_badge_cls>
                         {type_label}
                     </span>
                     {secondary.into_iter().map(|slug| view! {
@@ -1598,7 +1731,14 @@ fn TxMobileCard(
             </div>
 
             {(!msg_text.is_empty()).then(|| {
-                let quoted = format!("\"{}\"", msg_text.chars().take(120).collect::<String>());
+                let quoted = if msg_text.chars().count() > 120 {
+                    format!(
+                        "\"{}\u{2026}\"",
+                        msg_text.chars().take(120).collect::<String>()
+                    )
+                } else {
+                    format!("\"{msg_text}\"")
+                };
                 view! {
                     <div class="pl-2.5 border-l-2 border-[#f7931a]/55 text-xs text-white/85 italic truncate">
                         {quoted}
@@ -1613,7 +1753,54 @@ fn TxMobileCard(
 // Formatting helpers
 // ---------------------------------------------------------------------------
 
-fn format_detail_cell(tx: &NotableTxInfo) -> (String, String, Option<String>) {
+fn primary_badge_class(slug: &str) -> &'static str {
+    match slug {
+        "quantum_safe" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35",
+        "dormant_coin" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-amber-500/15 text-amber-200 border border-amber-400/35",
+        "non_standard" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-rose-500/15 text-rose-200 border border-rose-400/35",
+        _ => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15",
+    }
+}
+
+fn fmt_coin_age_years(blocks: u64) -> String {
+    let years = blocks as f64 / 52_596.0;
+    if years >= 1.0 {
+        format!("{years:.1}y")
+    } else {
+        let days = (blocks as f64 / 144.0).round() as u64;
+        format!("{days}d")
+    }
+}
+
+fn pretty_nonstandard_reason(code: &str) -> &'static str {
+    match code {
+        "taproot_annex" => "Taproot Annex",
+        "unknown_tapleaf" => "Unknown Tapleaf",
+        "op_success" => "OP_SUCCESS",
+        "unknown_witness_v" => "Unknown Witness Ver",
+        "nonstandard_script" => "Non-Std Script",
+        "bare_multisig_gt3" => "Bare Multisig >3",
+        "oversized_weight" => ">400k WU",
+        "p2wsh_policy" => "P2WSH Policy",
+        "invalid_version" => "Unusual Version",
+        "undersized_tx" => "<65B Stripped",
+        "scriptsig_policy" => "ScriptSig Policy",
+        "zero_fee_solo" => "0-Fee Out-of-Band",
+        _ => "Policy Violation",
+    }
+}
+
+fn pretty_pq_family(slug: &str) -> &'static str {
+    match slug {
+        "grind_pq_p2wsh" => "Grind-PQ P2WSH",
+        "hash_sig_pq" => "Hash-Sig PQ",
+        _ => "PQ Script",
+    }
+}
+
+fn format_detail_cell(
+    tx: &NotableTxInfo,
+) -> (String, String, Option<String>, Option<u64>) {
     let disp_sats = effective_display_sats(tx);
     let has_change_adj =
         tx.effective_value > 0 && tx.effective_value < tx.value;
@@ -1627,6 +1814,63 @@ fn format_detail_cell(tx: &NotableTxInfo) -> (String, String, Option<String>) {
         String::new()
     };
 
+    let meta_json: Option<serde_json::Value> = tx
+        .detail_meta
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    if tx.notable_type == "dormant_coin" && tx.coin_age_blocks > 0 {
+        let age_str = fmt_coin_age_years(tx.coin_age_blocks);
+        let origin_h = meta_json
+            .as_ref()
+            .and_then(|m| m.get("origin_height"))
+            .and_then(|v| v.as_u64());
+        let dormant_sats = meta_json
+            .as_ref()
+            .and_then(|m| m.get("dormant_sats"))
+            .and_then(|v| v.as_u64())
+            .filter(|&s| s > 0)
+            .unwrap_or(disp_sats);
+        let main = format!("{age_str} \u{00b7} {}", fmt_btc(dormant_sats));
+        let hover = format!(
+            "{} blocks dormant ({age_str})",
+            format_number(tx.coin_age_blocks)
+        );
+        return (main, hover, None, origin_h);
+    }
+
+    if tx.notable_type == "quantum_safe" {
+        let family = meta_json
+            .as_ref()
+            .and_then(|m| m.get("pq_family"))
+            .and_then(|v| v.as_str())
+            .map(pretty_pq_family)
+            .unwrap_or("PQ Script");
+        let script_bytes = meta_json
+            .as_ref()
+            .and_then(|m| m.get("pq_script_bytes"))
+            .and_then(|v| v.as_u64());
+        let op_count = meta_json
+            .as_ref()
+            .and_then(|m| m.get("pq_op_count"))
+            .and_then(|v| v.as_u64());
+        let chip = match (script_bytes, op_count) {
+            (Some(sb), Some(ops)) => {
+                format!("{family} ({} B, {ops} ops)", format_number(sb))
+            }
+            _ => family.to_string(),
+        };
+        return (fmt_btc(disp_sats), title, Some(chip), None);
+    }
+
+    if tx.notable_type == "non_standard" {
+        let chip = tx
+            .nonstandard_reason
+            .as_deref()
+            .map(|r| pretty_nonstandard_reason(r).to_string());
+        return (fmt_btc(disp_sats), title, chip, None);
+    }
+
     if tx.notable_type == "round_number" {
         let m = if tx.matched_output_value > 0 {
             tx.matched_output_value
@@ -1638,16 +1882,17 @@ fn format_detail_cell(tx: &NotableTxInfo) -> (String, String, Option<String>) {
         } else {
             fmt_btc(disp_sats)
         };
-        (main, title, None)
+        (main, title, None, None)
     } else if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0
     {
         (
             format!("{:.1} KB", tx.inscription_bytes as f64 / 1024.0),
             format!("{} bytes payload", format_number(tx.inscription_bytes)),
             tx.inscription_mime.clone(),
+            None,
         )
     } else {
-        (fmt_btc(disp_sats), title, tx.inscription_mime.clone())
+        (fmt_btc(disp_sats), title, tx.inscription_mime.clone(), None)
     }
 }
 
@@ -1694,6 +1939,9 @@ fn effective_display_sats(tx: &NotableTxInfo) -> u64 {
 /// the primary badge already shown.
 fn secondary_tags(flags: u32, primary: &str) -> Vec<&'static str> {
     const ALL: &[(u32, &str)] = &[
+        (1 << 22, "quantum_safe"),
+        (1 << 20, "dormant_coin"),
+        (1 << 21, "non_standard"),
         (1 << 1, "fee_outlier"),
         (1 << 4, "large_inscription"),
         (1 << 5, "round_number"),
@@ -1747,6 +1995,9 @@ fn shorten_txid(txid: &str) -> String {
 fn pretty_type(t: &str) -> String {
     match t {
         "whale" => "Whale".to_string(),
+        "dormant_coin" => "Dormant Coin".to_string(),
+        "non_standard" => "Non-Standard".to_string(),
+        "quantum_safe" => "Quantum-Safe".to_string(),
         "round_number" => "Round #".to_string(),
         "large_inscription" => "Inscription".to_string(),
         "consolidation" => "Consolidation".to_string(),
@@ -1794,10 +2045,16 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
     } else {
         0.0
     };
+    let primary_color = match tx.notable_type.as_str() {
+        "quantum_safe" => "#2dd4bf",
+        "dormant_coin" => "#fbbf24",
+        "non_standard" => "#fb7185",
+        _ => "#f7931a",
+    };
     let mut tags: Vec<serde_json::Value> = Vec::new();
     tags.push(serde_json::json!({
         "label": pretty_type(&tx.notable_type),
-        "color": "#f7931a",
+        "color": primary_color,
     }));
     for slug in secondary_tags(tx.flags, &tx.notable_type) {
         tags.push(serde_json::json!({
@@ -1824,6 +2081,9 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
         "confirmedHeight": tx.confirmed_height,
         "inputCount": tx.input_count,
         "outputCount": tx.output_count,
+        "coinAgeBlocks": tx.coin_age_blocks,
+        "nonstandardReason": tx.nonstandard_reason,
+        "detailMeta": tx.detail_meta,
     });
     let json = payload.to_string();
     let local_data =

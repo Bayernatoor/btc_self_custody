@@ -1782,6 +1782,46 @@ pub async fn get_tx_detail(
             }
             .filter(|r| !(confirmations > 0 && r.is_replaced));
 
+            // Decode full untruncated readable OP_RETURN text straight from Core's
+            // verbose `vout[*].scriptPubKey.hex` (so even pre-backfill 200-char rows
+            // or non-Lookout txs display the complete message in the TX modal).
+            let decoded_op_return = vout.and_then(|outputs| {
+                let h = block_height.unwrap_or(900_000);
+                outputs.iter().find_map(|o| {
+                    let hex = o["scriptPubKey"]["hex"].as_str()?;
+                    let bytes = super::script_parse::decode_hex(hex)?;
+                    super::notable::extract_readable_op_return(&bytes, h)
+                })
+            });
+
+            // Fast PK lookup in `notable_txs` so opening any notable tx from
+            // Heartbeat, Readings, Archives, or exact TXID search still renders
+            // its Lookout badges, OP_RETURN message, and v3 Dormant/PQ/Non-Std details.
+            let lookout_meta: Option<serde_json::Value> = {
+                let db = state_for_fetch.db.clone();
+                let lookup_id = txid_for_fetch.clone();
+                tokio::task::spawn_blocking(move || {
+                    db.get().ok().and_then(|conn| {
+                        db::query_notable_tx_by_txid(&conn, &lookup_id)
+                            .ok()
+                            .flatten()
+                    })
+                })
+                .await
+                .ok()
+                .flatten()
+                .map(|row| {
+                    serde_json::json!({
+                        "notable_type": row.notable_type,
+                        "flags": row.flags,
+                        "coin_age_blocks": row.coin_age_blocks,
+                        "nonstandard_reason": row.nonstandard_reason,
+                        "detail_meta": row.detail_meta,
+                        "op_return_text": row.op_return_text,
+                    })
+                })
+            };
+
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
                 "txid": txid_for_fetch,
                 "replaced": false,
@@ -1810,6 +1850,8 @@ pub async fn get_tx_detail(
                 "landmarks": landmarks,
                 "lineage": lineage,
                 "rbf": rbf,
+                "op_return_text": decoded_op_return,
+                "lookout": lookout_meta,
             }))
         })
         .await?;

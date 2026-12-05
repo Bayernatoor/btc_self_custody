@@ -132,6 +132,9 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
         &state,
         crate::stats::charts::same_tx_reuse_chart,
     );
+    let pq_spend_count = LocalResource::new(move || async move {
+        crate::stats::server_fns::fetch_quantum_safe_count().await
+    });
 
     // Initialize from `search` only so SSR and hydration always agree (servers
     // never receive URL fragments); `#hash` routing runs in the Effect below.
@@ -316,6 +319,26 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                                 <span class="hidden sm:inline">"unspent outputs with a public key already published on chain"</span>
                             </div>
                         </div>
+                    </div>
+
+                    <div class="border-t border-white/[0.08] px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white/[0.015]">
+                        <div class="flex items-center gap-2 text-xs text-white/75 min-w-0">
+                            <span class="inline-block w-2 h-2 rounded-full bg-cyan-400 shrink-0" aria-hidden="true"></span>
+                            <span class="text-white/90 font-medium">"Observed script-level PQ spends:"</span>
+                            <span class="font-mono tabular-nums text-cyan-200">
+                                {move || match pq_spend_count.get() {
+                                    Some(Ok(n)) if n > 0 => format!("{} detected on chain", thousands(n)),
+                                    Some(Ok(_)) | Some(Err(_)) => "live detection active".to_string(),
+                                    None => "checking...".to_string(),
+                                }}
+                            </span>
+                        </div>
+                        <a
+                            href="/observatory/lookout?type=quantum_safe&window=all"
+                            class="text-xs font-medium text-[#f7931a] hover:text-[#f7931a]/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded px-1 -mx-1 whitespace-nowrap transition-colors"
+                        >
+                            "View in The Lookout \u{2192}"
+                        </a>
                     </div>
 
                     <details class="group border-t border-white/[0.08]">

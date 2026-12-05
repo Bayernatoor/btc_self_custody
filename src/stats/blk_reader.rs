@@ -58,6 +58,8 @@ pub const MAINNET_MAGIC: [u8; 4] = [0xf9, 0xbe, 0xb4, 0xd9];
 pub struct UndoCoin {
     pub value_sats: u64,
     pub script_pubkey: Vec<u8>,
+    pub height: u64,
+    pub is_coinbase: bool,
 }
 
 /// Decompressed `CBlockUndo`: one `Vec<UndoCoin>` per non-coinbase transaction,
@@ -308,6 +310,7 @@ pub fn parse_block_undo(data: &[u8]) -> io::Result<BlockUndo> {
         for _ in 0..in_count {
             let n_code = read_core_varint(data, &mut pos)?;
             let height = n_code >> 1;
+            let is_coinbase = (n_code & 1) != 0;
             if height > 0 {
                 // Core's legacy `nVersionDummy` compatibility varint.
                 let _version_dummy = read_core_varint(data, &mut pos)?;
@@ -318,6 +321,8 @@ pub fn parse_block_undo(data: &[u8]) -> io::Result<BlockUndo> {
             coins.push(UndoCoin {
                 value_sats,
                 script_pubkey,
+                height,
+                is_coinbase,
             });
         }
         tx_undos.push(coins);
@@ -814,17 +819,27 @@ pub fn parse_native_block(
         let mut tx_input_sats_sum = 0u64;
         let mut tx_input_spks: Vec<&[u8]> = Vec::new();
 
-        // Lookout v2 TxView accumulators
+        // Lookout v3 TxView accumulators
         let mut view_inputs = Vec::with_capacity(tx.input.len());
         let mut view_witness_bytes = 0u64;
         let mut view_max_inscr_bytes = 0u64;
         let mut view_inscr_mime: Option<String> = None;
+        let mut view_pq_match: Option<script_parse::PqScriptMatch> = None;
+        let mut view_ns_reasons: Vec<&'static str> = Vec::new();
+        let push_ns = |reasons: &mut Vec<&'static str>, code: &'static str| {
+            if !reasons.contains(&code) {
+                reasons.push(code);
+            }
+        };
 
         input_count += tx.input.len() as u64;
         for (in_idx, vin) in tx.input.iter().enumerate() {
             let prev_coin = tx_undo.map(|c| &c[in_idx]);
             let mut prevout_spk_hash = None;
             let mut prevout_value = None;
+            let mut prevout_height = None;
+            let mut prevout_coinbase = false;
+            let mut prevout_script_type = None;
             if let Some(coin) = prev_coin {
                 tx_input_sats_sum =
                     tx_input_sats_sum.saturating_add(coin.value_sats);
@@ -841,7 +856,35 @@ pub fn parse_native_block(
                 prevout_spk_hash =
                     Some(hash_script_pubkey(&coin.script_pubkey));
                 prevout_value = Some(coin.value_sats);
+                // Pre-0.15 `rev*.dat` undo records store `nHeight == 0` for
+                // non-final spends; block 0 has no spendable outputs.
+                prevout_height = (coin.height > 0).then_some(coin.height);
+                prevout_coinbase = coin.is_coinbase;
+                let prev_script =
+                    bitcoin::Script::from_bytes(&coin.script_pubkey);
+                prevout_script_type =
+                    Some(notable::PrevoutScriptType::from_core_type(
+                        script_type(prev_script),
+                    ));
             }
+
+            let ss = vin.script_sig.as_bytes();
+            if !ss.is_empty()
+                && (ss.len() > notable::MAX_STANDARD_SCRIPTSIG_BYTES
+                    || !script_parse::is_push_only_script(ss))
+            {
+                push_ns(&mut view_ns_reasons, "scriptsig_policy");
+            }
+            if let Some(coin) = prev_coin {
+                if script_parse::is_spending_unknown_witness(
+                    &coin.script_pubkey,
+                    ss,
+                ) {
+                    push_ns(&mut view_ns_reasons, "unknown_witness_v");
+                }
+            }
+            let is_p2pk_scriptsig =
+                vin.witness.is_empty() && script_parse::is_p2pk_scriptsig(ss);
 
             let mut prev_txid_display: [u8; 32] =
                 vin.previous_output.txid.to_byte_array();
@@ -853,10 +896,13 @@ pub fn parse_native_block(
                 }),
                 prevout_spk_hash,
                 prevout_value,
+                prevout_height,
+                prevout_coinbase,
+                prevout_script_type,
+                is_p2pk_scriptsig,
             });
 
             // Legacy P2PKH scriptSig check
-            let ss = vin.script_sig.as_bytes();
             if !ss.is_empty() {
                 let (uncomp, non_all) = inspect_p2pkh_scriptsig(ss);
                 if uncomp {
@@ -924,6 +970,88 @@ pub fn parse_native_block(
                         }
                     }
                 }
+
+                // Lookout v3 Taproot policy + PQ script inspection
+                if prevout_script_type == Some(notable::PrevoutScriptType::P2tr)
+                    && wit_slices.len() >= 2
+                {
+                    let mut eff_len = wit_slices.len();
+                    if script_parse::has_taproot_annex(&wit_slices) {
+                        push_ns(&mut view_ns_reasons, "taproot_annex");
+                        eff_len -= 1;
+                    }
+                    if eff_len >= 2 {
+                        let ctrl = wit_slices[eff_len - 1];
+                        if ctrl.len() >= 33
+                            && (ctrl.len() - 33).is_multiple_of(32)
+                        {
+                            let leaf_ver = ctrl[0] & 0xfe;
+                            if leaf_ver != 0xc0 {
+                                push_ns(
+                                    &mut view_ns_reasons,
+                                    "unknown_tapleaf",
+                                );
+                            } else {
+                                let leaf_script = wit_slices[eff_len - 2];
+                                if script_parse::tapscript_has_op_success(
+                                    leaf_script,
+                                ) {
+                                    push_ns(&mut view_ns_reasons, "op_success");
+                                }
+                                if leaf_script.len() >= 300 {
+                                    if let Some(m) =
+                                        script_parse::classify_pq_script(
+                                            leaf_script,
+                                        )
+                                    {
+                                        if view_pq_match.is_none_or(|e| {
+                                            m.script_bytes > e.script_bytes
+                                        }) {
+                                            view_pq_match = Some(m);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Lookout v3 native P2WSH & P2SH-P2WSH policy + PQ script inspection
+                let is_p2sh_p2wsh = prevout_script_type
+                    == Some(notable::PrevoutScriptType::P2sh)
+                    && ss.len() == 35
+                    && ss[0] == 0x22
+                    && ss[1] == 0x00
+                    && ss[2] == 0x20;
+                if (prevout_script_type
+                    == Some(notable::PrevoutScriptType::P2wsh)
+                    || is_p2sh_p2wsh)
+                    && !wit_slices.is_empty()
+                {
+                    let stack_items = wit_slices.len() - 1;
+                    let ws = wit_slices[stack_items];
+                    let item_too_large =
+                        wit_slices[..stack_items].iter().any(|it| {
+                            it.len()
+                                > notable::MAX_STANDARD_P2WSH_STACK_ITEM_SIZE
+                        });
+                    if ws.len() > notable::MAX_STANDARD_P2WSH_SCRIPT_SIZE
+                        || stack_items > notable::MAX_STANDARD_P2WSH_STACK_ITEMS
+                        || item_too_large
+                    {
+                        push_ns(&mut view_ns_reasons, "p2wsh_policy");
+                    }
+                    if ws.len() >= 300 {
+                        if let Some(m) = script_parse::classify_pq_script(ws) {
+                            if view_pq_match
+                                .is_none_or(|e| m.script_bytes > e.script_bytes)
+                            {
+                                view_pq_match = Some(m);
+                            }
+                        }
+                    }
+                }
+
                 if is_non_all_sighash_in_witness(&wit_slices) {
                     ext.sighash_non_all_count += 1;
                 }
@@ -986,6 +1114,24 @@ pub fn parse_native_block(
             }
             if is_op_return && view_op_ret_text.is_none() {
                 view_op_ret_text = extract_readable_op_return(raw_spk, height);
+            }
+            match script_parse::classify_output_standardness(raw_spk) {
+                script_parse::OutputStandardness::Standard => {}
+                script_parse::OutputStandardness::BareMultisigOver3(_) => {
+                    push_ns(&mut view_ns_reasons, "bare_multisig_gt3");
+                }
+                script_parse::OutputStandardness::NonStandardScript => {
+                    push_ns(&mut view_ns_reasons, "nonstandard_script");
+                }
+            }
+            if !is_op_return && raw_spk.len() >= 300 {
+                if let Some(m) = script_parse::classify_pq_script(raw_spk) {
+                    if view_pq_match
+                        .is_none_or(|e| m.script_bytes > e.script_bytes)
+                    {
+                        view_pq_match = Some(m);
+                    }
+                }
             }
             view_outputs.push(TxOutputView {
                 vout: vout_idx as u32,
@@ -1173,6 +1319,12 @@ pub fn parse_native_block(
             inscription_mime: view_inscr_mime,
             op_return_text: view_op_ret_text,
             protocol_flags: 0,
+            version: Some(tx.version.0),
+            weight: tx_weight,
+            stripped_size: tx.base_size() as u64,
+            is_confirmed: true,
+            pq_match: view_pq_match,
+            nonstandard_reasons: view_ns_reasons,
         });
     }
 

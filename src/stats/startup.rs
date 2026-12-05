@@ -979,6 +979,7 @@ pub fn spawn_background_tasks(
 
                 if !to_fetch.is_empty() {
                     let mut entries = Vec::with_capacity(to_fetch.len());
+                    let mut parent_updates: Vec<(String, u32)> = Vec::new();
                     match pending_state
                         .rpc
                         .get_mempool_entries_batch(&to_fetch)
@@ -988,6 +989,22 @@ pub fn spawn_background_tasks(
                             for (txid, opt_entry) in results {
                                 match opt_entry {
                                     Some(entry) if entry.vsize > 0 => {
+                                        if !entry.depends.is_empty() {
+                                            let mut pflags = super::heartbeat_sync::TxFlags::PACKAGE;
+                                            if entry.is_1p1c {
+                                                pflags |= super::heartbeat_sync::TxFlags::PACKAGE_1P1C;
+                                            }
+                                            if entry.is_cpfp {
+                                                pflags |= super::heartbeat_sync::TxFlags::PACKAGE_CPFP;
+                                            }
+                                            if entry.is_chain {
+                                                pflags |= super::heartbeat_sync::TxFlags::PACKAGE_CHAIN;
+                                            }
+                                            for p in &entry.depends {
+                                                parent_updates
+                                                    .push((p.clone(), pflags));
+                                            }
+                                        }
                                         entries.push(TxMetadataHydration {
                                             txid,
                                             fee: Some(entry.fee),
@@ -1020,7 +1037,11 @@ pub fn spawn_background_tasks(
                     if !entries.is_empty() {
                         let store = Arc::clone(&pending_state.heartbeat_store);
                         let hydrated = tokio::task::spawn_blocking(move || {
-                            store.hydrate_details(&entries)
+                            let n = store.hydrate_details(&entries);
+                            if !parent_updates.is_empty() {
+                                store.propagate_tx_flags(&parent_updates);
+                            }
+                            n
                         })
                         .await
                         .unwrap_or(0);
@@ -1096,11 +1117,18 @@ pub fn spawn_background_tasks(
                             if parsed.op_return_text.is_some() {
                                 flags |= super::heartbeat_sync::TxFlags::OP_RETURN_MSG;
                             }
+                            if parsed.pq_match.is_some() {
+                                flags |= super::heartbeat_sync::TxFlags::QUANTUM_SAFE;
+                            }
+                            let hb_op_return =
+                                super::notable::truncate_heartbeat_op_return(
+                                    parsed.op_return_text.as_deref(),
+                                );
                             db_updates.push((
                                 txid.clone(),
                                 parsed.value,
                                 flags,
-                                parsed.op_return_text.clone(),
+                                hb_op_return.clone(),
                             ));
                             entries.push(TxMetadataHydration {
                                 txid,
@@ -1108,7 +1136,7 @@ pub fn spawn_background_tasks(
                                 vsize: None,
                                 value: Some(parsed.value),
                                 flags,
-                                op_return_text: parsed.op_return_text,
+                                op_return_text: hb_op_return,
                                 first_seen: None,
                             });
                         }

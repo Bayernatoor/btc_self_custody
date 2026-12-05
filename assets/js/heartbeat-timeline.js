@@ -241,7 +241,10 @@ export function feeBandIndex(feeRate, feePending) {
 }
 
 // TxFlags bit positions matching `src/stats/heartbeat_sync.rs::TxFlags` 1:1.
-var TX_NOTABLE_MASK = 0x7f;       // bits 0..=6
+export var TX_DORMANT_COIN  = 1 << 20;
+export var TX_NON_STANDARD  = 1 << 21;
+export var TX_QUANTUM_SAFE  = 1 << 22;
+var TX_NOTABLE_MASK = 0x7f | TX_DORMANT_COIN | TX_NON_STANDARD | TX_QUANTUM_SAFE; // bits 0..=6 + 20..=22
 var TX_RBF          = 1 << 7;
 var TX_SEGWIT       = 1 << 8;
 var TX_META_KNOWN   = 1 << 9;

@@ -919,7 +919,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         <Meta name="description" content=desc_tag/>
         <Link rel="canonical" href=canonical/>
 
-        <div class="mb-4 flex items-center gap-2 text-sm">
+        <div class="mb-2.5 lg:mb-3 flex items-center gap-2 text-xs sm:text-sm">
             <a
                 href=meta.category.page_path()
                 class="text-white/60 hover:text-[#f7931a] transition-colors"
@@ -931,37 +931,53 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         </div>
 
         <div class=move || if rail_open.get() {
-            "grid grid-cols-1 lg:grid-cols-[1fr_17rem] gap-3 lg:gap-4 items-start"
+            "grid grid-cols-1 lg:grid-cols-[1fr_15.5rem] xl:grid-cols-[1fr_17rem] gap-3 lg:gap-4 items-start"
         } else {
             "grid grid-cols-1 gap-3 lg:gap-4 items-start"
         }>
             // ── chart column ──────────────────────────────────────────
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-5 lg:p-6 min-w-0 lg:col-start-1 lg:row-start-1">
-                // Stacked below `lg`. Side by side, the range row will not
-                // shrink below its twelve buttons, so it starved the title of
-                // width and wrapped it to one word per line on a phone.
-                <div class="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between lg:gap-3 mb-3 lg:mb-4">
-                    <div class="min-w-0">
-                        // No info icon here: the one-liner is directly beneath it
-                        // and the long-form About is below the chart, so a
-                        // third copy of the same sentence in a bubble would
-                        // teach a reader that the icons are noise.
-                        <h1 class="text-lg sm:text-xl text-white font-semibold">{meta.title}</h1>
-                        // The same one-liner the card shows, switching with
-                        // the range the way chart_desc does on the pages, so
-                        // the two views describe the metric identically.
-                        <p class="text-sm text-white/75 mt-0.5">{move || {
-                            if resolved_daily.get() {
-                                meta.desc_daily
-                            } else {
-                                meta.desc_per_block
-                            }
-                        }}</p>
+            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-3.5 sm:p-4 lg:p-5 min-w-0 lg:col-start-1 lg:row-start-1">
+                // Keep title/subtitle stacked above the range controls until
+                // `2xl` (1536px+): on 1024-1440px laptops with the right rail
+                // open, putting a 12-button range tray beside the title starved
+                // the title column to ~240px and wrapped the subtitle to 4 lines.
+                <div class="flex flex-col gap-2.5 2xl:flex-row 2xl:items-start 2xl:justify-between 2xl:gap-4 mb-2.5 lg:mb-3">
+                    <div class="min-w-0 flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            // No info icon here: the one-liner is directly beneath it
+                            // and the long-form About is below the chart, so a
+                            // third copy of the same sentence in a bubble would
+                            // teach a reader that the icons are noise.
+                            <h1 class="text-base sm:text-lg xl:text-xl text-white font-semibold leading-snug">{meta.title}</h1>
+                            // The same one-liner the card shows, switching with
+                            // the range the way chart_desc does on the pages, so
+                            // the two views describe the metric identically.
+                            <p class="text-xs sm:text-sm text-white/75 mt-0.5 leading-snug">{move || {
+                                if resolved_daily.get() {
+                                    meta.desc_daily
+                                } else {
+                                    meta.desc_per_block
+                                }
+                            }}</p>
+                        </div>
+                        <button
+                            class="hidden lg:inline-flex 2xl:hidden items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5 shrink-0"
+                            title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
+                            on:click=move |_| set_rail_open.update(|v| *v = !*v)
+                        >
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
+                                    "M13 5l7 7-7 7M5 5l7 7-7 7"
+                                } else {
+                                    "M11 19l-7-7 7-7M19 19l-7-7 7-7"
+                                }/>
+                            </svg>
+                        </button>
                     </div>
                     // Range sits in the chart header rather than the rail:
                     // it is one row of buttons and it was costing the chart
                     // 20rem of width to hold it in a column.
-                    <div class="flex items-start gap-3 shrink-0">
+                    <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 2xl:justify-end">
                         {meta.supports_log().then(|| view! {
                             <ScaleSwitch
                                 on=log_scale
@@ -1004,7 +1020,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                             )
                         />
                         <button
-                            class="hidden lg:inline-flex items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5 mt-0.5"
+                            class="hidden 2xl:inline-flex items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5"
                             title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
                             on:click=move |_| set_rail_open.update(|v| *v = !*v)
                         >
@@ -1022,19 +1038,10 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 // Viewport height, not a fixed pixel value: the point of this
                 // view is that the chart dominates, and a fixed 620px beside a
                 // 1600px plot is a letterbox. The clamps keep one layout
-                // across screen types, with a floor for a short laptop and a
-                // ceiling so a 4K panel does not stretch one series over
-                // 1400px.
-                //
-                // `svh`, not `dvh`. `dvh` tracks the viewport as mobile
-                // toolbars collapse, so every scroll changed this height, and
-                // the ResizeObserver in stats.js turned that into a real
-                // ECharts re-layout mid-scroll: the plot jumped and the axis
-                // visibly redrew. `svh` is measured with the toolbars shown,
-                // so it is a fixed number that still leaves no gap at rest.
-                // `vh` would be stable too but is the large viewport, which
-                // overflows while the toolbars are visible.
-                <div class="relative w-full h-[58svh] min-h-[300px] max-h-[520px] sm:h-[62svh] sm:max-h-[640px] lg:h-[calc(100svh-20rem)] lg:min-h-[460px] lg:max-h-[920px]">
+                // across screen types, with a compact 340px floor so short
+                // 13-14" HiDPI laptops still fit the full plot + zoom slider
+                // above the fold, and a 920px ceiling for 4K displays.
+                <div class="relative w-full h-[58svh] min-h-[300px] max-h-[520px] sm:h-[60svh] sm:max-h-[600px] lg:h-[calc(100svh-16.5rem)] lg:min-h-[340px] lg:max-h-[920px]">
                     <Chart id=cid.clone() option=option class="w-full h-full".to_string()/>
                     <Show when=move || daily_gap.get()>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl px-6">
@@ -1737,13 +1744,10 @@ fn RailRange(
     };
 
     view! {
-        // One column, so the mode line sits under the presets rather than
-        // beside them. Both used to be emitted as bare siblings, which made
-        // them two items of the header's own flex row: the mode line then
-        // competed with the presets for width, and giving it `w-full` to get
-        // the info icon inline claimed the entire row and wrapped "Custom"
-        // onto a line of its own.
-        <div class="flex flex-col items-start lg:items-end min-w-0">
+        // Wrap presets and resolution indicator inside one flex container so
+        // narrow headers wrap cleanly while wide headers keep them inline.
+        <div class="flex flex-col items-start 2xl:items-end min-w-0">
+        <div class="flex flex-wrap items-center gap-2 w-full 2xl:w-auto 2xl:justify-end">
         // A select below `sm`, the tray above it: twelve buttons wrap to two
         // rows on a phone, costing more vertical space than the chart can
         // spare. Same split the shared `RangeSelector` uses (`range.rs:119`).
@@ -1786,7 +1790,7 @@ fn RailRange(
                 selected=move || range.get() == "custom"
             >"Custom"</option>
         </select>
-        <div class=format!("hidden sm:flex {SEGMENTED_GROUP} justify-start lg:justify-end")>
+        <div class=format!("hidden sm:flex {SEGMENTED_GROUP} justify-start 2xl:justify-end")>
             {PRESETS.iter().map(|r| {
                 let val = r.to_string();
                 let label = r.to_uppercase();
@@ -1839,6 +1843,17 @@ fn RailRange(
                 "Custom"
             </button>
         </div>
+        {show_resolution_badge.then(|| view! {
+            <p class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#f7931a]/40 bg-[#f7931a]/10 text-[#f7931a] text-[0.7rem]">
+                <span class="whitespace-nowrap font-mono">
+                    <DefinedTerm
+                        label=Signal::derive(mode)
+                        text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
+                    />
+                </span>
+            </p>
+        })}
+        </div>
         // The dates, under the presets and in the same column, so they appear
         // where the button that asks for them is. Wraps, because the header
         // is narrow on a phone and two inputs plus a button do not fit on one
@@ -1878,27 +1893,6 @@ fn RailRange(
         <Show when=move || problem.get().is_some()>
             <p class="text-[0.7rem] text-[#f7931a] mt-1">{move || problem.get().unwrap_or_default()}</p>
         </Show>
-        // A pill rather than a line of small print, for the reason the
-        // Logbook's "About dates" pill exists: as bare text beside the range
-        // tray this was missed, and it is the one label that changes meaning
-        // when the reader clicks a different range.
-        //
-        // **One colour, matching that pill.** Colouring the two resolutions
-        // differently borrowed the range tray's own vocabulary, where orange
-        // is the selected preset and a pale border is an unselected one, so
-        // a grey "1 point = 1 block" read as a disabled control rather than
-        // a statement of fact. The text already changes; the colour was
-        // carrying nothing the words did not.
-        {show_resolution_badge.then(|| view! {
-            <p class="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#f7931a]/40 bg-[#f7931a]/10 text-[#f7931a] text-[0.7rem]">
-                <span class="whitespace-nowrap font-mono">
-                    <DefinedTerm
-                        label=Signal::derive(mode)
-                        text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
-                    />
-                </span>
-            </p>
-        })}
         </div>
     }
 }

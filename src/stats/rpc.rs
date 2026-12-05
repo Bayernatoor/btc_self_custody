@@ -791,6 +791,16 @@ pub struct MempoolEntryInfo {
     pub depends: Vec<String>,
 }
 
+/// Confirmed UTXO metadata returned by a single `gettxout(..., false)` RPC.
+#[derive(Debug, Clone)]
+pub struct TxOutPrevoutMeta {
+    pub spk_hex: String,
+    pub spk_type: String,
+    pub value_sats: u64,
+    pub confirmations: u64,
+    pub coinbase: bool,
+}
+
 /// Block metadata and transaction ID list from `getblock` verbosity=1.
 /// Used by ZMQ block handler for fast block processing without full tx data.
 #[derive(Debug, Deserialize)]
@@ -3600,13 +3610,47 @@ impl BitcoinRpc {
         txid: &str,
         vout: u32,
     ) -> Result<Option<String>, StatsError> {
+        Ok(self
+            .get_txout_prevout_meta(txid, vout)
+            .await?
+            .map(|m| m.spk_hex))
+    }
+
+    /// Look up a confirmed UTXO's prevout metadata (`scriptPubKey.hex`,
+    /// `scriptPubKey.type`, `value`, `confirmations`, `coinbase`) in a single
+    /// `gettxout(..., false)` call. Used by live ZMQ whale self-change
+    /// subtraction and P2PK / Satoshi-era dormant coin wake detection.
+    pub async fn get_txout_prevout_meta(
+        &self,
+        txid: &str,
+        vout: u32,
+    ) -> Result<Option<TxOutPrevoutMeta>, StatsError> {
         let res = self
             .call("gettxout", &[json!(txid), json!(vout), json!(false)])
             .await?;
         if res.is_null() {
             return Ok(None);
         }
-        Ok(res["scriptPubKey"]["hex"].as_str().map(str::to_string))
+        let Some(spk_hex) = res["scriptPubKey"]["hex"].as_str() else {
+            return Ok(None);
+        };
+        let spk_type = res["scriptPubKey"]["type"]
+            .as_str()
+            .unwrap_or("nonstandard")
+            .to_string();
+        let value_sats = res["value"]
+            .as_f64()
+            .map(|v| (v * 100_000_000.0).round().max(0.0) as u64)
+            .unwrap_or(0);
+        let confirmations = res["confirmations"].as_u64().unwrap_or(0);
+        let coinbase = res["coinbase"].as_bool().unwrap_or(false);
+        Ok(Some(TxOutPrevoutMeta {
+            spk_hex: spk_hex.to_string(),
+            spk_type,
+            value_sats,
+            confirmations,
+            coinbase,
+        }))
     }
 
     /// Fetch BTC/USD price from mempool.space API.

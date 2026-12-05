@@ -244,6 +244,7 @@ pub fn ChartSettingsPanel() -> impl IntoView {
             || path == "/observatory/learn"
             || path == "/observatory/learn/methodology"
             || path == "/observatory/learn/protocols"
+            || path.starts_with("/observatory/chart/")
     });
 
     view! {
@@ -1001,7 +1002,7 @@ pub fn ChartPageSkeleton(#[prop(default = 3)] count: usize) -> impl IntoView {
                 <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                     <div class="h-4 w-48 bg-white/5 rounded mb-2"></div>
                     <div class="h-3 w-72 bg-white/5 rounded mb-4"></div>
-                    <div class="h-[320px] sm:h-[360px] lg:h-[390px] xl:h-[460px] 2xl:h-[540px] flex items-center justify-center">
+                    <div class="h-[320px] sm:h-[360px] lg:h-[clamp(320px,50svh,520px)] flex items-center justify-center">
                         <div class="flex flex-col items-center gap-3">
                             <div class="animate-pulse">
                                 <div class="w-12 h-12 rounded-lg bg-[#f7931a]/10 border border-[#f7931a]/20 flex items-center justify-center">

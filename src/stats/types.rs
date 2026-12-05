@@ -921,6 +921,16 @@ pub struct NotableTxInfo {
     pub confirmed_height: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_at: Option<u64>,
+    /// Oldest qualifying spent prevout age in blocks (Lookout v3 `dormant_coin`).
+    #[serde(default)]
+    pub coin_age_blocks: u64,
+    /// Primary Core `IsStandardTx()` policy reason code (`non_standard`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonstandard_reason: Option<String>,
+    /// Compact structured JSON metadata for category-specific badges
+    /// (origin height / coinbase / PQ family / triggered policy reasons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_meta: Option<String>,
 }
 
 /// Filter parameters for notable tx queries (crosses the wire).

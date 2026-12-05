@@ -450,8 +450,9 @@ fn compare_extended(
     diffs
 }
 
-/// Deep TxView comparison covering every field read by the Lookout v2 classifier
-/// (including inputs, prev_outpoints, prevout_spk_hash, prevout_value, and outputs).
+/// Deep TxView comparison covering every field read by the Lookout v3 classifier
+/// (including inputs, prevout heights/coinbase/script types, version/weight/stripped_size,
+/// pq_match, nonstandard_reasons, and outputs).
 fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
     let mut diffs = Vec::new();
     if a.len() != b.len() {
@@ -468,6 +469,10 @@ fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
                 xi.prev_outpoint == yi.prev_outpoint
                     && xi.prevout_spk_hash == yi.prevout_spk_hash
                     && xi.prevout_value == yi.prevout_value
+                    && xi.prevout_height == yi.prevout_height
+                    && xi.prevout_coinbase == yi.prevout_coinbase
+                    && xi.prevout_script_type == yi.prevout_script_type
+                    && xi.is_p2pk_scriptsig == yi.is_p2pk_scriptsig
             });
         let outputs_match = x.outputs.len() == y.outputs.len()
             && x.outputs.iter().zip(y.outputs.iter()).all(|(xo, yo)| {
@@ -476,6 +481,10 @@ fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
                     && xo.spk_hash == yo.spk_hash
                     && xo.is_op_return == yo.is_op_return
             });
+        let mut x_ns = x.nonstandard_reasons.clone();
+        x_ns.sort_unstable();
+        let mut y_ns = y.nonstandard_reasons.clone();
+        y_ns.sort_unstable();
 
         if x.txid != y.txid
             || x.txid_bytes != y.txid_bytes
@@ -489,22 +498,38 @@ fn compare_views(height: u64, a: &[TxView], b: &[TxView]) -> Vec<String> {
             || x.max_inscription_bytes != y.max_inscription_bytes
             || x.inscription_mime != y.inscription_mime
             || x.op_return_text != y.op_return_text
+            || x.version != y.version
+            || x.weight != y.weight
+            || x.stripped_size != y.stripped_size
+            || x.is_confirmed != y.is_confirmed
+            || x.pq_match != y.pq_match
+            || x_ns != y_ns
             || !inputs_match
             || !outputs_match
         {
             diffs.push(format!(
-                "h={height} TxView[{i}] ({}): mismatch inputs_ok={inputs_match} outputs_ok={outputs_match} native(fee={:?},vsize={},val={},inscr={},opret={:?}) vs rpc(fee={:?},vsize={},val={},inscr={},opret={:?})",
+                "h={height} TxView[{i}] ({}): mismatch inputs_ok={inputs_match} outputs_ok={outputs_match} native(fee={:?},vsize={},val={},inscr={},opret={:?},ver={:?},wt={},strip={},pq={:?},ns={:?}) vs rpc(fee={:?},vsize={},val={},inscr={},opret={:?},ver={:?},wt={},strip={},pq={:?},ns={:?})",
                 x.txid,
                 x.fee,
                 x.vsize,
                 x.value,
                 x.max_inscription_bytes,
                 x.op_return_text,
+                x.version,
+                x.weight,
+                x.stripped_size,
+                x.pq_match,
+                x_ns,
                 y.fee,
                 y.vsize,
                 y.value,
                 y.max_inscription_bytes,
                 y.op_return_text,
+                y.version,
+                y.weight,
+                y.stripped_size,
+                y.pq_match,
+                y_ns,
             ));
             if diffs.len() >= 10 {
                 break;
@@ -530,9 +555,13 @@ fn undo_from_v3_json(block_json: &serde_json::Value) -> BlockUndo {
             let script_pubkey =
                 we_hodl_btc::stats::script_parse::decode_hex(spk_hex)
                     .unwrap_or_default();
+            let height = prev["height"].as_u64().unwrap_or(0);
+            let is_coinbase = prev["generated"].as_bool().unwrap_or(false);
             coins.push(blk_reader::UndoCoin {
                 value_sats,
                 script_pubkey,
+                height,
+                is_coinbase,
             });
         }
         tx_undos.push(coins);
@@ -832,6 +861,11 @@ fn flush_batch(
                             confirmed_at: Some(ts),
                             confirmed_hash: Some(hash),
                             classifier_version: CLASSIFIER_VERSION,
+                            coin_age_blocks: cls.coin_age_blocks,
+                            nonstandard_reason: cls
+                                .nonstandard_reason
+                                .as_deref(),
+                            detail_meta: cls.detail_meta.as_deref(),
                         },
                     )?;
                     ctx.report.record_flags(cls.flags_bits);
@@ -1348,7 +1382,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             b.overlap_fees, a.overlap_fees
         );
         println!(
-            "  Lookout v2 notable   : {} txs (whale={}, fee={}, consol={}, fan_out={}, inscr={}, round={}, op_ret={}, dups_suppressed={})",
+            "  Lookout v3 notable   : {} txs (whale={}, fee={}, consol={}, fan_out={}, inscr={}, round={}, op_ret={}, dormant={}, non_std={}, pq={}, dups_suppressed={})",
             report.notable_total,
             report.by_flag[0],
             report.by_flag[1],
@@ -1357,6 +1391,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             report.by_flag[4],
             report.by_flag[5],
             report.by_flag[6],
+            report.by_flag[7],
+            report.by_flag[8],
+            report.by_flag[9],
             report.op_return_dups_suppressed,
         );
     }

@@ -1322,7 +1322,7 @@
             return link;
         };
 
-        var appendBanners = function(container, landmarks) {
+        var appendBanners = function(container, landmarks, apiTx) {
             if (Array.isArray(landmarks) && landmarks.length > 0) {
                 for (var li = 0; li < landmarks.length; li++) {
                     var lm = landmarks[li];
@@ -1366,12 +1366,49 @@
                 }
             }
 
-            // Category badges row (when opened from The Lookout)
-            if (localData && Array.isArray(localData.tags) && localData.tags.length > 0) {
+            // Merge Lookout metadata from `localData` (instant pre-fetch preview)
+            // with `/api/stats/tx/{txid}` `tx.lookout` & full decoded `tx.op_return_text`
+            // (so pre-backfill 200-char rows and modals opened outside The Lookout
+            // still show complete OP_RETURN text, category tags, and v3 details).
+            var lk = (apiTx && apiTx.lookout) ? apiTx.lookout : null;
+            var resolvedTags = (localData && Array.isArray(localData.tags) && localData.tags.length > 0)
+                ? localData.tags
+                : null;
+            if (!resolvedTags && lk && lk.notable_type) {
+                var ntLabelMap = {
+                    'quantum_safe': { label: 'Quantum-Safe', color: '#2dd4bf' },
+                    'dormant_coin': { label: 'Dormant Coin', color: '#fbbf24' },
+                    'non_standard': { label: 'Non-Standard', color: '#fb7185' },
+                    'whale': { label: 'Whale', color: '#f7931a' },
+                    'round_number': { label: 'Round #', color: '#f7931a' },
+                    'large_inscription': { label: 'Inscription', color: '#f7931a' },
+                    'consolidation': { label: 'Consolidation', color: '#f7931a' },
+                    'fan_out': { label: 'Fan-out', color: '#f7931a' },
+                    'fee_outlier': { label: 'Fee Outlier', color: '#f7931a' },
+                    'op_return_msg': { label: 'Message', color: '#f7931a' }
+                };
+                var primaryMeta = ntLabelMap[lk.notable_type] || { label: String(lk.notable_type), color: '#f7931a' };
+                resolvedTags = [primaryMeta];
+                var lkFlags = lk.flags || 0;
+                var secDefs = [
+                    [1 << 22, 'quantum_safe'], [1 << 20, 'dormant_coin'], [1 << 21, 'non_standard'],
+                    [1 << 1, 'fee_outlier'], [1 << 4, 'large_inscription'], [1 << 5, 'round_number'],
+                    [1 << 6, 'op_return_msg'], [1 << 3, 'fan_out'], [1 << 2, 'consolidation'], [1 << 0, 'whale']
+                ];
+                for (var si = 0; si < secDefs.length; si++) {
+                    if ((lkFlags & secDefs[si][0]) !== 0 && secDefs[si][1] !== lk.notable_type) {
+                        var sm = ntLabelMap[secDefs[si][1]];
+                        if (sm) resolvedTags.push({ label: sm.label, color: '#a3b5c7' });
+                    }
+                }
+            }
+
+            // Category badges row
+            if (resolvedTags && resolvedTags.length > 0) {
                 var tagRow = document.createElement('div');
                 tagRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;';
-                for (var ti = 0; ti < localData.tags.length; ti++) {
-                    var tg = localData.tags[ti];
+                for (var ti = 0; ti < resolvedTags.length; ti++) {
+                    var tg = resolvedTags[ti];
                     if (!tg || !tg.label) continue;
                     var tc = tg.color || '#f7931a';
                     var pill = document.createElement('span');
@@ -1382,8 +1419,136 @@
                 container.appendChild(tagRow);
             }
 
-            // Decoded OP_RETURN message callout (strictly textContent, never innerHTML)
-            if (localData && localData.opReturnText) {
+            // Compact Lookout v3 signal strip (Dormant Coin / Quantum-Safe / Non-Standard)
+            var resolvedAgeBlocks = Number((localData && localData.coinAgeBlocks) || (lk && lk.coin_age_blocks) || 0);
+            var resolvedNsReason = (localData && localData.nonstandardReason) || (lk && lk.nonstandard_reason) || null;
+            var resolvedDetailMeta = (localData && localData.detailMeta) || (lk && lk.detail_meta) || null;
+            if (resolvedAgeBlocks > 0 || resolvedNsReason || resolvedDetailMeta) {
+                var lMeta = null;
+                if (typeof resolvedDetailMeta === 'string' && resolvedDetailMeta.length > 0) {
+                    try { lMeta = JSON.parse(resolvedDetailMeta); } catch (_) { lMeta = null; }
+                } else if (resolvedDetailMeta && typeof resolvedDetailMeta === 'object') {
+                    lMeta = resolvedDetailMeta;
+                }
+
+                var appendInfoLine = function(parent, label, valueNodeOrText, accentColor) {
+                    var line = document.createElement('div');
+                    line.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:monospace;font-size:11.5px;line-height:1.45;';
+                    var k = document.createElement('span');
+                    k.style.cssText = 'color:rgba(255,255,255,0.65);flex-shrink:0;';
+                    k.textContent = label;
+                    line.appendChild(k);
+                    if (typeof valueNodeOrText === 'string') {
+                        var v = document.createElement('span');
+                        v.style.cssText = 'color:' + (accentColor || '#ffffff') + ';text-align:right;font-weight:600;';
+                        v.textContent = valueNodeOrText;
+                        line.appendChild(v);
+                    } else if (valueNodeOrText) {
+                        line.appendChild(valueNodeOrText);
+                    }
+                    parent.appendChild(line);
+                };
+
+                // 1. Dormant Coin details (age + clickable origin block + tier)
+                var ageBlocks = resolvedAgeBlocks;
+                if (ageBlocks > 0 || (lMeta && lMeta.dormant_tier)) {
+                    var dBox = document.createElement('div');
+                    dBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.32);display:flex;flex-direction:column;gap:4px;';
+                    var tierMap = {
+                        'satoshi_coinbase': 'Satoshi-era Coinbase',
+                        'p2pk_spend': 'P2PK Spend',
+                        '10y_plus': '10y+ Dormant'
+                    };
+                    if (ageBlocks > 0) {
+                        var yrs = ageBlocks / 52596;
+                        var ageLabel = yrs >= 1 ? (yrs.toFixed(1) + 'y') : (Math.round(ageBlocks / 144) + 'd');
+                        var tierTxt = (lMeta && lMeta.dormant_tier && tierMap[lMeta.dormant_tier]) ? (' \u00b7 ' + tierMap[lMeta.dormant_tier]) : '';
+                        appendInfoLine(dBox, 'Dormant Age', ageLabel + ' (' + ageBlocks.toLocaleString() + ' blocks)' + tierTxt, '#fde68a');
+                    }
+                    if (lMeta && typeof lMeta.origin_height === 'number') {
+                        var origWrap = document.createElement('span');
+                        origWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;';
+                        var origBtn = document.createElement('button');
+                        origBtn.type = 'button';
+                        origBtn.style.cssText = 'color:#fbbf24;font-family:monospace;font-size:11.5px;font-weight:600;background:none;border:none;padding:0;cursor:pointer;text-decoration:underline;';
+                        origBtn.textContent = '#' + lMeta.origin_height.toLocaleString();
+                        (function(oh) {
+                            origBtn.addEventListener('click', function() {
+                                if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
+                                if (typeof window.showBlockDetail === 'function') window.showBlockDetail(oh);
+                            });
+                        })(lMeta.origin_height);
+                        origWrap.appendChild(origBtn);
+                        if (typeof lMeta.dormant_sats === 'number' && lMeta.dormant_sats > 0) {
+                            var amtSpan = document.createElement('span');
+                            amtSpan.style.cssText = 'color:rgba(255,255,255,0.75);font-size:11px;';
+                            amtSpan.textContent = '(' + (lMeta.dormant_sats / 1e8).toFixed(4) + ' BTC)';
+                            origWrap.appendChild(amtSpan);
+                        }
+                        appendInfoLine(dBox, 'Origin Block', origWrap);
+                    }
+                    container.appendChild(dBox);
+                }
+
+                // 2. Quantum-Safe details (PQ family + script stats)
+                if (lMeta && lMeta.pq_family) {
+                    var qBox = document.createElement('div');
+                    qBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.32);display:flex;flex-direction:column;gap:4px;';
+                    var pqLabel = lMeta.pq_family === 'grind_pq_p2wsh' ? 'Grind-PQ P2WSH'
+                        : lMeta.pq_family === 'hash_sig_pq' ? 'Hash-Sig PQ' : String(lMeta.pq_family);
+                    appendInfoLine(qBox, 'PQ Construction', pqLabel, '#99f6e4');
+                    var pqParts = [];
+                    if (typeof lMeta.pq_script_bytes === 'number') pqParts.push(lMeta.pq_script_bytes.toLocaleString() + ' B');
+                    if (typeof lMeta.pq_op_count === 'number') pqParts.push(lMeta.pq_op_count.toLocaleString() + ' ops');
+                    if (typeof lMeta.pq_hash_ops === 'number' && lMeta.pq_hash_ops > 0) pqParts.push(lMeta.pq_hash_ops + ' hash ops');
+                    if (pqParts.length > 0) {
+                        appendInfoLine(qBox, 'Script Profile', pqParts.join(' \u00b7 '), 'rgba(255,255,255,0.88)');
+                    }
+                    container.appendChild(qBox);
+                }
+
+                // 3. Non-Standard policy violation details
+                var nsList = (lMeta && Array.isArray(lMeta.ns_reasons) && lMeta.ns_reasons.length > 0)
+                    ? lMeta.ns_reasons
+                    : (resolvedNsReason ? [resolvedNsReason] : []);
+                if (nsList.length > 0) {
+                    var nsLabels = {
+                        'taproot_annex': 'Taproot Annex',
+                        'unknown_tapleaf': 'Unknown Tapleaf',
+                        'op_success': 'OP_SUCCESS',
+                        'unknown_witness_v': 'Unknown Witness Ver',
+                        'nonstandard_script': 'Non-Std Script',
+                        'bare_multisig_gt3': 'Bare Multisig >3',
+                        'oversized_weight': '>400k WU',
+                        'p2wsh_policy': 'P2WSH Policy',
+                        'invalid_version': 'Unusual Version',
+                        'undersized_tx': '<65B Stripped',
+                        'scriptsig_policy': 'ScriptSig Policy',
+                        'zero_fee_solo': '0-Fee Out-of-Band'
+                    };
+                    var prettyNs = nsList.map(function(code) { return nsLabels[code] || String(code); }).join(', ');
+                    var nsBox = document.createElement('div');
+                    nsBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.32);display:flex;flex-direction:column;gap:4px;';
+                    appendInfoLine(nsBox, 'Policy Violation', prettyNs, '#fecdd3');
+                    container.appendChild(nsBox);
+                }
+            }
+
+            // Decoded OP_RETURN message callout (strictly textContent, never innerHTML).
+            // Prefer the full Core-decoded `apiTx.op_return_text` when longer than any
+            // cached/pre-backfill `localData.opReturnText` string.
+            var resolvedOpRet = '';
+            var candidates = [
+                apiTx && apiTx.op_return_text ? String(apiTx.op_return_text) : '',
+                localData && localData.opReturnText ? String(localData.opReturnText) : '',
+                lk && lk.op_return_text ? String(lk.op_return_text) : ''
+            ];
+            for (var ci = 0; ci < candidates.length; ci++) {
+                if (candidates[ci].length > resolvedOpRet.length) {
+                    resolvedOpRet = candidates[ci];
+                }
+            }
+            if (resolvedOpRet) {
                 var msgBox = document.createElement('div');
                 msgBox.style.cssText = 'margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,165,0,0.08);border:1px solid rgba(255,165,0,0.35);';
                 var msgHead = document.createElement('div');
@@ -1400,14 +1565,14 @@
                         btn.textContent = 'Copied!';
                         setTimeout(function() { btn.textContent = 'Copy'; }, 1400);
                     });
-                })(String(localData.opReturnText), copyMsgBtn);
+                })(resolvedOpRet, copyMsgBtn);
                 msgHead.appendChild(msgLabel);
                 msgHead.appendChild(copyMsgBtn);
                 msgBox.appendChild(msgHead);
 
                 var msgBody = document.createElement('div');
-                msgBody.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.5;color:#ffffff;white-space:pre-wrap;word-break:break-word;';
-                msgBody.textContent = String(localData.opReturnText);
+                msgBody.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.5;color:#ffffff;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;';
+                msgBody.textContent = resolvedOpRet;
                 msgBox.appendChild(msgBody);
                 container.appendChild(msgBox);
             }
@@ -1614,7 +1779,7 @@
 
                 // Rebuild cleanly into unified, logically grouped sections (no duplicates)
                 body.textContent = '';
-                appendBanners(body, tx.landmarks);
+                appendBanners(body, tx.landmarks, tx);
                 body.appendChild(bdCopyRow('TXID', shortTxid, txid));
 
                 // -- Confirmation --

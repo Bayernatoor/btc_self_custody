@@ -399,7 +399,7 @@ pub fn ChartCard(
                     </div>
                 </Show>
             })}
-            <div class="h-[320px] sm:h-[360px] lg:h-[390px] xl:h-[460px] 2xl:h-[540px] relative">
+            <div class="h-[320px] sm:h-[360px] lg:h-[clamp(320px,50svh,520px)] relative">
                 <Chart id=chart_id.clone() option=option class="w-full h-full".to_string()/>
                 // Show loading skeleton when chart data is empty or range is transitioning
                 <Show when=move || option.get().is_empty() || loading.get()>

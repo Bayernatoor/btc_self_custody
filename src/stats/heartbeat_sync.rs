@@ -173,7 +173,7 @@ pub struct TxFlags(pub u32);
 
 impl TxFlags {
     pub const NONE: u32 = 0;
-    // Notable flags (bits 0..=6, preserved identically for JS compatibility)
+    // Notable flags (bits 0..=6 + bits 20..=22, preserved identically for JS compatibility)
     pub const WHALE: u32 = 1 << 0;
     pub const FEE_OUTLIER: u32 = 1 << 1;
     pub const CONSOLIDATION: u32 = 1 << 2;
@@ -187,7 +187,10 @@ impl TxFlags {
         | Self::FAN_OUT
         | Self::LARGE_INSCRIPTION
         | Self::ROUND_NUMBER
-        | Self::OP_RETURN_MSG;
+        | Self::OP_RETURN_MSG
+        | Self::DORMANT_COIN
+        | Self::NON_STANDARD
+        | Self::QUANTUM_SAFE;
     pub const ALL: u32 = Self::NOTABLE_MASK;
 
     // Protocol & X-Ray flags (bits 7..=17)
@@ -222,7 +225,13 @@ impl TxFlags {
     /// Provably entered via BIP-331 1P1C package relay (0-fee parent rescued by
     /// a paying child, or child paying 100% of a 0-fee parent's package fee).
     pub const PACKAGE_1P1C: u32 = 1 << 19;
-    // Bits 20..=22 reserved for Lookout v3 categories (Dormant, Non-Standard, Quantum-Safe).
+    /// Ancient/dormant UTXO spend (10y+ Satoshi-era/P2PK coinbase of any value,
+    /// 10y+ P2PK spend >= 1 BTC, or 10y+ spend of any script >= 1 BTC).
+    pub const DORMANT_COIN: u32 = 1 << 20;
+    /// Confirmed transaction violating Bitcoin Core default `IsStandardTx()` policy.
+    pub const NON_STANDARD: u32 = 1 << 21;
+    /// Script-level post-quantum construction (Grind-PQ P2WSH, PQB, QSB / Winternitz).
+    pub const QUANTUM_SAFE: u32 = 1 << 22;
     /// Non-zero-fee CPFP fee-bump rescue where a child lifts the effective
     /// package fee rate by at least 1.5x and +1.0 sat/vB over the parent rate.
     pub const PACKAGE_CPFP: u32 = 1 << 23;
@@ -331,6 +340,9 @@ impl TxFlags {
             Some("large_inscription") => Self::LARGE_INSCRIPTION,
             Some("round_number") => Self::ROUND_NUMBER,
             Some("op_return_msg") => Self::OP_RETURN_MSG,
+            Some("dormant_coin") => Self::DORMANT_COIN,
+            Some("non_standard") => Self::NON_STANDARD,
+            Some("quantum_safe") => Self::QUANTUM_SAFE,
             _ => Self::NONE,
         }
     }

@@ -195,6 +195,9 @@ fn fmt_elapsed_live(wait_secs: u64) -> String {
 /// Map a `notable_type` slug to its concise uppercase wire label.
 fn wire_kind_label(slug: &str) -> &'static str {
     match slug {
+        "quantum_safe" => "Quantum-Safe",
+        "dormant_coin" => "Dormant",
+        "non_standard" => "Non-Standard",
         "whale" => "Whale",
         "op_return_msg" => "OP_RETURN",
         "round_number" => "Round Amt",
@@ -221,11 +224,59 @@ fn format_wire_entry(tx: &NotableTxInfo) -> (String, String, bool) {
     };
 
     match tx.notable_type.as_str() {
+        "dormant_coin" => {
+            let years = tx.coin_age_blocks as f64 / 52_596.0;
+            let main = if years >= 1.0 {
+                format!("{years:.1}y dormant")
+            } else {
+                format!("{} blocks", format_number(tx.coin_age_blocks))
+            };
+            (main, fmt_btc_sats(disp_sats), false)
+        }
+        "non_standard" => {
+            let main = match tx.nonstandard_reason.as_deref() {
+                Some("taproot_annex") => "Taproot Annex",
+                Some("unknown_tapleaf") => "Unknown Tapleaf",
+                Some("op_success") => "OP_SUCCESS",
+                Some("unknown_witness_v") => "Unknown Witness",
+                Some("nonstandard_script") => "Non-Std Script",
+                Some("bare_multisig_gt3") => "Bare Multisig >3",
+                Some("oversized_weight") => ">400k WU",
+                Some("p2wsh_policy") => "P2WSH Policy",
+                Some("invalid_version") => "Unusual Version",
+                Some("undersized_tx") => "<65B Stripped",
+                Some("scriptsig_policy") => "ScriptSig Policy",
+                Some("zero_fee_solo") => "0-Fee Out-of-Band",
+                _ => "Non-Standard",
+            };
+            (main.to_string(), fmt_btc_sats(disp_sats), false)
+        }
+        "quantum_safe" => {
+            let family = tx
+                .detail_meta
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .and_then(|v| {
+                    v.get("pq_family").and_then(|f| f.as_str()).map(|s| match s
+                    {
+                        "grind_pq_p2wsh" => "Grind-PQ P2WSH",
+                        "hash_sig_pq" => "Hash-Sig PQ",
+                        _ => "PQ Script",
+                    })
+                })
+                .unwrap_or("PQ Script");
+            (family.to_string(), fmt_btc_sats(disp_sats), false)
+        }
         "op_return_msg" => {
             if let Some(ref msg) = tx.op_return_text {
                 if !msg.trim().is_empty() {
-                    let clipped: String = msg.chars().take(72).collect();
-                    return (format!("\"{clipped}\""), String::new(), true);
+                    let quoted = if msg.chars().count() > 72 {
+                        let clipped: String = msg.chars().take(72).collect();
+                        format!("\"{clipped}\u{2026}\"")
+                    } else {
+                        format!("\"{msg}\"")
+                    };
+                    return (quoted, String::new(), true);
                 }
             }
             (fmt_btc_sats(disp_sats), fmt_usd_compact(disp_usd), false)
@@ -2183,7 +2234,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                                 >
                                                     // Mobile top line: kind + status/age; Desktop inline left cluster
                                                     <div class="flex items-baseline justify-between sm:justify-start gap-2.5 min-w-0 w-full sm:w-auto">
-                                                        <span class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a3b5c7] sm:w-[78px] shrink-0">
+                                                        <span class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a3b5c7] sm:w-[100px] whitespace-nowrap shrink-0">
                                                             {kind}
                                                         </span>
                                                         <span class="sm:hidden text-[11.5px] font-mono tabular-nums text-white/65 whitespace-nowrap shrink-0">
@@ -2364,6 +2415,9 @@ mod tests {
             inscription_bytes: 0,
             inscription_mime: None,
             confirmed_at: None,
+            coin_age_blocks: 0,
+            nonstandard_reason: None,
+            detail_meta: None,
         };
         let (main, sub, quote) = format_wire_entry(&tx);
         assert_eq!(main, "\"Hello Bitcoin\"");

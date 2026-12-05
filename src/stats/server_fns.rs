@@ -1406,9 +1406,15 @@ pub async fn fetch_notable_top(
         .map(str::to_string);
 
     // Prevent crafted ancient `since` values from triggering multi-million-row
-    // sorts on non-whale categories without dedicated per-metric indexes.
+    // sorts on non-indexed categories. `whale`, `dormant_coin` (indexed by
+    // `idx_notable_dormant_age`), and `quantum_safe` (indexed by
+    // `idx_notable_flag_quantum_safe`) support all-time leaderboards cleanly.
     if let Some(ref t) = norm_type {
-        if t != "whale" && !unconf_only {
+        if t != "whale"
+            && t != "dormant_coin"
+            && t != "quantum_safe"
+            && !unconf_only
+        {
             let now = chrono::Utc::now().timestamp().max(0) as u64;
             let min_allowed = now.saturating_sub(35 * 86_400);
             if since == 0 || since < min_allowed {
@@ -1434,6 +1440,21 @@ pub async fn fetch_notable_top(
     .await
     .map_err(|e| internal_err("Task join", e))??;
     Ok(rows.into_iter().map(NotableTxInfo::from).collect())
+}
+
+/// Fast count of observed script-level post-quantum spends (`TxFlags::QUANTUM_SAFE`)
+/// for the Post-Quantum page cross-link to The Lookout.
+#[server(prefix = "/api", endpoint = "quantum_safe_count")]
+pub async fn fetch_quantum_safe_count() -> Result<u64, ServerFnError> {
+    let state = state().await?;
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+        super::db::count_quantum_safe_notables(&conn)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
+    .map_err(|e| internal_err("Task join", e))?
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
