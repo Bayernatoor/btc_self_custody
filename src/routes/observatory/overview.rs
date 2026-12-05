@@ -260,6 +260,7 @@ fn format_wire_entry(tx: &NotableTxInfo) -> (String, String, bool) {
                     v.get("pq_family").and_then(|f| f.as_str()).map(|s| match s
                     {
                         "grind_pq_p2wsh" => "Grind-PQ P2WSH",
+                        "pqb_v1" => "PQB v1",
                         "hash_sig_pq" => "Hash-Sig PQ",
                         _ => "PQ Script",
                     })

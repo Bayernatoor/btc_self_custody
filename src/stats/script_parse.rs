@@ -442,6 +442,10 @@ const OP_HASH160: u8 = 0xa9;
 const OP_HASH256: u8 = 0xaa;
 const OP_CODESEPARATOR: u8 = 0xab;
 const OP_CHECKSIG: u8 = 0xac;
+const OP_PICK: u8 = 0x79;
+const OP_ROLL: u8 = 0x7a;
+const OP_RIPEMD160: u8 = 0xa6;
+const OP_SHA1: u8 = 0xa7;
 const OP_CHECKSIGVERIFY: u8 = 0xad;
 const OP_CHECKMULTISIG: u8 = 0xae;
 const OP_CHECKSIGADD: u8 = 0xba;
@@ -453,7 +457,12 @@ pub enum PqScriptFamily {
     /// in block 978,456): table of 20B/32B hash commitments + `OP_CODESEPARATOR`
     /// + `OP_SIZE` + repeated `OP_CHECKSIG[VERIFY]` + hash equality checks.
     GrindPqP2wsh,
-    /// Hash-based signature scheme in Bitcoin Script (PQB, QSB, Winternitz OTS,
+    /// Post-Quantum Bitcoin v1 (`PQB v1`, e.g. `d7984f9a...` in block 978,800):
+    /// large bare or witness hash-table lock using `OP_ROLL`/`OP_PICK` indexing
+    /// over dozens of 20B/32B hash commitments with `OP_HASH160`/`OP_RIPEMD160`/
+    /// `OP_SHA256`/`OP_SHA1` + `OP_EQUAL[VERIFY]`.
+    PqbV1,
+    /// Hash-based signature scheme in Bitcoin Script (QSB, Winternitz OTS,
     /// Lamport): large script with dense hash opcodes paired with `OP_SIZE`
     /// preimage checks or `OP_IF`/`OP_NOTIF` hash-ladder branches.
     HashSigPq,
@@ -463,6 +472,7 @@ impl PqScriptFamily {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::GrindPqP2wsh => "grind_pq_p2wsh",
+            Self::PqbV1 => "pqb_v1",
             Self::HashSigPq => "hash_sig_pq",
         }
     }
@@ -470,6 +480,7 @@ impl PqScriptFamily {
     pub const fn label(self) -> &'static str {
         match self {
             Self::GrindPqP2wsh => "Grind-PQ P2WSH",
+            Self::PqbV1 => "PQB v1",
             Self::HashSigPq => "Hash-Sig / Winternitz",
         }
     }
@@ -505,6 +516,7 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
     let mut hash_ops = 0u32;
     let mut has_hash_equalverify = false;
     let mut if_ops = 0u32;
+    let mut roll_pick_ops = 0u32;
     // Allow either `OP_HASH* OP_EQUAL[VERIFY]` (table-indexed layout) or
     // `OP_HASH* <20B|32B digest> OP_EQUAL[VERIFY]` (inline commitment layout).
     let mut hash_eq_window: u8 = 0;
@@ -562,9 +574,14 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
                     checksig_ops += 1;
                     hash_eq_window = 0;
                 }
-                OP_HASH160 | OP_SHA256 | OP_HASH256 => {
+                OP_RIPEMD160 | OP_SHA1 | OP_HASH160 | OP_SHA256
+                | OP_HASH256 => {
                     hash_ops += 1;
                     hash_eq_window = 2;
+                }
+                OP_PICK | OP_ROLL => {
+                    roll_pick_ops += 1;
+                    hash_eq_window = 0;
                 }
                 OP_EQUAL | OP_EQUALVERIFY => {
                     if hash_eq_window > 0 {
@@ -602,7 +619,26 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
         });
     }
 
-    // 2. Hash-based PQ signatures (PQB, QSB, Winternitz OTS, Lamport).
+    // 2. PQB v1 / table-indexed hash-commitment PQ locks (e.g. `d7984f9a...`
+    // in block 978,800: 4.7 KB bare scriptPubKey with 150+ 20B commitments,
+    // OP_ROLL/OP_PICK table lookups, and OP_HASH160/OP_RIPEMD160/OP_SHA1/OP_SHA256).
+    if script.len() >= 500
+        && commitments >= 24
+        && hash_ops >= 12
+        && roll_pick_ops >= 16
+        && has_hash_equalverify
+    {
+        return Some(PqScriptMatch {
+            family: PqScriptFamily::PqbV1,
+            script_bytes: script.len(),
+            opcodes,
+            commitments,
+            checksig_ops,
+            hash_ops,
+        });
+    }
+
+    // 3. Hash-based PQ signatures (QSB, Winternitz OTS, Lamport).
     // Guard against ordinary large `pkh()` Miniscript trees (`OP_IF ... OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG ...`)
     // where `hash_ops` tracks `checksig_ops` 1:1.
     if script.len() >= 500
@@ -1220,6 +1256,28 @@ mod tests {
         let wm = classify_pq_script(&wots).expect("must detect Hash-Sig PQ");
         assert_eq!(wm.family, PqScriptFamily::HashSigPq);
         assert_eq!(wm.hash_ops, 20);
+
+        // PQB v1 bare/witness table-indexed PQ lock (mirrors d7984f9a... in #978,800)
+        let mut pqb = Vec::new();
+        for i in 0u8..36 {
+            push_bytes(&mut pqb, &[i; 20]);
+        }
+        for _ in 0..18 {
+            push_bytes(&mut pqb, &[14]);
+            pqb.push(OP_ROLL);
+        }
+        for _ in 0..6 {
+            pqb.push(OP_HASH160);
+            pqb.push(OP_EQUALVERIFY);
+            pqb.push(OP_RIPEMD160);
+            pqb.push(OP_EQUALVERIFY);
+        }
+        pqb.push(OP_SHA1);
+        pqb.push(OP_EQUALVERIFY);
+        let pm = classify_pq_script(&pqb).expect("must detect PQB v1");
+        assert_eq!(pm.family, PqScriptFamily::PqbV1);
+        assert_eq!(pm.commitments, 36);
+        assert_eq!(pm.hash_ops, 13);
     }
 
     #[test]

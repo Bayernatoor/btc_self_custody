@@ -589,7 +589,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     type="button"
                     aria-expanded=move || if info_open.get() { "true" } else { "false" }
                     class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#f7931a]/45 text-[#f7931a] hover:border-[#f7931a]/80 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
-                    title="About The Lookout"
+                    data-tip="About The Lookout"
                     on:click=move |_| set_info_open.update(|v| *v = !*v)
                 >
                     <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
@@ -719,7 +719,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                             set_search_input.set(String::new());
                                         }
                                     }
-                                    title=desc
+                                    data-tip=desc
                                     class=move || {
                                         let searching = active_search.get().is_some();
                                         let active = !searching && active_filter.get() == f;
@@ -792,7 +792,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                         <button
                             type="button"
                             aria-label="Clear search"
-                            title="Clear search"
+                            data-tip="Clear search"
                             on:click=move |_| {
                                 set_page.set(0);
                                 set_search_input.set(String::new());
@@ -872,7 +872,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         set_search_input.set(String::new());
                                     }
                                     class="p-0.5 rounded-full hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
-                                    title="Clear search"
+                                    data-tip="Clear search"
                                 >
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M18 6 6 18M6 6l12 12"/>
@@ -1135,7 +1135,7 @@ fn StatsCards(
                                         show_tx_detail(&top_txid_click);
                                     }
                                 }
-                                title=if has_top_tx { "Open largest transaction details" } else { "" }
+                                data-tip=if has_top_tx { "Open largest transaction details" } else { "" }
                                 class=if has_top_tx {
                                     "group text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-xl p-3 sm:p-4 transition-colors cursor-pointer min-w-0"
                                 } else {
@@ -1171,7 +1171,7 @@ fn StatsCards(
                                         set_active_filter.set(tf);
                                     }
                                 }
-                                title=if top_filter.is_some() { "Filter by top category" } else { "" }
+                                data-tip=if top_filter.is_some() { "Filter by top category" } else { "" }
                                 class=if top_filter.is_some() {
                                     "group text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-xl p-3 sm:p-4 transition-colors cursor-pointer min-w-0"
                                 } else {
@@ -1501,12 +1501,12 @@ fn TxTableRows(
             <td class=usd_cls>
                 {usd_str}
             </td>
-            <td class=detail_cls title=detail_title>
+            <td class=detail_cls data-tip=detail_title>
                 <span>{detail_main}</span>
                 {origin_block.map(|oh| view! {
                     <button
                         type="button"
-                        title=format!("Inspect origin block #{}", format_number(oh))
+                        data-tip=format!("Inspect origin block #{}", format_number(oh))
                         on:click=move |ev| {
                             ev.stop_propagation();
                             show_block_detail(oh);
@@ -1552,7 +1552,7 @@ fn TxTableRows(
                     </span>
                     <button
                         type="button"
-                        title="Copy full TXID"
+                        data-tip="Copy full TXID"
                         aria-label="Copy transaction ID"
                         class="p-1.5 rounded-md text-white/65 hover:text-[#f7931a] hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
                         on:keydown=move |ev| {
@@ -1796,6 +1796,7 @@ fn pretty_nonstandard_reason(code: &str) -> &'static str {
 fn pretty_pq_family(slug: &str) -> &'static str {
     match slug {
         "grind_pq_p2wsh" => "Grind-PQ P2WSH",
+        "pqb_v1" => "PQB v1",
         "hash_sig_pq" => "Hash-Sig PQ",
         _ => "PQ Script",
     }

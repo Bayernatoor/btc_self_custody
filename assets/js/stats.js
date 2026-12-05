@@ -1048,6 +1048,11 @@
                         archLink.href = lm.slug ? '/observatory/archives?category=all#' + lm.slug : '/observatory/archives';
                         archLink.style.cssText = 'color:rgba(247,147,26,0.9);text-decoration:none;';
                         archLink.textContent = 'Read in The Archives \u2192';
+                        archLink.addEventListener('click', function(e) {
+                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                window.closeBlockDetail();
+                            }
+                        });
                         lmActions.appendChild(archLink);
                         card.appendChild(lmActions);
 
@@ -1186,6 +1191,11 @@
                     hbLink.textContent = 'View in Heartbeat \u2192';
                     hbLink.addEventListener('mouseenter', function() { hbLink.style.opacity = '1'; });
                     hbLink.addEventListener('mouseleave', function() { hbLink.style.opacity = '0.85'; });
+                    hbLink.addEventListener('click', function(e) {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                            window.closeBlockDetail();
+                        }
+                    });
                     ekgHeader.appendChild(hbLink);
                 }
                 body.appendChild(ekgHeader);
@@ -1234,6 +1244,8 @@
         _blockDetailReqId++;
         var modal = document.getElementById('block-detail-modal');
         if (modal) modal.classList.add('hidden');
+        var tip = document.getElementById('btc-tooltip');
+        if (tip) tip.classList.remove('visible');
     };
 
     // ── Transaction detail cache + polite hover prefetch ────
@@ -1427,6 +1439,11 @@
                         archLink.href = lm.slug ? '/observatory/archives?category=all#' + lm.slug : '/observatory/archives';
                         archLink.style.cssText = 'color:rgba(247,147,26,0.9);text-decoration:none;';
                         archLink.textContent = 'Read in The Archives \u2192';
+                        archLink.addEventListener('click', function(e) {
+                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                window.closeTxDetail();
+                            }
+                        });
                         lmActions.appendChild(archLink);
                         card.appendChild(lmActions);
                     }
@@ -1563,6 +1580,7 @@
                     var qBox = document.createElement('div');
                     qBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.32);display:flex;flex-direction:column;gap:4px;';
                     var pqLabel = lMeta.pq_family === 'grind_pq_p2wsh' ? 'Grind-PQ P2WSH'
+                        : lMeta.pq_family === 'pqb_v1' ? 'PQB v1'
                         : lMeta.pq_family === 'hash_sig_pq' ? 'Hash-Sig PQ' : String(lMeta.pq_family);
                     appendInfoLine(qBox, 'Experimental PQ Script', pqLabel, '#99f6e4');
                     var pqParts = [];
@@ -1737,7 +1755,7 @@
                     if (it && it.copy && showLabel) {
                         var copyBtn = document.createElement('button');
                         copyBtn.type = 'button';
-                        copyBtn.title = 'Click to copy: ' + it.copy;
+                        copyBtn.setAttribute('data-tip', 'Click to copy: ' + it.copy);
                         copyBtn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;background:none;border:none;padding:0;color:rgba(255,255,255,0.85);font-family:monospace;font-size:11px;cursor:pointer;text-align:left;';
                         var txtSpan = document.createElement('span');
                         txtSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
@@ -1769,7 +1787,7 @@
                     } else if (showLabel) {
                         var plain = document.createElement('span');
                         plain.style.cssText = 'font-family:monospace;font-size:11px;color:rgba(255,255,255,0.8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                        plain.title = rawLabel;
+                        plain.setAttribute('data-tip', rawLabel);
                         plain.textContent = displayLabel;
                         left.appendChild(plain);
                     }
@@ -1821,6 +1839,8 @@
                 var statusLbl = document.createElement('span');
                 statusLbl.className = 'bd-label';
                 statusLbl.textContent = 'Status';
+                var statusRight = document.createElement('span');
+                statusRight.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;';
                 var statusVal = document.createElement('span');
                 statusVal.className = 'bd-val';
                 if (tx.replaced) {
@@ -1833,8 +1853,33 @@
                     statusVal.textContent = 'Unconfirmed (Mempool)';
                     statusVal.style.color = '#f7931a';
                 }
+                statusRight.appendChild(statusVal);
+                var onHeartbeat = typeof window !== 'undefined'
+                    && window.location
+                    && window.location.pathname.indexOf('/observatory/heartbeat') === 0;
+                if (!onHeartbeat) {
+                    var hbLink = document.createElement('a');
+                    hbLink.href = '/observatory/heartbeat?tx=' + encodeURIComponent(txid);
+                    hbLink.setAttribute('data-tip', 'Locate and pin this transaction on the Heartbeat canvas');
+                    hbLink.style.cssText = 'display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:9999px;font-family:var(--font-inter),sans-serif;font-size:11px;font-weight:500;color:#f7931a;background:rgba(247,147,26,0.10);border:1px solid rgba(247,147,26,0.35);text-decoration:none;transition:background 0.15s,border-color 0.15s;white-space:nowrap;';
+                    hbLink.textContent = 'See on Heartbeat \u2192';
+                    hbLink.addEventListener('mouseenter', function() {
+                        hbLink.style.background = 'rgba(247,147,26,0.20)';
+                        hbLink.style.borderColor = 'rgba(247,147,26,0.65)';
+                    });
+                    hbLink.addEventListener('mouseleave', function() {
+                        hbLink.style.background = 'rgba(247,147,26,0.10)';
+                        hbLink.style.borderColor = 'rgba(247,147,26,0.35)';
+                    });
+                    hbLink.addEventListener('click', function(e) {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                            window.closeTxDetail();
+                        }
+                    });
+                    statusRight.appendChild(hbLink);
+                }
                 statusRow.appendChild(statusLbl);
-                statusRow.appendChild(statusVal);
+                statusRow.appendChild(statusRight);
                 body.appendChild(statusRow);
 
                 if (tx.replaced && tx.rbf && tx.rbf.final_txid) {
@@ -1847,7 +1892,7 @@
                     repBtn.type = 'button';
                     repBtn.style.cssText = 'color:#f7931a;font-family:monospace;font-size:12px;background:rgba(247,147,26,0.12);border:1px solid rgba(247,147,26,0.4);border-radius:6px;padding:2px 8px;cursor:pointer;';
                     var finId = String(tx.rbf.final_txid);
-                    repBtn.title = 'Inspect replacement ' + finId;
+                    repBtn.setAttribute('data-tip', 'Inspect replacement ' + finId);
                     repBtn.textContent = finId.substring(0, 10) + '\u2026' + finId.slice(-6) + ' \u2192';
                     (function(nextId) {
                         repBtn.addEventListener('click', function() {
@@ -2118,7 +2163,7 @@
                 if (lfs) body.appendChild(bdRow('First Seen', lfs));
             }
         }
-        loadingRow = bdRow('', 'Loading node details...');
+        loadingRow = bdRow('', 'Loading transaction details...');
         body.appendChild(bdDivider());
         body.appendChild(loadingRow);
         body.appendChild(bdDivider());
@@ -2130,14 +2175,14 @@
             .then(function(tx) {
                 if (reqId !== _txDetailReqId) return;
                 if (!tx) {
-                    if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
+                    if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Transaction details unavailable';
                     return;
                 }
                 renderFullTx(tx);
             })
             .catch(function() {
                 if (reqId !== _txDetailReqId) return;
-                if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Node details unavailable';
+                if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Transaction details unavailable';
             });
     };
 
@@ -2145,7 +2190,15 @@
         _txDetailReqId++;
         var modal = document.getElementById('tx-detail-modal');
         if (modal) modal.classList.add('hidden');
+        var tip = document.getElementById('btc-tooltip');
+        if (tip) tip.classList.remove('visible');
     };
+
+    // Close open detail modals on browser Back/Forward navigation
+    window.addEventListener('popstate', function() {
+        window.closeBlockDetail();
+        window.closeTxDetail();
+    });
 
     // Global Escape key handler for modals
     document.addEventListener('keydown', function(e) {
