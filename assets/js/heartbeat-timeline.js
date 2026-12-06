@@ -259,9 +259,10 @@ export var TX_PACKAGE       = 1 << 18;
 export var TX_PACKAGE_1P1C  = 1 << 19;
 export var TX_PACKAGE_CPFP  = 1 << 23;
 export var TX_PACKAGE_CHAIN = 1 << 24;
+export var TX_COINJOIN      = 1 << 25;
 
-// Map raw TxFlags bits into the 15-bit X-Ray filter bitmask (bits 0..=11 top
-// pills + bits 12..=14 contextual Packages sub-filters), matching
+// Map raw TxFlags bits into the 16-bit X-Ray filter bitmask (bits 0..=12 top
+// pills + bits 13..=15 contextual Packages sub-filters), matching
 // `txMatchesXRayMask` 1:1 so column LOD summaries index the exact same space
 // as `_hb._spotlightXray`.
 export function txXRayPillMask(flags) {
@@ -281,10 +282,11 @@ export function txXRayPillMask(flags) {
     if (f & TX_NOTABLE_MASK) m |= (1 << 10);
     if (f & TX_PACKAGE) {
         m |= (1 << 11);
-        if (f & TX_PACKAGE_1P1C) m |= (1 << 12);
-        if (f & TX_PACKAGE_CPFP) m |= (1 << 13);
-        if (f & TX_PACKAGE_CHAIN) m |= (1 << 14);
+        if (f & TX_PACKAGE_1P1C) m |= (1 << 13);
+        if (f & TX_PACKAGE_CPFP) m |= (1 << 14);
+        if (f & TX_PACKAGE_CHAIN) m |= (1 << 15);
     }
+    if (f & TX_COINJOIN) m |= (1 << 12);
     return m;
 }
 
@@ -305,9 +307,10 @@ export function txMatchesXRayMask(flags, xrayMask) {
     if ((xrayMask & (1 << 9)) && !(f & TX_MULTISIG)) return false;
     if ((xrayMask & (1 << 10)) && !(f & TX_NOTABLE_MASK)) return false;
     if ((xrayMask & (1 << 11)) && !(f & TX_PACKAGE)) return false;
-    if ((xrayMask & (1 << 12)) && ((f & (TX_PACKAGE | TX_PACKAGE_1P1C)) !== (TX_PACKAGE | TX_PACKAGE_1P1C))) return false;
-    if ((xrayMask & (1 << 13)) && ((f & (TX_PACKAGE | TX_PACKAGE_CPFP)) !== (TX_PACKAGE | TX_PACKAGE_CPFP))) return false;
-    if ((xrayMask & (1 << 14)) && ((f & (TX_PACKAGE | TX_PACKAGE_CHAIN)) !== (TX_PACKAGE | TX_PACKAGE_CHAIN))) return false;
+    if ((xrayMask & (1 << 12)) && !(f & TX_COINJOIN)) return false;
+    if ((xrayMask & (1 << 13)) && ((f & (TX_PACKAGE | TX_PACKAGE_1P1C)) !== (TX_PACKAGE | TX_PACKAGE_1P1C))) return false;
+    if ((xrayMask & (1 << 14)) && ((f & (TX_PACKAGE | TX_PACKAGE_CPFP)) !== (TX_PACKAGE | TX_PACKAGE_CPFP))) return false;
+    if ((xrayMask & (1 << 15)) && ((f & (TX_PACKAGE | TX_PACKAGE_CHAIN)) !== (TX_PACKAGE | TX_PACKAGE_CHAIN))) return false;
     return true;
 }
 

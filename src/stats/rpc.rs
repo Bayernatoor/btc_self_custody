@@ -1353,20 +1353,50 @@ pub(crate) fn has_taproot_annex(witness: &[&[u8]]) -> bool {
     script_parse::is_valid_taproot_control_block(witness[witness.len() - 2])
 }
 
-/// Structural CoinJoin heuristic: `>= 5` inputs AND at least 5 spendable outputs
-/// sharing an identical value `>= 10_000` sats. Returns `Some(equal_pool_sats)`
-/// (sum of outputs at the largest qualifying equal denomination).
+/// Structural CoinJoin heuristic combining equal-denomination detection with
+/// mempool.space's anti-false-positive guards:
+/// - `>= 5` inputs and `>= 5` spendable outputs
+/// - Balanced I/O ratio (`input_count < 5 * total_output_count && total_output_count < 5 * input_count`),
+///   excluding `>= 5:1` consolidations and `<= 1:5` exchange batch payouts
+/// - Not token/data-related (`!has_op_return_or_inscription`)
+/// - Zero address reuse: no duplicate `scriptPubKey` among spendable outputs
+///   (and no input-to-output script reuse when known via `has_input_output_reuse`)
+/// - At least 5 spendable outputs sharing an exact value `>= 10_000` sats
+///
+/// Returns `Some(equal_pool_sats)` (sum of outputs at the largest qualifying
+/// equal denomination). Preserves Whirlpool, WabiSabi, and JoinMarket rounds
+/// (including remixes whose inputs share a prior CoinJoin txid).
 pub(crate) fn detect_coinjoin(
     input_count: usize,
-    spendable_values: &[u64],
+    total_output_count: usize,
+    spendable_outputs: &[(u64, [u8; 32])],
+    has_op_return_or_inscription: bool,
+    has_input_output_reuse: bool,
 ) -> Option<u64> {
-    if input_count < 5 || spendable_values.len() < 5 {
+    if has_op_return_or_inscription
+        || has_input_output_reuse
+        || input_count < 5
+        || total_output_count < 5
+        || spendable_outputs.len() < 5
+        || input_count >= total_output_count.saturating_mul(5)
+        || total_output_count >= input_count.saturating_mul(5)
+    {
         return None;
     }
-    // Sort a small scratch slice of qualifying outputs (>= 10,000 sats).
-    let mut vals: Vec<u64> = spendable_values
+
+    // Zero output address reuse anywhere in the transaction (even on dust).
+    let mut spk_hashes: Vec<[u8; 32]> =
+        spendable_outputs.iter().map(|&(_, h)| h).collect();
+    spk_hashes.sort_unstable();
+    if spk_hashes.windows(2).any(|w| w[0] == w[1]) {
+        return None;
+    }
+
+    // All spendable scripts are unique, so equal-value runs >= 10,000 sats
+    // directly measure distinct-script equal denominations.
+    let mut vals: Vec<u64> = spendable_outputs
         .iter()
-        .copied()
+        .map(|&(v, _)| v)
         .filter(|&v| v >= 10_000)
         .collect();
     if vals.len() < 5 {
@@ -2493,7 +2523,19 @@ impl BitcoinRpc {
                 }
 
                 // --- Outputs ---
-                let mut tx_spendable_values: Vec<u64> = Vec::new();
+                let vout_len = tx["vout"].as_array().map_or(0, Vec::len);
+                let cj_eligible = !tx_has_inscription
+                    && tx_in_count >= 5
+                    && vout_len >= 5
+                    && tx_in_count < vout_len.saturating_mul(5)
+                    && vout_len < tx_in_count.saturating_mul(5);
+                let mut tx_spendable_outputs: Vec<(u64, [u8; 32])> =
+                    if cj_eligible {
+                        Vec::with_capacity(vout_len)
+                    } else {
+                        Vec::new()
+                    };
+                let mut tx_has_op_return = false;
                 let mut tx_has_reuse = false;
                 let mut tx_reuse_value = 0u64;
                 if let Some(vouts) = tx["vout"].as_array() {
@@ -2503,6 +2545,9 @@ impl BitcoinRpc {
                             vout["scriptPubKey"]["hex"].as_str().unwrap_or("");
                         let raw_spk = script_parse::decode_hex(spk_hex)
                             .unwrap_or_default();
+                        if raw_spk.first() == Some(&0x6a) {
+                            tx_has_op_return = true;
+                        }
                         let unspendable = is_unspendable_bytes(&raw_spk);
                         if unspendable {
                             unspendable_output_count += 1;
@@ -2514,7 +2559,14 @@ impl BitcoinRpc {
                         total_output_value += sats;
                         if !unspendable {
                             apply_utxo_delta(&mut ext, &raw_spk, sats, 1);
-                            tx_spendable_values.push(sats);
+                            if cj_eligible && !tx_has_op_return {
+                                tx_spendable_outputs.push((
+                                    sats,
+                                    super::notable::hash_script_pubkey(
+                                        &raw_spk,
+                                    ),
+                                ));
+                            }
                             if sats <= 546 {
                                 ext.dust_output_count += 1;
                             }
@@ -2629,9 +2681,13 @@ impl BitcoinRpc {
                     ext.same_tx_reuse_tx_count += 1;
                     ext.same_tx_reuse_value += tx_reuse_value;
                 }
-                if let Some(pool) =
-                    detect_coinjoin(tx_in_count, &tx_spendable_values)
-                {
+                if let Some(pool) = detect_coinjoin(
+                    tx_in_count,
+                    vout_len,
+                    &tx_spendable_outputs,
+                    tx_has_op_return || tx_has_inscription,
+                    tx_has_reuse,
+                ) {
                     ext.coinjoin_tx_count += 1;
                     ext.coinjoin_value += pool;
                 }
@@ -5038,5 +5094,104 @@ mod raw_parity {
         );
         assert_eq!(tip.as_u64(), Some(978_774));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn detect_coinjoin_requires_distinct_scripts() {
+        let spk = |id: u8| [id; 32];
+
+        // 5 inputs + 5 equal >= 10k outputs to distinct scripts -> matches.
+        let distinct = [
+            (900_000, spk(1)),
+            (900_000, spk(2)),
+            (900_000, spk(3)),
+            (900_000, spk(4)),
+            (900_000, spk(5)),
+            (26_495, spk(6)),
+        ];
+        assert_eq!(
+            detect_coinjoin(5, distinct.len(), &distinct, false, false),
+            Some(4_500_000)
+        );
+
+        // Single-address UTXO splitter (7 x 900k to the same script) -> rejected.
+        let same_addr = [
+            (900_000, spk(1)),
+            (900_000, spk(1)),
+            (900_000, spk(1)),
+            (900_000, spk(1)),
+            (900_000, spk(1)),
+            (900_000, spk(1)),
+            (900_000, spk(1)),
+        ];
+        assert_eq!(
+            detect_coinjoin(22, same_addr.len(), &same_addr, false, false),
+            None
+        );
+
+        // 5 distinct equal outputs + duplicate dust change script -> rejected (zero output reuse).
+        let dup_dust = [
+            (900_000, spk(1)),
+            (900_000, spk(2)),
+            (900_000, spk(3)),
+            (900_000, spk(4)),
+            (900_000, spk(5)),
+            (330, spk(9)),
+            (330, spk(9)),
+        ];
+        assert_eq!(
+            detect_coinjoin(7, dup_dust.len(), &dup_dust, false, false),
+            None
+        );
+
+        // OP_RETURN / inscription present -> rejected.
+        assert_eq!(
+            detect_coinjoin(5, distinct.len(), &distinct, true, false),
+            None
+        );
+
+        // Input-to-output address reuse -> rejected.
+        assert_eq!(
+            detect_coinjoin(5, distinct.len(), &distinct, false, true),
+            None
+        );
+
+        // Consolidation ratio (>= 5:1 inputs:outputs, e.g. 30 in -> 6 out) -> rejected.
+        assert_eq!(
+            detect_coinjoin(30, distinct.len(), &distinct, false, false),
+            None
+        );
+
+        // Batch payout ratio (<= 1:5 inputs:outputs, e.g. 5 in -> 25 out) -> rejected.
+        let mut batch_outs = Vec::with_capacity(25);
+        for i in 1..=25u8 {
+            batch_outs.push((
+                if i <= 5 { 100_000 } else { 50_000 + i as u64 },
+                spk(i),
+            ));
+        }
+        assert_eq!(
+            detect_coinjoin(5, batch_outs.len(), &batch_outs, false, false),
+            None
+        );
+
+        // Equal outputs below 10,000 sats even to distinct scripts -> rejected.
+        let sub_threshold = [
+            (9_999, spk(1)),
+            (9_999, spk(2)),
+            (9_999, spk(3)),
+            (9_999, spk(4)),
+            (9_999, spk(5)),
+        ];
+        assert_eq!(
+            detect_coinjoin(
+                5,
+                sub_threshold.len(),
+                &sub_threshold,
+                false,
+                false
+            ),
+            None
+        );
     }
 }

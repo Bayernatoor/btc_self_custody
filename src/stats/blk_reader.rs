@@ -1080,8 +1080,18 @@ pub fn parse_native_block(
 
         // Outputs
         let mut tx_output_sats_sum = 0u64;
-        let mut tx_spendable_values: Vec<u64> =
-            Vec::with_capacity(tx.output.len());
+        let vout_len = tx.output.len();
+        let cj_eligible = !tx_has_inscription
+            && tx.input.len() >= 5
+            && vout_len >= 5
+            && tx.input.len() < vout_len.saturating_mul(5)
+            && vout_len < tx.input.len().saturating_mul(5);
+        let mut tx_spendable_outputs: Vec<(u64, [u8; 32])> = if cj_eligible {
+            Vec::with_capacity(vout_len)
+        } else {
+            Vec::new()
+        };
+        let mut tx_has_op_return = false;
         let mut tx_has_reuse = false;
         let mut tx_reuse_value = 0u64;
 
@@ -1103,6 +1113,9 @@ pub fn parse_native_block(
             tx_output_sats_sum = tx_output_sats_sum.saturating_add(sats);
 
             let is_op_return = raw_spk.first() == Some(&0x6a);
+            if is_op_return {
+                tx_has_op_return = true;
+            }
             if sats > view_max_out {
                 view_max_out = sats;
             }
@@ -1133,16 +1146,19 @@ pub fn parse_native_block(
                     }
                 }
             }
+            let spk_hash = hash_script_pubkey(raw_spk);
             view_outputs.push(TxOutputView {
                 vout: vout_idx as u32,
                 value: sats,
-                spk_hash: hash_script_pubkey(raw_spk),
+                spk_hash,
                 is_op_return,
             });
 
             if !unspendable {
                 apply_utxo_delta(&mut ext, raw_spk, sats, 1);
-                tx_spendable_values.push(sats);
+                if cj_eligible && !tx_has_op_return {
+                    tx_spendable_outputs.push((sats, spk_hash));
+                }
                 if sats <= 546 {
                     ext.dust_output_count += 1;
                 }
@@ -1247,9 +1263,13 @@ pub fn parse_native_block(
             ext.same_tx_reuse_tx_count += 1;
             ext.same_tx_reuse_value += tx_reuse_value;
         }
-        if let Some(pool) =
-            detect_coinjoin(tx.input.len(), &tx_spendable_values)
-        {
+        if let Some(pool) = detect_coinjoin(
+            tx.input.len(),
+            vout_len,
+            &tx_spendable_outputs,
+            tx_has_op_return || tx_has_inscription,
+            tx_has_reuse,
+        ) {
             ext.coinjoin_tx_count += 1;
             ext.coinjoin_value += pool;
         }

@@ -2962,17 +2962,23 @@ runScenario('31. Packages X-Ray pill & sub-filters (All/1P1C/CPFP/Chains) match 
     assert(timeline.TX_PACKAGE_1P1C === (1 << 19), 'TX_PACKAGE_1P1C must equal 1 << 19');
     assert(timeline.TX_PACKAGE_CPFP === (1 << 23), 'TX_PACKAGE_CPFP must equal 1 << 23');
     assert(timeline.TX_PACKAGE_CHAIN === (1 << 24), 'TX_PACKAGE_CHAIN must equal 1 << 24');
+    assert(timeline.TX_COINJOIN === (1 << 25), 'TX_COINJOIN must equal 1 << 25');
+    const cjFlags = soloFlags | timeline.TX_COINJOIN;
     assert((timeline.txXRayPillMask(soloFlags) & (1 << 11)) === 0, 'solo tx must not set pill 11');
+    assert((timeline.txXRayPillMask(soloFlags) & (1 << 12)) === 0, 'solo tx must not set CoinJoin pill 12');
+    assert((timeline.txXRayPillMask(cjFlags) & (1 << 12)) !== 0, 'CoinJoin tx must set pill 12');
+    assert(timeline.txMatchesXRayMask(cjFlags, 1 << 12), 'txMatchesXRayMask pill 12 must match TX_COINJOIN');
+    assert(!timeline.txMatchesXRayMask(soloFlags, 1 << 12), 'txMatchesXRayMask pill 12 must reject non-CoinJoin tx');
     assert((timeline.txXRayPillMask(pkgFlags) & (1 << 11)) !== 0, 'package tx must set pill 11');
-    assert((timeline.txXRayPillMask(rescueFlags) & (1 << 12)) !== 0, '1P1C rescue tx must set sub-bit 12');
-    assert((timeline.txXRayPillMask(cpfpFlags) & (1 << 13)) !== 0, 'CPFP tx must set sub-bit 13');
-    assert((timeline.txXRayPillMask(chainFlags) & (1 << 14)) !== 0, 'Chains tx must set sub-bit 14');
+    assert((timeline.txXRayPillMask(rescueFlags) & (1 << 13)) !== 0, '1P1C rescue tx must set sub-bit 13');
+    assert((timeline.txXRayPillMask(cpfpFlags) & (1 << 14)) !== 0, 'CPFP tx must set sub-bit 14');
+    assert((timeline.txXRayPillMask(chainFlags) & (1 << 15)) !== 0, 'Chains tx must set sub-bit 15');
     assert(timeline.txMatchesXRayMask(pkgFlags, 1 << 11), 'txMatchesXRayMask pill 11 must match TX_PACKAGE');
-    assert(timeline.txMatchesXRayMask(rescueFlags, (1 << 11) | (1 << 12)), 'Packages: 1P1C must match rescue tx');
-    assert(!timeline.txMatchesXRayMask(cpfpFlags, (1 << 11) | (1 << 12)), 'Packages: 1P1C must reject non-1P1C CPFP tx');
-    assert(timeline.txMatchesXRayMask(cpfpFlags, (1 << 11) | (1 << 13)), 'Packages: CPFP must match CPFP tx');
-    assert(timeline.txMatchesXRayMask(chainFlags, (1 << 11) | (1 << 14)), 'Packages: Chains must match 3+ chain tx');
-    assert(timeline.txMatchesXRayMask(rescueFlags, (1 << 0) | (1 << 11) | (1 << 12)), 'RBF + Packages: 1P1C AND mask must match');
+    assert(timeline.txMatchesXRayMask(rescueFlags, (1 << 11) | (1 << 13)), 'Packages: 1P1C must match rescue tx');
+    assert(!timeline.txMatchesXRayMask(cpfpFlags, (1 << 11) | (1 << 13)), 'Packages: 1P1C must reject non-1P1C CPFP tx');
+    assert(timeline.txMatchesXRayMask(cpfpFlags, (1 << 11) | (1 << 14)), 'Packages: CPFP must match CPFP tx');
+    assert(timeline.txMatchesXRayMask(chainFlags, (1 << 11) | (1 << 15)), 'Packages: Chains must match 3+ chain tx');
+    assert(timeline.txMatchesXRayMask(rescueFlags, (1 << 0) | (1 << 11) | (1 << 13)), 'RBF + Packages: 1P1C AND mask must match');
     assert(!timeline.txMatchesXRayMask(soloFlags, 1 << 11), 'txMatchesXRayMask pill 11 must reject solo tx');
 
     const nowSec = Math.floor(Date.now() / 1000);
@@ -3014,9 +3020,9 @@ runScenario('31. Packages X-Ray pill & sub-filters (All/1P1C/CPFP/Chains) match 
     );
     s._spotlightXray = 0;
 
-    // Adversarial parity: sub-bits 12..14 require TX_PACKAGE too, and buffered tx_details ORs flags
-    assert(!timeline.txMatchesXRayMask(timeline.TX_PACKAGE_1P1C, 1 << 12), 'orphan PACKAGE_1P1C without PACKAGE must not match');
-    assert((timeline.txXRayPillMask(timeline.TX_PACKAGE_1P1C) & (1 << 12)) === 0, 'txXRayPillMask must gate sub-bits on TX_PACKAGE');
+    // Adversarial parity: sub-bits 13..15 require TX_PACKAGE too, and buffered tx_details ORs flags
+    assert(!timeline.txMatchesXRayMask(timeline.TX_PACKAGE_1P1C, 1 << 13), 'orphan PACKAGE_1P1C without PACKAGE must not match');
+    assert((timeline.txXRayPillMask(timeline.TX_PACKAGE_1P1C) & (1 << 13)) === 0, 'txXRayPillMask must gate sub-bits on TX_PACKAGE');
     const qId = txid(31099);
     s._txBatchQueue.set(qId, { txid: qId, first_seen: nowSec, fee: 0, vsize: 140, value: 50000, flags: (1 << 9) | (1 << 8), op_return_text: 'keep' });
     sse.hbV2ApplyEffect(JSON.stringify({

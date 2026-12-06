@@ -3714,6 +3714,12 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
         denom: XRayDenominator::MetaKnown,
         description: "Unconfirmed transactions in a multi-tx parent/child package or CPFP chain (100% mempool coverage from Core).\n\nZero-fee 1P1C package-relayed rescues show a cyan ring; click any brick to inspect its full lineage tree.",
     },
+    XRayPillMeta {
+        label: "CoinJoin",
+        color: "#34d399",
+        denom: XRayDenominator::ScriptParsed,
+        description: "Equal-output CoinJoin transactions (5+ inputs, balanced I/O ratio, no OP_RETURN or inscriptions, zero address reuse, and 5+ equal spendable outputs of at least 10,000 sats).",
+    },
 ];
 
 fn xray_denominator(denom: XRayDenominator, xr: XRaySummary) -> u64 {
@@ -3803,7 +3809,7 @@ fn format_xray_coverage_note(xr: XRaySummary) -> Option<(String, String)> {
     }
     let badge = format!("{pct:.0}% scripts inspected");
     let tip = format!(
-        "RBF, SegWit, Legacy, and Packages cover all {} mempool txs from Core.\n\nScript features (Taproot, P2A, v3, OP_RETURN, Runes, Inscriptions, Multisig) are parsed from live rawtx since restart; uninspected older backlog txs are excluded from script %.\n\n{} of {} txs script-inspected ({pct:.1}%)",
+        "RBF, SegWit, Legacy, and Packages cover all {} mempool txs from Core.\n\nScript features (Taproot, P2A, v3, OP_RETURN, Runes, Inscriptions, Multisig, CoinJoin) are parsed from live rawtx since restart; uninspected older backlog txs are excluded from script %.\n\n{} of {} txs script-inspected ({pct:.1}%)",
         super::helpers::format_number(xr.meta_known_txs),
         super::helpers::format_number(xr.script_parsed_txs),
         super::helpers::format_number(xr.total_txs),

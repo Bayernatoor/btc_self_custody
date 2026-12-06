@@ -3125,12 +3125,12 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::HeuristicallyDetected,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::DailyTotal,
-                population: "Non-coinbase transactions with at least 5 inputs and at least 5 spendable outputs sharing an identical value of 10,000 sats or more.",
+                population: "Non-coinbase transactions with at least 5 inputs, a balanced input-to-output ratio (between 1:5 and 5:1), no OP_RETURN or inscription data, zero address reuse, and at least 5 spendable outputs sharing an identical value of 10,000 sats or more.",
             },
         ],
         about: Some(About {
             definition: Some("Tracks collaborative transactions (commonly called CoinJoins) where multiple participants combine inputs into a single transaction that produces several outputs of identical value. Equal-denomination outputs break the straightforward link between which input funded which output.\n\nBecause Bitcoin has no dedicated CoinJoin opcode, these transactions look like ordinary spends at the consensus layer and are identified structurally from their input count and repeated equal-value outputs."),
-            technical: "Detected heuristically per non-coinbase transaction by requiring at least five inputs and at least five spendable outputs carrying the exact same value of at least 10,000 sats. This captures Whirlpool, WabiSabi, larger JoinMarket rounds, and classic equal-output CoinJoins.\n\nBecause detection checks input count and equal outputs without verifying distinct input ownership, uniform multi-input batch payouts from exchanges can false-positive, while smaller two-to-four participant CoinJoins and two-party PayJoins are not counted. Daily resolution plots total matching transactions per UTC day alongside a 7-day moving average.",
+            technical: "Detected heuristically per non-coinbase transaction by requiring at least five inputs and five spendable outputs, a balanced input-to-output ratio (strictly between 1:5 and 5:1 to exclude consolidations and exchange batch payouts), no OP_RETURN or inscription data, zero address reuse across outputs (and against inputs in block scans), and at least five spendable outputs carrying the exact same value of at least 10,000 sats. This captures Whirlpool, WabiSabi, larger JoinMarket rounds, and classic equal-output CoinJoins.\n\nSmaller two-to-four participant CoinJoins and two-party PayJoins are not counted, and unusual multi-input payouts with a near-1:1 ratio and five identical customer withdrawals can still false-positive. Daily resolution plots total matching transactions per UTC day alongside a 7-day moving average.",
         }),
     },
     ChartMeta {

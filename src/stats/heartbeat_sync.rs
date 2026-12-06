@@ -238,6 +238,11 @@ impl TxFlags {
     /// Multi-hop unconfirmed chain or cluster of 3+ transactions
     /// (`ancestorcount + descendantcount > 3`).
     pub const PACKAGE_CHAIN: u32 = 1 << 24;
+    /// Equal-output CoinJoin transaction (`>= 5` inputs, balanced 1:5..5:1 I/O
+    /// ratio, no `OP_RETURN`/inscriptions, zero output script reuse, and `>= 5`
+    /// equal spendable outputs of at least `10,000` sats, matching
+    /// `detect_coinjoin`).
+    pub const COINJOIN: u32 = 1 << 25;
 
     pub const fn new(bits: u32) -> Self {
         Self(bits)
@@ -868,18 +873,18 @@ pub struct FeeBandSummary {
 /// Number of top-level Mempool X-Ray pills (ordered identically across Rust UI & Canvas JS):
 /// `0 = RBF`, `1 = SegWit`, `2 = Legacy`, `3 = Taproot`, `4 = P2A`,
 /// `5 = v3 / TRUC`, `6 = OP_RETURN`, `7 = Runes`, `8 = Inscriptions`,
-/// `9 = Multisig`, `10 = Notables`, `11 = Packages`.
-pub const XRAY_PILL_COUNT: usize = 12;
+/// `9 = Multisig`, `10 = Notables`, `11 = Packages`, `12 = CoinJoin`.
+pub const XRAY_PILL_COUNT: usize = 13;
 
-/// Total number of X-Ray filter bits across top-level pills (`0..12`) and
-/// contextual `Packages` sub-filters (`12 = 1P1C`, `13 = CPFP`, `14 = Chains`).
-pub const XRAY_FILTER_BIT_COUNT: usize = 15;
+/// Total number of X-Ray filter bits across top-level pills (`0..13`) and
+/// contextual `Packages` sub-filters (`13 = 1P1C`, `14 = CPFP`, `15 = Chains`).
+pub const XRAY_FILTER_BIT_COUNT: usize = 16;
 
 /// Bitmask constants for `Packages` (bit 11) and its contextual sub-filters.
 pub const XRAY_PKG_BIT_ALL: u32 = 1 << 11;
-pub const XRAY_PKG_BIT_1P1C: u32 = 1 << 12;
-pub const XRAY_PKG_BIT_CPFP: u32 = 1 << 13;
-pub const XRAY_PKG_BIT_CHAIN: u32 = 1 << 14;
+pub const XRAY_PKG_BIT_1P1C: u32 = 1 << 13;
+pub const XRAY_PKG_BIT_CPFP: u32 = 1 << 14;
+pub const XRAY_PKG_BIT_CHAIN: u32 = 1 << 15;
 pub const XRAY_PKG_SUB_BITS: u32 =
     XRAY_PKG_BIT_1P1C | XRAY_PKG_BIT_CPFP | XRAY_PKG_BIT_CHAIN;
 
@@ -948,6 +953,9 @@ pub const fn xray_matches(flags: u32, pill_mask: u32) -> bool {
         return false;
     }
     if (pill_mask & XRAY_PKG_BIT_ALL) != 0 && (flags & TxFlags::PACKAGE) == 0 {
+        return false;
+    }
+    if (pill_mask & (1 << 12)) != 0 && (flags & TxFlags::COINJOIN) == 0 {
         return false;
     }
     if (pill_mask & XRAY_PKG_BIT_1P1C) != 0
@@ -1121,6 +1129,9 @@ impl MirrorStats {
                 self.xray.pkg_chain_count += 1;
             }
         }
+        if (f & TxFlags::COINJOIN) != 0 {
+            self.xray.counts[12] += 1;
+        }
     }
 
     fn remove_tx(&mut self, tx: &CompactTx) {
@@ -1200,6 +1211,9 @@ impl MirrorStats {
                 self.xray.pkg_chain_count =
                     self.xray.pkg_chain_count.saturating_sub(1);
             }
+        }
+        if (f & TxFlags::COINJOIN) != 0 {
+            self.xray.counts[12] = self.xray.counts[12].saturating_sub(1);
         }
     }
 }
@@ -2014,9 +2028,9 @@ impl HeartbeatMirror {
                 0 => self.stats.raw_rbf_count,
                 1 => self.stats.raw_segwit_count,
                 2..XRAY_PILL_COUNT => self.stats.xray.counts[pill],
-                12 => self.stats.xray.pkg_1p1c_count,
-                13 => self.stats.xray.pkg_cpfp_count,
-                14 => self.stats.xray.pkg_chain_count,
+                13 => self.stats.xray.pkg_1p1c_count,
+                14 => self.stats.xray.pkg_cpfp_count,
+                15 => self.stats.xray.pkg_chain_count,
                 _ => self.members.len() as u64,
             };
         } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C) {
@@ -4403,6 +4417,9 @@ mod tests {
                     if (f & TxFlags::PACKAGE_CHAIN) != 0 {
                         expected_xray.pkg_chain_count += 1;
                     }
+                }
+                if (f & TxFlags::COINJOIN) != 0 {
+                    expected_xray.counts[12] += 1;
                 }
             }
             assert_eq!(m.fee_band_summary(), expected_bands);

@@ -1687,6 +1687,34 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     if has_multisig {
         protocol_flags |= TxFlags::MULTISIG;
     }
+    let in_n = input_count as usize;
+    let out_n = output_count as usize;
+    let token_related = has_inscription
+        || TxFlags::contains(protocol_flags, TxFlags::OP_RETURN);
+    if !token_related
+        && in_n >= 5
+        && out_n >= 5
+        && non_dust_output_count >= 5
+        && in_n < out_n.saturating_mul(5)
+        && out_n < in_n.saturating_mul(5)
+    {
+        let spendable_outputs: Vec<(u64, [u8; 32])> = outputs
+            .iter()
+            .filter(|o| !o.is_op_return)
+            .map(|o| (o.value, o.spk_hash))
+            .collect();
+        if super::rpc::detect_coinjoin(
+            in_n,
+            out_n,
+            &spendable_outputs,
+            false,
+            false,
+        )
+        .is_some()
+        {
+            protocol_flags |= TxFlags::COINJOIN;
+        }
+    }
 
     Some(ParsedTx {
         txid,
@@ -2816,5 +2844,113 @@ mod tests {
             "confirmed tx must not become ghost row"
         );
         assert!(rows.contains(&tx_live));
+    }
+
+    #[test]
+    fn parse_raw_tx_detects_coinjoin_flag() {
+        let build_legacy_tx = |n_in: usize,
+                               out_vals: &[u64],
+                               distinct_scripts: bool|
+         -> Vec<u8> {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&2u32.to_le_bytes()); // version
+            raw.push(n_in as u8);
+            for i in 0..n_in {
+                raw.extend_from_slice(&[i as u8 + 1; 32]);
+                raw.extend_from_slice(&0u32.to_le_bytes());
+                raw.push(0); // empty scriptSig
+                raw.extend_from_slice(&0xffff_fffdu32.to_le_bytes());
+            }
+            raw.push(out_vals.len() as u8);
+            for (idx, &v) in out_vals.iter().enumerate() {
+                raw.extend_from_slice(&v.to_le_bytes());
+                // P2WPKH scriptPubKey (22 bytes)
+                raw.push(22);
+                raw.push(0x00);
+                raw.push(0x14);
+                let fill = if distinct_scripts {
+                    idx as u8 + 1
+                } else {
+                    0xab
+                };
+                raw.extend_from_slice(&[fill; 20]);
+            }
+            raw.extend_from_slice(&0u32.to_le_bytes()); // locktime
+            raw
+        };
+
+        // 5 inputs + 5 equal non-dust outputs (>= 10,000 sats) to distinct scripts -> COINJOIN
+        let cj = parse_raw_tx(&build_legacy_tx(
+            5,
+            &[100_000, 100_000, 100_000, 100_000, 100_000, 32_100],
+            true,
+        ))
+        .expect("parse coinjoin");
+        assert!(TxFlags::contains(cj.protocol_flags, TxFlags::COINJOIN));
+
+        // 5 inputs + 5 equal outputs all to the SAME script (UTXO splitter) -> NOT COINJOIN
+        let same_spk = parse_raw_tx(&build_legacy_tx(
+            5,
+            &[900_000, 900_000, 900_000, 900_000, 900_000, 26_495],
+            false,
+        ))
+        .expect("parse same-script splitter");
+        assert!(!TxFlags::contains(
+            same_spk.protocol_flags,
+            TxFlags::COINJOIN
+        ));
+
+        // Only 4 inputs -> NOT COINJOIN
+        let not_cj = parse_raw_tx(&build_legacy_tx(
+            4,
+            &[100_000, 100_000, 100_000, 100_000, 100_000],
+            true,
+        ))
+        .expect("parse 4-in tx");
+        assert!(!TxFlags::contains(not_cj.protocol_flags, TxFlags::COINJOIN));
+
+        // 5 inputs + unequal outputs -> NOT COINJOIN
+        let unequal = parse_raw_tx(&build_legacy_tx(
+            5,
+            &[100_000, 100_001, 100_002, 100_003, 100_004],
+            true,
+        ))
+        .expect("parse unequal tx");
+        assert!(!TxFlags::contains(
+            unequal.protocol_flags,
+            TxFlags::COINJOIN
+        ));
+
+        // 5 inputs + 5 distinct equal outputs + OP_RETURN -> NOT COINJOIN
+        let mut with_opret = build_legacy_tx(
+            5,
+            &[100_000, 100_000, 100_000, 100_000, 100_000],
+            true,
+        );
+        // Strip locktime, bump out_count from 5 -> 6, append OP_RETURN output, re-add locktime.
+        with_opret.truncate(with_opret.len() - 4);
+        let out_count_pos = 4 + 1 + 5 * (32 + 4 + 1 + 4);
+        with_opret[out_count_pos] = 6;
+        with_opret.extend_from_slice(&0u64.to_le_bytes());
+        with_opret.push(4);
+        with_opret.extend_from_slice(&[0x6a, 0x02, 0x68, 0x69]);
+        with_opret.extend_from_slice(&0u32.to_le_bytes());
+        let opret_tx = parse_raw_tx(&with_opret).expect("parse op_return tx");
+        assert!(!TxFlags::contains(
+            opret_tx.protocol_flags,
+            TxFlags::COINJOIN
+        ));
+
+        // 5 inputs + 25 distinct outputs (1:5 batch payout ratio) -> NOT COINJOIN
+        let mut batch_vals = vec![100_000u64; 5];
+        for i in 0..20u64 {
+            batch_vals.push(50_000 + i);
+        }
+        let batch_tx = parse_raw_tx(&build_legacy_tx(5, &batch_vals, true))
+            .expect("parse batch payout");
+        assert!(!TxFlags::contains(
+            batch_tx.protocol_flags,
+            TxFlags::COINJOIN
+        ));
     }
 }
