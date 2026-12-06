@@ -63,6 +63,16 @@ fn almanac_notable_badge(slug: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn fmt_round_btc(sats: u64) -> String {
+    if sats.is_multiple_of(100_000_000) {
+        format!("{} BTC", format_number(sats / 100_000_000))
+    } else {
+        let s = format!("{:.8}", sats as f64 / 1e8);
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        format!("{trimmed} BTC")
+    }
+}
+
 fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
     let sats = if tx.effective_value > 0 {
         tx.effective_value
@@ -71,6 +81,37 @@ fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
     };
     let btc = sats as f64 / 1e8;
     match tx.notable_type.as_str() {
+        "round_number" if tx.matched_output_value > 0 => {
+            let out_str = fmt_round_btc(tx.matched_output_value);
+            // Scale the tx's USD value to the matched round output when possible
+            // so the pill shows the round output's USD value, not the change too.
+            let out_usd = if sats > 0 && tx.effective_value_usd > 0.0 {
+                tx.effective_value_usd
+                    * (tx.matched_output_value as f64 / sats as f64)
+            } else {
+                0.0
+            };
+            if out_usd >= 1_000_000.0 {
+                format!("{out_str} out (${:.1}M)", out_usd / 1e6)
+            } else {
+                format!("{out_str} out")
+            }
+        }
+        "fee_outlier" if tx.vsize > 0 && tx.fee > 0 => {
+            let rate = tx.fee as f64 / tx.vsize as f64;
+            let rate_str = if rate >= 100.0 {
+                format_number(rate.round() as u64)
+            } else {
+                format!("{rate:.1}")
+            };
+            let fee_btc = tx.fee as f64 / 1e8;
+            let fee_str = if fee_btc >= 0.01 {
+                format!("{fee_btc:.3} BTC")
+            } else {
+                format!("{} sats", format_number(tx.fee))
+            };
+            format!("{rate_str} sat/vB \u{00b7} {fee_str}")
+        }
         "dormant_coin" if tx.coin_age_blocks > 0 => {
             let years = tx.coin_age_blocks as f64 / 52_596.0;
             format!("{years:.1}y dormant \u{00b7} {:.2} BTC", btc)

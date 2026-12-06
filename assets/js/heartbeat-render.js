@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
@@ -18,18 +18,10 @@ var CTRL_BTNS = [
 var CTRL_BTN_SIZE = 32;
 var CTRL_BTN_GAP = 6;
 
-var NOTABLE_OUTLINE_COLORS = {
-    'quantum_safe': 'rgba(45, 212, 191, 0.9)',
-    'dormant_coin': 'rgba(251, 191, 36, 0.85)',
-    'non_standard': 'rgba(251, 113, 133, 0.85)',
-    'whale': 'rgba(255, 215, 0, 0.8)',
-    'fee_outlier': 'rgba(255, 68, 68, 0.7)',
-    'consolidation': 'rgba(168, 85, 247, 0.7)',
-    'fan_out': 'rgba(0, 210, 255, 0.7)',
-    'large_inscription': 'rgba(255, 0, 200, 0.7)',
-    'round_number': 'rgba(144, 238, 144, 0.8)',
-    'op_return_msg': 'rgba(255, 165, 0, 0.7)'
-};
+// Crisp fee-neutral platinum frame for Lookout Notables so brick fill always
+// communicates true fee rate while Notables remain immediately legible.
+var NOTABLE_FRAME_STROKE = 'rgba(248, 250, 252, ';
+var NOTABLE_CROWN_FILL = 'rgba(255, 255, 255, ';
 
 // Cache prefers-reduced-motion once so the 60 FPS canvas loop never calls matchMedia every frame.
 var _prefersReducedMotion = false;
@@ -1760,6 +1752,44 @@ var _poolSettled = createColorPool();
 var _poolNotable = createColorPool();
 var _poolNotableEdges = createRectBucket();
 var _poolPkg1p1cRings = createRectBucket();
+var _poolSpotHalos = createRectBucket();
+
+// Draw delicate two-pass beacon halos ONLY around truly sparse spotlight matches
+// (<= maxCount, e.g. CoinJoin (2), 50+ sat/vB (5), v3/TRUC (16)) so rare needles
+// pop on a 67k-tx canvas without turning denser 200+ brick spotlights into a pile
+// of overlapping boxes at low zoom.
+function flushSpotlightHalos(ctx, pool, spotBand, spotXray, rf, maxCount) {
+    var len = pool.len;
+    if (len <= 0 || (len >> 2) > maxCount) return;
+    var buf = pool.buf;
+    var rgb = spotXray !== 0 ? xraySpotlightAccent(spotXray) : feeBandAccent(spotBand);
+    var r = rgb[0], g = rgb[1], b = rgb[2];
+    var minBox = 5;
+
+    // Pass A: subtle outer glow
+    ctx.strokeStyle = 'rgba(' + r + ', ' + g + ', ' + b + ', ' + (0.26 * rf).toFixed(2) + ')';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    for (var i = 0; i < len; i += 4) {
+        var rx = buf[i], ry = buf[i + 1], rw = buf[i + 2], rh = buf[i + 3];
+        var hw = rw + 2.5 < minBox ? minBox : rw + 2.5;
+        var hh = rh + 2.5 < minBox ? minBox : rh + 2.5;
+        ctx.rect(rx + (rw - hw) * 0.5, ry + (rh - hh) * 0.5, hw, hh);
+    }
+    ctx.stroke();
+
+    // Pass B: crisp hairline accent ring
+    ctx.strokeStyle = 'rgba(' + r + ', ' + g + ', ' + b + ', ' + (0.88 * rf).toFixed(2) + ')';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    for (var j = 0; j < len; j += 4) {
+        var x2 = buf[j], y2 = buf[j + 1], w2 = buf[j + 2], h2 = buf[j + 3];
+        var hw2 = w2 + 1.5 < minBox ? minBox : w2 + 1.5;
+        var hh2 = h2 + 1.5 < minBox ? minBox : h2 + 1.5;
+        ctx.rect(x2 + (w2 - hw2) * 0.5, y2 + (h2 - hh2) * 0.5, hw2, hh2);
+    }
+    ctx.stroke();
+}
 var _poolAbsorbing = [];
 // 4 quantized alpha tiers for shatter particles (turns ~6,000 CSS parses & fillRects
 // during block confirmation into ~16-32 batched beginPath()+rect()+fill() calls).
@@ -1788,7 +1818,7 @@ function drawShatterParticlesBatched(ctx, absorbing, count, viewOffset, baseline
         var animDist = Math.abs(ab.absorbTargetX - ab.absorbOriginX);
         var animDuration = Math.max(1.5, Math.min(animDist / 40, 4.0));
         if (fadeDt >= animDuration / 0.7 + 0.3) continue;
-        var aColor = (ab.feePending && !ab.notableType) ? PENDING_FEE_COLOR : (ab.color || PENDING_FEE_COLOR);
+        var aColor = ab.feePending ? PENDING_FEE_COLOR : (ab.color || PENDING_FEE_COLOR);
         for (var pi = 0; pi < parts.length; pi++) {
             var p = parts[pi];
             var pElapsed = fadeDt - p.delay;
@@ -1860,7 +1890,7 @@ function getColumnLodSummary(col) {
         if (bi >= 0 && bi <= 6) bandsMask |= (1 << bi);
         if (b.flags) xrayMask |= txXRayPillMask(b.flags);
 
-        var colPrefix = (b.feePending && !b.notableType)
+        var colPrefix = b.feePending
             ? PENDING_FEE_COLOR
             : (b.color || feeRateColor(b.feeRate));
 
@@ -1917,6 +1947,8 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     resetColorPool(_poolDimmed);
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
+    _poolNotableEdges.len = 0;
+    _poolSpotHalos.len = 0;
 
     if (rf > 0) {
         if (seg._colBlips && seg._colBlips.size > 0) {
@@ -2010,6 +2042,9 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     var rh = Math.max(1.0, y1 - y0);
                     pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1 - dropY, colW, rh);
                 }
+                if (spotActive && colSpotMatch) {
+                    pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h - dropY, colW, Math.max(2.0, summary.h));
+                }
                 if (!dimModeLod && hasNotable) {
                     var nRuns = summary.notableRuns;
                     for (var ni = 0; ni < nRuns.length; ni += 3) {
@@ -2017,6 +2052,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                         var ny1 = nRuns[ni + 1];
                         var nrh = Math.max(2.0, ny1 - ny0);
                         pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1 - dropY, colW, nrh);
+                        pushRect(_poolNotableEdges, cx - colW * 0.5, baseline - ny1 - dropY, colW, nrh);
                     }
                 }
             }
@@ -2051,7 +2087,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var bCx = (vx - viewOffset) * zoom;
                 var bSy = (b.stackY || 0) * fadeIn;
                 var bH = Math.max(1.0, (b.brickH || b.height || 4) * fadeIn);
-                var bColor = (b.feePending && !b.notableType) ? PENDING_FEE_COLOR : (b.color || feeRateColor(b.feeRate));
+                var bColor = b.feePending ? PENDING_FEE_COLOR : (b.color || feeRateColor(b.feeRate));
                 var bPool = _poolSettled;
                 if (dimModeLod) {
                     var bMatch = (linFamilyLod && b.txid && linFamilyLod.has(b.txid))
@@ -2069,7 +2105,19 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         } else {
             flushColorPool(ctx, _poolSettled, (0.82 * rf).toFixed(2));
         }
-        flushColorPool(ctx, _poolNotable, (0.96 * rf).toFixed(2));
+        flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
+        if (_poolNotableEdges.len > 0) {
+            var lodNeBuf = _poolNotableEdges.buf;
+            ctx.fillStyle = NOTABLE_CROWN_FILL + (0.78 * rf).toFixed(2) + ')';
+            ctx.beginPath();
+            for (var lni = 0; lni < _poolNotableEdges.len; lni += 4) {
+                ctx.rect(lodNeBuf[lni], lodNeBuf[lni + 1], Math.max(1.5, lodNeBuf[lni + 2]), 1.5);
+            }
+            ctx.fill();
+        }
+        if (spotActive && !linFamilyLod) {
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBand, spotXray, rf, 40);
+        }
     }
 
     // Still draw absorbing shatter particles smoothly during zoomed-out reveals
@@ -2128,6 +2176,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     resetColorPool(_poolNotable);
     _poolNotableEdges.len = 0;
     _poolPkg1p1cRings.len = 0;
+    _poolSpotHalos.len = 0;
     var absCount = 0;
 
     // Below ~0.56x zoom, 5px columns are < 2.8 screen px wide: draw bricks seamlessly
@@ -2210,7 +2259,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         var bh = blip.brickH || blip.height;
         var sy = blip.stackY || 0;
         var bx = (bxVirt - viewOffset) * zoom;
-        var baseColor = (blip.feePending && !isNotable) ? PENDING_FEE_COLOR : (blip.color || PENDING_FEE_COLOR);
+        var baseColor = blip.feePending ? PENDING_FEE_COLOR : (blip.color || PENDING_FEE_COLOR);
 
         // Compute drop offset when falling: smooth sky-to-baseline glide with a
         // 2-tier soft opacity fade-in and gentle cushion settle (no abrupt pop).
@@ -2247,22 +2296,30 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
         var isPinnedHere = !!(pinnedTxid && blip.txid === pinnedTxid);
         var inLineageFamily = !!(linFamily && blip.txid && linFamily.has(blip.txid));
+        var spotMatchHere = spotActive && blipMatchesSpotlight(blip, spotBand, spotXray);
         var dimmedBySpot = (!!linFamily && !inLineageFamily)
-            || (spotActive && !isPinnedHere && !inLineageFamily && !blipMatchesSpotlight(blip, spotBand, spotXray));
+            || (spotActive && !isPinnedHere && !inLineageFamily && !spotMatchHere);
 
         if (dimmedBySpot) {
             pushColorRect(_poolDimmed, baseColor, rx, ry, rw, rh);
         } else if (isNotable) {
             pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
-            if (!seamlessZoom && rw >= 2.2 && rh >= 4) {
+            if (!seamlessZoom && rw >= 1.6 && rh >= 3) {
                 pushRect(_poolNotableEdges, rx, ry, rw, rh);
             }
+        } else if (spotMatchHere) {
+            pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
         } else if (enterTier === 1) {
             pushColorRect(_poolLow, baseColor, rx, ry, rw, rh);
         } else if (enterTier === 2) {
             pushColorRect(_poolMid, baseColor, rx, ry, rw, rh);
         } else {
             pushColorRect(_poolSettled, baseColor, rx, ry, rw, rh);
+        }
+
+        // Collect spotlight-matched bricks for crisp beacon halos when sparse.
+        if (!dimmedBySpot && spotMatchHere && !linFamily) {
+            pushRect(_poolSpotHalos, rx, ry, rw, rh);
         }
 
         // Highlight provable 0-fee 1P1C package-relayed rescues with a crisp cyan
@@ -2287,27 +2344,32 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
     flushColorPool(ctx, _poolSettled, (0.84 * rf).toFixed(2));
 
-    // 2. Batched notable fills + crisp dark seam & subtle top highlight
+    // 2. Batched notable & spotlight-matched fills + fee-neutral platinum frame for Notables
     flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
     var neLen = _poolNotableEdges.len;
     if (neLen > 0) {
         var neBuf = _poolNotableEdges.buf;
-        ctx.strokeStyle = 'rgba(8, 15, 30, ' + (0.72 * rf).toFixed(2) + ')';
-        ctx.lineWidth = Math.max(0.8, Math.min(1.2, zoom * 0.4));
+        ctx.strokeStyle = NOTABLE_FRAME_STROKE + (0.78 * rf).toFixed(2) + ')';
+        ctx.lineWidth = Math.max(0.7, Math.min(1.15, zoom * 0.35));
         ctx.beginPath();
         for (var ei = 0; ei < neLen; ei += 4) {
             ctx.rect(neBuf[ei], neBuf[ei + 1], neBuf[ei + 2], neBuf[ei + 3]);
         }
         ctx.stroke();
-        // Subtle bright top rim inside each notable brick so it reads crisp and elevated
-        ctx.fillStyle = 'rgba(255, 255, 255, ' + (0.28 * rf).toFixed(2) + ')';
+        // Bright top crown inside each notable brick so it reads distinctly from normal bricks
+        ctx.fillStyle = NOTABLE_CROWN_FILL + (0.72 * rf).toFixed(2) + ')';
         ctx.beginPath();
         for (var ti = 0; ti < neLen; ti += 4) {
-            if (neBuf[ti + 2] >= 2.5 && neBuf[ti + 3] >= 6) {
-                ctx.rect(neBuf[ti] + 0.5, neBuf[ti + 1] + 0.5, neBuf[ti + 2] - 1, 1);
+            if (neBuf[ti + 2] >= 2.0 && neBuf[ti + 3] >= 5) {
+                ctx.rect(neBuf[ti] + 0.5, neBuf[ti + 1] + 0.5, neBuf[ti + 2] - 1, 1.5);
             }
         }
         ctx.fill();
+    }
+
+    // 2b. Delicate two-pass spotlight halos only for truly sparse matches (<= 40)
+    if (spotActive && !linFamily) {
+        flushSpotlightHalos(ctx, _poolSpotHalos, spotBand, spotXray, rf, 40);
     }
 
     // 3. Batched cyan accent rings for provable 0-fee 1P1C package rescues
@@ -2439,6 +2501,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var spotBandZoom = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
         var spotXrayZoom = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
         var spotActiveZoom = spotBandZoom >= 0 || spotXrayZoom !== 0;
+        _poolSpotHalos.len = 0;
         var linObjZoom = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
         var linFamZoom = linObjZoom ? linObjZoom.family : null;
         // Build visible blip list from O(1) column index when zoomed in on a dense live
@@ -2604,7 +2667,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                 if (seg._revealFade !== undefined) bOpacity *= seg._revealFade;
 
                 // Brick rendering
-                var brickBaseColor = blip.feePending && !blip.notableType
+                var brickBaseColor = blip.feePending
                     ? PENDING_FEE_COLOR
                     : blipColor;
                     // Draw filled rectangle with 1px gap for separation
@@ -2641,10 +2704,14 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     // (zero per-brick createLinearGradient allocations at 60 FPS).
                     var isPinnedZoom = !!(_hb._pinnedTxid && blip.txid === _hb._pinnedTxid);
                     var inLinZoom = !!(linFamZoom && blip.txid && linFamZoom.has(blip.txid));
-                    var dimmedZoom = (!!linFamZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom));
-                    var drawAlpha = isHoveredBlip ? Math.min(1, bOpacity + 0.18) : bOpacity;
+                    var spotMatchZoom = spotActiveZoom && blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom);
+                    var dimmedZoom = (!!linFamZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !spotMatchZoom);
+                    var drawAlpha = isHoveredBlip ? Math.min(1, bOpacity + 0.18) : (spotMatchZoom ? Math.max(bOpacity, 0.96) : bOpacity);
                     if (dimmedZoom) {
                         drawAlpha = Math.max(0.06, drawAlpha * 0.14);
+                    }
+                    if (!dimmedZoom && spotMatchZoom && !linFamZoom && !isPinnedZoom) {
+                        pushRect(_poolSpotHalos, rx, ry, rw, rh);
                     }
                     if (isHoveredBlip && zoom >= 5) {
                         var rgbParsed = parseRgbPrefix(brickBaseColor);
@@ -2683,29 +2750,23 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                             ctx.fillRect(rx + bevPad, ry + rh - 1.75, bevW, 1.25);
                         }
                     }
-                    // Notable txs: draw a second pass for stronger glow + bright outline
+                    // Notable txs: fee-truthful fill with a crisp platinum-white frame & top crown
                     if (blip.notableType && !dimmedZoom) {
-                        // Second glow pass (doubles the bloom)
-                        ctx.fillStyle = brickBaseColor + drawAlpha + ')';
-                        if (useRound) {
-                            ctx.beginPath();
-                            roundRect(ctx, rx, ry, rw, rh, cornerR);
-                            ctx.fill();
-                        } else {
-                            ctx.fillRect(rx, ry, rw, rh);
-                        }
-                        // Bright colored outline at all zoom levels
                         ctx.shadowBlur = 0;
-                        ctx.strokeStyle = NOTABLE_OUTLINE_COLORS[blip.notableType] || 'rgba(255, 255, 255, 0.5)';
-                        // Slightly heavier than before to keep notables prominent
-                        // now that the glow halo is gone.
-                        ctx.lineWidth = Math.max(1.5, zoom * 0.5);
+                        ctx.strokeStyle = NOTABLE_FRAME_STROKE + '0.92)';
+                        var notLw = Math.max(1.5, Math.min(2.6, zoom * 0.36));
+                        var notIns = notLw / 2;
+                        ctx.lineWidth = notLw;
                         if (useRound) {
                             ctx.beginPath();
-                            roundRect(ctx, rx, ry, rw, rh, cornerR);
+                            roundRect(ctx, rx + notIns, ry + notIns, Math.max(0.5, rw - notLw), Math.max(0.5, rh - notLw), Math.max(cornerR - notIns, 0));
                             ctx.stroke();
                         } else {
-                            ctx.strokeRect(rx, ry, rw, rh);
+                            ctx.strokeRect(rx + notIns, ry + notIns, Math.max(0.5, rw - notLw), Math.max(0.5, rh - notLw));
+                        }
+                        if (rw > 4 && rh > 6) {
+                            ctx.fillStyle = NOTABLE_CROWN_FILL + '0.68)';
+                            ctx.fillRect(rx + notLw, ry + notLw, Math.max(1, rw - notLw * 2), Math.min(2.5, Math.max(1.5, rh * 0.08)));
                         }
                     }
                     ctx.shadowBlur = 0;
@@ -2890,6 +2951,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         }
                         ctx.restore();
                     }
+            }
+            if (spotActiveZoom && !linFamZoom) {
+                var zoomRf = seg._revealFade !== undefined ? seg._revealFade : 1;
+                flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, zoomRf, 40);
             }
             ctx.shadowBlur = 0;
         }

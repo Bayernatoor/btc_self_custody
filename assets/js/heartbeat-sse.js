@@ -1,7 +1,7 @@
 // heartbeat-sse.js: Heartbeat v2 state bridge, deterministic brick placement,
 // keyed reconciliation, pending-fee grace buffer, and DOM-safe notable feed.
 import { getState, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, POINT_WIDTH } from './heartbeat-state.js';
-import { feeRateColor, formatFeeRate, fmtBtc, createFlatlineSegment, resolveInterBlockSeconds, historyFlatlineWidth, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
+import { feeRateColor, formatFeeRate, fmtBtc, createFlatlineSegment, resolveInterBlockSeconds, historyFlatlineWidth, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, blipMatchesSpotlight } from './heartbeat-timeline.js';
 import { playBlockCue, playNotableCue } from './heartbeat-audio.js';
 
 // Whether the viewer is currently watching the live tip (either auto-following OR
@@ -75,21 +75,55 @@ function anyNotable(f) {
         || f.dormantCoin || f.nonStandard || f.quantumSafe;
 }
 
-// Blip color prefix + notableType label, priority order matching the backend
-// (rare protocol anomalies > value > structural > fee > data). Returns null
-// when not notable (caller falls back to feeRateColor).
-function notableStyle(f) {
-    if (f.quantumSafe) return { color: 'rgba(45, 212, 191, ', type: 'quantum_safe' };
-    if (f.dormantCoin) return { color: 'rgba(251, 191, 36, ', type: 'dormant_coin' };
-    if (f.nonStandard) return { color: 'rgba(251, 113, 133, ', type: 'non_standard' };
-    if (f.whale) return { color: 'rgba(255, 215, 0, ', type: 'whale' };
-    if (f.roundNumber) return { color: 'rgba(144, 238, 144, ', type: 'round_number' };
-    if (f.largeInscription) return { color: 'rgba(255, 0, 200, ', type: 'large_inscription' };
-    if (f.consolidation) return { color: 'rgba(168, 85, 247, ', type: 'consolidation' };
-    if (f.fanOut) return { color: 'rgba(0, 210, 255, ', type: 'fan_out' };
-    if (f.feeOutlier) return { color: 'rgba(255, 68, 68, ', type: 'fee_outlier' };
-    if (f.opReturnMsg) return { color: 'rgba(255, 165, 0, ', type: 'op_return_msg' };
+// Primary notableType label in priority order matching the backend
+// (rare protocol anomalies > value > structural > fee > data). Brick fill
+// color always stays strictly fee-rate driven (`feeRateColor`) so Notables
+// never masquerade as high-fee bands; Notables stand out via a crisp bright
+// frame + height floor instead.
+function notableTypeFromFlags(f) {
+    if (f.quantumSafe) return 'quantum_safe';
+    if (f.dormantCoin) return 'dormant_coin';
+    if (f.nonStandard) return 'non_standard';
+    if (f.whale) return 'whale';
+    if (f.roundNumber) return 'round_number';
+    if (f.largeInscription) return 'large_inscription';
+    if (f.consolidation) return 'consolidation';
+    if (f.fanOut) return 'fan_out';
+    if (f.feeOutlier) return 'fee_outlier';
+    if (f.opReturnMsg) return 'op_return_msg';
     return null;
+}
+
+// Convex log-scaled brick height driven by transaction virtual size (`vsize`),
+// so normal 110-250 vB spends stay compact (~3.2-5 px) while multi-input/output
+// monsters (Whirlpool, JoinMarket, WabiSabi CoinJoins, consolidations, large
+// inscriptions) tower visibly above the skyline — all well inside the 130-185 px
+// column stack budget. Fill color stays strictly mapped to fee rate.
+export function computeBrickHeight(vsize, isNotable, jitter) {
+    var baseH;
+    if (vsize == null || !isFinite(vsize) || vsize <= 0) {
+        baseH = 4.5;
+    } else {
+        // log2(vsize / 110) normalized over [0, 9.8] (~110 vB -> ~98,000 vB)
+        // raised to 1.65 so large txs separate dramatically from tiny transfers:
+        //   110 vB ->  3.2 px   (minimal 1-in/1-out)
+        //   140 vB ->  3.4 px   (typical 1-in/2-out SegWit)
+        //   250 vB ->  4.8 px   (2-in/2-out)
+        //   700 vB ->  9.3 px   (5-in/5-out Whirlpool CoinJoin)
+        //  2500 vB -> 17.6 px   (JoinMarket / 20-in batch)
+        // 10000 vB -> 29.7 px   (medium WabiSabi / consolidation)
+        // 38000 vB -> 43.8 px   (large 338->434 WabiSabi CoinJoin)
+        // 80000 vB -> 53.0 px   (giant inscription / consolidation)
+        var sizeNorm = Math.max(0, Math.min(Math.log2(vsize / 110) / 9.8, 1.0));
+        baseH = 3.2 + Math.pow(sizeNorm, 1.65) * 52.0;
+    }
+    var h = baseH + jitter * 0.9;
+    // Lookout Notables keep a minimum height floor so a compact 140 vB Whale
+    // still pops visually while huge 38-80 kB transactions tower well above it.
+    if (isNotable && h < 11.5) {
+        h = 11.5 + jitter * 0.9;
+    }
+    return h;
 }
 
 // Parse a CompactTx tuple:
@@ -553,21 +587,17 @@ export function restackColumns(liveSeg, dirtyGridXs) {
     }
 }
 
-// Construct a brick blip with exact fee metadata and deterministic dimensions.
+// Construct a brick blip with exact fee color and log-vsize height.
 export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
     var feePending = (tx.fee == null || tx.vsize == null || tx.vsize <= 0);
     var feeRate = feePending ? null : (tx.fee / tx.vsize);
-    var feeNorm = feePending ? 0.15 : Math.min(Math.log2(feeRate + 1) / 6, 1.0);
     var flags = notableFlags(tx);
     var isNotable = anyNotable(flags);
-    var style = notableStyle(flags);
+    var notableType = notableTypeFromFlags(flags);
     var jitter = txidJitter(tx.txid || '');
     var brickW = isNotable ? 4.4 : 4;
-    var brickH = isNotable
-        ? 18 + feeNorm * 10 + jitter * 3
-        : (feePending ? 5 + jitter * 2 : 3 + feeNorm * 14 + jitter * 3);
-    var blipColor = style ? style.color : feeRateColor(feeRate);
-    var notableType = style ? style.type : null;
+    var brickH = computeBrickHeight(tx.vsize, isNotable, jitter);
+    var blipColor = feeRateColor(feeRate);
 
     return {
         x: x,
@@ -577,7 +607,7 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
         brickW: brickW,
         stackY: stackY,
         color: blipColor,
-        opacity: isNotable ? 1.0 : (feePending ? 0.65 : 0.75 + feeNorm * 0.2),
+        opacity: isNotable ? 1.0 : (feePending ? 0.65 : 0.84),
         txCount: 1,
         txid: tx.txid || null,
         fee: tx.fee != null ? tx.fee : null,
@@ -601,24 +631,22 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
     };
 }
 
-// Update an existing brick's fee/notable metadata in place without moving its gridX.
+// Update an existing brick's fee/vsize/notable metadata in place without moving its gridX.
 // Returns true if brickH changed (requiring single-column vertical restack).
 export function updateBlipMetadata(blip, tx) {
     var feePending = (tx.fee == null || tx.vsize == null || tx.vsize <= 0);
     var feeRate = feePending ? null : (tx.fee / tx.vsize);
-    var feeNorm = feePending ? 0.15 : Math.min(Math.log2(feeRate + 1) / 6, 1.0);
     var flags = notableFlags(tx);
     var isNotable = anyNotable(flags);
-    var style = notableStyle(flags);
+    var notableType = notableTypeFromFlags(flags);
     var jitter = txidJitter(blip.txid || tx.txid || '');
     var newW = isNotable ? 4.4 : 4;
-    var newH = isNotable
-        ? 18 + feeNorm * 10 + jitter * 3
-        : (feePending ? 5 + jitter * 2 : 3 + feeNorm * 14 + jitter * 3);
+    var effVsize = tx.vsize != null ? tx.vsize : blip.vsize;
+    var newH = computeBrickHeight(effVsize, isNotable, jitter);
     var oldH = blip.brickH;
 
     blip.fee = tx.fee != null ? tx.fee : null;
-    blip.vsize = tx.vsize != null ? tx.vsize : null;
+    blip.vsize = effVsize != null ? effVsize : null;
     if (tx.value != null) {
         blip.value = tx.value;
     }
@@ -630,14 +658,14 @@ export function updateBlipMetadata(blip, tx) {
     if (typeof tx.flags === 'number') {
         blip.flags = (blip.flags || 0) | tx.flags;
     }
-    blip.color = style ? style.color : feeRateColor(feeRate);
-    blip.opacity = isNotable ? 1.0 : (feePending ? 0.65 : 0.75 + feeNorm * 0.2);
+    blip.color = feeRateColor(feeRate);
+    blip.opacity = isNotable ? 1.0 : (feePending ? 0.65 : 0.84);
     blip.brickW = newW;
     blip.brickH = newH;
     blip.height = (blip.stackY || 0) + newH;
     blip.whale = flags.whale;
     blip.feeOutlier = flags.feeOutlier;
-    blip.notableType = style ? style.type : null;
+    blip.notableType = notableType;
     if (tx.value_usd) blip.valueUsd = tx.value_usd;
     if (tx.op_return_text) blip.opReturnText = tx.op_return_text;
     if (tx.input_count) blip.inputCount = tx.input_count;
@@ -2391,6 +2419,95 @@ export function hbV2FocusTx(txid) {
         duration: 5.0
     };
     return true;
+}
+
+// Compare two blips in deterministic visual left-to-right (x, stackY, txid) order.
+function compareBlipOrder(a, b) {
+    var ax = a.x || 0, bx = b.x || 0;
+    if (ax !== bx) return ax < bx ? -1 : 1;
+    var ay = a.stackY || 0, by = b.stackY || 0;
+    if (ay !== by) return ay < by ? -1 : 1;
+    var at = a.txid || '', bt = b.txid || '';
+    return at < bt ? -1 : (at > bt ? 1 : 0);
+}
+
+// Step to the previous (`dir < 0`) or next (`dir > 0`) canvas brick matching
+// the active Fee Band / X-Ray spotlight filter in left-to-right timeline order.
+// O(N) single-pass with zero array allocations; focuses the target brick via
+// `hbV2FocusTx` and returns JSON `{"txid":"...","index":1,"total":2}` or `""`.
+export function hbV2StepSpotlight(dir) {
+    var _hb = getState();
+    if (!_hb || !_hb.timeline) return '';
+    var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
+    var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
+    if (spotBand < 0 && spotXray === 0) return '';
+
+    var tl = (_hb._viewMode === 'history' && _hb._liveBackup) ? _hb._liveBackup.timeline : _hb.timeline;
+    if (!tl || tl.length === 0) return '';
+
+    var curTxid = _hb._spotlightCursorTxid || _hb._pinnedTxid || null;
+    var curBlip = curTxid ? lookupBlipOnTimeline(_hb, curTxid) : null;
+    if (curBlip && (curBlip._removed || curBlip.fadeStart > 0 || !blipMatchesSpotlight(curBlip, spotBand, spotXray))) {
+        curBlip = null;
+    }
+
+    var total = 0;
+    var minBlip = null;
+    var maxBlip = null;
+    var nextBlip = null;
+    var prevBlip = null;
+
+    for (var si = 0; si < tl.length; si++) {
+        var seg = tl[si];
+        if (!seg || seg.type !== 'flatline' || !seg.blips || seg.blips.length === 0) continue;
+        var blips = seg.blips;
+        for (var bi = 0; bi < blips.length; bi++) {
+            var b = blips[bi];
+            if (!b || b._removed || b.fadeStart > 0 || !b.txid) continue;
+            if (!blipMatchesSpotlight(b, spotBand, spotXray)) continue;
+            total++;
+            if (!minBlip || compareBlipOrder(b, minBlip) < 0) minBlip = b;
+            if (!maxBlip || compareBlipOrder(b, maxBlip) > 0) maxBlip = b;
+            if (curBlip) {
+                var cmp = compareBlipOrder(b, curBlip);
+                if (cmp > 0 && (!nextBlip || compareBlipOrder(b, nextBlip) < 0)) {
+                    nextBlip = b;
+                } else if (cmp < 0 && (!prevBlip || compareBlipOrder(b, prevBlip) > 0)) {
+                    prevBlip = b;
+                }
+            }
+        }
+    }
+
+    if (total === 0 || !minBlip) return '';
+    var stepFwd = !(dir < 0);
+    var target;
+    if (!curBlip) {
+        target = stepFwd ? minBlip : maxBlip;
+    } else if (stepFwd) {
+        target = nextBlip || minBlip;
+    } else {
+        target = prevBlip || maxBlip;
+    }
+    if (!target || !target.txid) return '';
+
+    // Compute exact 1-based visual index of `target` across all matching bricks.
+    var beforeCount = 0;
+    for (var si2 = 0; si2 < tl.length; si2++) {
+        var seg2 = tl[si2];
+        if (!seg2 || seg2.type !== 'flatline' || !seg2.blips || seg2.blips.length === 0) continue;
+        var blips2 = seg2.blips;
+        for (var bi2 = 0; bi2 < blips2.length; bi2++) {
+            var b2 = blips2[bi2];
+            if (!b2 || b2._removed || b2.fadeStart > 0 || !b2.txid) continue;
+            if (!blipMatchesSpotlight(b2, spotBand, spotXray)) continue;
+            if (compareBlipOrder(b2, target) < 0) beforeCount++;
+        }
+    }
+
+    _hb._spotlightCursorTxid = target.txid;
+    hbV2FocusTx(target.txid);
+    return JSON.stringify({ txid: target.txid, index: beforeCount + 1, total: total });
 }
 
 export function hbV2SetPinnedTx(txidOrNull) {

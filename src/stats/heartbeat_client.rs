@@ -1038,6 +1038,9 @@ mod js_bridge {
             xray_mask: u32,
         ) -> Result<(), JsValue>;
 
+        #[wasm_bindgen(js_name = hbV2StepSpotlight, catch)]
+        fn js_hb_v2_step_spotlight(dir: i32) -> Result<String, JsValue>;
+
         // Pass JS Number (`f64`), not `u64` (BigInt), because JS compares
         // `seg.height === height` with strict equality against Number heights.
         #[wasm_bindgen(js_name = hbV2FocusBlockHeight, catch)]
@@ -1096,6 +1099,18 @@ mod js_bridge {
         let _ = js_hb_v2_set_spotlight_filter(band, xray_mask);
     }
 
+    pub fn hb_v2_step_spotlight(dir: i32) -> Option<(String, usize, usize)> {
+        let raw = js_hb_v2_step_spotlight(dir).ok()?;
+        if raw.is_empty() {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let txid = v.get("txid")?.as_str()?.to_string();
+        let index = v.get("index")?.as_u64()? as usize;
+        let total = v.get("total")?.as_u64()? as usize;
+        Some((txid, index, total))
+    }
+
     pub fn hb_v2_focus_block_height(height: u64) -> bool {
         js_hb_v2_focus_block_height(height as f64).unwrap_or(false)
     }
@@ -1139,6 +1154,9 @@ mod js_bridge {
     pub fn hb_v2_set_pinned_tx(_txid: Option<&str>) {}
     pub fn hb_v2_set_pinned_lineage(_lineage_json: Option<&str>) {}
     pub fn hb_v2_set_spotlight_filter(_band: i32, _xray_mask: u32) {}
+    pub fn hb_v2_step_spotlight(_dir: i32) -> Option<(String, usize, usize)> {
+        None
+    }
     pub fn hb_v2_focus_block_height(_height: u64) -> bool {
         false
     }
@@ -1160,7 +1178,7 @@ pub use js_bridge::{
     hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
     hb_v2_install_snapshot, hb_v2_is_pending_slot_offscreen,
     hb_v2_set_connection_state, hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx,
-    hb_v2_set_spotlight_filter,
+    hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
 };
 
 // ---------------------------------------------------------------------------
@@ -1189,12 +1207,13 @@ mod client {
         hb_v2_enter_history_mode, hb_v2_exit_history_mode,
         hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
         hb_v2_install_snapshot, hb_v2_set_connection_state,
-        hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, js_bridge,
-        normalize_tx_query, parse_history_mode_info, parse_search_query,
-        pinned_from_compact, pinned_from_confirmed, pinned_from_replaced,
-        retry_delay_ms, update_pinned_from_mirror, ArrivalRateTracker,
-        HistoryModeInfo, InitialSearchParam, PendingBlockBanner,
-        PinnedTxStatus, PinnedTxView, RawTxDetailResponse, SearchQuery,
+        hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
+        js_bridge, normalize_tx_query, parse_history_mode_info,
+        parse_search_query, pinned_from_compact, pinned_from_confirmed,
+        pinned_from_replaced, retry_delay_ms, update_pinned_from_mirror,
+        ArrivalRateTracker, HistoryModeInfo, InitialSearchParam,
+        PendingBlockBanner, PinnedTxStatus, PinnedTxView, RawTxDetailResponse,
+        SearchQuery,
     };
     use crate::stats::heartbeat_sync::{
         ApplyEffect, ApplyOutcome, Coverage, FeeBandSummary, HeartbeatDelta,
@@ -3061,6 +3080,15 @@ mod client {
                 .signals
                 .set_spotlight_match_count
                 .try_set(match_count);
+        }
+
+        /// Step the canvas camera to the previous (`dir < 0`) or next (`dir > 0`)
+        /// matching transaction under the active spotlight filter, opening its
+        /// pinned TX inspector card and returning `(1_based_index, total_on_canvas)`.
+        pub fn step_spotlight(&self, dir: i32) -> Option<(usize, usize)> {
+            let (txid, index, total) = hb_v2_step_spotlight(dir)?;
+            self.select_tx_from_canvas(&txid);
+            Some((index, total))
         }
 
         /// Recompute and publish the rolling 60-second arrival rate (`tx/s`).

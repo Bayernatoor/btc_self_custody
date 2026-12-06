@@ -2856,13 +2856,13 @@ runScenario('30. Post-perf audit hardening (LOD bitmasks, settled-col anchor, li
     sse.registerBlipInSeg(seg, bTap);
     sse.registerBlipInSeg(seg, bPendIns);
 
-    // Fee-pending band 0 spotlight must match col 150 (bright 0.96 alpha) and dim col 100 (0.10 alpha)
+    // Fee-pending band 0 spotlight must match col 150 (bright 1.00 alpha) and dim col 100 (0.10 alpha)
     s._spotlightBand = 0;
     s._spotlightXray = 0;
     const band0Spy = makeSpotSpy();
     render.drawFlatlineBlipsLOD(band0Spy, seg, -1000, 1000, 300, 0.1, nowSec);
     assert(
-        band0Spy.fills.some((f) => f.style.includes('0.96)') && f.rects.some((r) => Math.abs(r.x - (150 * 0.1 - 0.5)) < 2)),
+        band0Spy.fills.some((f) => f.style.includes('1.00)') && f.rects.some((r) => Math.abs(r.x - (150 * 0.1 - 0.5)) < 2)),
         '30a: feePending (band 0) spotlight must highlight col 150 in LOD mode',
     );
     assert(
@@ -2876,7 +2876,7 @@ runScenario('30. Post-perf audit hardening (LOD bitmasks, settled-col anchor, li
     const insSpy = makeSpotSpy();
     render.drawFlatlineBlipsLOD(insSpy, seg, -1000, 1000, 300, 0.1, nowSec);
     assert(
-        insSpy.fills.some((f) => f.style.includes('0.96)') && f.rects.some((r) => Math.abs(r.x - (150 * 0.1 - 0.5)) < 2)),
+        insSpy.fills.some((f) => f.style.includes('1.00)') && f.rects.some((r) => Math.abs(r.x - (150 * 0.1 - 0.5)) < 2)),
         '30a: Inscription+Notable pills must highlight col 150 in LOD mode',
     );
 
@@ -2885,7 +2885,7 @@ runScenario('30. Post-perf audit hardening (LOD bitmasks, settled-col anchor, li
     const andSpy = makeSpotSpy();
     render.drawFlatlineBlipsLOD(andSpy, seg, -1000, 1000, 300, 0.1, nowSec);
     assert(
-        !andSpy.fills.some((f) => f.style.includes('0.96)')),
+        !andSpy.fills.some((f) => f.style.includes('1.00)')),
         '30a: multi-pill AND (RBF & Taproot) must NOT match col 100 when flags sit on separate bricks',
     );
     s._spotlightXray = 0;
@@ -3032,6 +3032,78 @@ runScenario('31. Packages X-Ray pill & sub-filters (All/1P1C/CPFP/Chains) match 
     const mergedQ = s._txBatchQueue.get(qId);
     assert(mergedQ && (mergedQ.flags & (1 << 8)) !== 0 && (mergedQ.flags & timeline.TX_PACKAGE_1P1C) !== 0 && mergedQ.op_return_text === 'keep',
         'buffered tx_details in _txBatchQueue must OR flags and preserve op_return_text');
+});
+
+runScenario('32. Log-vsize brick heights, fee-truthful Notable fill, sparse X-Ray halo & step navigation', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ virtualX: 800, width: 1000, height: 500, zoom: 1.0, viewOffset: 0 });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+
+    // At identical 1 sat/vB fee rate, vsize drives height monotonically
+    const bTiny = sse.buildBlip({ txid: txid(32001), fee: 140, vsize: 140, value: 50000, first_seen: nowSec - 30, flags: 0 }, 100, 100, 0, nowSec - 30, false);
+    const bWhirlpool = sse.buildBlip({ txid: txid(32002), fee: 700, vsize: 700, value: 500000, first_seen: nowSec - 25, flags: timeline.TX_COINJOIN }, 180, 180, 0, nowSec - 25, false);
+    const bWabi = sse.buildBlip({ txid: txid(32003), fee: 15000, vsize: 15000, value: 5000000, first_seen: nowSec - 15, flags: timeline.TX_COINJOIN }, 420, 420, 0, nowSec - 15, false);
+    // Cheap (0.12 sat/vB) 66 kB large inscription: must stay cobalt blue (<1 sat/vB), NOT magenta/red
+    const bInsc = sse.buildBlip({ txid: txid(32004), fee: 7926, vsize: 66050, value: 546, first_seen: nowSec - 20, flags: (1 << 4) | (1 << 16) }, 260, 260, 0, nowSec - 20, false);
+    // Compact 140 vB Whale paying 2 sat/vB: must stay green (2-5 sat/vB) AND hit the Notable height floor
+    const bWhale = sse.buildBlip({ txid: txid(32005), fee: 280, vsize: 140, value: 2500000000, first_seen: nowSec - 10, flags: 1 << 0 }, 340, 340, 0, nowSec - 10, false);
+
+    assert(bWhirlpool.brickH > bTiny.brickH + 4, `700 vB Whirlpool (${bWhirlpool.brickH}) must be noticeably taller than 140 vB spend (${bTiny.brickH})`);
+    assert(bWabi.brickH > bWhirlpool.brickH + 18, `15k vB WabiSabi (${bWabi.brickH}) must tower over 700 vB Whirlpool (${bWhirlpool.brickH})`);
+    assert(bInsc.brickH > bWabi.brickH + 12, `66k vB inscription (${bInsc.brickH}) must tower over 15k vB tx (${bWabi.brickH})`);
+    assert(bWhale.brickH >= 11.5, `compact 140 vB Whale must keep Notable floor >= 11.5px (got ${bWhale.brickH})`);
+
+    assert(bInsc.notableType === 'large_inscription', 'large inscription keeps notableType');
+    assert(bInsc.color === timeline.feeRateColor(7926 / 66050), '0.12 sat/vB large_inscription must use true <1 sat/vB cobalt color');
+    assert(bWhale.notableType === 'whale', 'whale keeps notableType');
+    assert(bWhale.color === timeline.feeRateColor(280 / 140), '2 sat/vB whale must use true 2-5 sat/vB green color');
+
+    sse.registerBlipInSeg(seg, bTiny);
+    sse.registerBlipInSeg(seg, bWhirlpool);
+    sse.registerBlipInSeg(seg, bInsc);
+    sse.registerBlipInSeg(seg, bWhale);
+    sse.registerBlipInSeg(seg, bWabi);
+
+    // Sparse CoinJoin X-Ray spotlight should draw emerald (52, 211, 153) beacon halos around the 2 CoinJoins
+    const strokes = [];
+    let curStroke = '';
+    let curPathRects = [];
+    const spyCtx = {
+        save() {}, restore() {}, moveTo() {}, lineTo() {}, closePath() {},
+        fill() {}, fillRect() {}, setLineDash() {}, createLinearGradient() { return { addColorStop() {} }; },
+        beginPath() { curPathRects = []; },
+        rect(x, y, w, h) { curPathRects.push({ x, y, w, h }); },
+        stroke() {
+            if (curPathRects.length > 0) strokes.push({ style: curStroke, rects: curPathRects.slice() });
+        },
+        get fillStyle() { return ''; }, set fillStyle(_) {},
+        get strokeStyle() { return curStroke; }, set strokeStyle(v) { curStroke = v; },
+        set lineWidth(_) {},
+        strokeRect(x, y, w, h) { strokes.push({ style: curStroke, rects: [{ x, y, w, h }] }); },
+    };
+    s._spotlightBand = -1;
+    s._spotlightXray = 1 << 12; // CoinJoin
+    render.drawFlatlineSegment(spyCtx, seg, 800, -500, 1200, 300, '#00e676', true, nowSec, 60, false);
+    assert(
+        strokes.some((st) => st.style.includes('52, 211, 153') && st.rects.length === 2),
+        'sparse CoinJoin X-Ray spotlight must render emerald beacon halos on both matching bricks',
+    );
+
+    // Stepping forward/backward wraps cleanly across the 2 CoinJoins in left-to-right order
+    const step1 = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(step1.txid === bWhirlpool.txid, 'first forward step jumps to leftmost CoinJoin');
+    assert(step1.index === 1 && step1.total === 2, 'step1 index/total');
+    assert(s._pinnedTxid === bWhirlpool.txid, 'step1 pins target tx');
+
+    const step2 = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(step2.txid === bWabi.txid && step2.index === 2, 'second forward step jumps to second CoinJoin');
+
+    const stepWrap = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(stepWrap.txid === bWhirlpool.txid && stepWrap.index === 1, 'third forward step wraps back to first CoinJoin');
+
+    const stepBack = JSON.parse(sse.hbV2StepSpotlight(-1));
+    assert(stepBack.txid === bWabi.txid && stepBack.index === 2, 'backward step wraps to last CoinJoin');
 });
 
 if (failures.length > 0) {

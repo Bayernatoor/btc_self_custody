@@ -28,8 +28,9 @@ use crate::stats::heartbeat_client::{
     fee_band_for_rate, format_fee_rate, hb_v2_exit_history_mode,
     hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
     hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage,
-    hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, primary_notable_label,
-    HistoryModeInfo, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
+    hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
+    primary_notable_label, HistoryModeInfo, PendingBlockBanner, PinnedTxStatus,
+    PinnedTxView,
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
@@ -235,6 +236,12 @@ pub fn HeartbeatPage() -> impl IntoView {
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (spotlight_match_count, set_spotlight_match_count) =
         signal(Option::<u64>::None);
+    let (spotlight_step_pos, set_spotlight_step_pos) =
+        signal(Option::<(usize, usize)>::None);
+    Effect::new(move || {
+        let _ = (spotlight_band.get(), spotlight_xray.get());
+        set_spotlight_step_pos.set(None);
+    });
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (arrival_rate, set_arrival_rate) = signal(Option::<f64>::None);
     let (io_expanded, set_io_expanded) = signal(false);
@@ -894,7 +901,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     view! {
         <Title text="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"/>
-        <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks colored by fee band, cardiac block spikes, 12-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
+        <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
 
         // On large screens (>1800px viewport) the whole heartbeat page breaks out
@@ -2710,7 +2717,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     </svg>
                                     <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Notable-only sound"</span>
                                 </button>
-                                <button aria-label="How to read this and keyboard shortcuts" title="Guide & shortcuts"
+                                <button aria-label="How to read this and keyboard shortcuts"
                                     on:click=move |_| set_show_hint.set(true)
                                     class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
@@ -2790,38 +2797,92 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }}
                     </div>
 
-                    // Right-hand status: unified active spotlight clear pill OR short hint
+                    // Right-hand status: active spotlight pill with prev/next step buttons & clear, OR short hint
                     {move || {
                         let band = spotlight_band.get();
                         let mask = spotlight_xray.get();
                         if band.is_some() || mask != 0 {
+                            let match_count = spotlight_match_count.get();
                             let label = format_active_spotlight_label(
                                 band,
                                 mask,
-                                spotlight_match_count.get(),
+                                match_count,
                             );
+                            let step_pos = spotlight_step_pos.get();
+                            let can_step = match_count != Some(0);
                             let accent = band
                                 .map(|b| FEE_BAND_META[b].1)
-                                .unwrap_or("#38bdf8");
-                            view! {
-                                <button
-                                    type="button"
-                                    class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold tabular-nums border cursor-pointer transition-colors hover:bg-white/10"
-                                    style=format!("color:{accent};border-color:{accent}80;background:{accent}20")
-                                    on:click=move |_| {
-                                        set_spotlight_band.set(None);
-                                        set_spotlight_xray.set(0);
-                                        #[cfg(feature = "hydrate")]
-                                        if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                            c.set_spotlight(None, 0);
-                                            return;
-                                        }
-                                        hb_v2_set_spotlight_filter(-1, 0);
+                                .or_else(|| {
+                                    let top = mask & ((1u32 << XRAY_PILL_COUNT) - 1);
+                                    if top != 0 && (top & (top - 1)) == 0 {
+                                        let idx = top.trailing_zeros() as usize;
+                                        XRAY_PILL_META.get(idx).map(|m| m.color)
+                                    } else {
+                                        None
                                     }
+                                })
+                                .unwrap_or("#38bdf8");
+                            let step_action = move |dir: i32| {
+                                #[cfg(feature = "hydrate")]
+                                if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                                    set_spotlight_step_pos.set(c.step_spotlight(dir));
+                                    return;
+                                }
+                                set_spotlight_step_pos.set(
+                                    hb_v2_step_spotlight(dir).map(|(_, i, t)| (i, t)),
+                                );
+                            };
+                            view! {
+                                <div
+                                    class="inline-flex items-center rounded-full text-[11px] sm:text-xs font-semibold tabular-nums border overflow-hidden"
+                                    style=format!("color:{accent};border-color:{accent}80;background:{accent}20")
                                 >
-                                    <span>{label}</span>
-                                    <span class="text-white/85">"\u{00d7}"</span>
-                                </button>
+                                    {can_step.then(|| view! {
+                                        <button
+                                            type="button"
+                                            aria-label="Previous matching transaction"
+                                            data-tip="Jump to previous matching brick"
+                                            class="px-1.5 py-0.5 hover:bg-white/15 cursor-pointer transition-colors border-r border-white/15"
+                                            on:click=move |_| step_action(-1)
+                                        >
+                                            "\u{2039}"
+                                        </button>
+                                    })}
+                                    <span class="px-2 py-0.5 whitespace-nowrap">
+                                        {label}
+                                        {step_pos.map(|(idx, total)| format!(" \u{00b7} {idx}/{total}"))}
+                                    </span>
+                                    {can_step.then(|| view! {
+                                        <button
+                                            type="button"
+                                            aria-label="Next matching transaction"
+                                            data-tip="Jump to next matching brick"
+                                            class="px-1.5 py-0.5 hover:bg-white/15 cursor-pointer transition-colors border-l border-white/15"
+                                            on:click=move |_| step_action(1)
+                                        >
+                                            "\u{203a}"
+                                        </button>
+                                    })}
+                                    <button
+                                        type="button"
+                                        aria-label="Clear spotlight"
+                                        data-tip="Clear spotlight filter"
+                                        class="px-2 py-0.5 text-white/85 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/15"
+                                        on:click=move |_| {
+                                            set_spotlight_band.set(None);
+                                            set_spotlight_xray.set(0);
+                                            set_spotlight_step_pos.set(None);
+                                            #[cfg(feature = "hydrate")]
+                                            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                                                c.set_spotlight(None, 0);
+                                                return;
+                                            }
+                                            hb_v2_set_spotlight_filter(-1, 0);
+                                        }
+                                    >
+                                        "\u{00d7}"
+                                    </button>
+                                </div>
                             }.into_any()
                         } else if spotlight_tab.get() == 1 {
                             view! {
@@ -3225,7 +3286,7 @@ pub fn HeartbeatPage() -> impl IntoView {
             <div class="bg-[#0d2137]/60 border border-white/10 rounded-xl p-4 sm:p-5 space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"EKG Wait Interval"</span>
-                    <span class="text-[11px] sm:text-xs text-white/70">"Larger outlined bricks highlight notable transactions"</span>
+                    <span class="text-[11px] sm:text-xs text-white/70">"Brick height reflects vsize \u{00b7} white-framed bricks highlight notables"</span>
                 </div>
                 <div class="space-y-1.5">
                     <div

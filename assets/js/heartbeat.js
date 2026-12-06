@@ -6,7 +6,7 @@ import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC,
 import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
 import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, clampViewOffsetY } from './heartbeat-interaction.js';
 import {
-    hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2SetPinnedTx, hbV2SetPinnedLineage,
+    hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
     hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips,
     drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns, reservePendingBlockSlot,
@@ -2458,6 +2458,10 @@ window.hbV2SetSpotlightFilter = function(band, xrayMask) {
     if (!_hb) return;
     _hb._spotlightBand = (typeof band === 'number' && band >= 0 && band <= 6) ? band : -1;
     _hb._spotlightXray = (typeof xrayMask === 'number' && xrayMask > 0) ? (xrayMask >>> 0) : 0;
+    _hb._spotlightCursorTxid = null;
+};
+window.hbV2StepSpotlight = function(dir) {
+    return hbV2StepSpotlight(dir);
 };
 window.hbV2SetSpotlightBand = function(band) {
     var _hb = getState();

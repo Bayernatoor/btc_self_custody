@@ -950,9 +950,10 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
     HallOfFameEntry {
         slug: "berkeleydb-chain-split",
         title: "March 2013 BerkeleyDB Chain Split",
-        // DB-verified: block 225,430 timestamp 2013-03-11 23:24:19 UTC, 797 txs.
-        description: "Bitcoin v0.8 switched from BerkeleyDB to LevelDB and produced a block (225,430) with more inputs than v0.7 nodes could hold in BerkeleyDB's default lock table. The network split into two competing chains for roughly six hours until major pools coordinated a downgrade to v0.7 and reorged back onto the shorter chain.",
-        short_context: Some("Block 225,430 exceeded BerkeleyDB's lock limit on v0.7 nodes, splitting the chain for ~6 hours until pools downgraded"),
+        // DB-verified: canonical post-reorg block 225,430 timestamp 2013-03-11 23:24:19 UTC.
+        // The triggering v0.8 block at height 225,430 was orphaned when v0.7 overtook the 24-block fork.
+        description: "Bitcoin v0.8 switched from BerkeleyDB to LevelDB and produced a block at height 225,430 that exceeded BerkeleyDB's default 10,000-lock limit on v0.7 nodes. The network split into two competing chains for roughly six hours until major pools downgraded to v0.7 and the v0.7 chain overtook the 24-block v0.8 fork.",
+        short_context: Some("A v0.8 block at height 225,430 exceeded BerkeleyDB's 10,000-lock limit on v0.7 nodes, splitting the chain for ~6 hours until pools downgraded"),
         almanac: true,
         category: Attacks,
         date: "2013-03-11",
@@ -1016,8 +1017,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
     },
     HallOfFameEntry {
         slug: "cve-2018-17144",
-        title: "CVE-2018-17144 Inflation Bug Disclosed",
-        description: "Bitcoin Core 0.16.3 was released on September 18 to patch a critical duplicate-input validation bug introduced in 0.14.0 that could have allowed a miner to inflate Bitcoin's supply. Full inflation details were published on September 20 after nodes upgraded; the flaw was never exploited on mainnet.",
+        title: "CVE-2018-17144 Inflation Bug Patched",
+        description: "Bitcoin Core 0.16.3 was released on September 18 to patch a critical duplicate-input validation bug (a DoS crash in 0.14.x that became an inflation vulnerability in 0.15.0 through 0.16.2) that could have allowed a miner to inflate Bitcoin's supply. Full inflation details were published on September 20 after nodes upgraded; the flaw was never exploited on mainnet.",
         short_context: Some("Bitcoin Core 0.16.3 patched critical duplicate-input inflation flaw CVE-2018-17144 before any mainnet exploitation"),
         almanac: true,
         category: Attacks,
@@ -1047,8 +1048,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         title: "AntPool 83.65 BTC Fee Blunder",
         // DB/node-verified: block 818,087 timestamp 2023-11-23 09:59:58 UTC,
         // miner AntPool, tx b5a2af58..., fee 83.65497568 BTC (110 vB).
-        description: "A 110 vByte transaction in block 818,087 paid 83.655 BTC (~$3.1M) in fees, the highest USD transaction fee ever paid on Bitcoin at the time. AntPool froze the fee and refunded the sender after cryptographic signature verification.",
-        short_context: Some("A 110 vB tx in block 818,087 paid 83.65 BTC (~$3.1M) in fees, later refunded by AntPool after ownership verification"),
+        description: "A 110 vByte transaction in block 818,087 paid 83.655 BTC (~$3.1M) in fees to move 55.77 BTC, the highest USD transaction fee ever paid on Bitcoin at the time. AntPool froze the fee and offered to refund it if the owner cryptographically signed a verification message by December 10, 2023.",
+        short_context: Some("A 110 vB tx in block 818,087 paid 83.65 BTC (~$3.1M) in fees; AntPool froze the fee and opened a signed-message refund window"),
         almanac: true,
         category: Oddities,
         date: "2023-11-23",
@@ -1123,8 +1124,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         title: "First Mainnet Grind-PQ P2WSH Spend",
         // DB/node-verified: block 978,456 timestamp 2026-12-02 10:11:52 UTC,
         // miner Luxor, tx aa73b481..., 1,130 vB, 3,400 sat fee, 2,205 B witness script.
-        description: "Transaction aa73b481 in block 978,456 (mined by Luxor) executed the first mainnet Grind-PQ P2WSH post-quantum spend without any soft fork, using a 2,205-byte witness script with 90 hash commitments and 41 signature-grinding checks to resist quantum key recovery.",
-        short_context: Some("Block 978,456 confirmed the first mainnet Grind-PQ P2WSH post-quantum spend using a 2,205-byte witness script"),
+        description: "Transaction aa73b481 in block 978,456 (mined by Luxor) executed the first mainnet PQSB (Grind-PQ P2WSH) post-quantum spend without any soft fork, using a 2,205-byte witness script with 90 hash commitments and 41 signature-grinding checks to resist quantum key recovery.",
+        short_context: Some("Block 978,456 confirmed the first mainnet PQSB (Grind-PQ P2WSH) post-quantum spend using a 2,205-byte witness script"),
         almanac: true,
         category: Protocol,
         date: "2026-12-02",

@@ -724,6 +724,12 @@ pub struct AlmanacNotableTx {
     pub value: u64,
     pub effective_value: u64,
     pub effective_value_usd: f64,
+    #[serde(default)]
+    pub matched_output_value: u64,
+    #[serde(default)]
+    pub fee: u64,
+    #[serde(default)]
+    pub vsize: u64,
     pub coin_age_blocks: u64,
     pub nonstandard_reason: Option<String>,
     pub op_return_text: Option<String>,

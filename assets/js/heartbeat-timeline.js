@@ -321,6 +321,53 @@ export function blipMatchesSpotlight(blip, spotBand, spotXray) {
     return true;
 }
 
+// Accent RGB colors matching `XRAY_PILL_META` in `heartbeat.rs` 1:1 (indices 0..=12).
+var XRAY_PILL_RGB = [
+    [247, 147, 26],  // 0: RBF (#f7931a)
+    [56, 189, 248],  // 1: SegWit (#38bdf8)
+    [148, 163, 184], // 2: Legacy (#94a3b8)
+    [192, 132, 252], // 3: Taproot (#c084fc)
+    [45, 212, 191],  // 4: P2A (#2dd4bf)
+    [129, 140, 248], // 5: v3 / TRUC (#818cf8)
+    [251, 146, 60],  // 6: OP_RETURN (#fb923c)
+    [244, 114, 182], // 7: Runes (#f472b6)
+    [232, 121, 249], // 8: Inscriptions (#e879f9)
+    [250, 204, 21],  // 9: Multisig (#facc15)
+    [255, 215, 0],   // 10: Notables (#ffd700)
+    [34, 211, 238],  // 11: Packages (#22d3ee)
+    [52, 211, 153]   // 12: CoinJoin (#34d399)
+];
+
+// Return `[r, g, b]` accent for the active X-Ray spotlight halo: exact pill color
+// when a single top-level pill is active, or bright platinum white when combined.
+export function xraySpotlightAccent(xrayMask) {
+    var topMask = (xrayMask || 0) & 0x1fff; // bits 0..=12
+    if (topMask !== 0 && (topMask & (topMask - 1)) === 0) {
+        for (var i = 0; i < XRAY_PILL_RGB.length; i++) {
+            if ((topMask & (1 << i)) !== 0) return XRAY_PILL_RGB[i];
+        }
+    }
+    return [248, 250, 252];
+}
+
+// Accent RGB colors matching `feeRateColor` bands (`0..=6`) for sparse fee-band halos.
+var FEE_BAND_RGB = [
+    [148, 163, 184], // 0: pending
+    [59, 130, 246],  // 1: < 1 sat/vB
+    [56, 189, 248],  // 2: 1-2 sat/vB
+    [0, 230, 118],   // 3: 2-5 sat/vB
+    [247, 147, 26],  // 4: 5-15 sat/vB
+    [255, 87, 34],   // 5: 15-50 sat/vB
+    [244, 67, 54]    // 6: 50+ sat/vB
+];
+
+export function feeBandAccent(band) {
+    if (typeof band === 'number' && band >= 0 && band < FEE_BAND_RGB.length) {
+        return FEE_BAND_RGB[band];
+    }
+    return [248, 250, 252];
+}
+
 // Human-readable label for the fixed fee band
 export function feeBandLabel(feeRate) {
     if (feeRate == null || !isFinite(feeRate)) return 'Fee pending';

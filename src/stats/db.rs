@@ -2191,6 +2191,7 @@ pub fn query_almanac_notable_txs(
     let cap = limit.clamp(1, 10) as i64;
     let mut stmt = conn.prepare(
         "SELECT txid, notable_type, value, effective_value, effective_value_usd,
+                matched_output_value, fee, vsize,
                 coin_age_blocks, nonstandard_reason, op_return_text
          FROM notable_txs
          WHERE confirmed_height >= ?1 AND confirmed_height <= ?2
@@ -2213,10 +2214,16 @@ pub fn query_almanac_notable_txs(
             value: r.get::<_, i64>(2)?.max(0) as u64,
             effective_value: r.get::<_, i64>(3)?.max(0) as u64,
             effective_value_usd: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
-            coin_age_blocks: r.get::<_, Option<i64>>(5)?.unwrap_or(0).max(0)
+            matched_output_value: r
+                .get::<_, Option<i64>>(5)?
+                .unwrap_or(0)
+                .max(0) as u64,
+            fee: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64,
+            vsize: r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64,
+            coin_age_blocks: r.get::<_, Option<i64>>(8)?.unwrap_or(0).max(0)
                 as u64,
-            nonstandard_reason: r.get(6)?,
-            op_return_text: r.get(7)?,
+            nonstandard_reason: r.get(9)?,
+            op_return_text: r.get(10)?,
         })
     })?;
     rows.collect()
