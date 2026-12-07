@@ -4,25 +4,72 @@
 /// The WASM client hydrates on load for client-side interactivity.
 /// When BITCOIN_STATS_RPC_URL is set, the stats module activates
 /// and serves blockchain analytics at /api/stats/ and /observatory.
+/// Content-Security-Policy for SSR HTML and API responses.
+///
+/// External origins audited from `src/app.rs`, `style/tailwind.css`, and `assets/js/`:
+/// - ECharts 5 CDN (`https://cdn.jsdelivr.net`, SRI-pinned)
+/// - PoeticMetric analytics (`https://www.poeticmetric.com`, `https://poeticmetric.com`, `https://api.poeticmetric.com`)
+/// - Google Fonts stylesheet + font files (`https://fonts.googleapis.com`, `https://fonts.gstatic.com`)
+/// - Leptos hydration (`'unsafe-inline'`, `'wasm-unsafe-eval'`), inline SVG/PNG data URIs (`data:`), and chart/table exports (`blob:`)
+///
+/// Debug builds additionally permit the `cargo-leptos` live-reload WebSocket on port 3002.
+#[cfg(all(feature = "ssr", not(debug_assertions)))]
+const CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://www.poeticmetric.com https://poeticmetric.com; ",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ",
+    "font-src 'self' https://fonts.gstatic.com data:; ",
+    "img-src 'self' data: blob:; ",
+    "connect-src 'self' https://www.poeticmetric.com https://poeticmetric.com https://api.poeticmetric.com; ",
+    "worker-src 'self'; ",
+    "manifest-src 'self'; ",
+    "object-src 'none'; ",
+    "base-uri 'self'; ",
+    "frame-ancestors 'none'; ",
+    "form-action 'self'"
+);
+
+#[cfg(all(feature = "ssr", debug_assertions))]
+const CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://www.poeticmetric.com https://poeticmetric.com; ",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ",
+    "font-src 'self' https://fonts.gstatic.com data:; ",
+    "img-src 'self' data: blob:; ",
+    "connect-src 'self' https://www.poeticmetric.com https://poeticmetric.com https://api.poeticmetric.com ws://127.0.0.1:3002 ws://localhost:3002; ",
+    "worker-src 'self'; ",
+    "manifest-src 'self'; ",
+    "object-src 'none'; ",
+    "base-uri 'self'; ",
+    "frame-ancestors 'none'; ",
+    "form-action 'self'"
+);
+
 #[cfg(feature = "ssr")]
 async fn security_headers(
     req: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    use axum::http::{header, HeaderName, HeaderValue};
+
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.insert(axum::http::header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
-        axum::http::header::X_CONTENT_TYPE_OPTIONS,
-        "nosniff".parse().unwrap(),
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
     );
     h.insert(
-        axum::http::header::REFERRER_POLICY,
-        "strict-origin-when-cross-origin".parse().unwrap(),
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
     h.insert(
-        axum::http::header::HeaderName::from_static("permissions-policy"),
-        "camera=(), microphone=(), geolocation=()".parse().unwrap(),
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
     );
     res
 }
@@ -104,3 +151,52 @@ async fn main() {
 
 #[cfg(not(feature = "ssr"))]
 fn main() {}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+        routing::get,
+        Router,
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn security_headers_middleware_sets_valid_csp_and_hardening_headers()
+    {
+        let app = Router::new()
+            .route("/", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(security_headers));
+
+        let res = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(res.status(), StatusCode::OK);
+        let h = res.headers();
+        assert_eq!(h.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert_eq!(
+            h.get(header::REFERRER_POLICY).unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        assert_eq!(
+            h.get("permissions-policy").unwrap(),
+            "camera=(), microphone=(), geolocation=()"
+        );
+
+        let csp = h
+            .get(header::CONTENT_SECURITY_POLICY)
+            .expect("CSP header must be present")
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("'wasm-unsafe-eval'"));
+        assert!(csp.contains("object-src 'none'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("base-uri 'self'"));
+    }
+}
