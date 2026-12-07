@@ -801,6 +801,24 @@ pub struct TxOutPrevoutMeta {
     pub coinbase: bool,
 }
 
+/// Typed `scriptPubKey` fields returned by `gettxout(..., false)` batches.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct GetTxOutScriptPubKey {
+    #[serde(rename = "type", default)]
+    pub script_type: String,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub asm: Option<String>,
+}
+
+/// Typed confirmed UTXO entry returned by `BitcoinRpc::get_tx_outs_batch`.
+#[derive(Debug, Clone)]
+pub(crate) struct GetTxOutEntry {
+    pub value_sats: u64,
+    pub script_pub_key: GetTxOutScriptPubKey,
+}
+
 /// Block metadata and transaction ID list from `getblock` verbosity=1.
 /// Used by ZMQ block handler for fast block processing without full tx data.
 #[derive(Debug, Deserialize)]
@@ -3594,6 +3612,84 @@ impl BitcoinRpc {
             if let Some(hex_str) = reply.result {
                 if let Some(decoded) = decode_hex_bytes(&hex_str) {
                     out[reply.id].1 = Some(decoded);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch confirmed UTXO entries for a small batch of outpoints in a single
+    /// JSON-RPC batch (`gettxout(txid, vout, false)`).
+    ///
+    /// Uses `include_mempool = false` so UTXOs currently being spent by an
+    /// unconfirmed transaction in the mempool still resolve from Core's
+    /// in-memory chainstate (`include_mempool = true` would treat them as
+    /// already spent and return `null`). Replies are correlated by `id` and
+    /// response bytes are capped at 2 MiB.
+    pub(crate) async fn get_tx_outs_batch(
+        &self,
+        outpoints: &[(String, u32)],
+    ) -> Result<Vec<Option<GetTxOutEntry>>, StatsError> {
+        if outpoints.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        struct RawTxOutResult {
+            value: f64,
+            #[serde(rename = "scriptPubKey")]
+            script_pub_key: GetTxOutScriptPubKey,
+        }
+        #[derive(Deserialize)]
+        struct TxOutBatchReply {
+            id: usize,
+            #[serde(default)]
+            result: Option<RawTxOutResult>,
+            #[serde(default)]
+            error: Option<Value>,
+        }
+        let batch: Vec<Value> = outpoints
+            .iter()
+            .enumerate()
+            .map(|(i, (txid, vout))| {
+                json!({
+                    "jsonrpc": "1.0",
+                    "id": i,
+                    "method": "gettxout",
+                    "params": [txid, vout, false]
+                })
+            })
+            .collect();
+        let mut response = self
+            .client
+            .post(&self.url)
+            .basic_auth(&self.user, Some(&self.password))
+            .json(&batch)
+            .send()
+            .await?
+            .error_for_status()?;
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > LIMIT.saturating_sub(bytes.len()) {
+                return Err(StatsError::Rpc(
+                    "gettxout batch response exceeded 2 MiB limit".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let replies: Vec<TxOutBatchReply> = serde_json::from_slice(&bytes)
+            .map_err(|e| StatsError::Rpc(e.to_string()))?;
+        let mut out: Vec<Option<GetTxOutEntry>> = vec![None; outpoints.len()];
+        for reply in replies {
+            if reply.error.is_some() || reply.id >= out.len() {
+                continue;
+            }
+            if let Some(res) = reply.result {
+                if res.value.is_finite() && res.value >= 0.0 {
+                    out[reply.id] = Some(GetTxOutEntry {
+                        value_sats: (res.value * 100_000_000.0).round() as u64,
+                        script_pub_key: res.script_pub_key,
+                    });
                 }
             }
         }

@@ -56,19 +56,23 @@ impl TestApp {
     }
 
     fn with_heartbeat_store(heartbeat_store: Arc<HeartbeatStore>) -> Self {
+        // URL intentionally points at a closed port. Tests that invoke RPC
+        // will get a connection-refused error and can assert on that path.
+        Self::with_rpc_url("http://127.0.0.1:1/".to_string(), heartbeat_store)
+    }
+
+    fn with_rpc_url(
+        rpc_url: String,
+        heartbeat_store: Arc<HeartbeatStore>,
+    ) -> Self {
         let tempdir = tempfile::tempdir().expect("create tempdir");
         let db_path = tempdir.path().join("test.db");
 
         let pool: DbPool =
             db::open_pool(&db_path, 4).expect("open test DB pool");
 
-        // URL intentionally points at a closed port. Tests that invoke RPC
-        // will get a connection-refused error and can assert on that path.
-        let rpc = BitcoinRpc::new(
-            "http://127.0.0.1:1/".to_string(),
-            "test".to_string(),
-            "test".to_string(),
-        );
+        let rpc =
+            BitcoinRpc::new(rpc_url, "test".to_string(), "test".to_string());
 
         let (heartbeat_tx, _) = broadcast::channel(64);
 
@@ -1825,4 +1829,571 @@ async fn heartbeat_block_range_returns_parent_derived_deltas_and_validates_bound
     assert_eq!(body["to_height"], 900_010);
     assert_eq!(body["tip_height"], 60);
     assert_eq!(body["blocks"].as_array().unwrap().len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Unconfirmed TX prevout resolution (#10)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn script_info_from_raw_script_covers_all_standard_and_exotic_types() {
+    use super::api::script_info_from_raw_script;
+    use bitcoin::hashes::Hash;
+    use bitcoin::{
+        PubkeyHash, ScriptBuf, ScriptHash, WPubkeyHash, WScriptHash,
+    };
+
+    // P2A (BIP-433 Pay-to-Anchor)
+    let p2a = ScriptBuf::from_bytes(vec![0x51, 0x02, 0x4e, 0x73]);
+    let (st, lbl, copy) = script_info_from_raw_script(p2a.as_script());
+    assert_eq!(st, "P2A");
+    assert_eq!(lbl, "bc1pfeessrawgf");
+    assert_eq!(copy.as_deref(), Some("bc1pfeessrawgf"));
+
+    // P2WPKH
+    let p2wpkh =
+        ScriptBuf::new_p2wpkh(&WPubkeyHash::from_byte_array([0x11; 20]));
+    let (st, lbl, copy) = script_info_from_raw_script(p2wpkh.as_script());
+    assert_eq!(st, "P2WPKH");
+    assert!(lbl.starts_with("bc1q"));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // P2WSH
+    let p2wsh = ScriptBuf::new_p2wsh(&WScriptHash::from_byte_array([0x22; 32]));
+    let (st, lbl, copy) = script_info_from_raw_script(p2wsh.as_script());
+    assert_eq!(st, "P2WSH");
+    assert!(lbl.starts_with("bc1q"));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // P2TR (32-byte x-only output key)
+    let mut p2tr_bytes = vec![0x51, 0x20];
+    p2tr_bytes.extend_from_slice(&[0x33; 32]);
+    let p2tr = ScriptBuf::from_bytes(p2tr_bytes);
+    let (st, lbl, copy) = script_info_from_raw_script(p2tr.as_script());
+    assert_eq!(st, "P2TR");
+    assert!(lbl.starts_with("bc1p"));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // P2SH
+    let p2sh = ScriptBuf::new_p2sh(&ScriptHash::from_byte_array([0x44; 20]));
+    let (st, lbl, copy) = script_info_from_raw_script(p2sh.as_script());
+    assert_eq!(st, "P2SH");
+    assert!(lbl.starts_with('3'));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // P2PKH
+    let p2pkh = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x55; 20]));
+    let (st, lbl, copy) = script_info_from_raw_script(p2pkh.as_script());
+    assert_eq!(st, "P2PKH");
+    assert!(lbl.starts_with('1'));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // P2PK (compressed 33-byte pubkey)
+    let mut p2pk_c = vec![0x21, 0x02];
+    p2pk_c.extend_from_slice(&[0xaa; 32]);
+    p2pk_c.push(0xac);
+    let p2pk_c = ScriptBuf::from_bytes(p2pk_c);
+    let (st, lbl, copy) = script_info_from_raw_script(p2pk_c.as_script());
+    assert_eq!(st, "P2PK");
+    assert_eq!(lbl.len(), 66);
+    assert!(lbl.starts_with("02aaaa"));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // P2PK (uncompressed 65-byte pubkey)
+    let mut p2pk_u = vec![0x41, 0x04];
+    p2pk_u.extend_from_slice(&[0xbb; 64]);
+    p2pk_u.push(0xac);
+    let p2pk_u = ScriptBuf::from_bytes(p2pk_u);
+    let (st, lbl, copy) = script_info_from_raw_script(p2pk_u.as_script());
+    assert_eq!(st, "P2PK");
+    assert_eq!(lbl.len(), 130);
+    assert!(lbl.starts_with("04bbbb"));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // OP_RETURN
+    let op_ret =
+        ScriptBuf::from_bytes(vec![0x6a, 0x04, b'h', b'o', b'd', b'l']);
+    let (st, lbl, copy) = script_info_from_raw_script(op_ret.as_script());
+    assert_eq!(st, "OP_RETURN");
+    assert_eq!(lbl, "OP_RETURN");
+    assert!(copy.is_none());
+
+    // Bare Multisig (1-of-1 OP_1 <33B> OP_1 OP_CHECKMULTISIG)
+    let mut ms = vec![0x51, 0x21, 0x02];
+    ms.extend_from_slice(&[0xcc; 32]);
+    ms.push(0x51);
+    ms.push(0xae);
+    let ms = ScriptBuf::from_bytes(ms);
+    let (st, lbl, copy) = script_info_from_raw_script(ms.as_script());
+    assert_eq!(st, "Multisig");
+    assert_eq!(lbl, "Multisig");
+    assert!(copy.is_none());
+
+    // Future SegWit v2 (e.g. BIP-360 P2MR -> bc1z...)
+    let mut segwit_v2 = vec![0x52, 0x20];
+    segwit_v2.extend_from_slice(&[0x77; 32]);
+    let segwit_v2 = ScriptBuf::from_bytes(segwit_v2);
+    let (st, lbl, copy) = script_info_from_raw_script(segwit_v2.as_script());
+    assert_eq!(st, "witness_unknown");
+    assert!(lbl.starts_with("bc1z"));
+    assert_eq!(copy.as_deref(), Some(lbl.as_str()));
+
+    // Nonstandard
+    let nonstd = ScriptBuf::from_bytes(vec![0x51]);
+    let (st, lbl, copy) = script_info_from_raw_script(nonstd.as_script());
+    assert_eq!(st, "Nonstandard");
+    assert_eq!(lbl, "Nonstandard");
+    assert!(copy.is_none());
+}
+
+async fn spawn_mock_rpc<F>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+where
+    F: Fn(serde_json::Value) -> (StatusCode, serde_json::Value)
+        + Send
+        + Sync
+        + 'static,
+{
+    let handler = Arc::new(handler);
+    let app = Router::new().route(
+        "/",
+        axum::routing::post(
+            move |axum::Json(req): axum::Json<serde_json::Value>| {
+                let h = Arc::clone(&handler);
+                async move {
+                    let (code, body) = h(req);
+                    (code, axum::Json(body))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock rpc");
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/"), handle)
+}
+
+fn hex_encode_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+#[tokio::test]
+async fn tx_detail_resolves_unconfirmed_prevouts_tier1_and_tier2_dedup() {
+    use bitcoin::hashes::Hash;
+    use bitcoin::{
+        absolute::LockTime, transaction::Version, Amount, ScriptBuf,
+        Transaction, TxOut, WPubkeyHash,
+    };
+
+    let target_txid = "a".repeat(64);
+    let confirmed_parent = "1".repeat(64);
+    let unconfirmed_parent = "2".repeat(64);
+
+    // Build a real serialized unconfirmed parent tx with 2 outputs:
+    // vout 0 = 0.00200000 BTC (P2WPKH), vout 1 = 0.00000240 BTC (P2A).
+    let parent_p2wpkh =
+        ScriptBuf::new_p2wpkh(&WPubkeyHash::from_byte_array([0x42; 20]));
+    let expected_p2wpkh_addr = bitcoin::Address::from_script(
+        parent_p2wpkh.as_script(),
+        bitcoin::Network::Bitcoin,
+    )
+    .unwrap()
+    .to_string();
+    let parent_tx = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![],
+        output: vec![
+            TxOut {
+                value: Amount::from_sat(200_000),
+                script_pubkey: parent_p2wpkh,
+            },
+            TxOut {
+                value: Amount::from_sat(240),
+                script_pubkey: ScriptBuf::from_bytes(vec![
+                    0x51, 0x02, 0x4e, 0x73,
+                ]),
+            },
+        ],
+    };
+    let parent_raw_hex =
+        hex_encode_bytes(&bitcoin::consensus::serialize(&parent_tx));
+
+    let tier1_calls = Arc::new(AtomicUsize::new(0));
+    let tier2_raw_fetches = Arc::new(AtomicUsize::new(0));
+    let t1_c = Arc::clone(&tier1_calls);
+    let t2_c = Arc::clone(&tier2_raw_fetches);
+    let target_clone = target_txid.clone();
+    let conf_clone = confirmed_parent.clone();
+    let unconf_clone = unconfirmed_parent.clone();
+
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        if let Some(batch) = req.as_array() {
+            let first_method = batch
+                .first()
+                .and_then(|r| r["method"].as_str())
+                .unwrap_or("");
+            if first_method == "gettxout" {
+                t1_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // Return replies in REVERSE order to verify `reply.id` correlation,
+                // and assert every request passes `include_mempool = false`.
+                let mut replies: Vec<serde_json::Value> = batch
+                    .iter()
+                    .map(|item| {
+                        let id = item["id"].as_u64().unwrap();
+                        let txid = item["params"][0].as_str().unwrap();
+                        let include_mempool = item["params"][2].as_bool().unwrap();
+                        assert!(
+                            !include_mempool,
+                            "Tier-1 gettxout MUST pass include_mempool=false"
+                        );
+                        if txid == conf_clone {
+                            serde_json::json!({
+                                "id": id,
+                                "result": {
+                                    "value": 0.00500000,
+                                    "scriptPubKey": {
+                                        "type": "witness_v1_taproot",
+                                        "address": "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr"
+                                    }
+                                },
+                                "error": null
+                            })
+                        } else {
+                            // Unconfirmed parent is not in chainstate -> null
+                            serde_json::json!({
+                                "id": id,
+                                "result": null,
+                                "error": null
+                            })
+                        }
+                    })
+                    .collect();
+                replies.reverse();
+                return (StatusCode::OK, serde_json::Value::Array(replies));
+            }
+            if first_method == "getrawtransaction" {
+                t2_c.fetch_add(
+                    batch.len(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                let replies: Vec<serde_json::Value> = batch
+                    .iter()
+                    .map(|item| {
+                        let id = item["id"].as_u64().unwrap();
+                        let txid = item["params"][0].as_str().unwrap();
+                        if txid == unconf_clone {
+                            serde_json::json!({
+                                "id": id,
+                                "result": parent_raw_hex,
+                                "error": null
+                            })
+                        } else {
+                            serde_json::json!({
+                                "id": id,
+                                "result": null,
+                                "error": {"code": -5, "message": "not found"}
+                            })
+                        }
+                    })
+                    .collect();
+                return (StatusCode::OK, serde_json::Value::Array(replies));
+            }
+            return (StatusCode::OK, serde_json::json!([]));
+        }
+
+        // Single JSON-RPC call
+        let method = req["method"].as_str().unwrap_or("");
+        match method {
+            "getrawtransaction" => {
+                // Core verbosity 2 for an unconfirmed tx: NO `fee`, NO `vin[].prevout`.
+                // Total inputs = 500,000 + 200,000 + 240 = 700,240 sats.
+                // Total outputs = 700,000 sats -> exact fee = 240 sats (1.0 sat/vB on 240 vB).
+                (
+                    StatusCode::OK,
+                    serde_json::json!({
+                        "result": {
+                            "txid": target_clone,
+                            "version": 2,
+                            "locktime": 0,
+                            "size": 320,
+                            "vsize": 240,
+                            "weight": 960,
+                            "vin": [
+                                {"txid": conf_clone, "vout": 0, "sequence": 4294967293u64, "txinwitness": ["aa"]},
+                                {"txid": unconf_clone, "vout": 0, "sequence": 4294967293u64, "txinwitness": ["bb"]},
+                                {"txid": unconf_clone, "vout": 1, "sequence": 4294967293u64, "txinwitness": []}
+                            ],
+                            "vout": [
+                                {
+                                    "value": 0.00700000,
+                                    "n": 0,
+                                    "scriptPubKey": {
+                                        "type": "witness_v0_keyhash",
+                                        "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+                                    }
+                                }
+                            ]
+                        },
+                        "error": null,
+                        "id": "1"
+                    }),
+                )
+            }
+            _ => (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": null,
+                    "error": {"code": -5, "message": "not in mempool"},
+                    "id": "1"
+                }),
+            ),
+        }
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, Arc::new(HeartbeatStore::new()));
+    let (status, body) = app.get(&format!("/tx/{target_txid}")).await;
+    server.abort();
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tier1_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Two inputs shared the same unconfirmed parent -> deduplicated to 1 raw fetch!
+    assert_eq!(
+        tier2_raw_fetches.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    let items = body["input_items"].as_array().expect("input_items");
+    assert_eq!(items.len(), 3);
+    // Input 0: Tier-1 confirmed P2TR
+    assert_eq!(items[0]["script_type"], "P2TR");
+    assert_eq!(
+        items[0]["label"],
+        "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr"
+    );
+    assert_eq!(items[0]["value"], 500_000);
+    // Input 1: Tier-2 unconfirmed parent vout 0 (P2WPKH)
+    assert_eq!(items[1]["script_type"], "P2WPKH");
+    assert_eq!(items[1]["label"], expected_p2wpkh_addr);
+    assert_eq!(items[1]["value"], 200_000);
+    // Input 2: Tier-2 unconfirmed parent vout 1 (P2A)
+    assert_eq!(items[2]["script_type"], "P2A");
+    assert_eq!(items[2]["label"], "bc1pfeessrawgf");
+    assert_eq!(items[2]["value"], 240);
+
+    // Exact derived fee & total_input, plus Taproot feature badge from input 0
+    assert_eq!(body["total_input"], 700_240);
+    assert_eq!(body["total_output"], 700_000);
+    assert_eq!(body["fee"], 240);
+    assert_eq!(body["fee_known"], true);
+    assert_eq!(body["fee_rate"], 1.0);
+    let feats: Vec<&str> = body["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        feats.contains(&"Taproot"),
+        "resolved P2TR input must enable Taproot feature badge, got {feats:?}"
+    );
+}
+
+#[tokio::test]
+async fn tx_detail_over_25_inputs_uses_mirror_fee_never_partial_sum() {
+    let target_txid = "b".repeat(64);
+    let parent_txid = "3".repeat(64);
+    let store = Arc::new(HeartbeatStore::new());
+    store.observe_add(target_txid.clone(), 1_700_000_000);
+    store.enrich_tx(
+        target_txid.clone(),
+        38_096,
+        3_800,
+        1_000_000,
+        TxFlags::META_KNOWN,
+        None,
+    );
+
+    let max_batch_len = Arc::new(AtomicUsize::new(0));
+    let mbl = Arc::clone(&max_batch_len);
+    let target_clone = target_txid.clone();
+    let parent_clone = parent_txid.clone();
+
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        if let Some(batch) = req.as_array() {
+            if batch.first().and_then(|r| r["method"].as_str())
+                == Some("gettxout")
+            {
+                mbl.store(batch.len(), std::sync::atomic::Ordering::SeqCst);
+                let replies: Vec<serde_json::Value> = batch
+                    .iter()
+                    .map(|item| {
+                        serde_json::json!({
+                            "id": item["id"],
+                            "result": {
+                                "value": 0.00050000,
+                                "scriptPubKey": {
+                                    "type": "witness_v0_keyhash",
+                                    "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+                                }
+                            },
+                            "error": null
+                        })
+                    })
+                    .collect();
+                return (StatusCode::OK, serde_json::Value::Array(replies));
+            }
+            return (StatusCode::OK, serde_json::json!([]));
+        }
+        if req["method"] == "getrawtransaction" {
+            let vin: Vec<serde_json::Value> = (0..30u64)
+                .map(|vout| {
+                    serde_json::json!({
+                        "txid": parent_clone,
+                        "vout": vout,
+                        "sequence": 4294967295u64
+                    })
+                })
+                .collect();
+            return (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": {
+                        "txid": target_clone,
+                        "version": 1,
+                        "locktime": 0,
+                        "size": 4000,
+                        "vsize": 3800,
+                        "weight": 15200,
+                        "vin": vin,
+                        "vout": [{
+                            "value": 0.01000000,
+                            "n": 0,
+                            "scriptPubKey": {
+                                "type": "witness_v0_keyhash",
+                                "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+                            }
+                        }]
+                    },
+                    "error": null,
+                    "id": "1"
+                }),
+            );
+        }
+        (
+            StatusCode::OK,
+            serde_json::json!({"result": null, "error": {"code": -5, "message": "miss"}, "id": "1"}),
+        )
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+    let (status, body) = app.get(&format!("/tx/{target_txid}")).await;
+    server.abort();
+
+    assert_eq!(status, StatusCode::OK);
+    // Must cap Tier-1 resolution at MAX_IO_PREVIEW (25), not all 30 inputs.
+    assert_eq!(max_batch_len.load(std::sync::atomic::Ordering::SeqCst), 25);
+    assert_eq!(body["inputs"], 30);
+    assert_eq!(body["input_items"].as_array().unwrap().len(), 25);
+    assert_eq!(body["input_items"][0]["value"], 50_000);
+    // Fee & total_input come from mirror `CompactTx.fee`, NOT the partial 25*50k sum!
+    assert_eq!(body["fee"], 38_096);
+    assert_eq!(body["fee_known"], true);
+    assert_eq!(body["total_output"], 1_000_000);
+    assert_eq!(body["total_input"], 1_038_096);
+}
+
+#[tokio::test]
+async fn tx_detail_distinguishes_zero_fee_truc_from_unenriched_and_degrades_cleanly(
+) {
+    let zero_fee_txid = "c".repeat(64);
+    let unenriched_txid = "d".repeat(64);
+    let parent_txid = "4".repeat(64);
+
+    let store = Arc::new(HeartbeatStore::new());
+    store.observe_add(zero_fee_txid.clone(), 1_700_000_000);
+    store.enrich_tx(
+        zero_fee_txid.clone(),
+        0,
+        150,
+        100_000,
+        TxFlags::META_KNOWN | TxFlags::V3_TRUC,
+        None,
+    );
+    store.observe_add(unenriched_txid.clone(), 1_700_000_000);
+
+    let p_clone = parent_txid.clone();
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        if req.is_array() {
+            // Simulate total failure of both Tier-1 and Tier-2 prevout batches
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"error": "rpc busy"}),
+            );
+        }
+        if req["method"] == "getrawtransaction" {
+            let tid = req["params"][0].as_str().unwrap_or("");
+            return (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": {
+                        "txid": tid,
+                        "version": 3,
+                        "locktime": 0,
+                        "size": 200,
+                        "vsize": 150,
+                        "weight": 600,
+                        "vin": [{"txid": p_clone, "vout": 7, "sequence": 4294967293u64}],
+                        "vout": [{
+                            "value": 0.00100000,
+                            "n": 0,
+                            "scriptPubKey": {
+                                "type": "witness_v0_keyhash",
+                                "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+                            }
+                        }]
+                    },
+                    "error": null,
+                    "id": "1"
+                }),
+            );
+        }
+        (
+            StatusCode::OK,
+            serde_json::json!({"result": null, "error": {"code": -5, "message": "miss"}, "id": "1"}),
+        )
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+
+    // 1. Genuine 0-sat fee TRUC tx -> fee_known=true, fee=0, total_input=100_000,
+    //    and graceful `txid…:vout` fallback when prevout RPCs error.
+    let (st1, b1) = app.get(&format!("/tx/{zero_fee_txid}")).await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(b1["fee_known"], true);
+    assert_eq!(b1["fee"], 0);
+    assert_eq!(b1["total_input"], 100_000);
+    assert_eq!(b1["input_items"][0]["label"], "44444444\u{2026}:7");
+    assert!(b1["input_items"][0]["value"].is_null());
+
+    // 2. Unenriched CompactTx::pending (fee=None) with failed prevouts ->
+    //    fee_known=false, total_input=null (never fabricates 0-sat fee!).
+    let (st2, b2) = app.get(&format!("/tx/{unenriched_txid}")).await;
+    server.abort();
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(b2["fee_known"], false);
+    assert!(b2["total_input"].is_null());
+    assert_eq!(b2["input_items"][0]["label"], "44444444\u{2026}:7");
+    assert!(b2["input_items"][0]["value"].is_null());
 }

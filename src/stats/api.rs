@@ -32,6 +32,7 @@
 //! The heartbeat SSE endpoint is capped at 256 concurrent connections via an
 //! `AtomicUsize` counter with an RAII guard that decrements on drop.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -1318,6 +1319,349 @@ async fn resolve_rbf_timeline(
     Some(rbf)
 }
 
+/// Cap I/O preview lists to 25 entries each so 500-input consolidations or
+/// 200-output fan-outs stay fast and lightweight on the droplet and UI.
+const MAX_IO_PREVIEW: usize = 25;
+
+/// Cap Tier-2 raw parent transaction fetches so a pathological multi-parent
+/// transaction cannot stall Core's RPC queue or spike droplet memory.
+const MAX_TIER2_PARENTS: usize = 16;
+
+/// Chunk Tier-2 raw-hex batches to 4 parent txids per RPC call so even 4
+/// max-standard (400 KB) parent transactions (~3.2 MiB hex) stay well below
+/// the 8 MiB batch response ceiling.
+const TIER2_CHUNK_SIZE: usize = 4;
+
+/// Total time budget for resolving missing prevouts on `/api/stats/tx/{txid}`.
+const PREVOUT_RESOLVE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(2);
+
+/// Resolved input prevout metadata (value + script classification + display/copy label).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedPrevout {
+    pub script_type: String,
+    pub label: String,
+    pub copy: Option<String>,
+    pub value_sats: u64,
+}
+
+/// Shared `scriptPubKey` classifier returning `(script_type, display_label, copy_value)`.
+///
+/// Used by Core verbosity-2 `vin[].prevout`/`vout[]` JSON and Tier-1
+/// `gettxout(..., false)` batch entries so all sources format identically.
+fn script_info_from_fields(
+    raw_type: &str,
+    address: Option<&str>,
+    asm: Option<&str>,
+) -> Option<(String, String, Option<String>)> {
+    if raw_type.is_empty() {
+        return None;
+    }
+    let st = match raw_type {
+        "nulldata" => "OP_RETURN",
+        "witness_v1_taproot" => "P2TR",
+        "witness_v0_keyhash" => "P2WPKH",
+        "witness_v0_scripthash" => "P2WSH",
+        "scripthash" => "P2SH",
+        "pubkeyhash" => "P2PKH",
+        "pubkey" => "P2PK",
+        "anchor" => "P2A",
+        "multisig" => "Multisig",
+        "nonstandard" => "Nonstandard",
+        other => other,
+    };
+    if let Some(addr) = address {
+        if !addr.is_empty() {
+            return Some((
+                st.to_string(),
+                addr.to_string(),
+                Some(addr.to_string()),
+            ));
+        }
+    }
+    if st == "P2PK" {
+        if let Some(pk) = asm.and_then(|a| a.split_whitespace().next()) {
+            if (pk.len() == 66 || pk.len() == 130)
+                && pk.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Some((
+                    st.to_string(),
+                    pk.to_string(),
+                    Some(pk.to_string()),
+                ));
+            }
+        }
+    }
+    Some((st.to_string(), st.to_string(), None))
+}
+
+/// Classify a raw `scriptPubKey` from a deserialized `bitcoin::Transaction`
+/// into the exact `(script_type, display_label, copy_value)` tuple produced by
+/// `script_info_from_fields`.
+pub(crate) fn script_info_from_raw_script(
+    script: &bitcoin::Script,
+) -> (String, String, Option<String>) {
+    let bytes = script.as_bytes();
+    // BIP-433 Pay-to-Anchor: exact 4-byte witness v1 2-byte program (`OP_1 0x02 0x4e73`).
+    if bytes == [0x51, 0x02, 0x4e, 0x73] {
+        let addr =
+            bitcoin::Address::from_script(script, bitcoin::Network::Bitcoin)
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| "bc1pfeessrawgf".to_string());
+        return ("P2A".to_string(), addr.clone(), Some(addr));
+    }
+    if script.is_op_return() {
+        return ("OP_RETURN".to_string(), "OP_RETURN".to_string(), None);
+    }
+    if script.is_p2pk() {
+        // P2PK is either `<33-byte pubkey> OP_CHECKSIG` (35 B) or `<65-byte pubkey> OP_CHECKSIG` (67 B).
+        let pk_slice =
+            if bytes.len() == 35 && bytes[0] == 33 && bytes[34] == 0xac {
+                Some(&bytes[1..34])
+            } else if bytes.len() == 67 && bytes[0] == 65 && bytes[66] == 0xac {
+                Some(&bytes[1..66])
+            } else {
+                None
+            };
+        if let Some(pk) = pk_slice {
+            let mut hex = String::with_capacity(pk.len() * 2);
+            for b in pk {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            return ("P2PK".to_string(), hex.clone(), Some(hex));
+        }
+        return ("P2PK".to_string(), "P2PK".to_string(), None);
+    }
+    if script.is_multisig() {
+        return ("Multisig".to_string(), "Multisig".to_string(), None);
+    }
+
+    let known_type = if script.is_p2tr() {
+        Some("P2TR")
+    } else if script.is_p2wpkh() {
+        Some("P2WPKH")
+    } else if script.is_p2wsh() {
+        Some("P2WSH")
+    } else if script.is_p2sh() {
+        Some("P2SH")
+    } else if script.is_p2pkh() {
+        Some("P2PKH")
+    } else if script.is_witness_program() {
+        Some("witness_unknown")
+    } else {
+        None
+    };
+
+    if let Some(st) = known_type {
+        if let Ok(addr) =
+            bitcoin::Address::from_script(script, bitcoin::Network::Bitcoin)
+        {
+            let s = addr.to_string();
+            return (st.to_string(), s.clone(), Some(s));
+        }
+        return (st.to_string(), st.to_string(), None);
+    }
+
+    ("Nonstandard".to_string(), "Nonstandard".to_string(), None)
+}
+
+/// Two-tier bounded prevout resolution for non-coinbase preview inputs missing
+/// Core's `vin[].prevout` (which Core omits for unconfirmed mempool txs and
+/// verbosity-1 fallbacks).
+///
+/// - Tier 1 (unconfirmed txs): single `gettxout(txid, vout, false)` batch
+///   reading Core's in-memory chainstate (~0.1 ms/op, tiny payload).
+/// - Tier 2 (remaining unresolved outpoints — unconfirmed parents, mid-flight
+///   confirmation race, or verbosity-1 confirmed txs): deduplicated
+///   `getrawtransaction(parent, false)` chunks of 4 parsed locally via
+///   `bitcoin::Transaction`.
+///
+/// Uses a shared per-call deadline so partial results from Tier 1 or earlier
+/// Tier 2 chunks are always preserved on timeout.
+async fn resolve_missing_prevouts(
+    rpc: &super::rpc::BitcoinRpc,
+    vin: &[serde_json::Value],
+    is_unconfirmed: bool,
+) -> HashMap<(String, u32), ResolvedPrevout> {
+    let mut resolved: HashMap<(String, u32), ResolvedPrevout> = HashMap::new();
+    let mut missing: Vec<(String, u32)> = Vec::new();
+    let mut seen_outpoints: std::collections::HashSet<(String, u32)> =
+        std::collections::HashSet::new();
+
+    for inp in vin.iter().take(MAX_IO_PREVIEW) {
+        if !inp["coinbase"].is_null() {
+            continue;
+        }
+        let has_value = inp["prevout"]["value"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && v >= 0.0);
+        let has_spk = inp["prevout"]["scriptPubKey"]["type"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty());
+        if has_value && has_spk {
+            continue;
+        }
+        let Some(prev_txid) = inp["txid"].as_str() else {
+            continue;
+        };
+        let Some(prev_vout_u64) = inp["vout"].as_u64() else {
+            continue;
+        };
+        let Ok(prev_vout) = u32::try_from(prev_vout_u64) else {
+            continue;
+        };
+        let key = (prev_txid.to_string(), prev_vout);
+        if seen_outpoints.insert(key.clone()) {
+            missing.push(key);
+        }
+    }
+
+    if missing.is_empty() {
+        return resolved;
+    }
+
+    let deadline = tokio::time::Instant::now() + PREVOUT_RESOLVE_TIMEOUT;
+
+    // Tier 1: Confirmed parent UTXOs via single `gettxout(..., false)` batch.
+    if is_unconfirmed {
+        match tokio::time::timeout_at(deadline, rpc.get_tx_outs_batch(&missing))
+            .await
+        {
+            Ok(Ok(entries)) => {
+                for (key, entry_opt) in missing.iter().zip(entries) {
+                    if let Some(entry) = entry_opt {
+                        let (script_type, label, copy) =
+                            script_info_from_fields(
+                                &entry.script_pub_key.script_type,
+                                entry.script_pub_key.address.as_deref(),
+                                entry.script_pub_key.asm.as_deref(),
+                            )
+                            .unwrap_or_else(|| {
+                                (
+                                    "Nonstandard".to_string(),
+                                    "Nonstandard".to_string(),
+                                    None,
+                                )
+                            });
+                        resolved.insert(
+                            key.clone(),
+                            ResolvedPrevout {
+                                script_type,
+                                label,
+                                copy,
+                                value_sats: entry.value_sats,
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    error = %e,
+                    count = missing.len(),
+                    "tx detail Tier-1 gettxout batch failed"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    count = missing.len(),
+                    "tx detail Tier-1 gettxout batch timed out"
+                );
+                return resolved;
+            }
+        }
+    }
+
+    // Tier 2: Deduplicated raw-hex parent fetch for any outpoints still missing
+    // (unconfirmed parents, mid-block race, or confirmed verbosity-1 fallback).
+    let mut still_missing_by_parent: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut unique_parents: Vec<String> = Vec::new();
+    for (ptxid, pvout) in &missing {
+        if resolved.contains_key(&(ptxid.clone(), *pvout)) {
+            continue;
+        }
+        if !still_missing_by_parent.contains_key(ptxid) {
+            if unique_parents.len() >= MAX_TIER2_PARENTS {
+                continue;
+            }
+            unique_parents.push(ptxid.clone());
+        }
+        still_missing_by_parent
+            .entry(ptxid.clone())
+            .or_default()
+            .push(*pvout);
+    }
+
+    for chunk in unique_parents.chunks(TIER2_CHUNK_SIZE) {
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(
+                resolved = resolved.len(),
+                total = missing.len(),
+                "tx detail Tier-2 prevout batch reached deadline"
+            );
+            break;
+        }
+        match tokio::time::timeout_at(
+            deadline,
+            rpc.get_raw_transactions_hex_batch(chunk),
+        )
+        .await
+        {
+            Ok(Ok(raw_parents)) => {
+                for (ptxid, bytes_opt) in raw_parents {
+                    let Some(raw_bytes) = bytes_opt else {
+                        continue;
+                    };
+                    let Ok(parent_tx) = bitcoin::consensus::deserialize::<
+                        bitcoin::Transaction,
+                    >(&raw_bytes) else {
+                        continue;
+                    };
+                    if let Some(vouts) = still_missing_by_parent.get(&ptxid) {
+                        for &pvout in vouts {
+                            if let Some(txout) =
+                                parent_tx.output.get(pvout as usize)
+                            {
+                                let (script_type, label, copy) =
+                                    script_info_from_raw_script(
+                                        txout.script_pubkey.as_script(),
+                                    );
+                                resolved.insert(
+                                    (ptxid.clone(), pvout),
+                                    ResolvedPrevout {
+                                        script_type,
+                                        label,
+                                        copy,
+                                        value_sats: txout.value.to_sat(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    error = %e,
+                    chunk_len = chunk.len(),
+                    "tx detail Tier-2 raw parent batch failed"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    resolved = resolved.len(),
+                    total = missing.len(),
+                    "tx detail Tier-2 raw parent batch timed out"
+                );
+                break;
+            }
+        }
+    }
+
+    resolved
+}
+
 /// GET /api/stats/tx/{txid} - fetch full transaction details from our own node.
 /// Uses getrawtransaction with verbose=true (requires txindex=1).
 /// Replaces the mempool.space API dependency for the tx detail modal.
@@ -1340,12 +1684,15 @@ pub async fn get_tx_detail(
             // Check our in-memory live mirror first (O(log n), ~1us). When the tx
             // is currently unconfirmed, fire getrawtransaction, mempool lineage BFS,
             // and RBF timeline lookup concurrently so WireGuard RTTs overlap.
-            let (mirror_unconfirmed, first_seen) =
-                match state_for_fetch.heartbeat_store.lookup_tx(&txid_for_fetch) {
-                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(m) => {
-                        (true, (m.first_seen > 0).then_some(m.first_seen))
-                    }
-                    _ => (false, None),
+            let (mirror_unconfirmed, first_seen, mirror_fee) =
+                match state_for_fetch.heartbeat_store.lookup_tx(&txid_for_fetch)
+                {
+                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(m) => (
+                        true,
+                        (m.first_seen > 0).then_some(m.first_seen),
+                        m.fee,
+                    ),
+                    _ => (false, None, None),
                 };
 
             // Run local SQLite lookups (`notable_txs` + `rbf_replacements`) in
@@ -1357,9 +1704,10 @@ pub async fn get_tx_detail(
                 let Ok(conn) = db_for_pre.get() else {
                     return (None, false);
                 };
-                let notable = db::query_notable_tx_by_txid(&conn, &txid_for_pre)
-                    .ok()
-                    .flatten();
+                let notable =
+                    db::query_notable_tx_by_txid(&conn, &txid_for_pre)
+                        .ok()
+                        .flatten();
                 let has_rbf = db::query_rbf_chain(&conn, &txid_for_pre)
                     .ok()
                     .flatten()
@@ -1479,16 +1827,84 @@ pub async fn get_tx_detail(
                 })
                 .unwrap_or(0);
 
-            // Detect coinbase early so fee accounting knows whether fees apply.
+            // Detect coinbase & confirmations early so prevout resolution and
+            // fee accounting know whether the tx is unconfirmed.
             let is_coinbase = vin
                 .map(|inputs| inputs.iter().any(|i| !i["coinbase"].is_null()))
                 .unwrap_or(false);
+            let confirmations = tx["confirmations"]
+                .as_i64()
+                .map(|c| c.max(0) as u64)
+                .unwrap_or(0);
 
-            // Fee: Core verbosity 2 returns exact `fee` (BTC) directly even
-            // when zero. Only fall back to `sum(prevout) - sum(vout)` when
-            // EVERY non-coinbase input carries a prevout value (prevents a
-            // partial-prevout subset from fabricating an understated total_input
-            // or bogus fee).
+            // Resolve missing preview prevouts (Core omits `vin[].prevout` for
+            // unconfirmed mempool txs and verbosity-1 fallbacks) and overlap
+            // with cold-mirror lineage BFS when both are needed.
+            let (resolved_prevouts, lineage) =
+                match (vin, confirmations == 0, mirror_unconfirmed) {
+                    (Some(inputs), true, false) if !is_coinbase => {
+                        let (prevs, lin_res) = tokio::join!(
+                            resolve_missing_prevouts(
+                                &state_for_fetch.rpc,
+                                inputs,
+                                true,
+                            ),
+                            tokio::time::timeout(
+                                std::time::Duration::from_secs(3),
+                                fetch_mempool_lineage(
+                                    &state_for_fetch.rpc,
+                                    &state_for_fetch.heartbeat_store,
+                                    &txid_for_fetch,
+                                ),
+                            ),
+                        );
+                        (prevs, lin_res.ok().flatten())
+                    }
+                    (Some(inputs), is_unconf, _) if !is_coinbase => {
+                        let prevs = resolve_missing_prevouts(
+                            &state_for_fetch.rpc,
+                            inputs,
+                            is_unconf,
+                        )
+                        .await;
+                        let lin =
+                            if is_unconf { speculative_lineage } else { None };
+                        (prevs, lin)
+                    }
+                    (_, true, true) => (HashMap::new(), speculative_lineage),
+                    (_, true, false) => {
+                        let lin = tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            fetch_mempool_lineage(
+                                &state_for_fetch.rpc,
+                                &state_for_fetch.heartbeat_store,
+                                &txid_for_fetch,
+                            ),
+                        )
+                        .await
+                        .ok()
+                        .flatten();
+                        (HashMap::new(), lin)
+                    }
+                    _ => (HashMap::new(), None),
+                };
+
+            let lookup_resolved =
+                |i: &serde_json::Value| -> Option<&ResolvedPrevout> {
+                    let prev_tx = i["txid"].as_str()?;
+                    let prev_vout = u32::try_from(i["vout"].as_u64()?).ok()?;
+                    resolved_prevouts.get(&(prev_tx.to_string(), prev_vout))
+                };
+
+            // Fee & total input accounting:
+            // - Core verbosity 2 returns exact `fee` (BTC) for confirmed txs.
+            // - For unconfirmed txs, only sum `vin` prevouts when EVERY input
+            //   carries a value (never fabricate from a partial 25-of-N subset).
+            // - When >25 inputs or partial resolution, fall back to the live
+            //   mirror's `CompactTx.fee` (`Option<u64>`, distinguishing `None`
+            //   unenriched from `Some(0)` zero-fee TRUC parents) or lineage
+            //   self-node `fee_sats`, and derive `total_input = total_output + fee`
+            //   by consensus value conservation.
             let (prevouts_present, input_total_sats) = vin
                 .map(|inputs| {
                     let mut present = 0usize;
@@ -1500,14 +1916,27 @@ pub async fn get_tx_detail(
                                 sum = sum.saturating_add(
                                     (v * 100_000_000.0).round() as u64,
                                 );
+                                continue;
                             }
+                        }
+                        if let Some(rp) = lookup_resolved(i) {
+                            present += 1;
+                            sum = sum.saturating_add(rp.value_sats);
                         }
                     }
                     (present, sum)
                 })
                 .unwrap_or((0, 0));
-            let all_prevouts_present =
-                !is_coinbase && input_count > 0 && prevouts_present == input_count;
+            let all_prevouts_present = !is_coinbase
+                && input_count > 0
+                && prevouts_present == input_count;
+            let lineage_self_fee = lineage.as_ref().and_then(|l| {
+                l["nodes"].as_array()?.iter().find_map(|n| {
+                    (n["txid"].as_str() == Some(txid_for_fetch.as_str()))
+                        .then(|| n["fee_sats"].as_u64())
+                        .flatten()
+                })
+            });
             let fee_opt: Option<u64> = if is_coinbase {
                 None
             } else if let Some(fee_btc) = tx["fee"].as_f64() {
@@ -1516,11 +1945,12 @@ pub async fn get_tx_detail(
                 } else {
                     None
                 }
-            } else if all_prevouts_present && input_total_sats >= total_output_sats
+            } else if all_prevouts_present
+                && input_total_sats >= total_output_sats
             {
                 Some(input_total_sats.saturating_sub(total_output_sats))
             } else {
-                None
+                mirror_fee.or(lineage_self_fee)
             };
             let fee_sats = fee_opt.unwrap_or(0);
             let fee_rate = if vsize > 0 && fee_opt.is_some() {
@@ -1528,24 +1958,26 @@ pub async fn get_tx_detail(
             } else {
                 0.0
             };
+            let total_input_opt: Option<u64> = if all_prevouts_present {
+                Some(input_total_sats)
+            } else if !is_coinbase {
+                fee_opt.and_then(|f| total_output_sats.checked_add(f))
+            } else {
+                None
+            };
 
             // Confirmation status & block height (Core verbosity 1/2 returns
             // `blockhash` rather than `blockheight`, so resolve from our
             // indexed `blocks.hash` table when absent).
-            let confirmations = tx["confirmations"]
-                .as_i64()
-                .map(|c| c.max(0) as u64)
-                .unwrap_or(0);
             let block_hash = if confirmations > 0 {
                 tx["blockhash"].as_str().unwrap_or("").to_string()
             } else {
                 String::new()
             };
             let block_height = if confirmations > 0 {
-                match tx["blockheight"]
-                    .as_u64()
-                    .or_else(|| notable_row.as_ref().and_then(|r| r.confirmed_height))
-                {
+                match tx["blockheight"].as_u64().or_else(|| {
+                    notable_row.as_ref().and_then(|r| r.confirmed_height)
+                }) {
                     Some(h) => Some(h),
                     None if !block_hash.is_empty() => {
                         let db = state_for_fetch.db.clone();
@@ -1571,7 +2003,7 @@ pub async fn get_tx_detail(
             let version = tx["version"].as_i64();
             let locktime = tx["locktime"].as_u64().unwrap_or(0);
 
-            // Detect features from vin / vout
+            // Detect features from vin / vout (including resolved unconfirmed prevouts)
             let has_witness = vin
                 .map(|inputs| {
                     inputs.iter().any(|i| {
@@ -1590,6 +2022,9 @@ pub async fn get_tx_detail(
                     })
                 })
                 .unwrap_or(false)
+                || resolved_prevouts
+                    .values()
+                    .any(|rp| rp.script_type == "P2TR")
                 || vout
                     .map(|outputs| {
                         outputs.iter().any(|o| {
@@ -1633,8 +2068,9 @@ pub async fn get_tx_detail(
                 super::hall_of_fame_data::HALL_OF_FAME
                     .iter()
                     .filter(|e| {
-                        e.txid
-                            .is_some_and(|t| t.eq_ignore_ascii_case(&txid_for_fetch))
+                        e.txid.is_some_and(|t| {
+                            t.eq_ignore_ascii_case(&txid_for_fetch)
+                        })
                     })
                     .map(|e| {
                         serde_json::json!({
@@ -1649,58 +2085,16 @@ pub async fn get_tx_detail(
                     })
                     .collect();
 
-            // Cap preview lists to 25 entries each so 500-input consolidations or
-            // 200-output fan-outs stay fast and lightweight on the droplet and UI.
-            const MAX_IO_PREVIEW: usize = 25;
-            // Returns `(script_type, display_label, copy_value)`.
-            // For P2PK outputs Core returns no `address`, so we surface the raw
-            // public key hex from `scriptPubKey.asm` alongside `P2PK` rather
-            // than inventing a P2PKH address. When there is no address/pubkey
-            // (e.g. OP_RETURN, P2A), `display_label` mirrors `script_type` for
-            // backwards compatibility and UIs suppress the duplicate text.
             let script_info = |spk: &serde_json::Value| -> Option<(
                 String,
                 String,
                 Option<String>,
             )> {
-                let st = match spk["type"].as_str()? {
-                    "nulldata" => "OP_RETURN",
-                    "witness_v1_taproot" => "P2TR",
-                    "witness_v0_keyhash" => "P2WPKH",
-                    "witness_v0_scripthash" => "P2WSH",
-                    "scripthash" => "P2SH",
-                    "pubkeyhash" => "P2PKH",
-                    "pubkey" => "P2PK",
-                    "anchor" => "P2A",
-                    "multisig" => "Multisig",
-                    "nonstandard" => "Nonstandard",
-                    other => other,
-                };
-                if let Some(addr) = spk["address"].as_str() {
-                    if !addr.is_empty() {
-                        return Some((
-                            st.to_string(),
-                            addr.to_string(),
-                            Some(addr.to_string()),
-                        ));
-                    }
-                }
-                if st == "P2PK" {
-                    if let Some(pk) =
-                        spk["asm"].as_str().and_then(|a| a.split_whitespace().next())
-                    {
-                        if (pk.len() == 66 || pk.len() == 130)
-                            && pk.bytes().all(|b| b.is_ascii_hexdigit())
-                        {
-                            return Some((
-                                st.to_string(),
-                                pk.to_string(),
-                                Some(pk.to_string()),
-                            ));
-                        }
-                    }
-                }
-                Some((st.to_string(), st.to_string(), None))
+                script_info_from_fields(
+                    spk["type"].as_str()?,
+                    spk["address"].as_str(),
+                    spk["asm"].as_str(),
+                )
             };
             let input_items: Vec<serde_json::Value> = vin
                 .map(|inputs| {
@@ -1716,9 +2110,19 @@ pub async fn get_tx_detail(
                                     "copy": serde_json::Value::Null,
                                 });
                             }
+                            let resolved = lookup_resolved(i);
                             let (script_type, label, copy) =
                                 script_info(&i["prevout"]["scriptPubKey"])
                                     .map(|(st, l, c)| (Some(st), l, c))
+                                    .or_else(|| {
+                                        resolved.map(|rp| {
+                                            (
+                                                Some(rp.script_type.clone()),
+                                                rp.label.clone(),
+                                                rp.copy.clone(),
+                                            )
+                                        })
+                                    })
                                     .or_else(|| {
                                         let prev_tx = i["txid"].as_str()?;
                                         let prev_vout = i["vout"].as_u64()?;
@@ -1737,7 +2141,9 @@ pub async fn get_tx_detail(
                                     });
                             let val_sats = i["prevout"]["value"]
                                 .as_f64()
-                                .map(|v| (v * 100_000_000.0).round() as u64);
+                                .filter(|v| v.is_finite() && *v >= 0.0)
+                                .map(|v| (v * 100_000_000.0).round() as u64)
+                                .or_else(|| resolved.map(|rp| rp.value_sats));
                             serde_json::json!({
                                 "script_type": script_type,
                                 "label": label,
@@ -1773,30 +2179,6 @@ pub async fn get_tx_detail(
                         .collect()
                 })
                 .unwrap_or_default();
-
-            // Unconfirmed mempool lineage (CPFP package + parent/child links),
-            // bounded to 3s so deep chains never stall Core's RPC workqueue.
-            // Reuses the parallel result started above when our mirror already knew
-            // the transaction was unconfirmed; falls back if coverage was partial.
-            let lineage = if confirmations == 0 {
-                if mirror_unconfirmed {
-                    speculative_lineage
-                } else {
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(3),
-                        fetch_mempool_lineage(
-                            &state_for_fetch.rpc,
-                            &state_for_fetch.heartbeat_store,
-                            &txid_for_fetch,
-                        ),
-                    )
-                    .await
-                    .ok()
-                    .flatten()
-                }
-            } else {
-                None
-            };
 
             // Attach any recorded RBF replacement timeline (e.g. when viewing
             // the winning unconfirmed or confirmed replacement transaction).
@@ -1858,7 +2240,7 @@ pub async fn get_tx_detail(
                 "fee": fee_sats,
                 "fee_known": fee_opt.is_some(),
                 "fee_rate": (fee_rate * 10.0).round() / 10.0,
-                "total_input": if all_prevouts_present { Some(input_total_sats) } else { None },
+                "total_input": total_input_opt,
                 "total_output": total_output_sats,
                 "confirmed": confirmations > 0,
                 "confirmations": confirmations,
