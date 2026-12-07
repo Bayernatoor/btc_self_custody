@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
@@ -22,6 +22,10 @@ var CTRL_BTN_GAP = 6;
 // communicates true fee rate while Notables remain immediately legible.
 var NOTABLE_FRAME_STROKE = 'rgba(248, 250, 252, ';
 var NOTABLE_CROWN_FILL = 'rgba(255, 255, 255, ';
+// Distinct warm electric-yellow vertical left-edge stripe for live relative
+// fee overpayments (>= 4x current next-block fee & >= 15 sat/vB) — orthogonal
+// in both color and orientation to Notable platinum outer frames & top crowns.
+var OVERPAY_STRIPE_FILL = 'rgba(253, 224, 71, ';
 
 // Cache prefers-reduced-motion once so the 60 FPS canvas loop never calls matchMedia every frame.
 var _prefersReducedMotion = false;
@@ -254,6 +258,15 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
         lines.push('Fee rate: Pending...');
     } else {
         lines.push('Fee rate: ' + formatFeeRate(blip.feeRate) + ' sat/vB (' + feeBandLabel(blip.feeRate) + ')');
+        if (!blip._confirmedHeight && _hb && _hb.nextBlockFee > 0) {
+            var opMult = overpayMultiple(blip.feeRate, blip.feePending, _hb.nextBlockFee);
+            if (opMult > 0) {
+                lines.push({
+                    text: 'Overpay: ' + formatOverpayBadge(opMult) + ' next block (~' + formatFeeRate(_hb.nextBlockFee) + ' sat/vB)',
+                    color: '#fde047'
+                });
+            }
+        }
     }
     lines.push('Fee paid: ' + (blip.fee != null ? blip.fee.toLocaleString() + ' sats' : 'Pending...'));
     if (blip.vsize != null && blip.vsize > 0) {
@@ -1751,6 +1764,7 @@ var _poolMid = createColorPool();
 var _poolSettled = createColorPool();
 var _poolNotable = createColorPool();
 var _poolNotableEdges = createRectBucket();
+var _poolOverpayTicks = createRectBucket();
 var _poolPkg1p1cRings = createRectBucket();
 var _poolSpotHalos = createRectBucket();
 
@@ -1887,7 +1901,7 @@ function getColumnLodSummary(col) {
         var top = sy + bh;
         if (top > h) h = top;
         var bi = feeBandIndex(b.feeRate, b.feePending);
-        if (bi >= 0 && bi <= 6) bandsMask |= (1 << bi);
+        if (bi >= 0 && bi <= 8) bandsMask |= (1 << bi);
         if (b.flags) xrayMask |= txXRayPillMask(b.flags);
 
         var colPrefix = b.feePending
@@ -2175,9 +2189,11 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
     _poolNotableEdges.len = 0;
+    _poolOverpayTicks.len = 0;
     _poolPkg1p1cRings.len = 0;
     _poolSpotHalos.len = 0;
     var absCount = 0;
+    var overpayThresh = (seg.x_end === null) ? overpayThreshold(_hb.nextBlockFee) : Infinity;
 
     // Below ~0.56x zoom, 5px columns are < 2.8 screen px wide: draw bricks seamlessly
     // at full column pitch (+0.35px overlap, zero gap) using smooth float coordinates
@@ -2322,6 +2338,14 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
             pushRect(_poolSpotHalos, rx, ry, rw, rh);
         }
 
+        // Collect live relative overpayments (>= 4x next-block fee & >= 15 sat/vB)
+        // for a batched vertical left-edge stripe (distinct from Notable white frames).
+        if (!dimmedBySpot && !seamlessZoom && overpayThresh < Infinity
+            && !blip.feePending && blip.feeRate != null && blip.feeRate >= overpayThresh
+            && rw >= 2.2 && rh >= 3) {
+            pushRect(_poolOverpayTicks, rx, ry, rw, rh);
+        }
+
         // Highlight provable 0-fee 1P1C package-relayed rescues with a crisp cyan
         // accent ring when the Packages X-Ray pill (bit 11) is active.
         if (!dimmedBySpot && (spotXray & (1 << 11)) !== 0 && ((blip.flags || 0) & TX_PACKAGE_1P1C) !== 0 && rw >= 2 && rh >= 3) {
@@ -2363,6 +2387,23 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
             if (neBuf[ti + 2] >= 2.0 && neBuf[ti + 3] >= 5) {
                 ctx.rect(neBuf[ti] + 0.5, neBuf[ti + 1] + 0.5, neBuf[ti + 2] - 1, 1.5);
             }
+        }
+        ctx.fill();
+    }
+
+    // 2a. Batched vertical left-edge accent stripe for live relative fee overpayments
+    // (orthogonal in color & orientation to Notable platinum frames/top crowns).
+    var opLen = _poolOverpayTicks.len;
+    if (opLen > 0) {
+        var opBuf = _poolOverpayTicks.buf;
+        ctx.fillStyle = OVERPAY_STRIPE_FILL + (0.90 * rf).toFixed(2) + ')';
+        ctx.beginPath();
+        for (var oi = 0; oi < opLen; oi += 4) {
+            var ow = opBuf[oi + 2];
+            var oh = opBuf[oi + 3];
+            var stripeW = Math.max(1.2, Math.min(2.2, ow * 0.16));
+            var inset = ow >= 4 ? 0.6 : 0;
+            ctx.rect(opBuf[oi] + inset, opBuf[oi + 1] + inset, stripeW, Math.max(1.5, oh - inset * 2));
         }
         ctx.fill();
     }
@@ -2818,6 +2859,24 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         }
                     }
 
+                    // Relative live overpay cue (>= 4x next-block fee & >= 15 sat/vB):
+                    // interior left-edge electric-yellow vertical stripe (orthogonal in
+                    // both hue and orientation to Notable platinum frames & top crowns).
+                    var opMultZoom = (!dimmedZoom && seg.x_end === null && !blip._confirmedHeight)
+                        ? overpayMultiple(blip.feeRate, blip.feePending, _hb.nextBlockFee)
+                        : 0;
+                    var opStripeW = 0;
+                    if (opMultZoom > 0 && rw >= 4 && rh >= 4) {
+                        var opInset = blip.notableType ? Math.max(2.0, Math.min(3.0, zoom * 0.40)) : 1.0;
+                        var opTopInset = blip.notableType ? Math.max(opInset + 2.0, Math.min(5.0, rh * 0.12)) : opInset;
+                        opStripeW = Math.max(2.0, Math.min(3.5, rw * 0.05));
+                        var opStripeH = rh - opTopInset - opInset;
+                        if (opStripeH >= 2) {
+                            ctx.fillStyle = OVERPAY_STRIPE_FILL + '0.94)';
+                            ctx.fillRect(rx + opInset, ry + opTopInset, opStripeW, opStripeH);
+                        }
+                    }
+
                     // Cyan accent ring on BIP-331 0-fee 1P1C package rescues when
                     // the Packages X-Ray pill (bit 11) is active at zoom >= 4.
                     if (!dimmedZoom && (spotXrayZoom & (1 << 11)) !== 0 && ((blip.flags || 0) & TX_PACKAGE_1P1C) !== 0) {
@@ -2870,13 +2929,29 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     // maxWidth clamp instead of per-brick ctx.clip() stencil masks).
                     if (!dimmedZoom && zoom >= 5 && rw > 20 && rh > 11) {
                         var padX = Math.max(3, Math.min(6, rw * 0.07));
+                        var leftPad = opStripeW > 0 ? Math.max(padX, opStripeW + (blip.notableType ? 4.5 : 3.5)) : padX;
                         var padY = Math.max(3, rh * 0.11);
-                        var availW = Math.max(4, rw - padX * 2);
+                        var availW = Math.max(4, rw - leftPad - padX);
+                        var badgeStr = (opMultZoom > 0 && rw >= 58 && rh >= 14) ? formatOverpayBadge(opMultZoom) : '';
+                        var badgeFs = badgeStr ? Math.min(Math.floor(rh * 0.28), 10) : 0;
+                        var badgeW = 0;
+                        var badgeH = 0;
+                        if (badgeStr && badgeFs >= 6) {
+                            badgeW = Math.ceil(badgeStr.length * badgeFs * 0.66) + 6;
+                            badgeH = badgeFs + 4;
+                            if (availW - badgeW - 4 < 28) {
+                                badgeStr = '';
+                                badgeW = 0;
+                            }
+                        } else {
+                            badgeStr = '';
+                        }
+                        var feeAvailW = badgeStr ? (availW - badgeW - 4) : availW;
                         var feeStr = blip.feePending
                             ? 'pending'
                             : (formatFeeRate(blip.feeRate) + ' s/vB');
-                        // Monospace glyphs average ~0.63*fs wide; fit feeStr inside availW with zero right-edge clip.
-                        var maxFsForWidth = Math.floor(availW / (Math.max(1, feeStr.length) * 0.64));
+                        // Monospace glyphs average ~0.63*fs wide; fit feeStr inside feeAvailW with zero right-edge clip.
+                        var maxFsForWidth = Math.floor(feeAvailW / (Math.max(1, feeStr.length) * 0.64));
                         var fs = Math.min(Math.floor(rh * 0.34), maxFsForWidth, 13);
                         if (fs >= 5) {
                             // Fee rate text
@@ -2886,9 +2961,26 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                             var textY = ry + padY;
                             // Dark text shadow for readability on any color
                             ctx.fillStyle = 'rgba(0,0,0,0.55)';
-                            ctx.fillText(feeStr, rx + padX + 1, textY + 1, availW);
+                            ctx.fillText(feeStr, rx + leftPad + 1, textY + 1, feeAvailW);
                             ctx.fillStyle = blip.feePending ? 'rgba(226,232,240,0.85)' : 'rgba(255,255,255,0.95)';
-                            ctx.fillText(feeStr, rx + padX, textY, availW);
+                            ctx.fillText(feeStr, rx + leftPad, textY, feeAvailW);
+
+                            // Top-right relative overpay pill (e.g. "16×") when wide enough
+                            if (badgeStr) {
+                                var bxBadge = rx + rw - padX - badgeW;
+                                var byBadge = Math.max(ry + 2, textY - 1);
+                                ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+                                ctx.beginPath();
+                                roundRect(ctx, bxBadge, byBadge, badgeW, badgeH, 3);
+                                ctx.fill();
+                                ctx.font = 'bold ' + badgeFs + 'px monospace';
+                                ctx.textAlign = 'center';
+                                ctx.textBaseline = 'middle';
+                                ctx.fillStyle = '#fde047';
+                                ctx.fillText(badgeStr, bxBadge + badgeW * 0.5, byBadge + badgeH * 0.5 + 0.5);
+                                ctx.textAlign = 'left';
+                                ctx.textBaseline = 'top';
+                            }
 
                             // Value text (second line)
                             if (rh > 23 && fs >= 6) {
@@ -2911,9 +3003,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                                         ctx.font = valFs + 'px monospace';
                                         var valY = textY + fs + Math.max(3, rh * 0.08);
                                         ctx.fillStyle = 'rgba(0,0,0,0.45)';
-                                        ctx.fillText(valText, rx + padX + 1, valY + 1, availW);
+                                        ctx.fillText(valText, rx + leftPad + 1, valY + 1, availW);
                                         ctx.fillStyle = 'rgba(255,255,255,0.8)';
-                                        ctx.fillText(valText, rx + padX, valY, availW);
+                                        ctx.fillText(valText, rx + leftPad, valY, availW);
                                     }
                                 }
                             }

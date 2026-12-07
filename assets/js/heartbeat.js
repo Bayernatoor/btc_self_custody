@@ -2456,7 +2456,7 @@ window.hbV2SetPinnedLineage = function(jsonOrNull) {
 window.hbV2SetSpotlightFilter = function(band, xrayMask) {
     var _hb = getState();
     if (!_hb) return;
-    _hb._spotlightBand = (typeof band === 'number' && band >= 0 && band <= 6) ? band : -1;
+    _hb._spotlightBand = (typeof band === 'number' && band >= 0 && band <= 8) ? band : -1;
     _hb._spotlightXray = (typeof xrayMask === 'number' && xrayMask > 0) ? (xrayMask >>> 0) : 0;
     _hb._spotlightCursorTxid = null;
 };

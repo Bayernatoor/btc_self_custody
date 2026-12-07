@@ -297,7 +297,40 @@ pub fn fee_band_for_rate(
         Some(r) if r < 5.0 => ("2-5 sat/vB", "#00e676"),
         Some(r) if r < 15.0 => ("5-15 sat/vB", "#f7931a"),
         Some(r) if r < 50.0 => ("15-50 sat/vB", "#ff5722"),
-        Some(_) => ("50+ sat/vB", "#f44336"),
+        Some(r) if r < 100.0 => ("50-100 sat/vB", "#e11d48"),
+        Some(r) if r < 300.0 => ("100-300 sat/vB", "#d946ef"),
+        Some(_) => ("300+ sat/vB", "#8b5cf6"),
+    }
+}
+
+/// Relative fee overpayment multiple against the live next-block clearing fee,
+/// matching JS `overpayMultiple` 1:1.
+///
+/// Requires a known positive `next_block_fee`, floors the comparison baseline
+/// at `2.0 sat/vB` and requires `>= 15.0 sat/vB` so normal wallet defaults on
+/// calm weekends never trigger noise while `>= 4x` overpayments stand out at
+/// any congestion level.
+pub fn overpay_multiple(
+    fee_rate: Option<f64>,
+    next_block_fee: f64,
+) -> Option<f64> {
+    let r = fee_rate?;
+    if !r.is_finite() || !next_block_fee.is_finite() || next_block_fee <= 0.0 {
+        return None;
+    }
+    let threshold = (next_block_fee.max(2.0) * 4.0).max(15.0);
+    if r < threshold {
+        return None;
+    }
+    Some(r / next_block_fee)
+}
+
+/// Compact `Nx` badge label for an overpay multiple (e.g. `4.5x`, `16x`).
+pub fn format_overpay_badge(mult: f64) -> String {
+    if mult >= 10.0 {
+        format!("{:.0}\u{00d7}", mult.round())
+    } else {
+        format!("{mult:.1}\u{00d7}")
     }
 }
 
@@ -4308,7 +4341,7 @@ mod tests {
     }
 
     #[test]
-    fn fee_band_covers_pending_sub_one_and_six_fixed_bands() {
+    fn fee_band_covers_pending_sub_one_and_extended_log_bands() {
         assert_eq!(fee_band_for_rate(None), ("Fee pending", "#64748b"));
         assert_eq!(
             fee_band_for_rate(Some(f64::NAN)),
@@ -4325,8 +4358,38 @@ mod tests {
         assert_eq!(fee_band_for_rate(Some(14.9)), ("5-15 sat/vB", "#f7931a"));
         assert_eq!(fee_band_for_rate(Some(15.0)), ("15-50 sat/vB", "#ff5722"));
         assert_eq!(fee_band_for_rate(Some(49.9)), ("15-50 sat/vB", "#ff5722"));
-        assert_eq!(fee_band_for_rate(Some(50.0)), ("50+ sat/vB", "#f44336"));
-        assert_eq!(fee_band_for_rate(Some(250.5)), ("50+ sat/vB", "#f44336"));
+        assert_eq!(fee_band_for_rate(Some(50.0)), ("50-100 sat/vB", "#e11d48"));
+        assert_eq!(fee_band_for_rate(Some(99.9)), ("50-100 sat/vB", "#e11d48"));
+        assert_eq!(
+            fee_band_for_rate(Some(100.0)),
+            ("100-300 sat/vB", "#d946ef")
+        );
+        assert_eq!(
+            fee_band_for_rate(Some(250.5)),
+            ("100-300 sat/vB", "#d946ef")
+        );
+        assert_eq!(fee_band_for_rate(Some(300.0)), ("300+ sat/vB", "#8b5cf6"));
+        assert_eq!(fee_band_for_rate(Some(850.0)), ("300+ sat/vB", "#8b5cf6"));
+    }
+
+    #[test]
+    fn overpay_multiple_scales_across_calm_and_congested_mempools() {
+        // Unknown clearing fee never flags overpay
+        assert_eq!(overpay_multiple(Some(500.0), 0.0), None);
+        assert_eq!(overpay_multiple(None, 8.0), None);
+        // Calm 1 sat/vB weekend: 15 sat/vB floor prevents wallet-default noise
+        assert_eq!(overpay_multiple(Some(10.0), 1.0), None);
+        assert_eq!(overpay_multiple(Some(15.0), 1.0), Some(15.0));
+        // Busy 8 sat/vB mempool: threshold = 32 sat/vB
+        assert_eq!(overpay_multiple(Some(25.0), 8.0), None);
+        let m = overpay_multiple(Some(130.6), 8.0).unwrap();
+        assert!((m - 16.325).abs() < 1e-6);
+        assert_eq!(format_overpay_badge(m), "16\u{00d7}");
+        // Congested 60 sat/vB storm: threshold = 240 sat/vB
+        assert_eq!(overpay_multiple(Some(200.0), 60.0), None);
+        let m_storm = overpay_multiple(Some(270.0), 60.0).unwrap();
+        assert!((m_storm - 4.5).abs() < 1e-6);
+        assert_eq!(format_overpay_badge(m_storm), "4.5\u{00d7}");
     }
 
     #[test]

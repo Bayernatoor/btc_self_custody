@@ -25,12 +25,12 @@ use wasm_bindgen::prelude::*;
 
 use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::heartbeat_client::{
-    fee_band_for_rate, format_fee_rate, hb_v2_exit_history_mode,
-    hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
-    hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage,
-    hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
-    primary_notable_label, HistoryModeInfo, PendingBlockBanner, PinnedTxStatus,
-    PinnedTxView,
+    fee_band_for_rate, format_fee_rate, format_overpay_badge,
+    hb_v2_exit_history_mode, hb_v2_focus_block_height,
+    hb_v2_focus_pending_slot, hb_v2_focus_tx, hb_v2_is_pending_slot_offscreen,
+    hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter,
+    hb_v2_step_spotlight, overpay_multiple, primary_notable_label,
+    HistoryModeInfo, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
@@ -38,9 +38,9 @@ use crate::stats::heartbeat_client::{
     HeartbeatClientSignals, InitialSearchParam,
 };
 use crate::stats::heartbeat_sync::{
-    FeeBandStat, FeeBandSummary, QueuePosition, XRaySummary, XRAY_PILL_COUNT,
-    XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL, XRAY_PKG_BIT_CHAIN, XRAY_PKG_BIT_CPFP,
-    XRAY_PKG_SUB_BITS,
+    FeeBandStat, FeeBandSummary, QueuePosition, XRaySummary, FEE_BAND_COUNT,
+    XRAY_PILL_COUNT, XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL, XRAY_PKG_BIT_CHAIN,
+    XRAY_PKG_BIT_CPFP, XRAY_PKG_SUB_BITS,
 };
 use crate::stats::types::HofCategory;
 
@@ -1318,13 +1318,27 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                                 let fee_rate = tx.fee_rate_sat_per_vb();
                                 let (band_label, band_color) = fee_band_for_rate(fee_rate);
+                                let next_block_fee = cached_live
+                                    .get_untracked()
+                                    .map(|l| l.next_block_fee)
+                                    .unwrap_or(0.0);
+                                let overpay_badge = if matches!(tx.status, PinnedTxStatus::Unconfirmed) {
+                                    overpay_multiple(fee_rate, next_block_fee)
+                                        .map(|m| (format_overpay_badge(m), format!("Overpaying {m:.1}\u{00d7} current next-block fee (~{})", format_fee_rate(Some(next_block_fee)))))
+                                } else {
+                                    None
+                                };
                                 let fee_rate_short = if fee_rate.is_some() {
                                     format_fee_rate(fee_rate)
                                 } else {
                                     band_label.to_string()
                                 };
                                 let fee_rate_short_bar = fee_rate_short.clone();
-                                let fee_rate_tip = format!("Fee band: {band_label}");
+                                let fee_rate_tip = if let Some((_, ref tip)) = overpay_badge {
+                                    format!("Fee band: {band_label} \u{b7} {tip}")
+                                } else {
+                                    format!("Fee band: {band_label}")
+                                };
                                 let fee_paid_text = tx
                                     .fee
                                     .map(|f| format!("{} sats", super::helpers::format_number(f)))
@@ -1798,6 +1812,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     style=format!("background-color: {band_color}")
                                                                 ></span>
                                                                 <span class="truncate">{fee_rate_short}</span>
+                                                                {overpay_badge.map(|(badge, tip)| view! {
+                                                                    <span
+                                                                        data-tip=tip
+                                                                        class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#fde047]/15 border border-[#fde047]/45 text-[#fde047] shrink-0 leading-none"
+                                                                    >
+                                                                        {badge}
+                                                                    </span>
+                                                                })}
                                                             </div>
                                                         </div>
                                                         <div>
@@ -3674,15 +3696,17 @@ fn VitalTile(
 // ---------------------------------------------------------------------------
 
 /// Fixed fee-band labels and canvas colors ordered identically to
-/// `heartbeat_sync::fee_band_index` (`0..=6`).
-const FEE_BAND_META: [(&str, &str); 7] = [
+/// `heartbeat_sync::fee_band_index` (`0..=8`).
+const FEE_BAND_META: [(&str, &str); FEE_BAND_COUNT] = [
     ("Pending", "#64748b"),
     ("< 1", "#2563eb"),
     ("1\u{2013}2", "#38bdf8"),
     ("2\u{2013}5", "#00e676"),
     ("5\u{2013}15", "#f7931a"),
     ("15\u{2013}50", "#ff5722"),
-    ("50+", "#f44336"),
+    ("50\u{2013}100", "#e11d48"),
+    ("100\u{2013}300", "#d946ef"),
+    ("300+", "#8b5cf6"),
 ];
 
 #[derive(Clone, Copy)]

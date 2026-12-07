@@ -217,27 +217,31 @@ export var PENDING_FEE_COLOR = 'rgba(100, 116, 139, ';
 // Neutral slate hex for blocks and flatlines whose inter-block interval is unknown
 export var UNKNOWN_INTERVAL_COLOR = '#64748b';
 
-// Fixed 6-band + sub-1 + pending fee rate to RGBA color prefix (close with opacity + ')')
+// Fixed 8-band + pending fee rate to RGBA color prefix (close with opacity + ')')
 export function feeRateColor(feeRate) {
     if (feeRate == null || !isFinite(feeRate)) return PENDING_FEE_COLOR;
-    if (feeRate < 1)  return 'rgba(37, 99, 235, ';    // #2563eb cobalt blue (< 1 sat/vB)
-    if (feeRate < 2)  return 'rgba(56, 189, 248, ';   // #38bdf8 sky cyan (1-2 sat/vB)
-    if (feeRate < 5)  return 'rgba(0, 230, 118, ';     // #00e676 green (2-5 sat/vB)
-    if (feeRate < 15) return 'rgba(247, 147, 26, ';   // #f7931a amber (5-15 sat/vB)
-    if (feeRate < 50) return 'rgba(255, 87, 34, ';    // #ff5722 orange-red (15-50 sat/vB)
-    return 'rgba(244, 67, 54, ';                      // #f44336 crimson red (50+ sat/vB)
+    if (feeRate < 1)   return 'rgba(37, 99, 235, ';   // #2563eb cobalt blue (< 1 sat/vB)
+    if (feeRate < 2)   return 'rgba(56, 189, 248, ';  // #38bdf8 sky cyan (1-2 sat/vB)
+    if (feeRate < 5)   return 'rgba(0, 230, 118, ';   // #00e676 green (2-5 sat/vB)
+    if (feeRate < 15)  return 'rgba(247, 147, 26, ';  // #f7931a amber (5-15 sat/vB)
+    if (feeRate < 50)  return 'rgba(255, 87, 34, ';   // #ff5722 vermilion (15-50 sat/vB)
+    if (feeRate < 100) return 'rgba(225, 29, 72, ';   // #e11d48 crimson-rose (50-100 sat/vB)
+    if (feeRate < 300) return 'rgba(217, 70, 239, ';  // #d946ef electric fuchsia (100-300 sat/vB)
+    return 'rgba(139, 92, 246, ';                     // #8b5cf6 plasma violet (300+ sat/vB)
 }
 
-// Fixed 6-band + sub-1 + pending fee rate index (0..=6), matching Rust's
+// Fixed 8-band + pending fee rate index (0..=8), matching Rust's
 // `heartbeat_sync::fee_band_index` so legend spotlighting agrees 1:1.
 export function feeBandIndex(feeRate, feePending) {
     if (feePending || feeRate == null || !isFinite(feeRate)) return 0;
-    if (feeRate < 1)  return 1;
-    if (feeRate < 2)  return 2;
-    if (feeRate < 5)  return 3;
-    if (feeRate < 15) return 4;
-    if (feeRate < 50) return 5;
-    return 6;
+    if (feeRate < 1)   return 1;
+    if (feeRate < 2)   return 2;
+    if (feeRate < 5)   return 3;
+    if (feeRate < 15)  return 4;
+    if (feeRate < 50)  return 5;
+    if (feeRate < 100) return 6;
+    if (feeRate < 300) return 7;
+    return 8;
 }
 
 // TxFlags bit positions matching `src/stats/heartbeat_sync.rs::TxFlags` 1:1.
@@ -350,7 +354,7 @@ export function xraySpotlightAccent(xrayMask) {
     return [248, 250, 252];
 }
 
-// Accent RGB colors matching `feeRateColor` bands (`0..=6`) for sparse fee-band halos.
+// Accent RGB colors matching `feeRateColor` bands (`0..=8`) for sparse fee-band halos.
 var FEE_BAND_RGB = [
     [148, 163, 184], // 0: pending
     [59, 130, 246],  // 1: < 1 sat/vB
@@ -358,7 +362,9 @@ var FEE_BAND_RGB = [
     [0, 230, 118],   // 3: 2-5 sat/vB
     [247, 147, 26],  // 4: 5-15 sat/vB
     [255, 87, 34],   // 5: 15-50 sat/vB
-    [244, 67, 54]    // 6: 50+ sat/vB
+    [225, 29, 72],   // 6: 50-100 sat/vB
+    [217, 70, 239],  // 7: 100-300 sat/vB
+    [139, 92, 246]   // 8: 300+ sat/vB
 ];
 
 export function feeBandAccent(band) {
@@ -371,12 +377,37 @@ export function feeBandAccent(band) {
 // Human-readable label for the fixed fee band
 export function feeBandLabel(feeRate) {
     if (feeRate == null || !isFinite(feeRate)) return 'Fee pending';
-    if (feeRate < 1)  return '< 1 sat/vB';
-    if (feeRate < 2)  return '1-2 sat/vB';
-    if (feeRate < 5)  return '2-5 sat/vB';
-    if (feeRate < 15) return '5-15 sat/vB';
-    if (feeRate < 50) return '15-50 sat/vB';
-    return '50+ sat/vB';
+    if (feeRate < 1)   return '< 1 sat/vB';
+    if (feeRate < 2)   return '1-2 sat/vB';
+    if (feeRate < 5)   return '2-5 sat/vB';
+    if (feeRate < 15)  return '5-15 sat/vB';
+    if (feeRate < 50)  return '15-50 sat/vB';
+    if (feeRate < 100) return '50-100 sat/vB';
+    if (feeRate < 300) return '100-300 sat/vB';
+    return '300+ sat/vB';
+}
+
+// Relative fee overpayment threshold & multiple against the live next-block
+// clearing fee, matching Rust `heartbeat_client::overpay_multiple` 1:1.
+// Returns Infinity when `nextBlockFee` is unknown (<= 0) so no false overpay
+// cues fire before the first live fee estimate arrives.
+export function overpayThreshold(nextBlockFee) {
+    if (typeof nextBlockFee !== 'number' || !isFinite(nextBlockFee) || nextBlockFee <= 0) {
+        return Infinity;
+    }
+    return Math.max(15, Math.max(2, nextBlockFee) * 4);
+}
+
+export function overpayMultiple(feeRate, feePending, nextBlockFee) {
+    if (feePending || feeRate == null || !isFinite(feeRate)) return 0;
+    var thresh = overpayThreshold(nextBlockFee);
+    if (feeRate < thresh) return 0;
+    return feeRate / nextBlockFee;
+}
+
+export function formatOverpayBadge(mult) {
+    if (!isFinite(mult) || mult <= 0) return '';
+    return (mult >= 10 ? Math.round(mult).toString() : mult.toFixed(1)) + '\u00d7';
 }
 
 // Format fee rate preserving sub-1 precision (2dp for 0 < r < 1 sat/vB, 1dp for 0 or >= 1)

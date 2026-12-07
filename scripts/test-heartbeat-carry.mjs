@@ -3106,6 +3106,90 @@ runScenario('32. Log-vsize brick heights, fee-truthful Notable fill, sparse X-Ra
     assert(stepBack.txid === bWabi.txid && stepBack.index === 2, 'backward step wraps to last CoinJoin');
 });
 
+runScenario('33. Extended 9-band log fee colors (50-100 / 100-300 / 300+) & relative overpay stripe', () => {
+    // 1. Exact boundary parity across feeBandIndex, feeRateColor, feeBandLabel, feeBandAccent
+    assert(timeline.feeBandIndex(null, true) === 0, 'pending -> band 0');
+    assert(timeline.feeBandIndex(0.5, false) === 1, '0.5 -> band 1');
+    assert(timeline.feeBandIndex(1.0, false) === 2, '1.0 -> band 2');
+    assert(timeline.feeBandIndex(2.0, false) === 3, '2.0 -> band 3');
+    assert(timeline.feeBandIndex(5.0, false) === 4, '5.0 -> band 4');
+    assert(timeline.feeBandIndex(15.0, false) === 5, '15.0 -> band 5');
+    assert(timeline.feeBandIndex(49.9, false) === 5, '49.9 -> band 5');
+    assert(timeline.feeBandIndex(50.0, false) === 6, '50.0 -> band 6 (50-100)');
+    assert(timeline.feeBandIndex(99.9, false) === 6, '99.9 -> band 6 (50-100)');
+    assert(timeline.feeBandIndex(100.0, false) === 7, '100.0 -> band 7 (100-300)');
+    assert(timeline.feeBandIndex(299.9, false) === 7, '299.9 -> band 7 (100-300)');
+    assert(timeline.feeBandIndex(300.0, false) === 8, '300.0 -> band 8 (300+)');
+
+    assert(timeline.feeRateColor(60) === 'rgba(225, 29, 72, ', '50-100 crimson-rose');
+    assert(timeline.feeRateColor(130.6) === 'rgba(217, 70, 239, ', '100-300 electric fuchsia');
+    assert(timeline.feeRateColor(420) === 'rgba(139, 92, 246, ', '300+ plasma violet');
+    assert(timeline.feeBandLabel(60) === '50-100 sat/vB', '50-100 label');
+    assert(timeline.feeBandLabel(130.6) === '100-300 sat/vB', '100-300 label');
+    assert(timeline.feeBandLabel(420) === '300+ sat/vB', '300+ label');
+    assert(timeline.feeBandAccent(6)[0] === 225, 'band 6 accent');
+    assert(timeline.feeBandAccent(7)[0] === 217, 'band 7 accent');
+    assert(timeline.feeBandAccent(8)[0] === 139, 'band 8 accent');
+
+    // 2. Relative overpay threshold & multiple across calm / busy / storm / unknown regimes
+    assert(timeline.overpayThreshold(0) === Infinity, 'unknown nextBlockFee disables overpay');
+    assert(timeline.overpayMultiple(500, false, 0) === 0, 'unknown nextBlockFee -> 0 multiple');
+    assert(timeline.overpayMultiple(10, false, 1.0) === 0, 'calm 1 sat/vB weekend: 10 sat/vB stays calm');
+    assert(timeline.overpayMultiple(15, false, 1.0) === 15, 'calm 1 sat/vB weekend: 15 sat/vB flags 15x');
+    assert(timeline.overpayMultiple(25, false, 8.0) === 0, 'busy 8 sat/vB: 25 sat/vB below 32 sat/vB threshold');
+    const opBusy = timeline.overpayMultiple(130.6, false, 8.0);
+    assert(Math.abs(opBusy - (130.6 / 8.0)) < 1e-6, 'busy 8 sat/vB: 130.6 is 16.325x');
+    assert(timeline.formatOverpayBadge(opBusy) === '16\u00d7', '16.325 formats as 16x');
+    assert(timeline.overpayMultiple(200, false, 60.0) === 0, 'storm 60 sat/vB: 200 sat/vB below 240 threshold');
+    assert(timeline.formatOverpayBadge(timeline.overpayMultiple(270, false, 60.0)) === '4.5\u00d7', 'storm 60 sat/vB: 270 is 4.5x');
+
+    // 3. Canvas mid-zoom fast renderer draws electric-yellow overpay stripes ONLY on live overpay bricks
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ virtualX: 800, width: 1000, height: 500, zoom: 1.5, viewOffset: 0, nextBlockFee: 8.0 });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+
+    const bNormal = sse.buildBlip({ txid: txid(33001), fee: 1600, vsize: 200, value: 100000, first_seen: nowSec - 10, flags: 0 }, 100, 100, 0, nowSec - 10, false);  // 8 sat/vB
+    const bOverpay = sse.buildBlip({ txid: txid(33002), fee: 26120, vsize: 200, value: 100000, first_seen: nowSec - 10, flags: 0 }, 160, 160, 0, nowSec - 10, false); // 130.6 sat/vB (16.3x)
+    const bStorm = sse.buildBlip({ txid: txid(33003), fee: 80000, vsize: 200, value: 100000, first_seen: nowSec - 10, flags: 0 }, 220, 220, 0, nowSec - 10, false);   // 400 sat/vB (50x)
+    sse.registerBlipInSeg(seg, bNormal);
+    sse.registerBlipInSeg(seg, bOverpay);
+    sse.registerBlipInSeg(seg, bStorm);
+
+    const fills = [];
+    let curFill = '';
+    let curRects = [];
+    const spyCtx = {
+        save() {}, restore() {}, moveTo() {}, lineTo() {}, closePath() {}, stroke() {}, strokeRect() {}, setLineDash() {},
+        createLinearGradient() { return { addColorStop() {} }; },
+        beginPath() { curRects = []; },
+        rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+        fill() {
+            if (curRects.length > 0) fills.push({ style: curFill, rects: curRects.slice() });
+        },
+        fillRect(x, y, w, h) { fills.push({ style: curFill, rects: [{ x, y, w, h }] }); },
+        get fillStyle() { return curFill; }, set fillStyle(v) { curFill = v; },
+        get strokeStyle() { return ''; }, set strokeStyle(_) {},
+        set lineWidth(_) {},
+    };
+    render.drawFlatlineSegment(spyCtx, seg, 1000, 0, 800, 300, '#00e676', true, nowSec, 60, false);
+    const overpayPasses = fills.filter((f) => f.style.includes('253, 224, 71'));
+    assert(
+        overpayPasses.length === 1 && overpayPasses[0].rects.length === 2,
+        `expected 2 overpay stripes (130.6 & 400 sat/vB), got ${overpayPasses.map((p) => p.rects.length).join(',') || 'none'}`,
+    );
+
+    // 4. Spotlight filter accepts extended bands 7 (100-300) and 8 (300+) via window.hbV2SetSpotlightFilter
+    //    and steps directly to the matching brick without clamping to -1.
+    s._spotlightBand = 7;
+    s._spotlightXray = 0;
+    const step7 = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(step7.txid === bOverpay.txid && step7.total === 1, 'band 7 (100-300) spotlight must find 130.6 sat/vB brick');
+    s._spotlightBand = 8;
+    const step8 = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(step8.txid === bStorm.txid && step8.total === 1, 'band 8 (300+) spotlight must find 400 sat/vB brick');
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

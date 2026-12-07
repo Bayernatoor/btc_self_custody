@@ -854,8 +854,9 @@ pub struct QueuePosition {
 }
 
 /// Number of fixed fee-rate bands rendered on the Heartbeat canvas & legend:
-/// `0 = Pending`, `1 = < 1`, `2 = 1-2`, `3 = 2-5`, `4 = 5-15`, `5 = 15-50`, `6 = 50+`.
-pub const FEE_BAND_COUNT: usize = 7;
+/// `0 = Pending`, `1 = < 1`, `2 = 1-2`, `3 = 2-5`, `4 = 5-15`, `5 = 15-50`,
+/// `6 = 50-100`, `7 = 100-300`, `8 = 300+`.
+pub const FEE_BAND_COUNT: usize = 9;
 
 /// Per-band mempool transaction count and virtual-byte total.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -864,7 +865,7 @@ pub struct FeeBandStat {
     pub vbytes: u64,
 }
 
-/// Live breakdown of the mirrored mempool across the 7 fixed canvas fee bands.
+/// Live breakdown of the mirrored mempool across the 9 fixed canvas fee bands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeeBandSummary {
     pub bands: [FeeBandStat; FEE_BAND_COUNT],
@@ -979,9 +980,9 @@ pub const fn xray_matches(flags: u32, pill_mask: u32) -> bool {
     true
 }
 
-/// Classify `(fee, vsize)` into one of the 7 fixed canvas fee bands using exact
-/// integer arithmetic so boundary values (`1.0`, `2.0`, `5.0`, `15.0`, `50.0`)
-/// never suffer floating-point drift.
+/// Classify `(fee, vsize)` into one of the 9 fixed canvas fee bands using exact
+/// integer arithmetic so boundary values (`1.0`, `2.0`, `5.0`, `15.0`, `50.0`,
+/// `100.0`, `300.0`) never suffer floating-point drift.
 pub fn fee_band_index(fee: Option<u64>, vsize: Option<u32>) -> usize {
     let (Some(f), Some(v)) = (fee, vsize) else {
         return 0;
@@ -1001,8 +1002,12 @@ pub fn fee_band_index(fee: Option<u64>, vsize: Option<u32>) -> usize {
         4
     } else if f < 50 * v {
         5
-    } else {
+    } else if f < 100 * v {
         6
+    } else if f < 300 * v {
+        7
+    } else {
+        8
     }
 }
 
@@ -4096,7 +4101,11 @@ mod tests {
         assert_eq!(fee_band_index(Some(2_999), Some(200)), 4);
         assert_eq!(fee_band_index(Some(3_000), Some(200)), 5); // exact 15.0 sat/vB -> 15-50
         assert_eq!(fee_band_index(Some(9_999), Some(200)), 5);
-        assert_eq!(fee_band_index(Some(10_000), Some(200)), 6); // exact 50.0 sat/vB -> 50+
+        assert_eq!(fee_band_index(Some(10_000), Some(200)), 6); // exact 50.0 sat/vB -> 50-100
+        assert_eq!(fee_band_index(Some(19_999), Some(200)), 6);
+        assert_eq!(fee_band_index(Some(20_000), Some(200)), 7); // exact 100.0 sat/vB -> 100-300
+        assert_eq!(fee_band_index(Some(59_999), Some(200)), 7);
+        assert_eq!(fee_band_index(Some(60_000), Some(200)), 8); // exact 300.0 sat/vB -> 300+
 
         let make = |seed: u8, fee: Option<u64>, vsize: Option<u32>| {
             let mut t = CompactTx::pending(hex_id(seed), 100);
@@ -4115,8 +4124,9 @@ mod tests {
                     make(4, Some(600), Some(200)),    // band 3 (2-5)
                     make(5, Some(1_500), Some(150)),  // band 4 (5-15)
                     make(6, Some(4_000), Some(200)),  // band 5 (15-50)
-                    make(7, Some(20_000), Some(300)), // band 6 (50+)
-                    make(8, Some(15_000), Some(100)), // band 6 (50+)
+                    make(7, Some(20_000), Some(300)), // band 6 (50-100, 66.7)
+                    make(8, Some(15_000), Some(100)), // band 7 (100-300, 150)
+                    make(9, Some(40_000), Some(100)), // band 8 (300+, 400)
                 ],
             ))
             .expect("install");
@@ -4167,8 +4177,22 @@ mod tests {
         assert_eq!(
             s.bands[6],
             FeeBandStat {
-                tx_count: 2,
-                vbytes: 400
+                tx_count: 1,
+                vbytes: 300
+            }
+        );
+        assert_eq!(
+            s.bands[7],
+            FeeBandStat {
+                tx_count: 1,
+                vbytes: 100
+            }
+        );
+        assert_eq!(
+            s.bands[8],
+            FeeBandStat {
+                tx_count: 1,
+                vbytes: 100
             }
         );
     }
