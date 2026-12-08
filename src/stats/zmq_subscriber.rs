@@ -677,19 +677,57 @@ fn spawn_sqlite_persist_worker(
     let (tx, mut rx) =
         mpsc::channel::<PersistTxJob>(SQLITE_PERSIST_CHANNEL_CAP);
     tokio::spawn(async move {
+        let mut shutdown_rx = state.shutdown_tx.subscribe();
         let mut batch = Vec::with_capacity(SQLITE_PERSIST_BATCH_MAX);
         loop {
-            let Some(first) = rx.recv().await else {
-                break;
-            };
-            batch.push(first);
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_millis(SQLITE_PERSIST_FLUSH_MS);
-            while batch.len() < SQLITE_PERSIST_BATCH_MAX {
-                match tokio::time::timeout_at(deadline, rx.recv()).await {
-                    Ok(Some(job)) => batch.push(job),
-                    Ok(None) | Err(_) => break,
+            let mut shutting_down = *shutdown_rx.borrow();
+            if !shutting_down {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => {
+                        shutting_down = true;
+                    }
+                    first = rx.recv() => {
+                        let Some(first) = first else {
+                            break;
+                        };
+                        batch.push(first);
+                    }
                 }
+            }
+            if shutting_down {
+                // Drain any already-queued jobs before exiting so shutdown WAL
+                // checkpoint runs with zero lost buffered writes (S9).
+                while batch.len() < SQLITE_PERSIST_BATCH_MAX {
+                    match rx.try_recv() {
+                        Ok(job) => batch.push(job),
+                        Err(_) => break,
+                    }
+                }
+            } else {
+                let deadline = tokio::time::Instant::now()
+                    + Duration::from_millis(SQLITE_PERSIST_FLUSH_MS);
+                while batch.len() < SQLITE_PERSIST_BATCH_MAX {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown_rx.changed() => {
+                            shutting_down = true;
+                            break;
+                        }
+                        res = tokio::time::timeout_at(deadline, rx.recv()) => {
+                            match res {
+                                Ok(Some(job)) => batch.push(job),
+                                Ok(None) | Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }
+            if batch.is_empty() {
+                if shutting_down {
+                    break;
+                }
+                continue;
             }
             let to_write = std::mem::replace(
                 &mut batch,
@@ -715,6 +753,9 @@ fn spawn_sqlite_persist_worker(
                 }
             })
             .await;
+            if shutting_down {
+                break;
+            }
         }
     });
     tx
@@ -743,13 +784,8 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
     let mut written = 0usize;
 
     for job in batch {
-        let still_unconfirmed = heartbeat_store.is_none_or(|store| {
-            !store.is_initialized()
-                || matches!(
-                    store.lookup_tx(&job.txid),
-                    super::heartbeat_sync::TxLookupStatus::Unconfirmed(_)
-                )
-        });
+        let still_unconfirmed = heartbeat_store
+            .is_none_or(|store| store.should_persist_unconfirmed(&job.txid));
         if let Some((fee, vsize)) = job.mempool_meta {
             if still_unconfirmed {
                 let value_usd_opt =

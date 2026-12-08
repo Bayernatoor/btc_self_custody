@@ -427,7 +427,7 @@ pub fn analyze_lineage(
     let root_own_rate = node_info
         .get(root_txid)
         .and_then(|i| i.fee_rate)
-        .filter(|r| r.is_finite() && *r > 0.0)
+        .filter(|r| r.is_finite() && *r >= 0.0)
         .unwrap_or(effective_fee_rate);
     let mut lowest_anc: Option<(&str, f64)> = None;
     let mut booster: Option<(&str, f64)> = None;
@@ -1575,5 +1575,35 @@ mod tests {
         assert!(left.is_ancestor_side);
         assert_eq!(right.count, 4);
         assert!(!right.is_ancestor_side);
+    }
+
+    #[test]
+    fn zero_fee_root_does_not_misflag_zero_fee_ancestor_as_bottleneck() {
+        let parent = hex_id(0xd1);
+        let root = hex_id(0xd2);
+        let edges = vec![(parent.clone(), root.clone())];
+        let mut map = HashMap::new();
+        map.insert(parent.clone(), info(150, 0, 0.0));
+        map.insert(root.clone(), info(150, 0, 0.0));
+
+        let res = analyze_lineage(
+            &root,
+            std::slice::from_ref(&parent),
+            &[],
+            &edges,
+            &map,
+            2,
+            300,
+            1,
+            150,
+            0.0,
+            0.0,
+            false,
+            false,
+        );
+        assert_eq!(
+            res.bottleneck_txid, None,
+            "0-fee root must not flag equal 0-fee ancestor as bottleneck"
+        );
     }
 }

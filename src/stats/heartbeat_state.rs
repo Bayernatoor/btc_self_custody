@@ -338,6 +338,30 @@ impl HeartbeatStore {
         self.read_inner().mirror.lookup_tx(txid)
     }
 
+    /// Whether `flush_persist_batch` should write an unconfirmed `mempool_txs` /
+    /// `notable_txs` row for `txid` (D2).
+    ///
+    /// Suppresses writes only when the mirror is initialized AND proves `txid`
+    /// already confirmed or is definitively absent under `Coverage::Complete`
+    /// without a staged `rawtx` enrichment awaiting `sequence A`. This keeps
+    /// ghost confirmed rows out while avoiding silent drops during `rawtx`/
+    /// `sequence` races and post-block `Coverage::Partial` windows.
+    pub fn should_persist_unconfirmed(&self, txid: &str) -> bool {
+        let inner = self.read_inner();
+        if !inner.initialized {
+            return true;
+        }
+        match inner.mirror.lookup_tx(txid) {
+            TxLookupStatus::Unconfirmed(_) => true,
+            TxLookupStatus::Confirmed { .. }
+            | TxLookupStatus::Replaced { .. } => false,
+            TxLookupStatus::Absent { coverage } => {
+                !coverage.is_complete()
+                    || inner.staged_enrichments.contains_key(txid)
+            }
+        }
+    }
+
     fn can_reuse_cached(
         cached: &SerializedSnapshot,
         inner: &StoreInner,
@@ -2507,5 +2531,35 @@ mod tests {
                 panic!("unexpected Resync for small lag: {r:?}")
             }
         }
+    }
+
+    #[test]
+    fn should_persist_unconfirmed_keeps_partial_and_staged_while_blocking_confirmed(
+    ) {
+        let store = HeartbeatStore::new();
+        let tx_unconf = hex_id(0x41);
+        let tx_conf = hex_id(0x42);
+        let tx_staged = hex_id(0x43);
+        let tx_evicted = hex_id(0x44);
+
+        // Before initial checkpoint completes (Partial coverage), unknown txids
+        // may still be persisted because the in-memory mempool is incomplete.
+        assert!(store.should_persist_unconfirmed(&tx_evicted));
+
+        store.install_checkpoint(&[&tx_unconf, &tx_conf], true, 1_700_000_000);
+        // Active unconfirmed member -> persist.
+        assert!(store.should_persist_unconfirmed(&tx_unconf));
+        // Evicted/absent member under Complete coverage -> drop stale persist.
+        assert!(!store.should_persist_unconfirmed(&tx_evicted));
+
+        // Staged enrichment (enriched before hash/rawtx arrived) -> persist.
+        store.enrich_tx(tx_staged.clone(), 700, 140, 50_000, 0, None);
+        assert!(store.should_persist_unconfirmed(&tx_staged));
+
+        // Confirmed tx -> never re-insert as unconfirmed.
+        let block_hash = hex_id(0xb1);
+        store.observe_block(block_hash.clone(), 1_700_000_005);
+        store.apply_block_inclusion(block_hash, 900_000, vec![tx_conf.clone()]);
+        assert!(!store.should_persist_unconfirmed(&tx_conf));
     }
 }

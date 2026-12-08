@@ -87,49 +87,21 @@ pub fn rc4_xor_prefix(key: &[u8], data: &[u8], out: &mut [u8]) -> usize {
 /// Classify a nulldata (`OP_RETURN`) output by its scriptPubKey hex string.
 ///
 /// Pass `first_input_txid` (display-order hex, 64 chars) to also detect
-/// RC4-obfuscated Counterparty payloads (used on mainnet since 2014). Cheap
-/// prefix tests run first so only otherwise-`DataCarrier` outputs pay for RC4.
+/// RC4-obfuscated Counterparty payloads (used on mainnet since 2014). Delegates
+/// directly to [`classify_bytes`] so the JSON and raw-block paths cannot drift (D7).
 pub fn classify(
     hex: &str,
     height: u64,
     first_input_txid: Option<&str>,
 ) -> OpReturnType {
-    // SegWit commitment: OP_RETURN OP_PUSHBYTES_36 0xaa21a9ed (always 38 bytes)
-    if hex.starts_with("6a24aa21a9ed") {
-        return OpReturnType::SegwitCommit;
-    }
-
-    // Runes protocol: OP_RETURN OP_13 (0x5d) from block 840,000 onward.
-    if hex.starts_with("6a5d") && height >= 840_000 {
-        return OpReturnType::Runes;
-    }
-
-    if hex.len() < 4 {
+    let Some(raw_spk) = script_parse::decode_hex(hex) else {
         return OpReturnType::DataCarrier;
-    }
-    let payload = &hex[2..]; // skip 6a (OP_RETURN)
-
-    // Omni Layer: cleartext "omni" prefix
-    if contains_payload(payload, "6f6d6e69") {
-        return OpReturnType::Omni;
-    }
-
-    // Counterparty cleartext: "CNTRPRTY" prefix (still used by bare/modern txs)
-    if contains_payload(payload, "434e545250525459") {
-        return OpReturnType::Counterparty;
-    }
-
-    // Counterparty RC4-obfuscated: decrypt the first 8 bytes of the first pushed
-    // slice using the raw bytes of vin[0].txid as the RC4 key.
-    if let Some(txid_hex) = first_input_txid {
-        if let Some(raw_spk) = script_parse::decode_hex(hex) {
-            if classify_counterparty_rc4_bytes(&raw_spk, txid_hex) {
-                return OpReturnType::Counterparty;
-            }
-        }
-    }
-
-    OpReturnType::DataCarrier
+    };
+    let key_bytes: Option<[u8; 32]> = first_input_txid
+        .filter(|s| s.len() == 64)
+        .and_then(script_parse::decode_hex)
+        .and_then(|v| v.try_into().ok());
+    classify_bytes(&raw_spk, height, key_bytes.as_ref())
 }
 
 /// Same as [`classify`], operating on raw scriptPubKey bytes and raw 32-byte
@@ -172,26 +144,6 @@ pub fn classify_bytes(
         }
     }
     OpReturnType::DataCarrier
-}
-
-fn classify_counterparty_rc4_bytes(spk: &[u8], txid_hex: &str) -> bool {
-    if txid_hex.len() != 64 {
-        return false;
-    }
-    let Some(pushes) = script_parse::extract_op_return_pushes(spk) else {
-        return false;
-    };
-    let Some(first) = pushes.first() else {
-        return false;
-    };
-    if first.len() < 8 {
-        return false;
-    }
-    let Some(key) = script_parse::decode_hex(txid_hex) else {
-        return false;
-    };
-    let mut dec = [0u8; 8];
-    rc4_xor_prefix(&key, first, &mut dec) == 8 && &dec == b"CNTRPRTY"
 }
 
 /// Detect a Bitcoin Stamps bare-multisig output (both Classic Counterparty
@@ -285,27 +237,6 @@ pub fn is_bitcoin_stamp_output(
         {
             return true;
         }
-    }
-    false
-}
-
-/// Check if the payload (after OP_RETURN) starts with the given prefix
-/// after skipping the push-length opcode byte(s).
-fn contains_payload(payload: &str, prefix: &str) -> bool {
-    if payload.len() >= 2 + prefix.len() && payload[2..].starts_with(prefix) {
-        return true;
-    }
-    if payload.starts_with("4c")
-        && payload.len() >= 4 + prefix.len()
-        && payload[4..].starts_with(prefix)
-    {
-        return true;
-    }
-    if payload.starts_with("4d")
-        && payload.len() >= 6 + prefix.len()
-        && payload[6..].starts_with(prefix)
-    {
-        return true;
     }
     false
 }

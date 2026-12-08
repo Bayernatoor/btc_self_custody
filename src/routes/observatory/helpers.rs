@@ -232,7 +232,7 @@ pub async fn fetch_stats_summary_cached(
         let existing = SLOT.with(|slot| {
             let mut s = slot.borrow_mut();
             if let Some((ts, ref summary)) = s.cached {
-                if now_ms - ts < TTL_MS {
+                if now_ms >= ts && now_ms - ts < TTL_MS {
                     return Ok(summary.clone());
                 }
             }

@@ -204,6 +204,37 @@ impl TestApp {
                 &[CacheTag::OnNewBlock],
                 Some(2),
             );
+        let on_this_day_cache = cb
+            .cache_with_capacity::<(u32, u32), types::OnThisDayData>(
+                "on_this_day",
+                Duration::from_secs(1800),
+                &[CacheTag::OnNewBlock],
+                Some(366),
+            );
+        let miner_dominance_cache = cb
+            .cache::<(bool, u64, u64), Vec<types::MinerShare>>(
+                "miner_dominance",
+                Duration::from_secs(300),
+                &[CacheTag::OnNewBlock],
+            );
+        let empty_blocks_monthly_cache = cb
+            .cache::<(u64, u64), Vec<types::HistogramBucket>>(
+                "empty_blocks_monthly",
+                Duration::from_secs(300),
+                &[CacheTag::OnNewBlock],
+            );
+        let empty_blocks_by_pool_cache = cb
+            .cache::<(u64, u64), Vec<types::HistogramBucket>>(
+                "empty_blocks_by_pool",
+                Duration::from_secs(300),
+                &[CacheTag::OnNewBlock],
+            );
+        let quantum_safe_count_cache = cb.cache_with_capacity::<(), u64>(
+            "quantum_safe_count",
+            Duration::from_secs(300),
+            &[CacheTag::OnNewBlock],
+            Some(2),
+        );
         let state = Arc::new(StatsState {
             db: pool,
             rpc,
@@ -231,6 +262,11 @@ impl TestApp {
             horizon_bit_scan_cache,
             horizon_history_cache,
             readings_snapshot_cache,
+            on_this_day_cache,
+            miner_dominance_cache,
+            empty_blocks_monthly_cache,
+            empty_blocks_by_pool_cache,
+            quantum_safe_count_cache,
             heartbeat_tx,
             heartbeat_store,
             heartbeat_blocks: Default::default(),
@@ -244,6 +280,7 @@ impl TestApp {
                 crate::stats::notable::RbfTracker::default(),
             )),
             sse_connections: AtomicUsize::new(0),
+            shutdown_tx: tokio::sync::watch::channel(false).0,
         });
 
         let router = build_api_router(Arc::clone(&state));
@@ -2572,4 +2609,66 @@ async fn tx_detail_returns_503_with_retry_after_on_upstream_outage() {
     );
     // Outage errors must NOT poison the negative cache.
     assert!(app.state.tx_not_found_cache.get(&txid).is_none());
+}
+
+#[tokio::test]
+async fn heartbeat_v2_sse_stream_closes_promptly_on_shutdown_signal() {
+    use futures::StreamExt;
+
+    let store = Arc::new(HeartbeatStore::new());
+    store.install_checkpoint(&[], true, 1_700_000_000);
+    let (epoch, seq) = store.current_revision();
+    let app = TestApp::with_heartbeat_store(store);
+
+    let resp = app
+        .send(
+            Request::builder()
+                .uri(format!("/heartbeat/v2?epoch={epoch}&after={seq}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Signal server shutdown while an SSE client is live in `V2Phase::Live`.
+    let _ = app.state.shutdown_tx.send(true);
+    let mut stream = resp.into_body().into_data_stream();
+    let chunk = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("SSE stream must exit promptly on shutdown_tx without hanging");
+    assert!(
+        chunk.is_none(),
+        "expected EOF on SSE stream after shutdown signal"
+    );
+}
+
+#[tokio::test]
+async fn cache_stats_rejects_duplicate_and_non_ascii_proxy_headers() {
+    let app = TestApp::new();
+
+    // Duplicate X-Forwarded-For where first is loopback and second is public -> 403.
+    let resp_dup = app
+        .send(
+            Request::builder()
+                .uri("/cache-stats")
+                .header("x-forwarded-for", "127.0.0.1")
+                .header("x-forwarded-for", "203.0.113.5")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(resp_dup.status(), StatusCode::FORBIDDEN);
+
+    // Non-ASCII bytes in X-Forwarded-For must fail closed -> 403.
+    let bad_val = axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap();
+    let resp_bad = app
+        .send(
+            Request::builder()
+                .uri("/cache-stats")
+                .header("x-forwarded-for", bad_val)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(resp_bad.status(), StatusCode::FORBIDDEN);
 }

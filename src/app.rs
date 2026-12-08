@@ -106,7 +106,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
                 <meta name="apple-mobile-web-app-title" content="HODL BTC"/>
 
-                // ECharts 5.6.0 (self-hosted to eliminate floating CDN/SRI breakage)
+                // ECharts 5.6.1 (self-hosted to eliminate floating CDN/SRI breakage)
                 <script defer src="/js/vendor/echarts.min.js"></script>
                 <script defer src="/js/stats.js"></script>
 

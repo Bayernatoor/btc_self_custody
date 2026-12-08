@@ -180,12 +180,15 @@ pub fn NetworkChartsPage() -> impl IntoView {
                     let stats = crate::routes::observatory::helpers::fetch_stats_summary_cached()
                         .await
                         .ok()?;
-                    let (_, _, from_ts, to_ts) =
+                    let (from, to, from_ts, to_ts) =
                         crate::routes::observatory::helpers::resolve_window(
                             &r, cf, ct, &stats,
                         )
                         .await
                         .ok()?;
+                    if from > to || from_ts > to_ts {
+                        return Some((Some(Vec::new()), Some(Vec::new())));
+                    }
                     let (fullness_res, time_res) =
                         crate::routes::observatory::helpers::join2(
                             crate::stats::server_fns::fetch_fullness_histogram(
@@ -199,7 +202,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
                     Some((fullness_res.ok(), time_res.ok()))
                 }
                 .await;
-                if req_gen.get_value() == my_gen {
+                if req_gen.try_get_value() == Some(my_gen) {
                     let _ = set_histograms_server.try_set(Some((stamp, res)));
                 }
             });

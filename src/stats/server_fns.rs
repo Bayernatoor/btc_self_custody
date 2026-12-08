@@ -82,28 +82,26 @@ async fn state() -> Result<std::sync::Arc<super::api::StatsState>, ServerFnError
     Ok(state)
 }
 
-/// A pooled SQLite connection, for the seventeen server functions that query
-/// the database immediately and hold the connection for the whole call.
+/// Execute a SQLite query on Tokio's blocking pool so neither `r2d2::Pool::get()`
+/// nor query execution stalls the async worker threads (S5).
 ///
-/// `PooledConnection` is owned, holding an `Arc` on the pool, so it outlives
-/// this call without borrowing the state it came from.
-///
-/// **There is deliberately no `state_and_conn()` returning both.** The two
-/// functions that need the state and a connection acquire the connection
-/// separately and on purpose. `fetch_live_stats` scopes its connection to a
-/// block so it is released before the RPC awaits that follow, and
-/// `fetch_block_timestamp` checks its cache first and takes a connection only
-/// on a miss. A combined helper reads like the tidier option and would quietly
-/// undo both: the pool is 16 connections, so holding one across multi-second
-/// RPC calls, or across every cache hit on a permanently-cached endpoint,
-/// starves every other request.
+/// Connections are acquired and dropped inside the blocking closure, so no
+/// server function can accidentally hold a pooled connection across an `.await`
+/// or a cache hit.
 #[cfg(feature = "ssr")]
-async fn conn() -> Result<
-    r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>,
-    ServerFnError,
-> {
-    let state = state().await?;
-    state.db.get().map_err(|e| internal_err("DB pool", e))
+async fn run_db_query<T, F>(
+    pool: &super::db::DbPool,
+    f: F,
+) -> Result<T, ServerFnError>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ServerFnError>
+        + Send
+        + 'static,
+{
+    super::db::run_db(pool, move |conn| f(conn))
+        .await
+        .map_err(|e| internal_err("DB task", e))?
 }
 
 #[server(prefix = "/api", endpoint = "stats_summary")]
@@ -114,24 +112,25 @@ pub async fn fetch_stats_summary() -> Result<StatsSummary, ServerFnError> {
         .stats_summary_cache
         .clone()
         .get_or_compute((), || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
-            let stats = super::db::query_stats(&conn)
-                .map_err(|e| internal_err("DB query", e))?;
-            Ok::<_, ServerFnError>(match stats {
-                Some(s) => StatsSummary {
-                    block_count: s.block_count,
-                    min_height: s.min_height,
-                    max_height: s.max_height,
-                    latest_timestamp: s.latest_timestamp,
-                },
-                None => StatsSummary {
-                    block_count: 0,
-                    min_height: 0,
-                    max_height: 0,
-                    latest_timestamp: 0,
-                },
+            run_db_query(&state.db, |conn| {
+                let stats = super::db::query_stats(conn)
+                    .map_err(|e| internal_err("DB query", e))?;
+                Ok(match stats {
+                    Some(s) => StatsSummary {
+                        block_count: s.block_count,
+                        min_height: s.min_height,
+                        max_height: s.max_height,
+                        latest_timestamp: s.latest_timestamp,
+                    },
+                    None => StatsSummary {
+                        block_count: 0,
+                        min_height: 0,
+                        max_height: 0,
+                        latest_timestamp: 0,
+                    },
+                })
             })
+            .await
         })
         .await
 }
@@ -145,19 +144,22 @@ pub async fn fetch_recent_blocks(
     count: u64,
 ) -> Result<Vec<BlockSummary>, ServerFnError> {
     let count = count.min(MAX_PER_BLOCK_RANGE); // matches fetch_blocks range guard
-    let conn = conn().await?;
-    let tip = super::db::max_height(&conn)
-        .map_err(|e| internal_err("DB query", e))?
-        .unwrap_or(0);
-    if tip == 0 {
-        return Ok(Vec::new());
-    }
-    // query_blocks is inclusive on both ends, so subtract count-1 to return
-    // exactly `count` blocks (tip-count+1 ..= tip), matching the doc contract.
-    let from = tip.saturating_sub(count.saturating_sub(1));
-    let rows = super::db::query_blocks(&conn, from, tip)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(rows.into_iter().map(BlockSummary::from).collect())
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        let tip = super::db::max_height(conn)
+            .map_err(|e| internal_err("DB query", e))?
+            .unwrap_or(0);
+        if tip == 0 {
+            return Ok(Vec::new());
+        }
+        // query_blocks is inclusive on both ends, so subtract count-1 to return
+        // exactly `count` blocks (tip-count+1 ..= tip), matching the doc contract.
+        let from = tip.saturating_sub(count.saturating_sub(1));
+        let rows = super::db::query_blocks(conn, from, tip)
+            .map_err(|e| internal_err("DB query", e))?;
+        Ok(rows.into_iter().map(BlockSummary::from).collect())
+    })
+    .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_blocks")]
@@ -176,10 +178,13 @@ pub async fn fetch_blocks(
             "block range too large: max {MAX_PER_BLOCK_RANGE} blocks"
         )));
     }
-    let conn = conn().await?;
-    let rows = super::db::query_blocks(&conn, from, to)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(rows.into_iter().map(BlockSummary::from).collect())
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        let rows = super::db::query_blocks(conn, from, to)
+            .map_err(|e| internal_err("DB query", e))?;
+        Ok(rows.into_iter().map(BlockSummary::from).collect())
+    })
+    .await
 }
 
 /// Fetch blocks by timestamp range (for custom date ranges).
@@ -191,62 +196,68 @@ pub async fn fetch_blocks_by_ts(
     if from_ts > to_ts {
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
-    let conn = conn().await?;
-    let rows = super::db::query_blocks_by_ts(
-        &conn,
-        from_ts,
-        to_ts,
-        MAX_PER_BLOCK_RANGE + 1,
-    )
-    .map_err(|e| internal_err("DB query", e))?;
-    // The client only takes this path for windows it estimated at
-    // MAX_PER_BLOCK_RANGE blocks or fewer, using span/600. That estimate
-    // under-counts whenever blocks came faster than 10 minutes, and nothing
-    // stops a direct call asking for the whole chain, so the cap is enforced
-    // here rather than trusted from the caller. Fetching one row beyond the
-    // cap distinguishes "exactly full" from "truncated".
-    if rows.len() as u64 > MAX_PER_BLOCK_RANGE {
-        return Err(bad_request(&format!(
-            "block range too large: max {MAX_PER_BLOCK_RANGE} blocks"
-        )));
-    }
-    Ok(rows.into_iter().map(BlockSummary::from).collect())
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        let rows = super::db::query_blocks_by_ts(
+            conn,
+            from_ts,
+            to_ts,
+            MAX_PER_BLOCK_RANGE + 1,
+        )
+        .map_err(|e| internal_err("DB query", e))?;
+        // The client only takes this path for windows it estimated at
+        // MAX_PER_BLOCK_RANGE blocks or fewer, using span/600. That estimate
+        // under-counts whenever blocks came faster than 10 minutes, and nothing
+        // stops a direct call asking for the whole chain, so the cap is enforced
+        // here rather than trusted from the caller. Fetching one row beyond the
+        // cap distinguishes "exactly full" from "truncated".
+        if rows.len() as u64 > MAX_PER_BLOCK_RANGE {
+            return Err(bad_request(&format!(
+                "block range too large: max {MAX_PER_BLOCK_RANGE} blocks"
+            )));
+        }
+        Ok(rows.into_iter().map(BlockSummary::from).collect())
+    })
+    .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_block_detail")]
 pub async fn fetch_block_detail(
     height: u64,
 ) -> Result<Option<BlockDetail>, ServerFnError> {
-    let conn = conn().await?;
-    let row = super::db::query_block_by_height(&conn, height)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(row.map(|r| BlockDetail {
-        height: r.height,
-        hash: r.hash,
-        timestamp: r.timestamp,
-        tx_count: r.tx_count,
-        size: r.size,
-        weight: r.weight,
-        difficulty: r.difficulty,
-        op_return_count: r.op_return_count,
-        op_return_bytes: r.op_return_bytes,
-        runes_count: r.runes_count,
-        runes_bytes: r.runes_bytes,
-        data_carrier_count: r.data_carrier_count,
-        data_carrier_bytes: r.data_carrier_bytes,
-        inscription_count: r.inscription_count,
-        inscription_bytes: r.inscription_bytes,
-        inscription_envelope_bytes: r.inscription_envelope_bytes,
-        version: r.version,
-        total_fees: r.total_fees,
-        median_fee: r.median_fee,
-        median_fee_rate: r.median_fee_rate,
-        coinbase_locktime: r.coinbase_locktime,
-        coinbase_sequence: r.coinbase_sequence,
-        miner: r.miner,
-        segwit_spend_count: r.segwit_spend_count,
-        taproot_spend_count: r.taproot_spend_count,
-    }))
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        let row = super::db::query_block_by_height(conn, height)
+            .map_err(|e| internal_err("DB query", e))?;
+        Ok(row.map(|r| BlockDetail {
+            height: r.height,
+            hash: r.hash,
+            timestamp: r.timestamp,
+            tx_count: r.tx_count,
+            size: r.size,
+            weight: r.weight,
+            difficulty: r.difficulty,
+            op_return_count: r.op_return_count,
+            op_return_bytes: r.op_return_bytes,
+            runes_count: r.runes_count,
+            runes_bytes: r.runes_bytes,
+            data_carrier_count: r.data_carrier_count,
+            data_carrier_bytes: r.data_carrier_bytes,
+            inscription_count: r.inscription_count,
+            inscription_bytes: r.inscription_bytes,
+            inscription_envelope_bytes: r.inscription_envelope_bytes,
+            version: r.version,
+            total_fees: r.total_fees,
+            median_fee: r.median_fee,
+            median_fee_rate: r.median_fee_rate,
+            coinbase_locktime: r.coinbase_locktime,
+            coinbase_sequence: r.coinbase_sequence,
+            miner: r.miner,
+            segwit_spend_count: r.segwit_spend_count,
+            taproot_spend_count: r.taproot_spend_count,
+        }))
+    })
+    .await
 }
 
 /// Total block data size (bytes) for all blocks below a given height.
@@ -255,10 +266,12 @@ pub async fn fetch_block_detail(
 pub async fn fetch_cumulative_size(
     below_height: u64,
 ) -> Result<u64, ServerFnError> {
-    let conn = conn().await?;
-    let size = super::db::query_cumulative_size(&conn, below_height)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(size)
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        super::db::query_cumulative_size(conn, below_height)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
 }
 
 /// Total block data size (bytes) for all blocks before a given timestamp.
@@ -267,10 +280,12 @@ pub async fn fetch_cumulative_size(
 pub async fn fetch_cumulative_size_before_ts(
     before_ts: u64,
 ) -> Result<u64, ServerFnError> {
-    let conn = conn().await?;
-    let size = super::db::query_cumulative_size_before_ts(&conn, before_ts)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(size)
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        super::db::query_cumulative_size_before_ts(conn, before_ts)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_live")]
@@ -284,11 +299,10 @@ pub async fn fetch_live_stats() -> Result<LiveStats, ServerFnError> {
 
     // Get block height + difficulty from the DB (always current from 60s poll).
     // This avoids stale data when getblockchaininfo RPC is slow/fails.
-    let db_stats = {
-        let conn = state.db.get().map_err(|e| internal_err("DB pool", e))?;
-        super::db::query_stats(&conn)
-            .map_err(|e| internal_err("DB query", e))?
-    };
+    let db_stats = run_db_query(&state.db, |conn| {
+        super::db::query_stats(conn).map_err(|e| internal_err("DB query", e))
+    })
+    .await?;
     let db_height = db_stats.as_ref().map(|s| s.max_height).unwrap_or(0);
     let db_timestamp =
         db_stats.as_ref().map(|s| s.latest_timestamp).unwrap_or(0);
@@ -483,14 +497,14 @@ pub async fn fetch_daily_aggregates(
         .daily_cache
         .clone()
         .get_or_compute((from_ts, to_ts), || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
-            let rows =
-                super::db::query_daily_aggregates_fast(&conn, from_ts, to_ts)
-                    .map_err(|e| internal_err("DB query", e))?;
-            Ok::<_, ServerFnError>(
-                rows.into_iter().map(DailyAggregate::from).collect(),
-            )
+            run_db_query(&state.db, move |conn| {
+                let rows = super::db::query_daily_aggregates_fast(
+                    conn, from_ts, to_ts,
+                )
+                .map_err(|e| internal_err("DB query", e))?;
+                Ok(rows.into_iter().map(DailyAggregate::from).collect())
+            })
+            .await
         })
         .await
 }
@@ -515,9 +529,11 @@ pub async fn fetch_retargets(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
-    let conn = state.db.get().map_err(|e| internal_err("DB pool", e))?;
-    super::db::query_retargets_for_window(&conn, from_ts, to_ts)
-        .map_err(|e| internal_err("DB query", e))
+    run_db_query(&state.db, move |conn| {
+        super::db::query_retargets_for_window(conn, from_ts, to_ts)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_signaling")]
@@ -551,79 +567,79 @@ pub async fn fetch_signaling(
         .signaling_blocks_cache
         .clone()
         .get_or_compute(cache_key, || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
             let use_locktime = method == "locktime";
+            run_db_query(&state.db, move |conn| {
+                let blocks = if use_locktime {
+                    super::db::query_signaling_locktime(conn, from, to)
+                } else {
+                    super::db::query_signaling_bit(conn, bit, from, to)
+                }
+                .map_err(|e| internal_err("DB query", e))?;
 
-            let blocks = if use_locktime {
-                super::db::query_signaling_locktime(&conn, from, to)
-            } else {
-                super::db::query_signaling_bit(&conn, bit, from, to)
-            }
-            .map_err(|e| internal_err("DB query", e))?;
+                let period_start = (to / 2016) * 2016;
+                let period_end = period_start + 2015;
+                let period_blocks = if use_locktime {
+                    super::db::query_signaling_locktime(
+                        conn,
+                        period_start,
+                        period_end,
+                    )
+                } else {
+                    super::db::query_signaling_bit(
+                        conn,
+                        bit,
+                        period_start,
+                        period_end,
+                    )
+                }
+                .map_err(|e| internal_err("DB query", e))?;
 
-            let period_start = (to / 2016) * 2016;
-            let period_end = period_start + 2015;
-            let period_blocks = if use_locktime {
-                super::db::query_signaling_locktime(
-                    &conn,
+                // **One population for both halves, and it is the whole period.**
+                //
+                // `period_start` is the first block of the 2,016-block signalling
+                // period and belongs to that population: it signals or it does
+                // not, exactly like the other 2,015. The denominator used to drop
+                // it, borrowed from mempool.space's "blocks since adjustment",
+                // which is a different quantity, so the card divided 361
+                // signalling blocks by 360 mined ones and could read over 100%.
+                //
+                // Fixing that by dropping the block from the numerator instead was
+                // the wrong half: it erased a genuinely signalling block, and the
+                // period-history chart on the same page groups by `height / 2016`
+                // and counts the full period, so the card and the chart reported
+                // different numbers for the same epoch (183/464 against 184/465,
+                // measured 2026-09-22). Counting the whole period in both halves
+                // makes the card, the chart and the progress bar agree.
+                let signaled_count =
+                    period_blocks.iter().filter(|b| b.signaled).count() as u64;
+                let mined = period_blocks.len() as u64;
+                let pct = if mined > 0 {
+                    signaled_count as f64 / mined as f64 * 100.0
+                } else {
+                    0.0
+                };
+
+                let signaling_blocks: Vec<SignalingBlock> = blocks
+                    .into_iter()
+                    .map(|b| SignalingBlock {
+                        height: b.height,
+                        timestamp: b.timestamp,
+                        signaled: b.signaled,
+                        miner: b.miner,
+                    })
+                    .collect();
+
+                let period_stats = PeriodStats {
                     period_start,
                     period_end,
-                )
-            } else {
-                super::db::query_signaling_bit(
-                    &conn,
-                    bit,
-                    period_start,
-                    period_end,
-                )
-            }
-            .map_err(|e| internal_err("DB query", e))?;
+                    total_blocks: mined,
+                    signaled_count,
+                    signaled_pct: pct,
+                };
 
-            // **One population for both halves, and it is the whole period.**
-            //
-            // `period_start` is the first block of the 2,016-block signalling
-            // period and belongs to that population: it signals or it does
-            // not, exactly like the other 2,015. The denominator used to drop
-            // it, borrowed from mempool.space's "blocks since adjustment",
-            // which is a different quantity, so the card divided 361
-            // signalling blocks by 360 mined ones and could read over 100%.
-            //
-            // Fixing that by dropping the block from the numerator instead was
-            // the wrong half: it erased a genuinely signalling block, and the
-            // period-history chart on the same page groups by `height / 2016`
-            // and counts the full period, so the card and the chart reported
-            // different numbers for the same epoch (183/464 against 184/465,
-            // measured 2026-09-22). Counting the whole period in both halves
-            // makes the card, the chart and the progress bar agree.
-            let signaled_count =
-                period_blocks.iter().filter(|b| b.signaled).count() as u64;
-            let mined = period_blocks.len() as u64;
-            let pct = if mined > 0 {
-                signaled_count as f64 / mined as f64 * 100.0
-            } else {
-                0.0
-            };
-
-            let signaling_blocks: Vec<SignalingBlock> = blocks
-                .into_iter()
-                .map(|b| SignalingBlock {
-                    height: b.height,
-                    timestamp: b.timestamp,
-                    signaled: b.signaled,
-                    miner: b.miner,
-                })
-                .collect();
-
-            let period_stats = PeriodStats {
-                period_start,
-                period_end,
-                total_blocks: mined,
-                signaled_count,
-                signaled_pct: pct,
-            };
-
-            Ok::<_, ServerFnError>((signaling_blocks, period_stats))
+                Ok((signaling_blocks, period_stats))
+            })
+            .await
         })
         .await
 }
@@ -652,16 +668,16 @@ pub async fn fetch_signaling_periods(
         .signaling_periods_cache
         .clone()
         .get_or_compute(cache_key, || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
             let use_locktime = method == "locktime";
-            let rows = if use_locktime {
-                super::db::query_signaling_periods_locktime(&conn)
-            } else {
-                super::db::query_signaling_periods_bit(&conn, bit)
-            }
-            .map_err(|e| internal_err("DB query", e))?;
-            Ok::<_, ServerFnError>(rows)
+            run_db_query(&state.db, move |conn| {
+                if use_locktime {
+                    super::db::query_signaling_periods_locktime(conn)
+                } else {
+                    super::db::query_signaling_periods_bit(conn, bit)
+                }
+                .map_err(|e| internal_err("DB query", e))
+            })
+            .await
         })
         .await?;
 
@@ -682,22 +698,40 @@ pub async fn fetch_miner_dominance(
     from: u64,
     to: u64,
 ) -> Result<Vec<MinerShare>, ServerFnError> {
-    let conn = conn().await?;
-    let rows = super::db::query_miner_dominance(&conn, from, to)
-        .map_err(|e| internal_err("DB query", e))?;
-    let total: u64 = rows.iter().map(|r| r.count).sum();
-    Ok(rows
-        .into_iter()
-        .map(|r| MinerShare {
-            miner: r.miner,
-            count: r.count,
-            percentage: if total > 0 {
-                (r.count as f64 / total as f64 * 100.0 * 100.0).round() / 100.0
-            } else {
-                0.0
-            },
+    if from > to {
+        return Err(bad_request("from must not exceed to"));
+    }
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .miner_dominance_cache
+        .clone()
+        .get_or_compute((false, from, to), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                let rows = super::db::query_miner_dominance(&conn, from, to)
+                    .map_err(|e| internal_err("DB query", e))?;
+                let total: u64 = rows.iter().map(|r| r.count).sum();
+                Ok::<_, ServerFnError>(
+                    rows.into_iter()
+                        .map(|r| MinerShare {
+                            miner: r.miner,
+                            count: r.count,
+                            percentage: if total > 0 {
+                                (r.count as f64 / total as f64 * 100.0 * 100.0)
+                                    .round()
+                                    / 100.0
+                            } else {
+                                0.0
+                            },
+                        })
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
         })
-        .collect())
+        .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_miner_dominance_daily")]
@@ -705,22 +739,42 @@ pub async fn fetch_miner_dominance_daily(
     from_ts: u64,
     to_ts: u64,
 ) -> Result<Vec<MinerShare>, ServerFnError> {
-    let conn = conn().await?;
-    let rows = super::db::query_miner_dominance_daily(&conn, from_ts, to_ts)
-        .map_err(|e| internal_err("DB query", e))?;
-    let total: u64 = rows.iter().map(|r| r.count).sum();
-    Ok(rows
-        .into_iter()
-        .map(|r| MinerShare {
-            miner: r.miner,
-            count: r.count,
-            percentage: if total > 0 {
-                (r.count as f64 / total as f64 * 100.0 * 100.0).round() / 100.0
-            } else {
-                0.0
-            },
+    if from_ts > to_ts {
+        return Err(bad_request("from_ts must not exceed to_ts"));
+    }
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .miner_dominance_cache
+        .clone()
+        .get_or_compute((true, from_ts, to_ts), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                let rows = super::db::query_miner_dominance_daily(
+                    &conn, from_ts, to_ts,
+                )
+                .map_err(|e| internal_err("DB query", e))?;
+                let total: u64 = rows.iter().map(|r| r.count).sum();
+                Ok::<_, ServerFnError>(
+                    rows.into_iter()
+                        .map(|r| MinerShare {
+                            miner: r.miner,
+                            count: r.count,
+                            percentage: if total > 0 {
+                                (r.count as f64 / total as f64 * 100.0 * 100.0)
+                                    .round()
+                                    / 100.0
+                            } else {
+                                0.0
+                            },
+                        })
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
         })
-        .collect())
+        .await
 }
 
 /// The block heights spanned by a date window.
@@ -740,9 +794,12 @@ pub async fn fetch_height_range(
     if from_ts > to_ts {
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
-    let conn = conn().await?;
-    super::db::query_height_range_for_window(&conn, from_ts, to_ts)
-        .map_err(|e| internal_err("DB query", e))
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        super::db::query_height_range_for_window(conn, from_ts, to_ts)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
 }
 
 /// Empty blocks per calendar month, aggregated in SQL.
@@ -758,13 +815,27 @@ pub async fn fetch_empty_blocks_monthly(
     if from > to {
         return Err(bad_request("from must not exceed to"));
     }
-    let conn = conn().await?;
-    let rows = super::db::query_empty_blocks_monthly(&conn, from, to)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(rows
-        .into_iter()
-        .map(|(label, count)| HistogramBucket { label, count })
-        .collect())
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .empty_blocks_monthly_cache
+        .clone()
+        .get_or_compute((from, to), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                let rows =
+                    super::db::query_empty_blocks_monthly(&conn, from, to)
+                        .map_err(|e| internal_err("DB query", e))?;
+                Ok::<_, ServerFnError>(
+                    rows.into_iter()
+                        .map(|(label, count)| HistogramBucket { label, count })
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
 }
 
 /// Empty blocks per mining pool, aggregated in SQL, highest first.
@@ -776,13 +847,27 @@ pub async fn fetch_empty_blocks_by_pool(
     if from > to {
         return Err(bad_request("from must not exceed to"));
     }
-    let conn = conn().await?;
-    let rows = super::db::query_empty_blocks_by_pool(&conn, from, to)
-        .map_err(|e| internal_err("DB query", e))?;
-    Ok(rows
-        .into_iter()
-        .map(|(label, count)| HistogramBucket { label, count })
-        .collect())
+    let state = state().await?;
+    let db = state.db.clone();
+    state
+        .empty_blocks_by_pool_cache
+        .clone()
+        .get_or_compute((from, to), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                let rows =
+                    super::db::query_empty_blocks_by_pool(&conn, from, to)
+                        .map_err(|e| internal_err("DB query", e))?;
+                Ok::<_, ServerFnError>(
+                    rows.into_iter()
+                        .map(|(label, count)| HistogramBucket { label, count })
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_price_history")]
@@ -832,9 +917,11 @@ pub async fn fetch_block_timestamp(
     if let Some(ts) = state.block_ts_cache.get(&height) {
         return Ok(Some(ts));
     }
-    let conn = state.db.get().map_err(|e| internal_err("DB pool", e))?;
-    let result = super::db::query_block_timestamp(&conn, height)
-        .map_err(|e| internal_err("DB query", e))?;
+    let result = run_db_query(&state.db, move |conn| {
+        super::db::query_block_timestamp(conn, height)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await?;
     if let Some(ts) = result {
         state.block_ts_cache.insert(height, ts);
     }
@@ -976,21 +1063,25 @@ pub async fn fetch_fullness_histogram(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
+    let db = state.db.clone();
     state
         .fullness_histogram_cache
         .clone()
         .get_or_compute((from_ts, to_ts), || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
-            let buckets =
-                super::db::query_fullness_histogram(&conn, from_ts, to_ts)
-                    .map_err(|e| internal_err("DB query", e))?;
-            Ok::<_, ServerFnError>(
-                buckets
-                    .into_iter()
-                    .map(|(label, count)| HistogramBucket { label, count })
-                    .collect(),
-            )
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                let buckets =
+                    super::db::query_fullness_histogram(&conn, from_ts, to_ts)
+                        .map_err(|e| internal_err("DB query", e))?;
+                Ok::<_, ServerFnError>(
+                    buckets
+                        .into_iter()
+                        .map(|(label, count)| HistogramBucket { label, count })
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
         })
         .await
 }
@@ -1005,21 +1096,26 @@ pub async fn fetch_block_time_histogram(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
+    let db = state.db.clone();
     state
         .time_histogram_cache
         .clone()
         .get_or_compute((from_ts, to_ts), || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
-            let buckets =
-                super::db::query_block_time_histogram(&conn, from_ts, to_ts)
-                    .map_err(|e| internal_err("DB query", e))?;
-            Ok::<_, ServerFnError>(
-                buckets
-                    .into_iter()
-                    .map(|(label, count)| HistogramBucket { label, count })
-                    .collect(),
-            )
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                let buckets = super::db::query_block_time_histogram(
+                    &conn, from_ts, to_ts,
+                )
+                .map_err(|e| internal_err("DB query", e))?;
+                Ok::<_, ServerFnError>(
+                    buckets
+                        .into_iter()
+                        .map(|(label, count)| HistogramBucket { label, count })
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
         })
         .await
 }
@@ -1125,69 +1221,80 @@ pub async fn fetch_on_this_day(
         return Err(bad_request("month must be 1..=12 and day 1..=31"));
     }
     let state = state().await?;
-    let month_day = format!("{:02}-{:02}", month, day);
-    let db = state.db.clone();
-    let md_query = month_day.clone();
-    let (rows, notables_by_year) = tokio::task::spawn_blocking(move || {
-        let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-        let rows = super::db::query_on_this_day(&conn, &md_query)
-            .map_err(|e| internal_err("DB query", e))?;
-        let mut by_year: std::collections::HashMap<u32, Vec<AlmanacNotableTx>> =
-            std::collections::HashMap::with_capacity(rows.len());
-        for row in &rows {
-            let year = row.0;
-            let first_block = row.10;
-            let last_block = row.11;
-            if let Ok(txs) = super::db::query_almanac_notable_txs(
-                &conn,
-                first_block,
-                last_block,
-                3,
-            ) {
-                if !txs.is_empty() {
-                    by_year.insert(year, txs);
-                }
-            }
-        }
-        Ok::<_, ServerFnError>((rows, by_year))
-    })
-    .await
-    .map_err(|e| internal_err("Task join", e))??;
+    state
+        .on_this_day_cache
+        .clone()
+        .get_or_compute((month, day), || async move {
+            let month_day = format!("{:02}-{:02}", month, day);
+            let db = state.db.clone();
+            let md_query = month_day.clone();
+            let (rows, notables_by_year) =
+                tokio::task::spawn_blocking(move || {
+                    let conn =
+                        db.get().map_err(|e| internal_err("DB pool", e))?;
+                    let rows = super::db::query_on_this_day(&conn, &md_query)
+                        .map_err(|e| internal_err("DB query", e))?;
+                    let mut by_year: std::collections::HashMap<
+                        u32,
+                        Vec<AlmanacNotableTx>,
+                    > = std::collections::HashMap::with_capacity(rows.len());
+                    for row in &rows {
+                        let year = row.0;
+                        let first_block = row.10;
+                        let last_block = row.11;
+                        if let Ok(txs) = super::db::query_almanac_notable_txs(
+                            &conn,
+                            first_block,
+                            last_block,
+                            3,
+                        ) {
+                            if !txs.is_empty() {
+                                by_year.insert(year, txs);
+                            }
+                        }
+                    }
+                    Ok::<_, ServerFnError>((rows, by_year))
+                })
+                .await
+                .map_err(|e| internal_err("Task join", e))??;
 
-    // Prefer cached local deterministic `daily_prices` (instant & offline-proof),
-    // falling back to `fetch_price_history` / early-2010 table when needed.
-    let local_prices = cached_daily_prices(&state).await;
-    let prices = if local_prices.is_empty() {
-        fetch_price_history(0, 4_000_000_000)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+            // Prefer cached local deterministic `daily_prices` (instant & offline-proof),
+            // falling back to `fetch_price_history` / early-2010 table when needed.
+            let local_prices = cached_daily_prices(&state).await;
+            let prices = if local_prices.is_empty() {
+                fetch_price_history(0, 4_000_000_000)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
 
-    let years: Vec<OnThisDayYear> = rows
-        .into_iter()
-        .map(
-            |(
-                year,
-                block_count,
-                total_tx,
-                total_fees,
-                avg_size,
-                avg_weight,
-                inscriptions,
-                runes,
-                segwit_txs,
-                taproot_outputs,
-                first_block,
-                last_block,
-                counterparty,
-                stamps,
-            )| {
-                // Closest price for this date: local daily_prices first, then
-                // early-2010 / external fallback.
-                let price_usd =
-                    chrono::NaiveDate::from_ymd_opt(year as i32, month, day)
+            let years: Vec<OnThisDayYear> = rows
+                .into_iter()
+                .map(
+                    |(
+                        year,
+                        block_count,
+                        total_tx,
+                        total_fees,
+                        avg_size,
+                        avg_weight,
+                        inscriptions,
+                        runes,
+                        segwit_txs,
+                        taproot_outputs,
+                        first_block,
+                        last_block,
+                        counterparty,
+                        stamps,
+                    )| {
+                        // Closest price for this date: local daily_prices first, then
+                        // early-2010 / external fallback.
+                        let price_usd = chrono::NaiveDate::from_ymd_opt(
+                            year as i32,
+                            month,
+                            day,
+                        )
                         .and_then(|d| d.and_hms_opt(12, 0, 0))
                         .map(|dt| {
                             let ts = dt.and_utc().timestamp() as u64;
@@ -1205,76 +1312,81 @@ pub async fn fetch_on_this_day(
                         })
                         .unwrap_or(0.0);
 
-                // Collect events for this date AND year
-                let mut events = Vec::new();
-                // Events come from the Archives, which is the one curated
-                // list of Bitcoin history this site keeps. There used to be a
-                // second list inline here with 31 entries, and the two had
-                // drifted: half the Archives entries had no Almanac
-                // counterpart, so their date link landed on a page with year
-                // cards and no event row, and the three events both lists did
-                // hold carried different dates. An entry appears here only if
-                // it has `short_context`, because the full description does
-                // not fit this layout, and only if `almanac` is set, which is
-                // how the three entries that would restate a same-day sibling
-                // stay on their Archives card without printing a second row
-                // about the same subject here.
-                for entry in super::hall_of_fame_data::HALL_OF_FAME {
-                    let Some(context) = entry.short_context else {
-                        continue;
-                    };
-                    if !entry.almanac {
-                        continue;
-                    }
-                    // date is "YYYY-MM-DD"; compare the tail to "MM-DD" and
-                    // the head to the year being rendered.
-                    let matches = entry.date.len() == 10
-                        && entry.date[5..] == month_day
-                        && entry.date[..4].parse::<u32>() == Ok(year);
-                    if matches {
-                        events.push(NotableEvent {
-                            title: entry.title.to_string(),
-                            context: context.to_string(),
-                            block: entry.block,
-                            txid: entry.txid.map(str::to_string),
-                        });
-                    }
-                }
+                        // Collect events for this date AND year
+                        let mut events = Vec::new();
+                        // Events come from the Archives, which is the one curated
+                        // list of Bitcoin history this site keeps. There used to be a
+                        // second list inline here with 31 entries, and the two had
+                        // drifted: half the Archives entries had no Almanac
+                        // counterpart, so their date link landed on a page with year
+                        // cards and no event row, and the three events both lists did
+                        // hold carried different dates. An entry appears here only if
+                        // it has `short_context`, because the full description does
+                        // not fit this layout, and only if `almanac` is set, which is
+                        // how the three entries that would restate a same-day sibling
+                        // stay on their Archives card without printing a second row
+                        // about the same subject here.
+                        for entry in super::hall_of_fame_data::HALL_OF_FAME {
+                            let Some(context) = entry.short_context else {
+                                continue;
+                            };
+                            if !entry.almanac {
+                                continue;
+                            }
+                            // date is "YYYY-MM-DD"; compare the tail to "MM-DD" and
+                            // the head to the year being rendered.
+                            let matches = entry.date.len() == 10
+                                && entry.date[5..] == month_day
+                                && entry.date[..4].parse::<u32>() == Ok(year);
+                            if matches {
+                                events.push(NotableEvent {
+                                    title: entry.title.to_string(),
+                                    context: context.to_string(),
+                                    block: entry.block,
+                                    txid: entry.txid.map(str::to_string),
+                                });
+                            }
+                        }
 
-                let segwit_pct = if total_tx > block_count {
-                    segwit_txs as f64 / (total_tx - block_count) as f64 * 100.0
-                } else {
-                    0.0
-                };
+                        let segwit_pct = if total_tx > block_count {
+                            segwit_txs as f64 / (total_tx - block_count) as f64
+                                * 100.0
+                        } else {
+                            0.0
+                        };
 
-                let avg_weight_util = avg_weight / 4_000_000.0 * 100.0;
-                let notable_txs =
-                    notables_by_year.get(&year).cloned().unwrap_or_default();
+                        let avg_weight_util = avg_weight / 4_000_000.0 * 100.0;
+                        let notable_txs = notables_by_year
+                            .get(&year)
+                            .cloned()
+                            .unwrap_or_default();
 
-                OnThisDayYear {
-                    year,
-                    block_count,
-                    total_tx,
-                    total_fees,
-                    avg_block_size: avg_size,
-                    avg_weight_util,
-                    total_inscriptions: inscriptions,
-                    total_runes: runes,
-                    total_counterparty: counterparty,
-                    total_stamps: stamps,
-                    segwit_pct,
-                    taproot_outputs,
-                    price_usd,
-                    events,
-                    notable_txs,
-                    first_block,
-                    last_block,
-                }
-            },
-        )
-        .collect();
+                        OnThisDayYear {
+                            year,
+                            block_count,
+                            total_tx,
+                            total_fees,
+                            avg_block_size: avg_size,
+                            avg_weight_util,
+                            total_inscriptions: inscriptions,
+                            total_runes: runes,
+                            total_counterparty: counterparty,
+                            total_stamps: stamps,
+                            segwit_pct,
+                            taproot_outputs,
+                            price_usd,
+                            events,
+                            notable_txs,
+                            first_block,
+                            last_block,
+                        }
+                    },
+                )
+                .collect();
 
-    Ok(OnThisDayData { month, day, years })
+            Ok::<_, ServerFnError>(OnThisDayData { month, day, years })
+        })
+        .await
 }
 
 #[server(prefix = "/api", endpoint = "range_summary")]
@@ -1287,15 +1399,19 @@ pub async fn fetch_range_summary(
     }
 
     let state = state().await?;
+    let db = state.db.clone();
 
     state
         .range_summary_cache
         .clone()
         .get_or_compute((from_ts, to_ts), || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
-            super::db::query_range_summary(&conn, from_ts, to_ts)
-                .map_err(|e| internal_err("DB query", e))
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::query_range_summary(&conn, from_ts, to_ts)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
         })
         .await
 }
@@ -1310,15 +1426,19 @@ pub async fn fetch_extremes(
     }
 
     let state = state().await?;
+    let db = state.db.clone();
 
     state
         .extremes_cache
         .clone()
         .get_or_compute((from_ts, to_ts), || async move {
-            let conn =
-                state.db.get().map_err(|e| internal_err("DB pool", e))?;
-            super::db::query_extremes_with_heights(&conn, from_ts, to_ts)
-                .map_err(|e| internal_err("DB query", e))
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::query_extremes_with_heights(&conn, from_ts, to_ts)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
         })
         .await
 }
@@ -1368,8 +1488,15 @@ pub async fn fetch_notable_txs(
                 && s.bytes().all(|b| b.is_ascii_hexdigit())
         });
 
+    let norm_notable_type = filter
+        .notable_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(str::to_string);
+
     let db_filter = super::db::NotableFilter {
-        notable_type: filter.notable_type.clone(),
+        notable_type: norm_notable_type,
         since: filter.since.filter(|&s| s > 0),
         until: filter.until,
         min_value_usd: filter.min_value_usd,
@@ -1495,13 +1622,19 @@ pub async fn fetch_notable_top(
 pub async fn fetch_quantum_safe_count() -> Result<u64, ServerFnError> {
     let state = state().await?;
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || {
-        let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-        super::db::count_quantum_safe_notables(&conn)
-            .map_err(|e| internal_err("DB query", e))
-    })
-    .await
-    .map_err(|e| internal_err("Task join", e))?
+    state
+        .quantum_safe_count_cache
+        .clone()
+        .get_or_compute((), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+                super::db::count_quantum_safe_notables(&conn)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+            .map_err(|e| internal_err("Task join", e))?
+        })
+        .await
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1656,13 +1789,12 @@ pub async fn fetch_readings_blocks_before(
     before_height: u64,
     limit: u32,
 ) -> Result<Vec<ReadingsBlock>, ServerFnError> {
-    let conn = conn().await?;
-    tokio::task::spawn_blocking(move || {
-        super::db::query_readings_blocks_before(&conn, before_height, limit)
+    let state = state().await?;
+    run_db_query(&state.db, move |conn| {
+        super::db::query_readings_blocks_before(conn, before_height, limit)
             .map_err(|e| internal_err("DB query", e))
     })
     .await
-    .map_err(|e| internal_err("Task join", e))?
 }
 
 /// Fetch the unified snapshot for `/observatory` (Readings): recent 12 blocks,

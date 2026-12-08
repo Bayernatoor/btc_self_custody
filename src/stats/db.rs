@@ -69,29 +69,69 @@ pub const BACKFILL_VERSION: u64 = 16;
 /// Type alias for the connection pool used throughout the stats module.
 pub type DbPool = r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>;
 
-/// Create an r2d2 connection pool with WAL mode, 5s busy timeout, and
-/// foreign keys enabled. Runs all schema migrations on one connection before
-/// returning.
+/// Open an `IMMEDIATE` write transaction on a shared `&Connection` so SQLite
+/// acquires the write lock upfront under `busy_timeout` instead of failing
+/// immediately with `SQLITE_BUSY` on a deferred read-to-write upgrade (D5).
+#[inline]
+fn immediate_tx(
+    conn: &Connection,
+) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    rusqlite::Transaction::new_unchecked(
+        conn,
+        rusqlite::TransactionBehavior::Immediate,
+    )
+}
+
+/// Run a blocking SQLite closure on Tokio's blocking thread pool so heavy
+/// queries and `r2d2::Pool::get()` never stall the async runtime workers (S5).
+/// Outer `Err` reports pool checkout or blocking-task join failure; inner
+/// `Result` carries the closure's own outcome.
+pub async fn run_db<T, E, F>(
+    pool: &DbPool,
+    f: F,
+) -> Result<Result<T, E>, String>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+{
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut conn = pool.get().map_err(|e| format!("DB pool: {e}"))?;
+        Ok(f(&mut conn))
+    })
+    .await
+    .map_err(|e| format!("DB task join: {e}"))?
+}
+
+/// Create an r2d2 connection pool with 5s busy timeout set BEFORE WAL mode,
+/// memory temp store, 16 MiB page cache per conn, and foreign keys enabled.
+/// Runs all schema migrations on one connection before returning (D5).
 pub fn open_pool(
     path: &Path,
     pool_size: u32,
 ) -> Result<DbPool, Box<dyn std::error::Error>> {
     let manager =
         r2d2_sqlite::SqliteConnectionManager::file(path).with_init(|conn| {
+            // Set busy_timeout FIRST so any lock wait during PRAGMA/query
+            // setup honors the 5s timeout instead of failing immediately.
             conn.execute_batch(
-                "PRAGMA journal_mode = WAL;
+                "PRAGMA busy_timeout = 5000;
                  PRAGMA synchronous = NORMAL;
-                 PRAGMA busy_timeout = 5000;
-                 PRAGMA foreign_keys = ON;",
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -16384;",
             )?;
             Ok(())
         });
 
     let pool = r2d2::Pool::builder().max_size(pool_size).build(manager)?;
 
-    // Run schema migrations on one connection
+    // Enable WAL mode once on the migration connection (after busy_timeout is
+    // already active), then run schema migrations.
     {
         let conn = pool.get()?;
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         init_schema(&conn)?;
     }
 
@@ -242,16 +282,20 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
 
     // Ensure indexes exist (safe to run every startup).
-    // Extremes indexes accelerate ORDER BY col DESC LIMIT 1 queries.
+    // The 6 single-column extremes indexes (`idx_blocks_size`,
+    // `idx_blocks_total_fees`, `idx_blocks_tx_count`, `idx_blocks_median_fee_rate`,
+    // `idx_blocks_input_count`, `idx_blocks_output_count`) were superseded by
+    // single-pass winning-height lookup in `query_extremes_with_heights` and
+    // dropped here to reclaim ~120+ MB of disk/WAL space (Batch 2).
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_blocks_backfill ON blocks(backfill_version);
          CREATE INDEX IF NOT EXISTS idx_blocks_month_day ON blocks(strftime('%m-%d', datetime(timestamp, 'unixepoch')));
-         CREATE INDEX IF NOT EXISTS idx_blocks_size ON blocks(size);
-         CREATE INDEX IF NOT EXISTS idx_blocks_total_fees ON blocks(total_fees);
-         CREATE INDEX IF NOT EXISTS idx_blocks_tx_count ON blocks(tx_count);
-         CREATE INDEX IF NOT EXISTS idx_blocks_median_fee_rate ON blocks(median_fee_rate);
-         CREATE INDEX IF NOT EXISTS idx_blocks_input_count ON blocks(input_count);
-         CREATE INDEX IF NOT EXISTS idx_blocks_output_count ON blocks(output_count);",
+         DROP INDEX IF EXISTS idx_blocks_size;
+         DROP INDEX IF EXISTS idx_blocks_total_fees;
+         DROP INDEX IF EXISTS idx_blocks_tx_count;
+         DROP INDEX IF EXISTS idx_blocks_median_fee_rate;
+         DROP INDEX IF EXISTS idx_blocks_input_count;
+         DROP INDEX IF EXISTS idx_blocks_output_count;",
     )?;
 
     // Mempool transactions table for heartbeat ZMQ data
@@ -267,7 +311,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_mempool_first_seen ON mempool_txs(first_seen);
         CREATE INDEX IF NOT EXISTS idx_mempool_unconfirmed ON mempool_txs(confirmed_height)
-            WHERE confirmed_height IS NULL;",
+            WHERE confirmed_height IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_mempool_confirmed_at ON mempool_txs(confirmed_at)
+            WHERE confirmed_height IS NOT NULL;",
     )?;
 
     // Migration: add notable_type and value_usd to mempool_txs for whale watch
@@ -360,10 +406,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             confirmed_height    INTEGER,
             confirmed_at        INTEGER
         );
-        CREATE INDEX IF NOT EXISTS idx_notable_type ON notable_txs(notable_type);
         CREATE INDEX IF NOT EXISTS idx_notable_first_seen ON notable_txs(first_seen DESC);
-        CREATE INDEX IF NOT EXISTS idx_notable_value_usd ON notable_txs(value_usd DESC);
-        CREATE INDEX IF NOT EXISTS idx_notable_confirmed_height ON notable_txs(confirmed_height);",
+        CREATE INDEX IF NOT EXISTS idx_notable_confirmed_height ON notable_txs(confirmed_height);
+        DROP INDEX IF EXISTS idx_notable_type;
+        DROP INDEX IF EXISTS idx_notable_value_usd;",
     )?;
 
     // Lookout v2 schema evolution (ALTER TABLE only, never DROP TABLE).
@@ -970,7 +1016,7 @@ pub fn insert_blocks(
     conn: &Connection,
     blocks: &[Block],
 ) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     {
         let mut stmt = tx.prepare_cached(
             "INSERT OR IGNORE INTO blocks
@@ -1200,7 +1246,7 @@ pub fn update_block_extras_raw(
     conn: &Connection,
     blocks: &[Block],
 ) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     let mut updated = 0usize;
     {
         let mut stmt = tx.prepare_cached(
@@ -1287,7 +1333,7 @@ pub fn update_block_extras(
     conn: &Connection,
     blocks: &[Block],
 ) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     {
         let mut stmt = tx.prepare_cached(
             "UPDATE blocks SET version = ?1, total_fees = ?2, miner = ?3, median_fee = ?4, median_fee_rate = ?5, coinbase_locktime = ?6, coinbase_sequence = ?7, segwit_spend_count = ?8, taproot_spend_count = ?9, omni_count = ?10, omni_bytes = ?11, counterparty_count = ?12, counterparty_bytes = ?13, runes_count = ?14, runes_bytes = ?15, data_carrier_count = ?16, data_carrier_bytes = ?17, p2pk_count = ?18, p2pkh_count = ?19, p2sh_count = ?20, p2wpkh_count = ?21, p2wsh_count = ?22, p2tr_count = ?23, multisig_count = ?24, unknown_script_count = ?25, input_count = ?26, output_count = ?27, rbf_count = ?28, witness_bytes = ?29, inscription_count = ?30, inscription_bytes = ?31, inscription_envelope_bytes = ?32, brc20_count = ?33, taproot_keypath_count = ?34, taproot_scriptpath_count = ?35, total_output_value = ?36, total_input_value = ?37, fee_rate_p10 = ?38, fee_rate_p90 = ?39, stamps_count = ?40, largest_tx_size = ?41, max_tx_fee = ?42, inscription_fees = ?43, runes_fees = ?44, legacy_tx_count = ?45, segwit_tx_count = ?46, taproot_tx_count = ?47, coinbase_text = ?48, fee_rate_p25 = ?49, fee_rate_p75 = ?50, op_return_count = ?51, op_return_bytes = ?52, p2a_count = ?53, op_return_max_bytes = ?54, op_return_over_80_count = ?55, tx_v1_count = ?56, tx_v2_count = ?57, tx_v3_count = ?58, p2pk_value = ?59, p2tr_value = ?60, multisig_value = ?61, brc20_bytes = ?62, coinbase_output_count = ?63, unspendable_output_count = ?64, coinbase_payout_address = ?65, brc20_envelope_bytes = ?66, protocol_overlap_fees = ?67, coinbase_op_return_count = ?68, coinbase_op_return_bytes = ?69, coinbase_has_witness_commitment = ?70, coinbase_op_return_tags = ?71, weighted_fee_rate_p10 = ?72, weighted_fee_rate_p25 = ?73, weighted_median_fee_rate = ?74, weighted_fee_rate_p75 = ?75, weighted_fee_rate_p90 = ?76, backfill_version = ?77 WHERE height = ?78 AND hash = ?79",
@@ -1493,7 +1539,7 @@ pub fn update_block_extras_bulk(
     target_version: u64,
     refresh_daily: bool,
 ) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     let updated = update_block_extras_in_conn(&tx, blocks, target_version)?;
     if refresh_daily {
         refresh_daily_blocks_for_timestamps(
@@ -2386,8 +2432,14 @@ pub fn refresh_daily_day(
     let start = day_start(day_start_ts);
     let end = start + 86_400;
     let day = timestamp_to_date(start);
-    conn.execute(
-        "INSERT OR REPLACE INTO daily_blocks
+    // Delete any stale row for `day` first so a cross-midnight reorg that
+    // empties a UTC day never leaves a phantom `daily_blocks` row behind (D4).
+    // SAVEPOINT works both standalone and nested inside an outer transaction.
+    conn.execute_batch("SAVEPOINT sp_refresh_daily_day")?;
+    let res = (|| -> rusqlite::Result<()> {
+        conn.execute("DELETE FROM daily_blocks WHERE day = ?1", params![day])?;
+        conn.execute(
+            "INSERT OR REPLACE INTO daily_blocks
             (day, block_count, avg_size, avg_weight, avg_tx_count, avg_difficulty,
              total_op_return_count, total_runes_count, total_omni_count,
              total_counterparty_count, total_data_carrier_count,
@@ -2449,9 +2501,31 @@ pub fn refresh_daily_day(
          FROM blocks
          WHERE timestamp >= ?2 AND timestamp < ?3
          HAVING COUNT(*) > 0",
-        params![day, start, end],
-    )?;
-    Ok(())
+            params![day, start, end],
+        )?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            if let Err(e) =
+                conn.execute_batch("RELEASE SAVEPOINT sp_refresh_daily_day")
+            {
+                let _ = conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT sp_refresh_daily_day; \
+                     RELEASE SAVEPOINT sp_refresh_daily_day",
+                );
+                return Err(e);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_refresh_daily_day; \
+                 RELEASE SAVEPOINT sp_refresh_daily_day",
+            );
+            Err(e)
+        }
+    }
 }
 
 /// Re-aggregate every distinct UTC day covered by `timestamps`.
@@ -3697,7 +3771,8 @@ pub(crate) fn revoke_heartbeat_claims(
     conn: &mut Connection,
     hash: &str,
 ) -> rusqlite::Result<()> {
-    let tx = conn.transaction()?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for table in ["mempool_txs", "notable_txs"] {
         tx.execute(&format!(
             "UPDATE {table} SET confirmed_hash = NULL, confirmed_height = NULL, confirmed_at = NULL
@@ -3746,7 +3821,7 @@ pub fn prune_departed_mempool_txs(
     if departed.len() > max_delete {
         departed.truncate(max_delete);
     }
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     let mut deleted = 0u64;
     for chunk in departed.chunks(100) {
         let placeholders: Vec<&str> = chunk.iter().map(|_| "?").collect();
@@ -3798,7 +3873,7 @@ pub fn insert_missing_mempool_txs(
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         rows.filter_map(|r| r.ok()).collect()
     };
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     let mut inserted = 0u64;
     for entry in entries {
         if existing.contains(&entry.txid) {
@@ -4484,7 +4559,7 @@ pub fn prune_evicted_unconfirmed_notable_txs(
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut deleted = 0u64;
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     {
         let mut del = tx.prepare(
             "DELETE FROM notable_txs WHERE txid = ?1 AND confirmed_height IS NULL",
@@ -4655,15 +4730,14 @@ pub fn query_notable_txs(
 ) -> rusqlite::Result<Vec<NotableTx>> {
     let mut conditions: Vec<String> = Vec::new();
     let mut idx = 1usize;
-    let mut bind_unknown_type = false;
 
     if let Some(ref t) = filter.notable_type {
         if let Some(flag_pred) = notable_type_predicate(t) {
             conditions.push(flag_pred.to_string());
         } else {
-            conditions.push(format!("notable_type = ?{idx}"));
-            idx += 1;
-            bind_unknown_type = true;
+            // Unknown category slug: reject immediately instead of falling back
+            // to an unindexed `WHERE notable_type = ?1` full-table scan.
+            return Ok(Vec::new());
         }
     }
     let effective_since = filter.since.filter(|&s| s > 0);
@@ -4720,12 +4794,6 @@ pub fn query_notable_txs(
 
     let mut stmt = conn.prepare(&sql)?;
     let mut param_idx = 1usize;
-    if bind_unknown_type {
-        if let Some(ref t) = filter.notable_type {
-            stmt.raw_bind_parameter(param_idx, t.as_str())?;
-            param_idx += 1;
-        }
-    }
     if let Some(s) = effective_since {
         stmt.raw_bind_parameter(param_idx, s as i64)?;
         param_idx += 1;
@@ -4768,15 +4836,12 @@ pub fn count_notable_txs(
 ) -> rusqlite::Result<u64> {
     let mut conditions: Vec<String> = Vec::new();
     let mut idx = 1usize;
-    let mut bind_unknown_type = false;
 
     if let Some(ref t) = filter.notable_type {
         if let Some(flag_pred) = notable_type_predicate(t) {
             conditions.push(flag_pred.to_string());
         } else {
-            conditions.push(format!("notable_type = ?{idx}"));
-            idx += 1;
-            bind_unknown_type = true;
+            return Ok(0);
         }
     }
     let effective_since = filter.since.filter(|&s| s > 0);
@@ -4828,12 +4893,6 @@ pub fn count_notable_txs(
     let sql = format!("SELECT COUNT(*) FROM notable_txs {where_clause}");
     let mut stmt = conn.prepare(&sql)?;
     let mut param_idx = 1usize;
-    if bind_unknown_type {
-        if let Some(ref t) = filter.notable_type {
-            stmt.raw_bind_parameter(param_idx, t.as_str())?;
-            param_idx += 1;
-        }
-    }
     if let Some(s) = effective_since {
         stmt.raw_bind_parameter(param_idx, s as i64)?;
         param_idx += 1;
@@ -5211,13 +5270,12 @@ pub fn count_unconfirmed_mempool_txs(
     )
 }
 
-/// Query extreme records with the block heights where each MAX occurred.
-/// Uses subqueries to find the specific block for each extreme.
-/// Query extreme records for a time range.
+/// Query extreme records with the earliest block heights where each MAX occurred.
 ///
-/// Uses a two-pass approach: one scan to find all MAX values, then individual
-/// lookups by (column = max_value) to retrieve the block details. With the
-/// column indexes, the second pass lookups are near-instant.
+/// Uses a two-pass approach inside a single read snapshot: Pass 1 computes all
+/// 14 MAX values over `timestamp BETWEEN ?1 AND ?2`, Pass 2 finds every winning
+/// earliest height in one conditional-`MIN` pass over the same range, and final
+/// details are fetched by primary key (`height`).
 pub fn query_extremes_with_heights(
     conn: &Connection,
     from_ts: u64,
@@ -5296,83 +5354,81 @@ pub fn query_extremes_with_heights(
         max_height,
     ) = row;
 
-    // Pass 2: look up the block that holds each maximum (index-assisted)
-    // `ORDER BY height` so a tied extreme names the same block every time.
-    //
-    // These fetch the block behind a MAX, and `LIMIT 1` with no ordering
-    // returns whatever the query plan yields first. Measured 2026-09-25: over
-    // a 1Y window `largest_tx_size` has **20 blocks tied** at 3,990,463 bytes,
-    // so the Logbook showed "Largest Transaction" beside one of twenty as
-    // though it were the block. The value was right; the height, date and
-    // miner were arbitrary. It happened to be stable, because scan order is,
-    // but nothing pinned that across an index change or a reindex. Earliest
-    // occurrence is the useful answer and now the guaranteed one.
-    fn lookup_u64(
-        conn: &Connection,
-        col: &str,
-        val: u64,
-        from_ts: u64,
-        to_ts: u64,
-    ) -> rusqlite::Result<ExtremeRecord> {
-        let sql = format!(
-            "SELECT {col}, height, timestamp, miner FROM blocks
-             WHERE {col} = ?1 AND timestamp >= ?2 AND timestamp <= ?3
-             ORDER BY height
-             LIMIT 1",
-            col = col
-        );
-        conn.query_row(&sql, params![val, from_ts, to_ts], |r| {
-            Ok(ExtremeRecord {
-                value: r.get::<_, Option<u64>>(0)?.unwrap_or(0),
-                height: r.get(1)?,
-                timestamp: r.get(2)?,
-                miner: r.get(3)?,
-            })
-        })
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => {
-                Ok(ExtremeRecord::default())
-            }
-            other => Err(other),
-        })
-    }
+    // Pass 2: single scan over `blocks` to find the earliest winning height
+    // (`MIN(CASE WHEN col = ? THEN height END)`) for all 14 main extremes at
+    // once, replacing 14 separate `WHERE col = ? ORDER BY height LIMIT 1`
+    // queries (8 of which were unindexed full-table scans on ALL) and removing
+    // the need for 6 single-column extremes indexes (Batch 2).
+    let (
+        h_size,
+        h_fees,
+        h_mfr,
+        h_p90,
+        h_txs,
+        h_ltx,
+        h_in,
+        h_out,
+        h_ins,
+        h_run,
+        h_opr,
+        h_rbf,
+        h_tap,
+        h_val,
+    ) = if block_count > 0 {
+        conn.query_row(
+            "SELECT
+                MIN(CASE WHEN size = ?3 THEN height END),
+                MIN(CASE WHEN total_fees = ?4 THEN height END),
+                MIN(CASE WHEN median_fee_rate = ?5 THEN height END),
+                MIN(CASE WHEN fee_rate_p90 = ?6 THEN height END),
+                MIN(CASE WHEN tx_count = ?7 THEN height END),
+                MIN(CASE WHEN largest_tx_size = ?8 THEN height END),
+                MIN(CASE WHEN input_count = ?9 THEN height END),
+                MIN(CASE WHEN output_count = ?10 THEN height END),
+                MIN(CASE WHEN inscription_count = ?11 THEN height END),
+                MIN(CASE WHEN runes_count = ?12 THEN height END),
+                MIN(CASE WHEN op_return_count = ?13 THEN height END),
+                MIN(CASE WHEN rbf_count = ?14 THEN height END),
+                MIN(CASE WHEN taproot_spend_count = ?15 THEN height END),
+                MIN(CASE WHEN total_output_value = ?16 THEN height END)
+             FROM blocks WHERE timestamp >= ?1 AND timestamp <= ?2",
+            params![
+                from_ts, to_ts, max_size, max_fees, max_mfr, max_p90, max_txs,
+                max_ltx, max_in, max_out, max_ins, max_run, max_opr, max_rbf,
+                max_tap, max_val
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, Option<u64>>(0)?,
+                    r.get::<_, Option<u64>>(1)?,
+                    r.get::<_, Option<u64>>(2)?,
+                    r.get::<_, Option<u64>>(3)?,
+                    r.get::<_, Option<u64>>(4)?,
+                    r.get::<_, Option<u64>>(5)?,
+                    r.get::<_, Option<u64>>(6)?,
+                    r.get::<_, Option<u64>>(7)?,
+                    r.get::<_, Option<u64>>(8)?,
+                    r.get::<_, Option<u64>>(9)?,
+                    r.get::<_, Option<u64>>(10)?,
+                    r.get::<_, Option<u64>>(11)?,
+                    r.get::<_, Option<u64>>(12)?,
+                    r.get::<_, Option<u64>>(13)?,
+                ))
+            },
+        )?
+    } else {
+        (
+            None, None, None, None, None, None, None, None, None, None, None,
+            None, None, None,
+        )
+    };
 
-    fn lookup_f64(
-        conn: &Connection,
-        col: &str,
-        val: f64,
-        from_ts: u64,
-        to_ts: u64,
-    ) -> rusqlite::Result<ExtremeRecordF64> {
-        let sql = format!(
-            "SELECT {col}, height, timestamp, miner FROM blocks
-             WHERE {col} = ?1 AND timestamp >= ?2 AND timestamp <= ?3
-             ORDER BY height
-             LIMIT 1",
-            col = col
-        );
-        conn.query_row(&sql, params![val, from_ts, to_ts], |r| {
-            Ok(ExtremeRecordF64 {
-                value: r.get::<_, Option<f64>>(0)?.unwrap_or(0.0),
-                height: r.get(1)?,
-                timestamp: r.get(2)?,
-                miner: r.get(3)?,
-            })
-        })
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => {
-                Ok(ExtremeRecordF64::default())
-            }
-            other => Err(other),
-        })
-    }
-
-    fn lookup_block_record(
+    fn lookup_block_record_allow_zero(
         conn: &Connection,
         val: u64,
         height: Option<u64>,
     ) -> rusqlite::Result<ExtremeRecord> {
-        let Some(h) = height.filter(|_| val > 0) else {
+        let Some(h) = height else {
             return Ok(ExtremeRecord::default());
         };
         conn.query_row(
@@ -5393,6 +5449,45 @@ pub fn query_extremes_with_heights(
             }
             other => Err(other),
         })
+    }
+
+    fn lookup_block_record_f64(
+        conn: &Connection,
+        val: f64,
+        height: Option<u64>,
+    ) -> rusqlite::Result<ExtremeRecordF64> {
+        let Some(h) = height else {
+            return Ok(ExtremeRecordF64::default());
+        };
+        conn.query_row(
+            "SELECT height, timestamp, miner FROM blocks WHERE height = ?1",
+            params![h],
+            |r| {
+                Ok(ExtremeRecordF64 {
+                    value: val,
+                    height: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    miner: r.get(2)?,
+                })
+            },
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                Ok(ExtremeRecordF64::default())
+            }
+            other => Err(other),
+        })
+    }
+
+    fn lookup_block_record(
+        conn: &Connection,
+        val: u64,
+        height: Option<u64>,
+    ) -> rusqlite::Result<ExtremeRecord> {
+        let Some(h) = height.filter(|_| val > 0) else {
+            return Ok(ExtremeRecord::default());
+        };
+        lookup_block_record_allow_zero(conn, val, Some(h))
     }
 
     type ExtMaxima = [u64; 5];
@@ -5564,74 +5659,24 @@ pub fn query_extremes_with_heights(
         };
 
     Ok(ExtremesData {
-        largest_block: lookup_u64(conn, "size", max_size, from_ts, to_ts)?,
-        highest_fee_block: lookup_u64(
-            conn,
-            "total_fees",
-            max_fees,
-            from_ts,
-            to_ts,
+        largest_block: lookup_block_record_allow_zero(conn, max_size, h_size)?,
+        highest_fee_block: lookup_block_record_allow_zero(
+            conn, max_fees, h_fees,
         )?,
-        peak_fee_rate: lookup_f64(
-            conn,
-            "median_fee_rate",
-            max_mfr,
-            from_ts,
-            to_ts,
+        peak_fee_rate: lookup_block_record_f64(conn, max_mfr, h_mfr)?,
+        peak_p90_fee_rate: lookup_block_record_f64(conn, max_p90, h_p90)?,
+        most_txs: lookup_block_record_allow_zero(conn, max_txs, h_txs)?,
+        largest_tx: lookup_block_record_allow_zero(conn, max_ltx, h_ltx)?,
+        most_inputs: lookup_block_record_allow_zero(conn, max_in, h_in)?,
+        most_outputs: lookup_block_record_allow_zero(conn, max_out, h_out)?,
+        most_inscriptions: lookup_block_record_allow_zero(
+            conn, max_ins, h_ins,
         )?,
-        peak_p90_fee_rate: lookup_f64(
-            conn,
-            "fee_rate_p90",
-            max_p90,
-            from_ts,
-            to_ts,
-        )?,
-        most_txs: lookup_u64(conn, "tx_count", max_txs, from_ts, to_ts)?,
-        largest_tx: lookup_u64(
-            conn,
-            "largest_tx_size",
-            max_ltx,
-            from_ts,
-            to_ts,
-        )?,
-        most_inputs: lookup_u64(conn, "input_count", max_in, from_ts, to_ts)?,
-        most_outputs: lookup_u64(
-            conn,
-            "output_count",
-            max_out,
-            from_ts,
-            to_ts,
-        )?,
-        most_inscriptions: lookup_u64(
-            conn,
-            "inscription_count",
-            max_ins,
-            from_ts,
-            to_ts,
-        )?,
-        most_runes: lookup_u64(conn, "runes_count", max_run, from_ts, to_ts)?,
-        most_op_returns: lookup_u64(
-            conn,
-            "op_return_count",
-            max_opr,
-            from_ts,
-            to_ts,
-        )?,
-        most_rbf: lookup_u64(conn, "rbf_count", max_rbf, from_ts, to_ts)?,
-        most_taproot: lookup_u64(
-            conn,
-            "taproot_spend_count",
-            max_tap,
-            from_ts,
-            to_ts,
-        )?,
-        highest_value: lookup_u64(
-            conn,
-            "total_output_value",
-            max_val,
-            from_ts,
-            to_ts,
-        )?,
+        most_runes: lookup_block_record_allow_zero(conn, max_run, h_run)?,
+        most_op_returns: lookup_block_record_allow_zero(conn, max_opr, h_opr)?,
+        most_rbf: lookup_block_record_allow_zero(conn, max_rbf, h_rbf)?,
+        most_taproot: lookup_block_record_allow_zero(conn, max_tap, h_tap)?,
+        highest_value: lookup_block_record_allow_zero(conn, max_val, h_val)?,
         highest_unclaimed_reward: lookup_block_record(
             conn,
             max_unclaimed,
@@ -5801,7 +5846,7 @@ pub fn query_heartbeat_block_window(
 /// Delete a block (and its 1:1 `block_extended_stats` row) atomically at a
 /// specific height (for reorg correction), refreshing both daily rollups.
 pub fn delete_block(conn: &Connection, height: u64) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     let ts: Option<u64> = tx
         .query_row(
             "SELECT timestamp FROM blocks WHERE height = ?1",
@@ -6087,7 +6132,7 @@ pub fn upsert_block_extended_stats(
     if rows.is_empty() {
         return Ok(0);
     }
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     let written = upsert_block_extended_stats_in_conn(&tx, rows)?;
     let mut dates: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
@@ -6210,7 +6255,7 @@ pub fn query_pq_live_stock(
 pub fn rebuild_daily_extended_stats(
     conn: &Connection,
 ) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     tx.execute("DELETE FROM daily_extended_stats", [])?;
     let written = tx.execute(
         "INSERT INTO daily_extended_stats (
@@ -6457,7 +6502,7 @@ pub fn ensure_daily_extended_stats_populated(
             .query_map(params![daily_max.max(0), ext_tip], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
-        let tx = conn.unchecked_transaction()?;
+        let tx = immediate_tx(conn)?;
         for d in &dates {
             refresh_daily_extended_day(&tx, d)?;
         }
@@ -7304,7 +7349,7 @@ pub fn reattribute_unknown_miners(
         return Ok(0);
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = immediate_tx(conn)?;
     {
         let mut upd =
             tx.prepare("UPDATE blocks SET miner = ?1 WHERE height = ?2")?;
@@ -7954,7 +7999,9 @@ mod tests {
             .find(marker)
             .unwrap_or_else(|| panic!("{marker} not found in db.rs"));
         let seg = &src[at..];
-        let t = seg.find("daily_blocks").expect("daily_blocks target");
+        let t = seg
+            .find("INTO daily_blocks")
+            .expect("INTO daily_blocks target");
         let sel = seg.find("SELECT").expect("SELECT");
         let end = seg.find("FROM blocks").expect("FROM blocks");
 
@@ -10784,5 +10831,52 @@ mod tests {
                 "daily_blocks direct query subsidy mismatch at height {height}"
             );
         }
+    }
+
+    #[test]
+    fn refresh_daily_day_removes_phantom_row_when_day_becomes_empty() {
+        let conn = setup_db();
+        let day_ts = 1_700_006_400; // 2023-11-15 UTC
+        insert_test_block(&conn, 816_000, day_ts, 3_000_000, 200, 50_000);
+        refresh_daily_day(&conn, day_ts).unwrap();
+
+        let count_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM daily_blocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count_before, 1);
+
+        // Simulate a reorg deleting the only block on that UTC day.
+        delete_block(&conn, 816_000).unwrap();
+        refresh_daily_day(&conn, day_ts).unwrap();
+
+        let count_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM daily_blocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            count_after, 0,
+            "refresh_daily_day must delete stale daily_blocks row when day becomes empty"
+        );
+    }
+
+    #[test]
+    fn unknown_notable_type_returns_empty_immediately() {
+        let conn = setup_db();
+        let txid = "ab".repeat(32);
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'whale', 1, 100000000, 90000.0, 100000000, 90000.0,
+                     1000, 200, 1, 2, 1700000000, 840000, 0)",
+            params![txid],
+        )
+        .unwrap();
+
+        let filter = NotableFilter {
+            notable_type: Some("nonexistent_category".to_string()),
+            ..Default::default()
+        };
+        assert!(query_notable_txs(&conn, &filter, 50, 0).unwrap().is_empty());
+        assert_eq!(count_notable_txs(&conn, &filter).unwrap(), 0);
     }
 }

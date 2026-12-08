@@ -3524,14 +3524,15 @@ impl BitcoinRpc {
             Ok(v) => Ok(v),
             Err(e) => {
                 // Only fall back to verbosity=true for RPC-level compatibility errors
-                // (never turn an HTTP timeout during post-block contention into a
-                // second 30s hang that also strips prevout metadata).
+                // (never turn an HTTP timeout, 503 work-queue overflow, or -5 missing-tx
+                // error into a second RPC that also strips prevout metadata).
                 let msg = e.to_string();
-                if !matches!(e, StatsError::Rpc(_))
-                    || msg.contains("No such mempool or blockchain transaction")
-                    || msg.contains("genesis block coinbase")
-                    || msg.contains("-5")
-                {
+                let is_verbosity_compat = matches!(e, StatsError::Rpc(_))
+                    && (msg.contains("-8")
+                        || msg.contains("Invalid parameter")
+                        || msg.contains("verbosity")
+                        || msg.contains("expected boolean"));
+                if !is_verbosity_compat {
                     return Err(e);
                 }
                 self.call("getrawtransaction", &[json!(txid), json!(true)])

@@ -97,7 +97,7 @@ pub fn MiningChartsPage() -> impl IntoView {
                     Ok::<_, String>((miners, empty_monthly, empty_by_pool))
                 }
                 .await;
-                if req_gen.get_value() == my_gen {
+                if req_gen.try_get_value() == Some(my_gen) {
                     let _ = set_mining_data.try_set(Some((stamp, out)));
                 }
             });

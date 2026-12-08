@@ -76,7 +76,9 @@ pub async fn init() -> Option<(
         BitcoinRpc::new(config.rpc_url, config.rpc_user, config.rpc_password);
 
     // Open connection pool (16 connections: API readers + background ingestion tasks)
-    let pool = db::open_pool(&config.db_path, 16)
+    // 10 connections on a 2-vCPU droplet (10 x 16 MiB SQLite page cache = 160 MiB
+    // ceiling instead of 256 MiB at 16 connections) keeps headroom for Heartbeat.
+    let pool = db::open_pool(&config.db_path, 10)
         .expect("Failed to open stats database pool");
 
     // Forward ingestion (catch up to tip) using a pooled connection
@@ -241,6 +243,37 @@ pub async fn init() -> Option<(
             &[CacheTag::OnNewBlock],
             Some(2),
         );
+    let on_this_day_cache = cb
+        .cache_with_capacity::<(u32, u32), types::OnThisDayData>(
+            "on_this_day",
+            Duration::from_secs(1800),
+            &[CacheTag::OnNewBlock],
+            Some(366),
+        );
+    let miner_dominance_cache = cb
+        .cache::<(bool, u64, u64), Vec<types::MinerShare>>(
+            "miner_dominance",
+            Duration::from_secs(300),
+            &[CacheTag::OnNewBlock],
+        );
+    let empty_blocks_monthly_cache = cb
+        .cache::<(u64, u64), Vec<types::HistogramBucket>>(
+            "empty_blocks_monthly",
+            Duration::from_secs(300),
+            &[CacheTag::OnNewBlock],
+        );
+    let empty_blocks_by_pool_cache = cb
+        .cache::<(u64, u64), Vec<types::HistogramBucket>>(
+            "empty_blocks_by_pool",
+            Duration::from_secs(300),
+            &[CacheTag::OnNewBlock],
+        );
+    let quantum_safe_count_cache = cb.cache_with_capacity::<(), u64>(
+        "quantum_safe_count",
+        Duration::from_secs(300),
+        &[CacheTag::OnNewBlock],
+        Some(2),
+    );
 
     let state = Arc::new(StatsState {
         db: pool,
@@ -267,6 +300,11 @@ pub async fn init() -> Option<(
         horizon_bit_scan_cache,
         horizon_history_cache,
         readings_snapshot_cache,
+        on_this_day_cache,
+        miner_dominance_cache,
+        empty_blocks_monthly_cache,
+        empty_blocks_by_pool_cache,
+        quantum_safe_count_cache,
         time_histogram_cache,
         fullness_histogram_cache,
         heartbeat_tx,
@@ -282,6 +320,7 @@ pub async fn init() -> Option<(
             super::notable::RbfTracker::default(),
         )),
         sse_connections: std::sync::atomic::AtomicUsize::new(0),
+        shutdown_tx: tokio::sync::watch::channel(false).0,
     });
 
     let router = build_api_router(Arc::clone(&state));
@@ -321,6 +360,7 @@ pub(crate) fn build_api_router(state: Arc<StatsState>) -> Router {
         )
         .route("/heartbeat/blocks", get(api::get_heartbeat_block_range))
         .route("/tx/{txid}", get(api::get_tx_detail))
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .with_state(state)
 }
 
@@ -596,12 +636,15 @@ pub fn spawn_background_tasks(
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             let mut last_height = {
-                state
-                    .db
-                    .get()
-                    .ok()
-                    .and_then(|c| db::max_height(&c).ok().flatten())
-                    .unwrap_or(0)
+                let pool = state.db.clone();
+                tokio::task::spawn_blocking(move || {
+                    pool.get()
+                        .ok()
+                        .and_then(|c| db::max_height(&c).ok().flatten())
+                        .unwrap_or(0)
+                })
+                .await
+                .unwrap_or(0)
             };
             let mut poll_chain = ingest::PollChain::default();
             loop {
@@ -613,19 +656,25 @@ pub fn spawn_background_tasks(
                 // ZMQ hashblock handler invalidates the same window of
                 // block_hash_cache entries: otherwise a reorg at a depth
                 // verified but not invalidated would be silently missed.
-                let replaced = ingest::verify_recent_blocks(
+                let verification = ingest::verify_recent_blocks(
                     &state.rpc,
                     &state.db,
                     super::rpc::REORG_DETECTION_DEPTH,
                 )
                 .await;
-                if !replaced.is_empty() {
+                // Evict EVERY deleted/reorged height from `block_ts_cache` even
+                // if immediate canonical re-fetch failed transiently (D3).
+                for height in &verification.invalidated_heights {
+                    state.block_ts_cache.invalidate_key(height);
+                }
+                let had_reorg = !verification.invalidated_heights.is_empty();
+                if !verification.replaced.is_empty() {
                     let live_price = state
                         .price_cache
                         .get(&())
                         .map(|p| p.usd)
                         .unwrap_or(0.0);
-                    for (height, hash) in replaced {
+                    for (height, hash) in verification.replaced {
                         super::notable_ingest::reconcile_live_block(
                             &state.rpc,
                             &state.db,
@@ -638,14 +687,20 @@ pub fn spawn_background_tasks(
                     }
                 }
 
-                // Check if new blocks were added; if so, clear stale caches
-                let new_height = state
-                    .db
-                    .get()
-                    .ok()
-                    .and_then(|c| db::max_height(&c).ok().flatten())
-                    .unwrap_or(0);
-                if new_height > last_height {
+                // Check if tip height moved (up or down) OR a same-height reorg
+                // invalidated/replaced canonical blocks; if so, clear stale caches (D3).
+                let new_height = {
+                    let pool = state.db.clone();
+                    tokio::task::spawn_blocking(move || {
+                        pool.get()
+                            .ok()
+                            .and_then(|c| db::max_height(&c).ok().flatten())
+                            .unwrap_or(0)
+                    })
+                    .await
+                    .unwrap_or(last_height)
+                };
+                if new_height != last_height || had_reorg {
                     last_height = new_height;
                     // All caches that depend on chain tip subscribe to
                     // OnNewBlock at construction (see startup builder
@@ -688,16 +743,75 @@ pub fn spawn_background_tasks(
         });
     }
 
-    // Periodic gap-detection: re-fills missing heights below tip that
-    // forward-ingestion can leave when the node is unreachable mid
-    // chain-advance. Runs immediately on startup, then every 5 minutes.
-    // Cheap when there's nothing to do (one O(1) COUNT query).
+    // Periodic gap-detection + recent `block_extended_stats` self-healing:
+    // re-fills missing heights below tip immediately, then sleeps 5m before
+    // running `heal_recent_missing_extended_stats` so startup `warmup_live_peel_tracker`
+    // heals recent catch-up blocks first with zero duplicate WireGuard RPCs (D6).
     {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
+            let mut first_tick = true;
             loop {
-                ingest::backfill_gaps(&state.rpc, &state.db).await;
+                ingest::backfill_gaps(&state).await;
+                if !first_tick {
+                    let live_price = state
+                        .price_cache
+                        .get(&())
+                        .map(|p| p.usd)
+                        .unwrap_or(0.0);
+                    super::notable_ingest::heal_recent_missing_extended_stats(
+                        &state.rpc,
+                        &state.db,
+                        &state.peel_tracker,
+                        live_price,
+                        super::notable_ingest::BACKFILL_WARMUP_BLOCKS,
+                    )
+                    .await;
+                }
+                first_tick = false;
                 tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            }
+        });
+    }
+
+    // Periodic SQLite maintenance: hourly PASSIVE WAL checkpoint and daily
+    // `PRAGMA optimize` + `PRAGMA quick_check(1)` integrity watchdog (Batch 2 / D5).
+    {
+        let pool = state.db.clone();
+        tokio::spawn(async move {
+            let mut hour_tick: u64 = 0;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                hour_tick = hour_tick.wrapping_add(1);
+                let run_daily = hour_tick.is_multiple_of(24);
+                let pool = pool.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let Ok(conn) = pool.get() else {
+                        return;
+                    };
+                    if let Err(e) =
+                        conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+                    {
+                        tracing::warn!("SQLite hourly WAL checkpoint failed: {e}");
+                    }
+                    if run_daily {
+                        if let Err(e) = conn.execute_batch("PRAGMA optimize;") {
+                            tracing::warn!("SQLite daily PRAGMA optimize failed: {e}");
+                        }
+                        match conn.query_row("PRAGMA quick_check(1)", [], |r| {
+                            r.get::<_, String>(0)
+                        }) {
+                            Ok(status) if status.eq_ignore_ascii_case("ok") => {}
+                            Ok(status) => tracing::error!(
+                                "SQLite integrity watchdog reported non-ok quick_check: {status}"
+                            ),
+                            Err(e) => tracing::warn!(
+                                "SQLite integrity watchdog quick_check failed: {e}"
+                            ),
+                        }
+                    }
+                })
+                .await;
             }
         });
     }
@@ -1222,7 +1336,7 @@ pub fn spawn_background_tasks(
         tracing::info!("ZMQ subscriber disabled (BITCOIN_STATS_ZMQ_TX / BITCOIN_STATS_ZMQ_BLOCK not set)");
     }
 
-    tracing::info!("Connection pool: 16 connections (WAL mode enabled)");
+    tracing::info!("Connection pool: 10 connections (WAL mode enabled)");
 }
 
 fn verbose_entries_to_hydration(

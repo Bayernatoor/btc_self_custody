@@ -251,6 +251,12 @@ impl PeelTracker {
             e.insert(val);
             return;
         }
+        // Compact spent tombstones from `order` so long uptimes where entries
+        // are spent before reaching `capacity` never leak `VecDeque` memory (D1).
+        if self.order.len() > self.capacity.saturating_mul(2) {
+            let entries = &self.entries;
+            self.order.retain(|op| entries.contains_key(op));
+        }
         while self.entries.len() >= self.capacity {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
@@ -2688,5 +2694,30 @@ mod tests {
         assert_eq!(meta["pq_family"], "grind_pq_p2wsh");
         assert_eq!(meta["pq_script_bytes"], 1_852);
         assert_eq!(meta["pq_commitments"], 12);
+    }
+
+    #[test]
+    fn peel_tracker_compacts_spent_order_tombstones() {
+        let mut tracker = PeelTracker::new(8);
+        for i in 0u32..200 {
+            let mut txid = [0u8; 32];
+            txid[..4].copy_from_slice(&i.to_le_bytes());
+            let op = Outpoint { txid, vout: 0 };
+            tracker.insert(
+                op,
+                TrackedOutput {
+                    sats: 100_000_000,
+                    hop_depth: 1,
+                    root_txid: txid,
+                },
+            );
+            // Spend immediately so `entries.len()` stays 0 while `order` accumulates tombstones.
+            tracker.entries.remove(&op);
+        }
+        assert!(
+            tracker.order.len() <= tracker.capacity * 2 + 1,
+            "order deque grew unbounded to {}",
+            tracker.order.len()
+        );
     }
 }

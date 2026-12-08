@@ -271,12 +271,19 @@ pub(crate) async fn poll_new_blocks(
     }
     blocks.sort_by_key(|b| b.height);
 
-    // Persist blocks to SQLite before waiting on Heartbeat SSE publication so
-    // slow enrichment never delays chain storage.
-    if let Ok(conn) = pool.get() {
-        if let Err(e) = db::insert_blocks(&conn, &blocks) {
-            tracing::error!("Poll: DB insert error: {e}");
-        }
+    // Persist blocks to SQLite off the async worker threads before waiting on
+    // Heartbeat SSE publication so slow enrichment never delays chain storage.
+    {
+        let pool_bg = pool.clone();
+        let blocks_bg = blocks.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = pool_bg.get() {
+                if let Err(e) = db::insert_blocks(&conn, &blocks_bg) {
+                    tracing::error!("Poll: DB insert error: {e}");
+                }
+            }
+        })
+        .await;
     }
     publish_polled(state, chain, &announce).await;
 
@@ -348,34 +355,56 @@ async fn publish_polled(
     }
 }
 
+/// Result of verifying recent blocks against the canonical chain.
+pub struct ReorgVerification {
+    /// Successfully replaced `(height, canonical_hash)` pairs ready for Lookout v2 reconciliation.
+    pub replaced: Vec<(u64, String)>,
+    /// All heights where a stale block was deleted (including any whose immediate
+    /// canonical re-fetch failed transiently), so callers always evict `block_ts_cache`
+    /// and trigger `OnNewBlock` invalidation (D3).
+    pub invalidated_heights: Vec<u64>,
+}
+
 /// Verify the last `depth` blocks in the DB match the canonical chain.
 /// If a mismatch is found (stale block from a reorg), delete and re-fetch it,
 /// revoking orphaned `notable_txs` confirmation claims and returning replaced
-/// `(height, canonical_hash)` pairs so the caller can reconcile Lookout v2.
+/// `(height, canonical_hash)` pairs plus all invalidated heights.
 pub async fn verify_recent_blocks(
     rpc: &BitcoinRpc,
     pool: &DbPool,
     depth: u64,
-) -> Vec<(u64, String)> {
-    let mut conn = match pool.get() {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+) -> ReorgVerification {
+    // Snapshot the stored hashes for the last `depth` heights in one short
+    // blocking call so no r2d2 connection is ever held across WireGuard RPC
+    // `.await`s (S5).
+    let stored_pairs: Vec<(u64, String)> = {
+        let pool = pool.clone();
+        tokio::task::spawn_blocking(move || {
+            let Ok(conn) = pool.get() else {
+                return Vec::new();
+            };
+            let db_max = db::max_height(&conn).unwrap_or(None).unwrap_or(0);
+            if db_max == 0 {
+                return Vec::new();
+            }
+            let check_from = db_max.saturating_sub(depth);
+            (check_from..=db_max)
+                .filter_map(|h| {
+                    db::query_block_hash(&conn, h)
+                        .ok()
+                        .flatten()
+                        .map(|hash| (h, hash))
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     };
 
-    let db_max = db::max_height(&conn).unwrap_or(None).unwrap_or(0);
-    if db_max == 0 {
-        return Vec::new();
-    }
-
-    let check_from = db_max.saturating_sub(depth);
     let mut replaced: Vec<(u64, String)> = Vec::new();
+    let mut invalidated_heights: Vec<u64> = Vec::new();
 
-    for height in check_from..=db_max {
-        let stored_hash = match db::query_block_hash(&conn, height) {
-            Ok(Some(h)) => h,
-            _ => continue, // block not in DB, will be fetched by poller
-        };
-
+    for (height, stored_hash) in stored_pairs {
         let canonical_hash = match rpc.get_block_hash_fresh(height).await {
             Ok(h) => h,
             Err(_) => continue,
@@ -387,23 +416,35 @@ pub async fn verify_recent_blocks(
                 &stored_hash[..16],
                 &canonical_hash[..16]
             );
+            invalidated_heights.push(height);
 
-            // Log the reorg and revoke orphaned block confirmation claims on
-            // mempool_txs + notable_txs.
-            let _ =
-                db::insert_reorg(&conn, height, &stored_hash, &canonical_hash);
-            let _ = db::revoke_heartbeat_claims(&mut conn, &stored_hash);
-
-            // Capture the stale block's day before deleting it. `insert_blocks`
-            // re-aggregates the day it writes, which covers the replacement, but
-            // only if the re-fetch below succeeds. If it fails we still removed a
-            // block, so the day's aggregate is left counting a block that is no
-            // longer there until something refreshes it.
-            let stale_day =
-                db::query_block_timestamp(&conn, height).ok().flatten();
-
-            // Delete the stale block
-            let _ = db::delete_block(&conn, height);
+            // Log the reorg, revoke orphaned claims, capture stale day, and
+            // delete the stale block off the async runtime before the RPC re-fetch.
+            let stale_day: Option<u64> = {
+                let pool = pool.clone();
+                let stored_hash = stored_hash.clone();
+                let canonical_hash = canonical_hash.clone();
+                tokio::task::spawn_blocking(move || {
+                    let Ok(mut conn) = pool.get() else {
+                        return None;
+                    };
+                    let _ = db::insert_reorg(
+                        &conn,
+                        height,
+                        &stored_hash,
+                        &canonical_hash,
+                    );
+                    let _ =
+                        db::revoke_heartbeat_claims(&mut conn, &stored_hash);
+                    let stale_day =
+                        db::query_block_timestamp(&conn, height).ok().flatten();
+                    let _ = db::delete_block(&conn, height);
+                    stale_day
+                })
+                .await
+                .ok()
+                .flatten()
+            };
 
             // Drop the pre-reorg entries from the RPC block caches before
             // re-fetching, otherwise fetch_block_by_height would just return
@@ -414,7 +455,17 @@ pub async fn verify_recent_blocks(
             match rpc.fetch_block_by_height(height).await {
                 Ok(block) => {
                     let canon_hash = block.hash.clone();
-                    if let Err(e) = db::insert_blocks(&conn, &[block]) {
+                    let pool = pool.clone();
+                    let inserted = tokio::task::spawn_blocking(move || {
+                        let Ok(conn) = pool.get() else {
+                            return Err("DB pool error".to_string());
+                        };
+                        db::insert_blocks(&conn, &[block])
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    if let Err(e) = inserted {
                         tracing::error!(
                             "Failed to insert canonical block at {height}: {e}"
                         );
@@ -430,13 +481,22 @@ pub async fn verify_recent_blocks(
                     // Deleted but not replaced: re-aggregate the day so it stops
                     // reporting the removed block.
                     if let Some(ts) = stale_day {
-                        if let Err(e) =
-                            db::refresh_daily_blocks_for_timestamps(&conn, [ts])
-                        {
-                            tracing::warn!(
-                                "Failed to refresh daily rollup after reorg delete at {height}: {e}"
-                            );
-                        }
+                        let pool = pool.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(conn) = pool.get() {
+                                if let Err(e) =
+                                    db::refresh_daily_blocks_for_timestamps(
+                                        &conn,
+                                        [ts],
+                                    )
+                                {
+                                    tracing::warn!(
+                                        "Failed to refresh daily rollup after reorg delete at {height}: {e}"
+                                    );
+                                }
+                            }
+                        })
+                        .await;
                     }
                 }
             }
@@ -449,7 +509,10 @@ pub async fn verify_recent_blocks(
             replaced.len()
         );
     }
-    replaced
+    ReorgVerification {
+        replaced,
+        invalidated_heights,
+    }
 }
 
 /// Background: backfill blocks with backfill_version < BACKFILL_VERSION.
@@ -630,16 +693,19 @@ pub async fn backfill_extras(rpc: &BitcoinRpc, pool: &DbPool) {
 /// only fires when there's actually something to find. Each cycle
 /// fills up to `DB_BATCH_SIZE` blocks; the periodic task that calls
 /// this re-runs on its configured cadence to drain the rest.
-pub async fn backfill_gaps(rpc: &BitcoinRpc, pool: &DbPool) {
+pub async fn backfill_gaps(state: &Arc<StatsState>) {
+    let rpc = &state.rpc;
+    let pool = &state.db;
     let missing_count = {
-        let conn = match pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("backfill_gaps: DB pool error: {e}");
-                return;
-            }
-        };
-        db::count_missing_heights(&conn).unwrap_or(0)
+        let pool = pool.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = pool.get().ok()?;
+            db::count_missing_heights(&conn).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0)
     };
 
     if missing_count == 0 {
@@ -655,15 +721,15 @@ pub async fn backfill_gaps(rpc: &BitcoinRpc, pool: &DbPool) {
 
     loop {
         let heights = {
-            let conn = match pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!("backfill_gaps: DB pool error: {e}");
-                    return;
-                }
-            };
-            db::find_missing_heights(&conn, DB_BATCH_SIZE as u64)
-                .unwrap_or_default()
+            let pool = pool.clone();
+            tokio::task::spawn_blocking(move || {
+                let conn = pool.get().ok()?;
+                db::find_missing_heights(&conn, DB_BATCH_SIZE as u64).ok()
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
         };
 
         if heights.is_empty() {
@@ -695,20 +761,44 @@ pub async fn backfill_gaps(rpc: &BitcoinRpc, pool: &DbPool) {
             break;
         }
 
-        {
-            let conn = match pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!("backfill_gaps: DB pool error: {e}");
-                    return;
-                }
-            };
-            if let Err(e) = db::insert_blocks(&conn, &blocks) {
-                tracing::error!("backfill_gaps DB error: {e}");
-                return;
-            }
+        // Sort chronologically so multi-block gap reconciliation updates
+        // `PeelTracker` in height order rather than `buffer_unordered` arrival order.
+        blocks.sort_by_key(|b| b.height);
+        let reconciled_targets: Vec<(u64, String)> =
+            blocks.iter().map(|b| (b.height, b.hash.clone())).collect();
+        let inserted = {
+            let pool = pool.clone();
+            tokio::task::spawn_blocking(move || {
+                let conn = pool.get().map_err(|e| {
+                    format!("backfill_gaps: DB pool error: {e}")
+                })?;
+                db::insert_blocks(&conn, &blocks)
+                    .map_err(|e| format!("backfill_gaps DB error: {e}"))
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("backfill_gaps join error: {e}")))
+        };
+        if let Err(e) = inserted {
+            tracing::error!("{e}");
+            return;
         }
-        total_filled += blocks.len() as u64;
+
+        // Also reconcile `block_extended_stats` + `notable_txs` for filled gap
+        // blocks so recovered gaps never leave permanent holes (D6).
+        let live_price =
+            state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
+        for (h, hash) in &reconciled_targets {
+            super::notable_ingest::reconcile_live_block(
+                rpc,
+                pool,
+                *h,
+                hash,
+                live_price,
+                &state.peel_tracker,
+            )
+            .await;
+        }
+        total_filled += reconciled_targets.len() as u64;
     }
 
     if total_failed > 0 {
@@ -752,8 +842,8 @@ pub async fn backfill_backwards(rpc: &BitcoinRpc, pool: &DbPool) {
     let started = Instant::now();
     let fetched = Arc::new(AtomicU64::new(0));
 
-    // Process in chunks, going from min_height-1 down to 0
-    let heights: Vec<u64> = (1..min_height).rev().collect();
+    // Process in chunks, going from min_height-1 down to 0 (inclusive of genesis, D7)
+    let heights: Vec<u64> = (0..min_height).rev().collect();
 
     for chunk in heights.chunks(DB_BATCH_SIZE) {
         let fetched_ref = Arc::clone(&fetched);

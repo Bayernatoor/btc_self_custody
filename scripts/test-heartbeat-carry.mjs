@@ -3260,11 +3260,12 @@ runScenario('34. Overnight resync compresses active reveal flatline & recoverTim
             `timeline gap after resync compression at ${i}: ${a.x_end} !== ${b.x_start}`);
     }
 
-    // Also verify a real chunked carry (> CARRY_CHUNK = 4000) paused mid-fill
-    // drains completely on recoverTimeline instead of leaving a blue cliff.
+    // Also verify a real chunked carry (> CARRY_CHUNK = 4000) stays chunked across
+    // multiple rAF frames (browser passes DOMHighResTimeStamp to rAF callbacks!)
+    // and drains completely on recoverTimeline instead of leaving a blue cliff.
     const liveSeg = s.timeline[s.timeline.length - 1];
     const carryBatch = [];
-    for (let j = 0; j < 6000; j++) {
+    for (let j = 0; j < 10000; j++) {
         carryBatch.push(sse.buildBlip({
             txid: txid(610000 + j), fee: 200, vsize: 200, value: 50000,
             first_seen: nowSec - 100, flags: 0,
@@ -3277,8 +3278,13 @@ runScenario('34. Overnight resync compresses active reveal flatline & recoverTim
     window._hbPlaceCarried(carryBatch, 0);
     assert(s._pendingCarry && liveSeg.blips.length === 4000,
         `expected chunked carry paused at 4000 with _pendingCarry active, placed=${liveSeg.blips.length}`);
+    // Advancing ONE rAF frame (which passes a truthy timestamp!) must place only
+    // the next 4,000 chunk (total 8,000), NOT drain all 10,000 in frame 2.
+    drainRafs(1);
+    assert(s._pendingCarry && liveSeg.blips.length === 8000,
+        `rAF frame 2 must stay chunked at 8000 (timestamp arg must not trigger drainAll), placed=${liveSeg.blips.length}`);
     window._hbRecoverTimeline(60);
-    assert(s._pendingCarry === null && liveSeg.blips.length === 6000,
+    assert(s._pendingCarry === null && liveSeg.blips.length === 10000,
         `recoverTimeline must synchronously flush paused _pendingCarry (placed=${liveSeg.blips.length}, pending=${!!s._pendingCarry})`);
 });
 

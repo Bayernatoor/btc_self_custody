@@ -1199,15 +1199,16 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
             return;
         }
         ensureSegMaps(curSeg);
+        var isDrainAll = drainAll === true;
         var chunkStartMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         var budgetMs = (s.width && s.width < 640) ? 5 : 10;
-        var end = drainAll ? plannedCarry.length : Math.min(i + CARRY_CHUNK, plannedCarry.length);
+        var end = isDrainAll ? plannedCarry.length : Math.min(i + CARRY_CHUNK, plannedCarry.length);
         var span = Math.max(1, usableSpan);
         var startGridX = Math.ceil(curSeg.x_start / 5) * 5;
         curSeg._carryEndX = startGridX + usableCols * 5;
         var chunkDone = 0;
         for (; i < end; i++) {
-            if (!drainAll && stagger > 0 && chunkDone > 0 && (chunkDone & 255) === 0) {
+            if (!isDrainAll && stagger > 0 && chunkDone > 0 && (chunkDone & 255) === 0) {
                 var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
                 if (nowMs - chunkStartMs >= budgetMs) break;
             }
@@ -1284,7 +1285,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
             s._pendingCarry.nextIdx = i;
         }
         if (i < plannedCarry.length) {
-            s._carryRaf = requestAnimationFrame(placeChunk);
+            s._carryRaf = requestAnimationFrame(function() { placeChunk(false); });
         } else {
             s._carryRaf = null;
             if (s._pendingCarry === carryRec) {

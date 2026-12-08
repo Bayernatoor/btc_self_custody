@@ -80,8 +80,8 @@ if [ "${DOW}" = "7" ]; then
 fi
 
 # Prune old daily & weekly archives beyond retention count.
-ls -1t "${BACKUP_DIR}/daily"/bitcoin_stats-*.db.* 2>/dev/null | tail -n +"$((KEEP_DAILY + 1))" | xargs -r rm -f
-ls -1t "${BACKUP_DIR}/weekly"/bitcoin_stats-*.db.* 2>/dev/null | tail -n +"$((KEEP_WEEKLY + 1))" | xargs -r rm -f
+{ ls -1t "${BACKUP_DIR}/daily"/bitcoin_stats-*.db.* 2>/dev/null || true; } | tail -n +"$((KEEP_DAILY + 1))" | xargs -r rm -f
+{ ls -1t "${BACKUP_DIR}/weekly"/bitcoin_stats-*.db.* 2>/dev/null || true; } | tail -n +"$((KEEP_WEEKLY + 1))" | xargs -r rm -f
 
 if [ -n "${BACKUP_RSYNC_DEST}" ]; then
     log "Syncing backups to ${BACKUP_RSYNC_DEST}"

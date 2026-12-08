@@ -7,7 +7,7 @@
 /// Content-Security-Policy for SSR HTML and API responses.
 ///
 /// External origins audited from `src/app.rs`, `style/tailwind.css`, and `assets/js/`:
-/// - ECharts 5.6.0 is self-hosted under `/js/vendor/echarts.min.js` (`'self'`)
+/// - ECharts 5.6.1 is self-hosted under `/js/vendor/echarts.min.js` (`'self'`)
 /// - PoeticMetric analytics (`https://www.poeticmetric.com`, `https://poeticmetric.com`, `https://api.poeticmetric.com`)
 /// - Google Fonts stylesheet + font files (`https://fonts.googleapis.com`, `https://fonts.gstatic.com`)
 /// - Leptos hydration (`'unsafe-inline'`, `'wasm-unsafe-eval'`), inline SVG/PNG data URIs (`data:`), and chart/table exports (`blob:`)
@@ -117,11 +117,14 @@ async fn main() {
         .fallback(leptos_axum::file_and_error_handler(shell))
         .with_state(leptos_options);
 
+    let mut shutdown_state: Option<we_hodl_btc::stats::api::SharedStatsState> =
+        None;
     if let Some((stats_state, stats_router, zmq_tx, zmq_block, zmq_sequence)) =
         stats
     {
         use axum::Extension;
         tracing::info!("Stats module active — API at /api/stats/");
+        shutdown_state = Some(stats_state.clone());
         app = app
             .nest("/api/stats", stats_router)
             .layer(Extension(stats_state.clone()));
@@ -144,9 +147,110 @@ async fn main() {
 
     let listener = TcpListener::bind(&addr).await.unwrap();
     tracing::info!("Server listening on http://{}", addr);
-    axum::serve(listener, app.into_make_service())
-        .await
-        .unwrap();
+
+    // Coordinate graceful shutdown across axum, long-lived Heartbeat SSE
+    // streams, and the ZMQ SQLite persist worker, with an 8s hard drain ceiling
+    // so a wedged HTTP/1.1 client can never trigger systemd's 90s SIGKILL (S9).
+    let (signal_done_tx, signal_done_rx) =
+        tokio::sync::oneshot::channel::<()>();
+    let shutdown_state_for_signal = shutdown_state.clone();
+    let server_fut = std::future::IntoFuture::into_future(
+        axum::serve(listener, app.into_make_service()).with_graceful_shutdown(
+            async move {
+                shutdown_signal().await;
+                tracing::info!(
+                    "Shutdown signal received — closing SSE streams and draining requests"
+                );
+                if let Some(st) = &shutdown_state_for_signal {
+                    let _ = st.shutdown_tx.send(true);
+                }
+                let _ = signal_done_tx.send(());
+            },
+        ),
+    );
+    tokio::pin!(server_fut);
+    let serve_result = tokio::select! {
+        res = &mut server_fut => Some(res),
+        _ = async {
+            let _ = signal_done_rx.await;
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        } => {
+            tracing::warn!("Graceful shutdown drain timed out after 8s; proceeding to SQLite checkpoint");
+            None
+        }
+    };
+    if let Some(Err(e)) = serve_result {
+        tracing::error!("Server exited with error: {e}");
+    }
+
+    // Flush SQLite optimizer stats and truncate WAL cleanly on SIGTERM/SIGINT (S9).
+    if let Some(st) = shutdown_state {
+        let _ = st.shutdown_tx.send(true);
+        let pool = st.db.clone();
+        tracing::info!(
+            "Shutdown: running PRAGMA optimize + wal_checkpoint(TRUNCATE)"
+        );
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = pool.get() {
+                if let Err(e) = conn.execute_batch("PRAGMA optimize;") {
+                    tracing::warn!("Shutdown PRAGMA optimize failed: {e}");
+                }
+                match conn.query_row(
+                    "PRAGMA wal_checkpoint(TRUNCATE);",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    },
+                ) {
+                    Ok((busy, log, checkpointed)) => {
+                        tracing::info!(
+                            busy,
+                            log,
+                            checkpointed,
+                            "Shutdown WAL checkpoint completed"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Shutdown SQLite checkpoint failed: {e}"
+                        );
+                    }
+                }
+            }
+        })
+        .await;
+    }
+    tracing::info!("Server shut down cleanly");
+}
+
+#[cfg(feature = "ssr")]
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        ) {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("Received SIGINT, draining..."),
+        _ = terminate => tracing::info!("Received SIGTERM, draining..."),
+    }
 }
 
 #[cfg(not(feature = "ssr"))]

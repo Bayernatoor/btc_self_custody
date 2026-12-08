@@ -179,6 +179,19 @@ pub struct StatsState {
         Arc<Cache<(), Vec<super::types::HorizonActivationCurve>>>,
     /// Unified `/observatory` Readings snapshot (30s TTL + invalidated on new block).
     pub readings_snapshot_cache: Arc<Cache<(), super::types::ReadingsSnapshot>>,
+    /// Almanac "On This Day" cache (366 date keys max, 30m TTL + OnNewBlock).
+    pub on_this_day_cache: Arc<Cache<(u32, u32), super::types::OnThisDayData>>,
+    /// Mining pool share cache keyed by `(is_daily, from, to)` (5m TTL + OnNewBlock).
+    pub miner_dominance_cache:
+        Arc<Cache<(bool, u64, u64), Vec<super::types::MinerShare>>>,
+    /// Monthly empty-block histogram cache keyed by `(from_h, to_h)` (5m TTL + OnNewBlock).
+    pub empty_blocks_monthly_cache:
+        Arc<Cache<(u64, u64), Vec<super::types::HistogramBucket>>>,
+    /// Empty-blocks-by-pool cache keyed by `(from_h, to_h)` (5m TTL + OnNewBlock).
+    pub empty_blocks_by_pool_cache:
+        Arc<Cache<(u64, u64), Vec<super::types::HistogramBucket>>>,
+    /// Observed post-quantum spend count cache (5m TTL + OnNewBlock).
+    pub quantum_safe_count_cache: Arc<Cache<(), u64>>,
     /// Broadcast channel for real-time heartbeat events (ZMQ → SSE).
     pub heartbeat_tx: broadcast::Sender<super::zmq_subscriber::HeartbeatEvent>,
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.
@@ -199,6 +212,10 @@ pub struct StatsState {
     pub rbf_tracker: Arc<std::sync::Mutex<super::notable::RbfTracker>>,
     /// Active SSE connection count (guard against connection exhaustion).
     pub sse_connections: AtomicUsize,
+    /// Process shutdown signal (`false` -> `true` on SIGTERM/SIGINT) so
+    /// long-lived SSE streams and background writers exit cleanly before the
+    /// final SQLite WAL checkpoint.
+    pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl StatsState {
@@ -409,11 +426,15 @@ pub async fn get_block_detail(
     State(state): State<SharedStatsState>,
     Path(height): Path<u64>,
 ) -> Result<Json<serde_json::Value>, StatsError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
-    let block = db::query_block_by_height(&conn, height)?;
+    let db = state.db.clone();
+    let block = tokio::task::spawn_blocking(move || {
+        let conn = db
+            .get()
+            .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+        db::query_block_by_height(&conn, height).map_err(StatsError::Db)
+    })
+    .await
+    .map_err(|e| StatsError::Rpc(format!("block detail task failed: {e}")))??;
     match block {
         Some(b) => {
             let mut value = serde_json::to_value(b)
@@ -465,9 +486,12 @@ fn is_loopback_ip(raw: &str) -> bool {
 fn ensure_loopback_only(
     headers: &axum::http::HeaderMap,
 ) -> Result<(), StatsError> {
-    if let Some(xff) =
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-    {
+    for val in headers.get_all("x-forwarded-for") {
+        let Ok(xff) = val.to_str() else {
+            return Err(StatsError::Forbidden(
+                "cache-stats is restricted to localhost".into(),
+            ));
+        };
         if xff
             .split(',')
             .any(|part| !part.trim().is_empty() && !is_loopback_ip(part))
@@ -477,9 +501,12 @@ fn ensure_loopback_only(
             ));
         }
     }
-    if let Some(real_ip) =
-        headers.get("x-real-ip").and_then(|v| v.to_str().ok())
-    {
+    for val in headers.get_all("x-real-ip") {
+        let Ok(real_ip) = val.to_str() else {
+            return Err(StatsError::Forbidden(
+                "cache-stats is restricted to localhost".into(),
+            ));
+        };
         if !real_ip.trim().is_empty() && !is_loopback_ip(real_ip) {
             return Err(StatsError::Forbidden(
                 "cache-stats is restricted to localhost".into(),
@@ -535,10 +562,11 @@ pub async fn get_health(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let db_tip_age_secs = tip_ts.map(|ts| now_unix.saturating_sub(ts));
-    let rpc_stale =
-        state.rpc.cache_stats().iter().any(|(_, s)| {
-            s.errors > 0 && s.age_seconds.is_none_or(|a| a > 300)
-        });
+    let rpc_stale = state
+        .rpc
+        .cache_stats()
+        .iter()
+        .any(|(_, s)| s.in_error && s.age_seconds.is_none_or(|a| a > 300));
     let hb = state.heartbeat_store.health_summary();
     let sse_connections = state.sse_connections.load(Ordering::Relaxed);
 
@@ -650,31 +678,44 @@ pub async fn get_cache_stats(
     ))
 }
 
-/// GET /api/stats - database summary (block count, height range). Cache: 10s.
+/// GET /api/stats - database summary (block count, height range). Cache: 60s + OnNewBlock.
 pub async fn get_stats(
     State(state): State<SharedStatsState>,
 ) -> Result<CachedResponse, StatsError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
-    let stats = db::query_stats(&conn)?;
-    match stats {
-        Some(s) => Ok(cached_json(
-            serde_json::to_value(s)
-                .map_err(|e| StatsError::Rpc(e.to_string()))?,
-            10,
-        )),
-        None => Ok(cached_json(
-            serde_json::json!({
-                "block_count": 0,
-                "min_height": 0,
-                "max_height": 0,
-                "latest_timestamp": 0
-            }),
-            10,
-        )),
-    }
+    let db = state.db.clone();
+    let summary = state
+        .stats_summary_cache
+        .clone()
+        .get_or_compute((), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db
+                    .get()
+                    .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+                let stats = db::query_stats(&conn)?;
+                Ok::<_, StatsError>(match stats {
+                    Some(s) => super::types::StatsSummary {
+                        block_count: s.block_count,
+                        min_height: s.min_height,
+                        max_height: s.max_height,
+                        latest_timestamp: s.latest_timestamp,
+                    },
+                    None => super::types::StatsSummary {
+                        block_count: 0,
+                        min_height: 0,
+                        max_height: 0,
+                        latest_timestamp: 0,
+                    },
+                })
+            })
+            .await
+            .map_err(|e| StatsError::Rpc(format!("stats task failed: {e}")))?
+        })
+        .await?;
+    Ok(cached_json(
+        serde_json::to_value(summary)
+            .map_err(|e| StatsError::Rpc(e.to_string()))?,
+        10,
+    ))
 }
 
 /// GET /api/stats/live - real-time node, mempool, and network stats.
@@ -868,34 +909,57 @@ pub async fn get_op_returns(
     State(state): State<SharedStatsState>,
     Query(params): Query<BlocksQuery>,
 ) -> Result<Json<serde_json::Value>, StatsError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
-
-    let (from, to) = match (params.from, params.to) {
-        (Some(f), Some(t)) => (f, t),
-        _ => {
-            let stats = db::query_stats(&conn)?;
-            match stats {
-                Some(s) => {
-                    let to = params.to.unwrap_or(s.max_height);
-                    let from = params.from.unwrap_or(to.saturating_sub(10000));
-                    (from, to)
-                }
-                None => return Ok(Json(serde_json::json!({ "blocks": [] }))),
-            }
+    if let (Some(f), Some(t)) = (params.from, params.to) {
+        if f > t {
+            return Err(StatsError::BadRequest(
+                "from must not exceed to".into(),
+            ));
         }
-    };
-
-    // Caller-controlled range on a public endpoint: bound it. The default
-    // window is 10k blocks, so this only clamps explicit over-wide requests.
-    if to.saturating_sub(from) > MAX_OP_RETURN_SPAN {
-        return Err(StatsError::BadRequest(format!(
-            "Block range too large: max {MAX_OP_RETURN_SPAN} blocks"
-        )));
+        if t.saturating_sub(f) > MAX_OP_RETURN_SPAN {
+            return Err(StatsError::BadRequest(format!(
+                "Block range too large: max {MAX_OP_RETURN_SPAN} blocks"
+            )));
+        }
     }
-    let blocks = db::query_op_returns(&conn, from, to)?;
+
+    let db = state.db.clone();
+    let req_from = params.from;
+    let req_to = params.to;
+    let blocks = tokio::task::spawn_blocking(move || {
+        let conn = db
+            .get()
+            .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+        let (from, to) = match (req_from, req_to) {
+            (Some(f), Some(t)) => (f, t),
+            _ => {
+                let stats = db::query_stats(&conn)?;
+                match stats {
+                    Some(s) => {
+                        let to = req_to.unwrap_or(s.max_height);
+                        let from = req_from.unwrap_or(to.saturating_sub(10000));
+                        (from, to)
+                    }
+                    None => return Ok(Vec::new()),
+                }
+            }
+        };
+        if from > to {
+            return Err(StatsError::BadRequest(
+                "from must not exceed to".into(),
+            ));
+        }
+        // Caller-controlled range on a public endpoint: bound it. The default
+        // window is 10k blocks, so this only clamps explicit over-wide requests.
+        if to.saturating_sub(from) > MAX_OP_RETURN_SPAN {
+            return Err(StatsError::BadRequest(format!(
+                "Block range too large: max {MAX_OP_RETURN_SPAN} blocks"
+            )));
+        }
+        Ok(db::query_op_returns(&conn, from, to)?)
+    })
+    .await
+    .map_err(|e| StatsError::Rpc(format!("DB task join: {e}")))??;
+
     Ok(Json(serde_json::json!({ "blocks": blocks })))
 }
 
@@ -914,20 +978,25 @@ pub async fn get_daily_aggregates(
     // twin. This handler was left on `query_daily_aggregates`, the raw
     // GROUP BY, when the other side was migrated: with `to` defaulting to
     // u64::MAX it scanned all 965k rows on every uncached public request.
+    let db = state.db.clone();
     let days = state
         .daily_cache
         .clone()
         .get_or_compute((from_ts, to_ts), || async move {
-            let conn = state
-                .db
-                .get()
-                .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
-            let rows = db::query_daily_aggregates_fast(&conn, from_ts, to_ts)?;
-            Ok::<_, StatsError>(
-                rows.into_iter()
-                    .map(super::types::DailyAggregate::from)
-                    .collect(),
-            )
+            tokio::task::spawn_blocking(move || {
+                let conn = db
+                    .get()
+                    .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+                let rows =
+                    db::query_daily_aggregates_fast(&conn, from_ts, to_ts)?;
+                Ok::<_, StatsError>(
+                    rows.into_iter()
+                        .map(super::types::DailyAggregate::from)
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|e| StatsError::Rpc(format!("DB task join: {e}")))?
         })
         .await?;
     Ok(cached_json(serde_json::json!({ "days": days }), 60))
@@ -1040,8 +1109,7 @@ pub async fn get_signaling_periods(
     State(state): State<SharedStatsState>,
     Query(params): Query<SignalingPeriodsQuery>,
 ) -> Result<Json<serde_json::Value>, StatsError> {
-    // Validate before taking a pooled connection, as get_signaling does: a
-    // rejected request should not occupy one of the 16 slots to be told no.
+    // Validate before taking a pooled connection, as get_signaling does.
     let bit = params.bit.unwrap_or(0);
     if super::types::version_bit_out_of_range(bit) {
         return Err(StatsError::BadRequest(format!(
@@ -1049,16 +1117,35 @@ pub async fn get_signaling_periods(
             super::types::MAX_VERSION_BIT
         )));
     }
-    let conn = state
-        .db
-        .get()
-        .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
     let use_locktime = params.method.as_deref() == Some("locktime");
-    let periods = if use_locktime {
-        db::query_signaling_periods_locktime(&conn)?
+    let cache_key = if use_locktime {
+        "locktime".to_string()
     } else {
-        db::query_signaling_periods_bit(&conn, bit)?
+        format!("bit:{bit}")
     };
+    let db = state.db.clone();
+    let periods = state
+        .signaling_periods_cache
+        .clone()
+        .get_or_compute(cache_key, || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = db
+                    .get()
+                    .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+                if use_locktime {
+                    db::query_signaling_periods_locktime(&conn)
+                        .map_err(StatsError::Db)
+                } else {
+                    db::query_signaling_periods_bit(&conn, bit)
+                        .map_err(StatsError::Db)
+                }
+            })
+            .await
+            .map_err(|e| {
+                StatsError::Rpc(format!("signaling periods task failed: {e}"))
+            })?
+        })
+        .await?;
     Ok(Json(serde_json::json!({
         "periods": periods
     })))
@@ -2766,10 +2853,15 @@ pub async fn get_heartbeat_v2_sse(
         }
     };
 
+    let shutdown_rx = state.shutdown_tx.subscribe();
     let stream = futures::stream::unfold(
-        (initial_phase, guard, Arc::clone(&state), epoch),
-        |(mut phase, guard, state, expected_epoch)| async move {
+        (initial_phase, guard, Arc::clone(&state), epoch, shutdown_rx),
+        |(mut phase, guard, state, expected_epoch, mut shutdown_rx)| async move {
             loop {
+                if *shutdown_rx.borrow() {
+                    drop(guard);
+                    return None;
+                }
                 match phase {
                     V2Phase::Resync(Some(resync)) => {
                         let data = serde_json::to_string(&resync)
@@ -2778,7 +2870,13 @@ pub async fn get_heartbeat_v2_sse(
                             Ok(Event::default()
                                 .event("resync_required")
                                 .data(data)),
-                            (V2Phase::Done, guard, state, expected_epoch),
+                            (
+                                V2Phase::Done,
+                                guard,
+                                state,
+                                expected_epoch,
+                                shutdown_rx,
+                            ),
                         ));
                     }
                     V2Phase::Resync(None) | V2Phase::Done => {
@@ -2822,6 +2920,7 @@ pub async fn get_heartbeat_v2_sse(
                                     guard,
                                     state,
                                     expected_epoch,
+                                    shutdown_rx,
                                 ),
                             ));
                         }
@@ -2833,103 +2932,125 @@ pub async fn get_heartbeat_v2_sse(
                     V2Phase::Live {
                         mut live_rx,
                         mut last_replayed,
-                    } => match live_rx.recv().await {
-                        Ok(event) => match event.as_ref() {
-                            super::heartbeat_state::StoreEvent::Delta(
-                                delta,
-                            ) => {
-                                if delta.stream_epoch != expected_epoch {
-                                    let (stream_epoch, latest_seq) = state
-                                        .heartbeat_store
-                                        .current_revision();
-                                    let resync =
-                                        super::heartbeat_sync::ResyncRequired {
-                                            protocol_version:
-                                                super::heartbeat_sync::PROTOCOL_VERSION,
-                                            stream_epoch,
-                                            reason: "epoch_mismatch"
-                                                .to_string(),
-                                            latest_seq,
+                    } => {
+                        let recv = tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => {
+                                drop(guard);
+                                return None;
+                            }
+                            r = live_rx.recv() => r,
+                        };
+                        match recv {
+                            Ok(event) => match event.as_ref() {
+                                super::heartbeat_state::StoreEvent::Delta(
+                                    delta,
+                                ) => {
+                                    if delta.stream_epoch != expected_epoch {
+                                        let (stream_epoch, latest_seq) = state
+                                            .heartbeat_store
+                                            .current_revision();
+                                        let resync =
+                                            super::heartbeat_sync::ResyncRequired {
+                                                protocol_version:
+                                                    super::heartbeat_sync::PROTOCOL_VERSION,
+                                                stream_epoch,
+                                                reason: "epoch_mismatch"
+                                                    .to_string(),
+                                                latest_seq,
+                                            };
+                                        let data =
+                                            serde_json::to_string(&resync)
+                                                .unwrap_or_else(|_| {
+                                                    "{}".to_string()
+                                                });
+                                        return Some((
+                                            Ok(Event::default()
+                                                .event("resync_required")
+                                                .data(data)),
+                                            (
+                                                V2Phase::Done,
+                                                guard,
+                                                state,
+                                                expected_epoch,
+                                                shutdown_rx,
+                                            ),
+                                        ));
+                                    }
+                                    if delta.seq <= last_replayed {
+                                        phase = V2Phase::Live {
+                                            live_rx,
+                                            last_replayed,
                                         };
-                                    let data = serde_json::to_string(&resync)
-                                        .unwrap_or_else(|_| "{}".to_string());
+                                        continue;
+                                    }
+                                    last_replayed = delta.seq;
+                                    return Some((
+                                        Ok(Event::default()
+                                            .event("delta")
+                                            .id(delta.sse_id.as_ref())
+                                            .data(delta.json.as_ref())),
+                                        (
+                                            V2Phase::Live {
+                                                live_rx,
+                                                last_replayed,
+                                            },
+                                            guard,
+                                            state,
+                                            expected_epoch,
+                                            shutdown_rx,
+                                        ),
+                                    ));
+                                }
+                                super::heartbeat_state::StoreEvent::Resync(
+                                    resync,
+                                ) => {
                                     return Some((
                                         Ok(Event::default()
                                             .event("resync_required")
-                                            .data(data)),
+                                            .data(resync.json.as_ref())),
                                         (
                                             V2Phase::Done,
                                             guard,
                                             state,
                                             expected_epoch,
+                                            shutdown_rx,
                                         ),
                                     ));
                                 }
-                                if delta.seq <= last_replayed {
-                                    phase = V2Phase::Live {
-                                        live_rx,
-                                        last_replayed,
+                            },
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                let (stream_epoch, latest_seq) =
+                                    state.heartbeat_store.current_revision();
+                                let resync =
+                                    super::heartbeat_sync::ResyncRequired {
+                                        protocol_version:
+                                            super::heartbeat_sync::PROTOCOL_VERSION,
+                                        stream_epoch,
+                                        reason: "stream_lagged".to_string(),
+                                        latest_seq,
                                     };
-                                    continue;
-                                }
-                                last_replayed = delta.seq;
-                                return Some((
-                                    Ok(Event::default()
-                                        .event("delta")
-                                        .id(delta.sse_id.as_ref())
-                                        .data(delta.json.as_ref())),
-                                    (
-                                        V2Phase::Live {
-                                            live_rx,
-                                            last_replayed,
-                                        },
-                                        guard,
-                                        state,
-                                        expected_epoch,
-                                    ),
-                                ));
-                            }
-                            super::heartbeat_state::StoreEvent::Resync(
-                                resync,
-                            ) => {
+                                let data = serde_json::to_string(&resync)
+                                    .unwrap_or_else(|_| "{}".to_string());
                                 return Some((
                                     Ok(Event::default()
                                         .event("resync_required")
-                                        .data(resync.json.as_ref())),
+                                        .data(data)),
                                     (
                                         V2Phase::Done,
                                         guard,
                                         state,
                                         expected_epoch,
+                                        shutdown_rx,
                                     ),
                                 ));
                             }
-                        },
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            let (stream_epoch, latest_seq) =
-                                state.heartbeat_store.current_revision();
-                            let resync =
-                                super::heartbeat_sync::ResyncRequired {
-                                    protocol_version:
-                                        super::heartbeat_sync::PROTOCOL_VERSION,
-                                    stream_epoch,
-                                    reason: "stream_lagged".to_string(),
-                                    latest_seq,
-                                };
-                            let data = serde_json::to_string(&resync)
-                                .unwrap_or_else(|_| "{}".to_string());
-                            return Some((
-                                Ok(Event::default()
-                                    .event("resync_required")
-                                    .data(data)),
-                                (V2Phase::Done, guard, state, expected_epoch),
-                            ));
+                            Err(broadcast::error::RecvError::Closed) => {
+                                drop(guard);
+                                return None;
+                            }
                         }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            drop(guard);
-                            return None;
-                        }
-                    },
+                    }
                 }
             }
         },

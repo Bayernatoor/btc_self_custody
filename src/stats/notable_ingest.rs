@@ -800,15 +800,22 @@ pub async fn reconcile_live_block_with_json(
             FEE_BASELINE_WINDOW_BLOCKS,
         )
         .unwrap_or(0.0);
-        let price_usd = if live_price_usd > 0.0 {
+        let block_ts = block_json["time"].as_u64().unwrap_or(0);
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // Only apply spot `live_price_usd` for recent blocks (within 24h);
+        // historical gap blocks must use `PriceTable::price_at(block_ts)` so
+        // recovered old blocks are never classified at today's spot price.
+        let is_recent_block =
+            block_ts > 0 && now_unix.saturating_sub(block_ts) <= 86_400;
+        let price_usd = if live_price_usd > 0.0 && is_recent_block {
             live_price_usd
         } else {
             PriceTable::load(&conn)
                 .ok()
-                .map(|t| {
-                    let ts = block_json["time"].as_u64().unwrap_or(0);
-                    t.price_at(ts)
-                })
+                .map(|t| t.price_at(block_ts))
                 .unwrap_or(0.0)
         };
 
@@ -847,26 +854,38 @@ pub async fn reconcile_live_block_with_json(
 pub async fn warmup_live_peel_tracker(
     rpc: &BitcoinRpc,
     pool: &DbPool,
-    peel_tracker: &Mutex<PeelTracker>,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
     warmup_blocks: u64,
 ) {
-    let tip = match pool
-        .get()
+    let tip = {
+        let pool = pool.clone();
+        tokio::task::spawn_blocking(move || {
+            pool.get()
+                .ok()
+                .and_then(|c| db::max_height(&c).ok().flatten())
+        })
+        .await
         .ok()
-        .and_then(|c| db::max_height(&c).ok().flatten())
-    {
-        Some(h) if h > 0 => h,
-        _ => return,
+        .flatten()
+    };
+    let Some(tip) = tip.filter(|&h| h > 0) else {
+        return;
     };
     let start = tip.saturating_sub(warmup_blocks.saturating_sub(1));
-    let (prices, missing_ext) = match pool.get() {
-        Ok(c) => (
-            PriceTable::load(&c).unwrap_or_default(),
-            db::query_missing_extended_stats_heights(&c, start, tip)
-                .unwrap_or_default(),
-        ),
-        Err(_) => (PriceTable::default(), HashSet::new()),
+    let (prices, missing_ext) = {
+        let pool = pool.clone();
+        tokio::task::spawn_blocking(move || match pool.get() {
+            Ok(c) => (
+                PriceTable::load(&c).unwrap_or_default(),
+                db::query_missing_extended_stats_heights(&c, start, tip)
+                    .unwrap_or_default(),
+            ),
+            Err(_) => (PriceTable::default(), HashSet::new()),
+        })
+        .await
+        .unwrap_or_else(|_| (PriceTable::default(), HashSet::new()))
     };
+    let prices = Arc::new(prices);
 
     let mut stream = stream::iter(start..=tip)
         .map(|h| async move {
@@ -882,68 +901,83 @@ pub async fn warmup_live_peel_tracker(
     let mut healed = 0u64;
     while let Some((h, res)) = stream.next().await {
         if let Ok(json) = res {
-            if missing_ext.contains(&h) {
-                // Heal startup catch-up blocks (ingested via v2 in `ingest::run`)
-                // using the exact v3 JSON already fetched for peel warmup:
-                // zero extra RPC calls, zero gaps in `block_extended_stats` or
-                // Lookout v2 `notable_txs`.
-                if let Ok(conn) = pool.get() {
-                    let missing_prevout =
-                        json["tx"].as_array().is_some_and(|txs| {
-                            txs.iter().skip(1).any(|tx| {
-                                tx["vin"].as_array().is_some_and(|vins| {
-                                    vins.iter().any(|v| v["prevout"].is_null())
+            let needs_heal = missing_ext.contains(&h);
+            let pool = pool.clone();
+            let peel_tracker = Arc::clone(peel_tracker);
+            let prices = Arc::clone(&prices);
+            let step = tokio::task::spawn_blocking(move || {
+                if needs_heal {
+                    if let Ok(conn) = pool.get() {
+                        let missing_prevout =
+                            json["tx"].as_array().is_some_and(|txs| {
+                                txs.iter().skip(1).any(|tx| {
+                                    tx["vin"].as_array().is_some_and(|vins| {
+                                        vins.iter()
+                                            .any(|v| v["prevout"].is_null())
+                                    })
                                 })
-                            })
-                        });
-                    if !missing_prevout {
-                        let (_, ext) =
-                            BitcoinRpc::parse_block_and_extended(&json);
-                        if let Err(e) =
-                            db::upsert_block_extended_stats(&conn, &[ext])
-                        {
-                            tracing::warn!(
-                                "Startup heal: extended stats upsert failed at #{h}: {e}"
-                            );
+                            });
+                        if !missing_prevout {
+                            let (_, ext) =
+                                BitcoinRpc::parse_block_and_extended(&json);
+                            if let Err(e) =
+                                db::upsert_block_extended_stats(&conn, &[ext])
+                            {
+                                tracing::warn!(
+                                    "Startup heal: extended stats upsert failed at #{h}: {e}"
+                                );
+                            }
                         }
+                        let ts = json["time"].as_u64().unwrap_or(0);
+                        let price = prices.price_at(ts);
+                        let rolling_med = db::query_rolling_median_fee_rate(
+                            &conn,
+                            h,
+                            FEE_BASELINE_WINDOW_BLOCKS,
+                        )
+                        .unwrap_or(0.0);
+                        let mut tracker = peel_tracker
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let did_heal = if let Err(e) =
+                            reconcile_confirmed_block_v3(
+                                &conn,
+                                &json,
+                                price,
+                                rolling_med,
+                                &mut tracker,
+                            ) {
+                            tracing::warn!(
+                                "Startup heal: Lookout v2 reconcile failed at #{h}: {e}"
+                            );
+                            false
+                        } else {
+                            true
+                        };
+                        return (true, did_heal);
                     }
-                    let ts = json["time"].as_u64().unwrap_or(0);
+                }
+                if let Some((_bh, _hash, ts, _med, views)) =
+                    parse_block_v3(&json)
+                {
                     let price = prices.price_at(ts);
-                    let rolling_med = db::query_rolling_median_fee_rate(
-                        &conn,
-                        h,
-                        FEE_BASELINE_WINDOW_BLOCKS,
-                    )
-                    .unwrap_or(0.0);
                     let mut tracker = peel_tracker
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Err(e) = reconcile_confirmed_block_v3(
-                        &conn,
-                        &json,
-                        price,
-                        rolling_med,
-                        &mut tracker,
-                    ) {
-                        tracing::warn!(
-                            "Startup heal: Lookout v2 reconcile failed at #{h}: {e}"
-                        );
-                    } else {
-                        healed += 1;
+                    for v in &views {
+                        tracker.observe_warmup_tx(v, price);
                     }
-                    warmed += 1;
-                    continue;
+                    return (true, false);
                 }
-            }
-            if let Some((_bh, _hash, ts, _med, views)) = parse_block_v3(&json) {
-                let price = prices.price_at(ts);
-                let mut tracker = peel_tracker
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                for v in &views {
-                    tracker.observe_warmup_tx(v, price);
-                }
+                (false, false)
+            })
+            .await
+            .unwrap_or((false, false));
+            if step.0 {
                 warmed += 1;
+            }
+            if step.1 {
+                healed += 1;
             }
         }
     }
@@ -954,6 +988,69 @@ pub async fn warmup_live_peel_tracker(
     tracing::info!(
         "Lookout v2: warmed PeelTracker over {warmed} blocks ({start}..={tip}, healed {healed} missing extended/notable blocks, {tracked_len} tracked outputs)",
     );
+}
+
+/// Periodically heal any recent blocks missing from `block_extended_stats`
+/// (e.g. after a transient RPC outage during live reconciliation, D6).
+pub async fn heal_recent_missing_extended_stats(
+    rpc: &BitcoinRpc,
+    pool: &DbPool,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
+    live_price_usd: f64,
+    lookback_blocks: u64,
+) {
+    let missing: Vec<(u64, String)> = {
+        let pool = pool.clone();
+        tokio::task::spawn_blocking(move || {
+            let Ok(conn) = pool.get() else {
+                return Vec::new();
+            };
+            let Some(tip) = db::max_height(&conn).ok().flatten() else {
+                return Vec::new();
+            };
+            if tip == 0 {
+                return Vec::new();
+            }
+            let start = tip.saturating_sub(lookback_blocks);
+            let heights =
+                db::query_missing_extended_stats_heights(&conn, start, tip)
+                    .unwrap_or_default();
+            let mut sorted: Vec<u64> = heights.into_iter().collect();
+            sorted.sort_unstable();
+            sorted.truncate(24); // cap RPC work per 5m tick
+            sorted
+                .into_iter()
+                .filter_map(|h| {
+                    db::query_block_hash(&conn, h)
+                        .ok()
+                        .flatten()
+                        .map(|hash| (h, hash))
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    };
+
+    if missing.is_empty() {
+        return;
+    }
+
+    tracing::info!(
+        "Lookout v2: healing {} recent block(s) missing block_extended_stats",
+        missing.len()
+    );
+    for (height, hash) in missing {
+        reconcile_live_block(
+            rpc,
+            pool,
+            height,
+            &hash,
+            live_price_usd,
+            peel_tracker,
+        )
+        .await;
+    }
 }
 
 /// Stage 5 descending-chunk chronological backfill engine.

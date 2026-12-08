@@ -13,6 +13,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = disposeChart)]
     fn dispose_chart(id: &str);
+
+    #[wasm_bindgen(js_name = disposeChartElement)]
+    fn dispose_chart_element(el: &leptos::web_sys::HtmlElement);
 }
 
 #[cfg(feature = "hydrate")]
@@ -71,8 +74,8 @@ pub fn Chart(
     #[prop(into)] option: Signal<String>,
     #[prop(optional, into)] class: Option<String>,
 ) -> impl IntoView {
+    let node_ref = NodeRef::<leptos::html::Div>::new();
     let id_clone = id.clone();
-    let id_cleanup = id.clone();
     let last_json = std::cell::RefCell::new(String::new());
     Effect::new(move |_| {
         let json = option.get();
@@ -81,15 +84,45 @@ pub fn Chart(
             set_chart_option_lazy(&id_clone, &json);
         }
     });
-    on_cleanup(move || {
-        dispose_chart(&id_cleanup);
-    });
+
+    #[cfg(feature = "hydrate")]
+    {
+        // Capture the mounted element directly before tachys detaches it on
+        // unmount, so `on_cleanup` disposes the exact old ECharts instance
+        // instead of failing on `document.getElementById(id) === null` (F4).
+        let mounted_el =
+            StoredValue::new_local(None::<leptos::web_sys::HtmlElement>);
+        Effect::new(move |_| {
+            if let Some(el) = node_ref.get() {
+                let html_el: leptos::web_sys::HtmlElement = el.into();
+                mounted_el.set_value(Some(html_el));
+            }
+        });
+        let id_cleanup = id.clone();
+        on_cleanup(move || {
+            let captured =
+                mounted_el.try_update_value(|slot| slot.take()).flatten();
+            if let Some(el) = captured {
+                dispose_chart_element(&el);
+            } else {
+                dispose_chart(&id_cleanup);
+            }
+        });
+    }
+
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let id_cleanup = id.clone();
+        on_cleanup(move || {
+            dispose_chart(&id_cleanup);
+        });
+    }
 
     let css_class =
         class.unwrap_or_else(|| "w-full h-[350px] lg:h-[600px]".to_string());
 
     view! {
-        <div id=id class=css_class></div>
+        <div node_ref=node_ref id=id class=css_class></div>
     }
 }
 

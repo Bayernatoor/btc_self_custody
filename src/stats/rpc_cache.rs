@@ -69,6 +69,9 @@ pub struct SlotStats {
     pub misses: u64,
     pub errors: u64,
     pub stale_served: u64,
+    /// True only while the slot's most recent upstream refresh failed; cleared
+    /// on the next successful refresh or seed.
+    pub in_error: bool,
     /// Seconds since the last successful refresh. `None` if the slot has never
     /// been filled.
     pub age_seconds: Option<u64>,
@@ -351,6 +354,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
             misses: self.misses.load(Ordering::Relaxed),
             errors: self.errors.load(Ordering::Relaxed),
             stale_served: self.stale_served.load(Ordering::Relaxed),
+            in_error: state.last_error_at.is_some(),
             age_seconds,
         }
     }

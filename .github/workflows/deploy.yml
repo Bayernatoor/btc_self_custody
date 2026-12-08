@@ -60,6 +60,7 @@ jobs:
         run: |
           DEPLOY_TS=$(date +%s)
           sed -i "s/var CACHE_NAME = 'wehodlbtc-[^']*'/var CACHE_NAME = 'wehodlbtc-${DEPLOY_TS}'/" assets/sw.js
+          grep -q "var CACHE_NAME = 'wehodlbtc-${DEPLOY_TS}'" assets/sw.js
 
       - name: Build release with cargo-leptos
         run: cargo leptos build --release

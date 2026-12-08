@@ -811,6 +811,17 @@
                     el._itemClickHeight = d[2];
                 });
 
+                // Re-activate the zoom brush after Reset-zoom (restore) fires,
+                // which otherwise leaves the chart in a click-to-open-but-
+                // can't-zoom state until the user clicks the toolbox zoom icon.
+                el._chart.on('restore', activateZoomBrush);
+            }
+
+            // Bind DOM mousedown/mouseup click detection once per persistent DOM
+            // element so lazy scroll-dispose + re-init never duplicates listeners.
+            if (!el._domClickBound) {
+                el._domClickBound = true;
+
                 var resolveClick = function(e) {
                     if (!el._chart) return;
                     var exact = el._itemClickHeight;
@@ -883,11 +894,6 @@
                     // makes the ordering irrelevant instead of assumed.
                     setTimeout(function() { resolveClick(e); }, 0);
                 });
-
-                // Re-activate the zoom brush after Reset-zoom (restore) fires,
-                // which otherwise leaves the chart in a click-to-open-but-
-                // can't-zoom state until the user clicks the toolbox zoom icon.
-                el._chart.on('restore', activateZoomBrush);
             }
         } catch(e) {
             // Suppress ECharts internal grid/layout errors during init
@@ -897,9 +903,9 @@
         }
     };
 
-    window.disposeChart = function(elementId) {
-        var el = document.getElementById(elementId);
+    window.disposeChartElement = function(el) {
         if (!el) return;
+        _pendingChartUpdates.delete(el);
         if (el._resizeObs) { el._resizeObs.disconnect(); el._resizeObs = null; }
         if (el._chart) { el._chart.dispose(); el._chart = null; }
         if (_enterObserver) _enterObserver.unobserve(el);
@@ -910,6 +916,12 @@
         el._lastOptionJson = null;
         el._storedOptionJson = null;
         el._pendingJson = null;
+    };
+
+    window.disposeChart = function(elementId) {
+        var el = document.getElementById(elementId);
+        if (!el) return;
+        window.disposeChartElement(el);
     };
 
     // Register click handler on a chart. When a data point is clicked,

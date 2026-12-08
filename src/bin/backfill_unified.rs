@@ -1303,6 +1303,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Rebuilt {days} daily_blocks rows in {:.2}s",
             t0.elapsed().as_secs_f64()
         );
+        let t1 = Instant::now();
+        let ext_days = db::rebuild_daily_extended_stats(&conn)?;
+        println!(
+            "Rebuilt {ext_days} daily_extended_stats rows in {:.2}s",
+            t1.elapsed().as_secs_f64()
+        );
     }
 
     // Post-run integrity assertions
