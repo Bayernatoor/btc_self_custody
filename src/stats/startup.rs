@@ -795,6 +795,31 @@ pub fn spawn_background_tasks(
                         tracing::warn!("SQLite hourly WAL checkpoint failed: {e}");
                     }
                     if run_daily {
+                        if let Ok(Some(tip)) = db::max_height(&conn) {
+                            let mut daily_trimmed = 0u64;
+                            for _ in 0..5 {
+                                match db::prune_old_notable_confirmed_hashes_chunk(
+                                    &conn, tip, 5_000,
+                                ) {
+                                    Ok(0) => break,
+                                    Ok(n) => daily_trimmed += n,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "SQLite daily confirmed_hash trim failed: {e}"
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            if daily_trimmed > 0 {
+                                tracing::info!(
+                                    "SQLite daily confirmed_hash trim: cleared {daily_trimmed} historical hashes (cutoff <= {})",
+                                    tip.saturating_sub(
+                                        db::NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS
+                                    )
+                                );
+                            }
+                        }
                         if let Err(e) = conn.execute_batch("PRAGMA optimize;") {
                             tracing::warn!("SQLite daily PRAGMA optimize failed: {e}");
                         }
@@ -1420,6 +1445,104 @@ pub fn spawn_background_tasks(
                 "Failed to drop idx_notable_flag_round after purge: {e}"
             ),
             Err(e) => tracing::warn!("Drop index task failed: {e}"),
+        }
+    });
+
+    // Polite background trim of historical `notable_txs.confirmed_hash` values
+    // older than `NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS` (1,000 blocks).
+    // Shrinks `idx_notable_txs_confirmed_hash` from ~447 MB to ~1.4 MB while
+    // keeping recent tip-reorg revocation intact; steady-state restarts exit
+    // after one ~2ms check over the ~14k recent entries.
+    let hash_trim_db = state.db.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        let tip = match tokio::task::spawn_blocking({
+            let pool = hash_trim_db.clone();
+            move || -> Result<Option<u64>, String> {
+                let conn = pool.get().map_err(|e| e.to_string())?;
+                db::max_height(&conn).map_err(|e| e.to_string())
+            }
+        })
+        .await
+        {
+            Ok(Ok(Some(t)))
+                if t > db::NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS =>
+            {
+                t
+            }
+            _ => return,
+        };
+        let mut total_trimmed = 0u64;
+        let mut consecutive_errors = 0u32;
+        loop {
+            let res = tokio::task::spawn_blocking({
+                let pool = hash_trim_db.clone();
+                move || -> Result<u64, String> {
+                    let conn = pool.get().map_err(|e| e.to_string())?;
+                    db::prune_old_notable_confirmed_hashes_chunk(
+                        &conn, tip, 5_000,
+                    )
+                    .map_err(|e| e.to_string())
+                }
+            })
+            .await;
+            match res {
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => {
+                    consecutive_errors = 0;
+                    total_trimmed += n;
+                    tokio::time::sleep(std::time::Duration::from_millis(50))
+                        .await;
+                }
+                Ok(Err(e)) => {
+                    consecutive_errors += 1;
+                    if consecutive_errors >= 5 {
+                        tracing::warn!(
+                            "confirmed_hash trim aborted after {consecutive_errors} errors (trimmed={total_trimmed}): {e}"
+                        );
+                        return;
+                    }
+                    tracing::warn!(
+                        "confirmed_hash trim chunk retry {consecutive_errors}/5 (trimmed={total_trimmed}): {e}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        500 * u64::from(consecutive_errors),
+                    ))
+                    .await;
+                }
+                Err(e) => {
+                    tracing::warn!("confirmed_hash trim task failed: {e}");
+                    return;
+                }
+            }
+        }
+        // Only run REINDEX after a bulk historical migration (>= 50k trimmed
+        // rows). Steady-state restarts trim at most a day's worth of rows and
+        // never pay the full-table WAL write-lock scan of REINDEX.
+        const BULK_REINDEX_THRESHOLD: u64 = 50_000;
+        if total_trimmed >= BULK_REINDEX_THRESHOLD {
+            let reindex_res = tokio::task::spawn_blocking({
+                let pool = hash_trim_db.clone();
+                move || -> Result<(), String> {
+                    let conn = pool.get().map_err(|e| e.to_string())?;
+                    db::reindex_notable_confirmed_hash(&conn)
+                        .map_err(|e| e.to_string())
+                }
+            })
+            .await;
+            match reindex_res {
+                Ok(Ok(())) => tracing::info!(
+                    "Trimmed {total_trimmed} historical notable confirmed_hash values and compacted idx_notable_txs_confirmed_hash"
+                ),
+                Ok(Err(e)) => tracing::warn!(
+                    "Trimmed {total_trimmed} confirmed_hash values, but REINDEX failed: {e}"
+                ),
+                Err(e) => tracing::warn!("REINDEX task failed: {e}"),
+            }
+        } else if total_trimmed > 0 {
+            tracing::info!(
+                "Trimmed {total_trimmed} aged notable confirmed_hash values on startup"
+            );
         }
     });
 

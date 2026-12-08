@@ -237,45 +237,101 @@ pub(crate) async fn poll_new_blocks(
     tracing::info!("Poll: ingesting {count} new blocks ({start} -> {tip})");
 
     let live_batch = count <= MAX_POLLER_BROADCAST as u64;
-    let results: Vec<Result<(Block, Option<serde_json::Value>), _>> =
-        stream::iter(start..=tip)
-            .map(|height| async move {
-                if live_batch {
-                    let (block, seed, v3_json) =
-                        rpc.fetch_polled_block_v3(height).await?;
-                    if let Some(seed) = seed {
-                        state.heartbeat_blocks.seed_polled(seed);
-                    }
-                    Ok((block, v3_json))
-                } else {
-                    rpc.fetch_block_by_height(height).await.map(|b| (b, None))
+    let results: Vec<
+        Result<(Block, Option<super::typed_block_v3::ParsedLiveBlockV3>), _>,
+    > = stream::iter(start..=tip)
+        .map(|height| async move {
+            if live_batch {
+                let mut parsed = rpc.fetch_polled_block_v3(height).await?;
+                if let Some(seed) = parsed.seed.take() {
+                    state.heartbeat_blocks.seed_polled(seed);
                 }
-            })
-            .buffer_unordered(concurrency())
-            .collect()
-            .await;
+                let block = parsed.block.clone();
+                Ok((block, Some(parsed)))
+            } else {
+                rpc.fetch_block_by_height(height).await.map(|b| (b, None))
+            }
+        })
+        .buffer_unordered(concurrency())
+        .collect()
+        .await;
 
-    let mut blocks = Vec::with_capacity(results.len());
-    let mut preloaded_v3: std::collections::HashMap<u64, serde_json::Value> =
-        std::collections::HashMap::new();
+    let mut fetched: Vec<(
+        Block,
+        Option<super::typed_block_v3::ParsedLiveBlockV3>,
+    )> = Vec::with_capacity(results.len());
     for result in results {
         match result {
-            Ok((b, v3_json)) => {
-                if let Some(json) = v3_json {
-                    preloaded_v3.insert(b.height, json);
-                }
-                blocks.push(b);
-            }
+            Ok(pair) => fetched.push(pair),
             Err(e) => tracing::warn!("Poll: block fetch error: {e}"),
         }
     }
-    blocks.sort_by_key(|b| b.height);
+    fetched.sort_by_key(|(b, _)| b.height);
+    let ingested_count = fetched.len();
+    let first_height = fetched.first().map(|(b, _)| b.height);
+    let live_price = state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
 
-    // Persist blocks to SQLite off the async worker threads before waiting on
-    // Heartbeat SSE publication so slow enrichment never delays chain storage.
-    {
+    // Split live-tip single-pass v3 blocks from large catch-up batches.
+    let mut fallback_blocks: Vec<Block> = Vec::new();
+    let mut atomic_parsed: Vec<super::typed_block_v3::ParsedLiveBlockV3> =
+        Vec::new();
+    for (block, parsed_opt) in fetched {
+        if let Some(parsed) = parsed_opt {
+            atomic_parsed.push(parsed);
+        } else {
+            fallback_blocks.push(block);
+        }
+    }
+
+    // Atomically persist live tip blocks (`blocks` + `block_extended_stats` +
+    // `notable_txs` + `daily_blocks` + `daily_extended_stats`) in ONE single
+    // `BEGIN IMMEDIATE` transaction per block in ascending height order.
+    // Stops on the first commit error so `db_max` never advances past an
+    // uncommitted height and leaves a gap.
+    if !atomic_parsed.is_empty() {
         let pool_bg = pool.clone();
-        let blocks_bg = blocks.clone();
+        let peel_bg = Arc::clone(&state.peel_tracker);
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(conn) = pool_bg.get() else {
+                tracing::error!("Poll: DB pool error during atomic block commit");
+                return;
+            };
+            for parsed in &atomic_parsed {
+                match super::notable_ingest::commit_parsed_live_block_atomic(
+                    &conn,
+                    parsed,
+                    live_price,
+                    &peel_bg,
+                ) {
+                    Ok(stats) => {
+                        if stats.notable_upserted > 0
+                            || stats.tentative_removed > 0
+                        {
+                            tracing::info!(
+                                "Lookout v2 block #{}: upserted {} notable txs, removed {} tentative, suppressed {} dup op_returns",
+                                stats.height,
+                                stats.notable_upserted,
+                                stats.tentative_removed,
+                                stats.op_return_dups_suppressed,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            "Poll: atomic block commit failed at #{}; stopping batch to prevent height gap: {e}",
+                            parsed.block.height
+                        );
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
+    if !fallback_blocks.is_empty() {
+        let pool_bg = pool.clone();
+        let blocks_bg = fallback_blocks.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(conn) = pool_bg.get() {
                 if let Err(e) = db::insert_blocks(&conn, &blocks_bg) {
@@ -285,41 +341,39 @@ pub(crate) async fn poll_new_blocks(
         })
         .await;
     }
+
     publish_polled(state, chain, &announce).await;
 
-    // Lookout v2 + `block_extended_stats` canonical reconciliation for newly
-    // confirmed blocks via `getblock(..., 3)`. Reuses the v3 JSON already
-    // fetched above for live blocks (zero duplicate WireGuard transfer).
-    if blocks.len() <= 500 {
-        let live_price =
-            state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
-        for b in &blocks {
-            super::notable_ingest::reconcile_live_block_with_json(
-                &state.rpc,
-                &state.db,
-                b.height,
-                &b.hash,
-                live_price,
-                &state.peel_tracker,
-                preloaded_v3.remove(&b.height),
-            )
-            .await;
+    // Reconcile any cache-hit / moderate catch-up blocks that took the bare
+    // `fallback_blocks` path via typed `getblock(..., 3)`.
+    if !fallback_blocks.is_empty() {
+        if ingested_count <= 500 {
+            for b in &fallback_blocks {
+                super::notable_ingest::reconcile_live_block(
+                    &state.rpc,
+                    &state.db,
+                    b.height,
+                    &b.hash,
+                    live_price,
+                    &state.peel_tracker,
+                )
+                .await;
+            }
+        } else if let Some(first_h) = first_height {
+            tracing::warn!(
+                "Poll: caught up {} blocks ({}..={tip}); skipped inline v3 reconcile — run `backfill_unified --run --from {}` to fill block_extended_stats and notable_txs",
+                ingested_count,
+                first_h,
+                first_h
+            );
         }
-    } else if let Some(first) = blocks.first() {
-        tracing::warn!(
-            "Poll: caught up {} blocks ({}..={tip}); skipped inline v3 reconcile — run `backfill_unified --run --from {}` to fill block_extended_stats and notable_txs",
-            blocks.len(),
-            first.height,
-            first.height
-        );
     }
 
-    tracing::info!("Poll: ingested {} blocks up to {tip}", blocks.len());
+    tracing::info!("Poll: ingested {ingested_count} blocks up to {tip}");
 
     if !live_batch {
         tracing::info!(
-            "Poll: skipped heartbeat broadcast for {} blocks (catch-up, not a live miss)",
-            blocks.len()
+            "Poll: skipped heartbeat broadcast for {ingested_count} blocks (catch-up, not a live miss)",
         );
     }
 }

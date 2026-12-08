@@ -693,9 +693,214 @@ pub fn reconcile_confirmed_block_v3(
     })
 }
 
+/// Resolve the BTC/USD price for classifying a confirmed block: uses spot
+/// `live_price_usd` only for blocks within the last 24h, otherwise looks up
+/// the deterministic historical `PriceTable`.
+fn resolve_block_price_usd(
+    conn: &Connection,
+    block_ts: u64,
+    live_price_usd: f64,
+) -> f64 {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let is_recent_block =
+        block_ts > 0 && now_unix.saturating_sub(block_ts) <= 86_400;
+    if live_price_usd > 0.0 && is_recent_block {
+        live_price_usd
+    } else {
+        PriceTable::load(conn)
+            .ok()
+            .map(|t| t.price_at(block_ts))
+            .unwrap_or(0.0)
+    }
+}
+
+/// Shared classification step for a pre-parsed [`ParsedLiveBlockV3`]: locks
+/// `peel_tracker` ONLY for the in-memory classification pass (never across
+/// SQLite locks), then returns `(flagged, non_flagged_txids, dups_suppressed)`.
+fn classify_parsed_live_block<'a>(
+    parsed: &'a super::typed_block_v3::ParsedLiveBlockV3,
+    price_usd: f64,
+    rolling_144_median: f64,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
+) -> (Vec<(usize, notable::Classification)>, Vec<&'a str>, u64) {
+    let baseline = effective_fee_baseline(
+        rolling_144_median,
+        parsed.block_median_fee_rate,
+        parsed.tx_views.len(),
+    );
+    let (flagged, dups) = {
+        let mut tracker = peel_tracker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        classify_block_views(
+            &parsed.tx_views,
+            parsed.block.height,
+            price_usd,
+            baseline,
+            &mut tracker,
+        )
+    };
+    let flagged_indices: HashSet<usize> =
+        flagged.iter().map(|(i, _)| *i).collect();
+    let non_flagged_txids: Vec<&'a str> = parsed
+        .tx_views
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !flagged_indices.contains(idx))
+        .map(|(_, v)| v.txid.as_str())
+        .collect();
+    (flagged, non_flagged_txids, dups)
+}
+
+fn build_notable_inserts<'a>(
+    parsed: &'a super::typed_block_v3::ParsedLiveBlockV3,
+    flagged: &'a [(usize, notable::Classification)],
+) -> Vec<NotableTxInsert<'a>> {
+    let height = parsed.block.height;
+    let timestamp = parsed.block.time;
+    let hash = parsed.block.hash.as_str();
+    flagged
+        .iter()
+        .map(|(idx, cls)| {
+            let v = &parsed.tx_views[*idx];
+            NotableTxInsert {
+                txid: &v.txid,
+                notable_type: cls.primary_type.unwrap_or(""),
+                flags: cls.flags_bits,
+                fee: v.fee.unwrap_or(0),
+                vsize: v.vsize,
+                value: v.value,
+                max_output_value: v.max_output_value,
+                value_usd: cls.value_usd,
+                effective_value: cls.effective_value,
+                effective_value_usd: cls.effective_value_usd,
+                matched_output_value: cls.matched_output_value,
+                input_count: v.input_count,
+                output_count: v.output_count,
+                witness_bytes: v.witness_bytes,
+                inscription_bytes: v.max_inscription_bytes,
+                inscription_mime: v.inscription_mime.as_deref(),
+                op_return_text: v.op_return_text.as_deref(),
+                first_seen: timestamp,
+                confirmed_height: Some(height),
+                confirmed_at: Some(timestamp),
+                confirmed_hash: Some(hash),
+                classifier_version: CLASSIFIER_VERSION,
+                coin_age_blocks: cls.coin_age_blocks,
+                nonstandard_reason: cls.nonstandard_reason.as_deref(),
+                detail_meta: cls.detail_meta.as_deref(),
+            }
+        })
+        .collect()
+}
+
+/// Atomically persist a newly polled live block (`blocks` +
+/// `block_extended_stats` + `notable_txs` + `daily_blocks` +
+/// `daily_extended_stats`) in ONE single `BEGIN IMMEDIATE` transaction.
+pub fn commit_parsed_live_block_atomic(
+    conn: &Connection,
+    parsed: &super::typed_block_v3::ParsedLiveBlockV3,
+    live_price_usd: f64,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
+) -> Result<BlockReconcileStats, StatsError> {
+    if parsed.extended.is_none() {
+        tracing::error!(
+            "BlockExtendedStats: getblock(v3) at height {} missing vin.prevout; skipping extended stats upsert",
+            parsed.block.height
+        );
+    }
+    let rolling_med = db::query_rolling_median_fee_rate(
+        conn,
+        parsed.block.height,
+        FEE_BASELINE_WINDOW_BLOCKS,
+    )
+    .unwrap_or(0.0);
+    let price_usd =
+        resolve_block_price_usd(conn, parsed.block.time, live_price_usd);
+
+    let (flagged, non_flagged_txids, op_return_dups_suppressed) =
+        classify_parsed_live_block(
+            parsed,
+            price_usd,
+            rolling_med,
+            peel_tracker,
+        );
+    let inserts = build_notable_inserts(parsed, &flagged);
+
+    let (notable_upserted, tentative_removed) = db::commit_live_block_atomic(
+        conn,
+        &parsed.block,
+        parsed.extended.as_ref(),
+        &inserts,
+        &non_flagged_txids,
+    )?;
+
+    Ok(BlockReconcileStats {
+        height: parsed.block.height,
+        non_coinbase_txs: parsed.tx_views.len() as u64,
+        notable_upserted,
+        tentative_removed,
+        op_return_dups_suppressed,
+    })
+}
+
+/// Atomically persist `block_extended_stats` + `notable_txs` +
+/// `daily_extended_stats` for an already-inserted block (reorgs, healing,
+/// cache-hit fallback).
+pub fn commit_parsed_reconciled_block_atomic(
+    conn: &Connection,
+    parsed: &super::typed_block_v3::ParsedLiveBlockV3,
+    price_usd: f64,
+    peel_tracker: &Arc<Mutex<PeelTracker>>,
+) -> Result<BlockReconcileStats, StatsError> {
+    if parsed.extended.is_none() {
+        tracing::error!(
+            "BlockExtendedStats: getblock(v3) at height {} missing vin.prevout; skipping extended stats upsert",
+            parsed.block.height
+        );
+    }
+    let rolling_med = db::query_rolling_median_fee_rate(
+        conn,
+        parsed.block.height,
+        FEE_BASELINE_WINDOW_BLOCKS,
+    )
+    .unwrap_or(0.0);
+
+    let (flagged, non_flagged_txids, op_return_dups_suppressed) =
+        classify_parsed_live_block(
+            parsed,
+            price_usd,
+            rolling_med,
+            peel_tracker,
+        );
+    let inserts = build_notable_inserts(parsed, &flagged);
+
+    let (notable_upserted, tentative_removed) =
+        db::commit_reconciled_block_atomic(
+            conn,
+            parsed.block.time,
+            parsed.extended.as_ref(),
+            &inserts,
+            &non_flagged_txids,
+        )?;
+
+    Ok(BlockReconcileStats {
+        height: parsed.block.height,
+        non_coinbase_txs: parsed.tx_views.len() as u64,
+        notable_upserted,
+        tentative_removed,
+        op_return_dups_suppressed,
+    })
+}
+
 /// Live tip reconciliation entry point called from `ingest::poll_new_blocks`
-/// and `ingest::verify_recent_blocks`. Fetches `getblock(hash, 3)` once and
-/// updates `notable_txs` + shared `PeelTracker`.
+/// (cache-hit/catch-up fallback), `ingest::verify_recent_blocks`, and
+/// `heal_recent_missing_extended_stats`. Fetches `getblock(hash, 3)` once via
+/// the lean typed `RawBlockV3` path and atomically commits
+/// `block_extended_stats` + `notable_txs` + `daily_extended_stats`.
 pub async fn reconcile_live_block(
     rpc: &BitcoinRpc,
     pool: &DbPool,
@@ -704,60 +909,32 @@ pub async fn reconcile_live_block(
     live_price_usd: f64,
     peel_tracker: &Arc<Mutex<PeelTracker>>,
 ) {
-    reconcile_live_block_with_json(
-        rpc,
-        pool,
-        height,
-        hash,
-        live_price_usd,
-        peel_tracker,
-        None,
-    )
-    .await;
-}
-
-/// Same as [`reconcile_live_block`], but accepts a pre-fetched `getblock(hash, 3)`
-/// JSON payload from `poll_new_blocks` so live blocks are downloaded once over
-/// WireGuard instead of twice.
-pub async fn reconcile_live_block_with_json(
-    rpc: &BitcoinRpc,
-    pool: &DbPool,
-    height: u64,
-    hash: &str,
-    live_price_usd: f64,
-    peel_tracker: &Arc<Mutex<PeelTracker>>,
-    preloaded_v3: Option<Value>,
-) {
     // Retry transient RPC hiccups so live tip blocks don't leave permanent
     // holes in `block_extended_stats` or `notable_txs`.
-    let mut block_json = preloaded_v3;
-    if block_json.is_none() {
-        for attempt in 1..=3u32 {
-            match rpc.get_block_v3(hash).await {
-                Ok(v) => {
-                    block_json = Some(v);
-                    break;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "Lookout v2: getblock(v3) failed at height {height} (attempt {attempt}/3): {e}"
-                    );
-                    if attempt < 3 {
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            500 * u64::from(attempt),
-                        ))
-                        .await;
-                    }
+    let mut parsed_opt = None;
+    for attempt in 1..=3u32 {
+        match rpc.fetch_parsed_block_v3_by_hash(hash).await {
+            Ok(p) => {
+                parsed_opt = Some(p);
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Lookout v2: getblock(v3) failed at height {height} (attempt {attempt}/3): {e}"
+                );
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        500 * u64::from(attempt),
+                    ))
+                    .await;
                 }
             }
         }
     }
-    let Some(block_json) = block_json else {
+    let Some(parsed) = parsed_opt else {
         return;
     };
 
-    // Offload synchronous multi-megabyte JSON parsing and SQLite writes from
-    // the Tokio async worker pool so concurrent API requests stay responsive.
     let pool = pool.clone();
     let peel_tracker = Arc::clone(peel_tracker);
     let _ = tokio::task::spawn_blocking(move || {
@@ -770,63 +947,13 @@ pub async fn reconcile_live_block_with_json(
                 return;
             }
         };
-
-        // Guard against verbosity-2 payloads sneaking into `block_extended_stats`
-        // (which would drop spend deltas and corrupt `SUM(net_*)`).
-        let missing_prevout = block_json["tx"].as_array().is_some_and(|txs| {
-            txs.iter().skip(1).any(|tx| {
-                tx["vin"]
-                    .as_array()
-                    .is_some_and(|vins| vins.iter().any(|v| v["prevout"].is_null()))
-            })
-        });
-        if missing_prevout {
-            tracing::error!(
-                "BlockExtendedStats: getblock(v3) at height {height} missing vin.prevout; skipping extended stats upsert"
-            );
-        } else {
-            let (_, ext) = BitcoinRpc::parse_block_and_extended(&block_json);
-            if let Err(e) = db::upsert_block_extended_stats(&conn, &[ext]) {
-                tracing::warn!(
-                    "BlockExtendedStats: upsert failed at height {height}: {e}"
-                );
-            }
-        }
-
-        let rolling_med = db::query_rolling_median_fee_rate(
+        let price_usd =
+            resolve_block_price_usd(&conn, parsed.block.time, live_price_usd);
+        match commit_parsed_reconciled_block_atomic(
             &conn,
-            height,
-            FEE_BASELINE_WINDOW_BLOCKS,
-        )
-        .unwrap_or(0.0);
-        let block_ts = block_json["time"].as_u64().unwrap_or(0);
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        // Only apply spot `live_price_usd` for recent blocks (within 24h);
-        // historical gap blocks must use `PriceTable::price_at(block_ts)` so
-        // recovered old blocks are never classified at today's spot price.
-        let is_recent_block =
-            block_ts > 0 && now_unix.saturating_sub(block_ts) <= 86_400;
-        let price_usd = if live_price_usd > 0.0 && is_recent_block {
-            live_price_usd
-        } else {
-            PriceTable::load(&conn)
-                .ok()
-                .map(|t| t.price_at(block_ts))
-                .unwrap_or(0.0)
-        };
-
-        let mut tracker = peel_tracker
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match reconcile_confirmed_block_v3(
-            &conn,
-            &block_json,
+            &parsed,
             price_usd,
-            rolling_med,
-            &mut tracker,
+            &peel_tracker,
         ) {
             Ok(stats) => {
                 if stats.notable_upserted > 0 || stats.tentative_removed > 0 {
@@ -850,6 +977,7 @@ pub async fn reconcile_live_block_with_json(
 
 /// Warm up the live `PeelTracker` from the last `warmup_blocks` confirmed
 /// blocks on startup so active peel chains survive daemon restarts.
+/// Uses the lean typed `RawBlockV3` path to avoid 100× untyped JSON trees.
 pub async fn warmup_live_peel_tracker(
     rpc: &BitcoinRpc,
     pool: &DbPool,
@@ -892,83 +1020,46 @@ pub async fn warmup_live_peel_tracker(
                 Ok(bh) => bh,
                 Err(e) => return (h, Err(e)),
             };
-            (h, rpc.get_block_v3(&hash).await)
+            (h, rpc.fetch_parsed_block_v3_by_hash(&hash).await)
         })
         .buffered(1);
 
     let mut warmed = 0u64;
     let mut healed = 0u64;
     while let Some((h, res)) = stream.next().await {
-        if let Ok(json) = res {
+        if let Ok(parsed) = res {
             let needs_heal = missing_ext.contains(&h);
             let pool = pool.clone();
             let peel_tracker = Arc::clone(peel_tracker);
             let prices = Arc::clone(&prices);
             let step = tokio::task::spawn_blocking(move || {
+                let price = prices.price_at(parsed.block.time);
                 if needs_heal {
                     if let Ok(conn) = pool.get() {
-                        let missing_prevout =
-                            json["tx"].as_array().is_some_and(|txs| {
-                                txs.iter().skip(1).any(|tx| {
-                                    tx["vin"].as_array().is_some_and(|vins| {
-                                        vins.iter()
-                                            .any(|v| v["prevout"].is_null())
-                                    })
-                                })
-                            });
-                        if !missing_prevout {
-                            let (_, ext) =
-                                BitcoinRpc::parse_block_and_extended(&json);
-                            if let Err(e) =
-                                db::upsert_block_extended_stats(&conn, &[ext])
-                            {
-                                tracing::warn!(
-                                    "Startup heal: extended stats upsert failed at #{h}: {e}"
-                                );
-                            }
-                        }
-                        let ts = json["time"].as_u64().unwrap_or(0);
-                        let price = prices.price_at(ts);
-                        let rolling_med = db::query_rolling_median_fee_rate(
+                        let did_heal = match commit_parsed_reconciled_block_atomic(
                             &conn,
-                            h,
-                            FEE_BASELINE_WINDOW_BLOCKS,
-                        )
-                        .unwrap_or(0.0);
-                        let mut tracker = peel_tracker
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        let did_heal = if let Err(e) =
-                            reconcile_confirmed_block_v3(
-                                &conn,
-                                &json,
-                                price,
-                                rolling_med,
-                                &mut tracker,
-                            ) {
-                            tracing::warn!(
-                                "Startup heal: Lookout v2 reconcile failed at #{h}: {e}"
-                            );
-                            false
-                        } else {
-                            true
+                            &parsed,
+                            price,
+                            &peel_tracker,
+                        ) {
+                            Ok(_) => true,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Startup heal: Lookout v2 atomic reconcile failed at #{h}: {e}"
+                                );
+                                false
+                            }
                         };
                         return (true, did_heal);
                     }
                 }
-                if let Some((_bh, _hash, ts, _med, views)) =
-                    parse_block_v3(&json)
-                {
-                    let price = prices.price_at(ts);
-                    let mut tracker = peel_tracker
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    for v in &views {
-                        tracker.observe_warmup_tx(v, price);
-                    }
-                    return (true, false);
+                let mut tracker = peel_tracker
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for v in &parsed.tx_views {
+                    tracker.observe_warmup_tx(v, price);
                 }
-                (false, false)
+                (true, false)
             })
             .await
             .unwrap_or((false, false));

@@ -756,6 +756,9 @@ struct FlushCtx<'a> {
     conn: &'a Connection,
     target_version: u64,
     skip_notable: bool,
+    /// Only store `confirmed_hash` on blocks strictly above this height so
+    /// historical sweeps do not bloat `idx_notable_txs_confirmed_hash`.
+    hash_retention_cutoff: u64,
     prices: &'a PriceTable,
     rolling: &'a mut RollingFeeWindow,
     peel: &'a mut PeelTracker,
@@ -859,7 +862,8 @@ fn flush_batch(
                             first_seen: ts,
                             confirmed_height: Some(h),
                             confirmed_at: Some(ts),
-                            confirmed_hash: Some(hash),
+                            confirmed_hash: (h > ctx.hash_retention_cutoff)
+                                .then_some(hash.as_str()),
                             classifier_version: CLASSIFIER_VERSION,
                             coin_age_blocks: cls.coin_age_blocks,
                             nonstandard_reason: cls
@@ -1105,6 +1109,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         conn: &conn,
         target_version: args.target_version,
         skip_notable: args.skip_notable,
+        hash_retention_cutoff: db_max
+            .max(to)
+            .saturating_sub(db::NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS),
         prices: &prices,
         rolling: &mut rolling,
         peel: &mut peel,

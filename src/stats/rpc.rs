@@ -842,7 +842,7 @@ pub struct BlockTxids {
 }
 
 impl BlockTxids {
-    fn validate(self, hash: &str) -> Result<Self, StatsError> {
+    pub(crate) fn validate(self, hash: &str) -> Result<Self, StatsError> {
         if self.hash != hash
             || self.confirmations < 1
             || self.tx_count == 0
@@ -3157,6 +3157,7 @@ impl BitcoinRpc {
     /// [`Block`] and [`PolledBlockSeed`] without mutating `raw`, so callers
     /// that fetched verbosity 3 can hand the exact same JSON straight to
     /// Lookout / `block_extended_stats` reconciliation without a second RPC.
+    #[cfg(test)]
     fn parse_polled_block_json(
         raw: &Value,
         height: u64,
@@ -3220,34 +3221,64 @@ impl BitcoinRpc {
     }
 
     /// Fetch a live tip block once at verbosity 3 (`getblock(hash, 3)`),
-    /// returning `(Block, Option<PolledBlockSeed>, Option<Value>)`.
+    /// deserializing directly into a lean typed `RawBlockV3` (skipping the
+    /// ~150–200 MB untyped `serde_json::Value` DOM tree) and parsing all
+    /// consumers (`Block`, `PolledBlockSeed`, `BlockExtendedStats`, and
+    /// Lookout `TxView`s) in a single pass off the Tokio worker pool.
     ///
-    /// Reusing this single verbosity-3 payload for both `blocks` / Heartbeat
-    /// seeding AND `block_extended_stats` + Lookout v2 reconciliation avoids
-    /// downloading a ~20 MB v2 payload followed immediately by a ~35 MB v3
-    /// payload over WireGuard on every new block.
+    /// Does not short-circuit on `block_data_cache` (which holds only bare
+    /// `Block` without `BlockExtendedStats`/`TxView`s), ensuring every live
+    /// polled block flows through the single atomic commit in strict ascending
+    /// height order.
     pub(crate) async fn fetch_polled_block_v3(
         &self,
         height: u64,
-    ) -> Result<(Block, Option<PolledBlockSeed>, Option<Value>), StatsError>
-    {
+    ) -> Result<super::typed_block_v3::ParsedLiveBlockV3, StatsError> {
         let hash = self.get_block_hash_fresh(height).await?;
-        if let Some(block) = self.block_data_cache.get(&hash) {
-            return Ok((block, None, None));
-        }
-        let raw = self.call("getblock", &[json!(&hash), json!(3)]).await?;
+        let raw: super::typed_block_v3::RawBlockV3 = self
+            .call_typed("getblock", &[json!(&hash), json!(3)])
+            .await?;
         let hash_for_parse = hash.clone();
-        let (block, seed, raw) = tokio::task::spawn_blocking(move || {
-            let (block, seed) =
-                Self::parse_polled_block_json(&raw, height, &hash_for_parse)?;
-            Ok::<_, StatsError>((block, seed, raw))
+        let parsed = tokio::task::spawn_blocking(move || {
+            let res = super::typed_block_v3::parse_typed_block_v3(
+                &raw,
+                Some((height, &hash_for_parse)),
+            );
+            drop(raw);
+            res
         })
         .await
         .map_err(|e| {
             StatsError::Rpc(format!("block parse task failed: {e}"))
         })??;
-        self.block_data_cache.put(hash, block.clone());
-        Ok((block, Some(seed), Some(raw)))
+        self.block_data_cache.put(hash, parsed.block.clone());
+        Ok(parsed)
+    }
+
+    /// Fetch and single-pass parse a confirmed block at verbosity 3 by hash
+    /// using the lean typed `RawBlockV3` path (used by reorg reconciliation,
+    /// startup `PeelTracker` warmup, and gap/extended-stats healing).
+    pub(crate) async fn fetch_parsed_block_v3_by_hash(
+        &self,
+        hash: &str,
+    ) -> Result<super::typed_block_v3::ParsedLiveBlockV3, StatsError> {
+        let raw: super::typed_block_v3::RawBlockV3 = self
+            .call_typed("getblock", &[json!(hash), json!(3)])
+            .await?;
+        let expected_hash = hash.to_string();
+        tokio::task::spawn_blocking(move || {
+            let res = super::typed_block_v3::parse_typed_block_v3(&raw, None);
+            drop(raw);
+            let parsed = res?;
+            if parsed.block.hash != expected_hash {
+                return Err(StatsError::Rpc(
+                    "getblock(v3) returned mismatched block hash".into(),
+                ));
+            }
+            Ok(parsed)
+        })
+        .await
+        .map_err(|e| StatsError::Rpc(format!("block parse task failed: {e}")))?
     }
 
     #[cfg(test)]

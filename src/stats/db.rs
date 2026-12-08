@@ -1013,133 +1013,142 @@ pub fn min_height(conn: &Connection) -> rusqlite::Result<Option<u64>> {
 /// Batch insert blocks within a single transaction. Uses INSERT OR IGNORE
 /// so duplicate heights are silently skipped. Sets backfill_version to the
 /// current BACKFILL_VERSION.
+/// Insert blocks into `blocks` inside an existing connection or active
+/// transaction (single source of truth for the 84-column INSERT statement).
+pub fn insert_blocks_in_conn(
+    conn: &Connection,
+    blocks: &[Block],
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO blocks
+         (height, hash, timestamp, tx_count, size, weight, difficulty,
+          op_return_count, op_return_bytes, runes_count, runes_bytes,
+          omni_count, omni_bytes, counterparty_count, counterparty_bytes,
+          data_carrier_count, data_carrier_bytes, version, total_fees, miner,
+          median_fee, median_fee_rate, coinbase_locktime, coinbase_sequence,
+          segwit_spend_count, taproot_spend_count,
+          taproot_keypath_count, taproot_scriptpath_count,
+          p2pk_count, p2pkh_count, p2sh_count, p2wpkh_count, p2wsh_count,
+          p2tr_count, multisig_count, unknown_script_count,
+          input_count, output_count, rbf_count, witness_bytes,
+          inscription_count, inscription_bytes, inscription_envelope_bytes, brc20_count,
+          total_output_value, total_input_value,
+          fee_rate_p10, fee_rate_p90, stamps_count, largest_tx_size,
+          max_tx_fee, inscription_fees, runes_fees,
+          legacy_tx_count, segwit_tx_count, taproot_tx_count,
+          coinbase_text, fee_rate_p25, fee_rate_p75,
+          p2a_count, op_return_max_bytes, op_return_over_80_count,
+          tx_v1_count, tx_v2_count, tx_v3_count,
+          p2pk_value, p2tr_value, multisig_value, brc20_bytes,
+          coinbase_output_count, unspendable_output_count,
+          coinbase_payout_address,
+          brc20_envelope_bytes, protocol_overlap_fees,
+          coinbase_op_return_count, coinbase_op_return_bytes,
+          coinbase_has_witness_commitment, coinbase_op_return_tags,
+          weighted_fee_rate_p10, weighted_fee_rate_p25,
+          weighted_median_fee_rate, weighted_fee_rate_p75,
+          weighted_fee_rate_p90,
+          backfill_version)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45,?46,?47,?48,?49,?50,?51,?52,?53,?54,?55,?56,?57,?58,?59,?60,?61,?62,?63,?64,?65,?66,?67,?68,?69,?70,?71,?72,?73,?74,?75,?76,?77,?78,?79,?80,?81,?82,?83,?84)",
+    )?;
+    for block in blocks {
+        stmt.execute(params![
+            block.height,
+            block.hash,
+            block.time,
+            block.n_tx,
+            block.size,
+            block.weight,
+            block.difficulty,
+            block.op_return_count,
+            block.op_return_bytes,
+            block.runes_count,
+            block.runes_bytes,
+            block.omni_count,
+            block.omni_bytes,
+            block.counterparty_count,
+            block.counterparty_bytes,
+            block.data_carrier_count,
+            block.data_carrier_bytes,
+            block.version,
+            block.total_fees,
+            block.miner,
+            block.median_fee,
+            block.median_fee_rate,
+            block.coinbase_locktime,
+            block.coinbase_sequence,
+            block.segwit_spend_count,
+            block.taproot_spend_count,
+            block.taproot_keypath_count,
+            block.taproot_scriptpath_count,
+            block.p2pk_count,
+            block.p2pkh_count,
+            block.p2sh_count,
+            block.p2wpkh_count,
+            block.p2wsh_count,
+            block.p2tr_count,
+            block.multisig_count,
+            block.unknown_script_count,
+            block.input_count,
+            block.output_count,
+            block.rbf_count,
+            block.witness_bytes,
+            block.inscription_count,
+            block.inscription_bytes,
+            block.inscription_envelope_bytes,
+            block.brc20_count,
+            block.total_output_value,
+            block.total_input_value,
+            block.fee_rate_p10,
+            block.fee_rate_p90,
+            block.stamps_count,
+            block.largest_tx_size,
+            block.max_tx_fee,
+            block.inscription_fees,
+            block.runes_fees,
+            block.legacy_tx_count,
+            block.segwit_tx_count,
+            block.taproot_tx_count,
+            block.coinbase_text,
+            block.fee_rate_p25,
+            block.fee_rate_p75,
+            block.p2a_count,
+            block.op_return_max_bytes,
+            block.op_return_over_80_count,
+            block.tx_v1_count,
+            block.tx_v2_count,
+            block.tx_v3_count,
+            block.p2pk_value,
+            block.p2tr_value,
+            block.multisig_value,
+            block.brc20_bytes,
+            block.coinbase_output_count,
+            block.unspendable_output_count,
+            block.coinbase_payout_address,
+            block.brc20_envelope_bytes,
+            block.protocol_overlap_fees,
+            block.coinbase_op_return_count,
+            block.coinbase_op_return_bytes,
+            block.coinbase_has_witness_commitment,
+            block.coinbase_op_return_tags,
+            block.weighted_fee_rate_p10,
+            block.weighted_fee_rate_p25,
+            block.weighted_median_fee_rate,
+            block.weighted_fee_rate_p75,
+            block.weighted_fee_rate_p90,
+            BACKFILL_VERSION,
+        ])?;
+    }
+    Ok(())
+}
+
+/// Insert a batch of blocks and refresh their daily rollups in one transaction.
 pub fn insert_blocks(
     conn: &Connection,
     blocks: &[Block],
 ) -> rusqlite::Result<()> {
     let tx = immediate_tx(conn)?;
-    {
-        let mut stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO blocks
-             (height, hash, timestamp, tx_count, size, weight, difficulty,
-              op_return_count, op_return_bytes, runes_count, runes_bytes,
-              omni_count, omni_bytes, counterparty_count, counterparty_bytes,
-              data_carrier_count, data_carrier_bytes, version, total_fees, miner,
-              median_fee, median_fee_rate, coinbase_locktime, coinbase_sequence,
-              segwit_spend_count, taproot_spend_count,
-              taproot_keypath_count, taproot_scriptpath_count,
-              p2pk_count, p2pkh_count, p2sh_count, p2wpkh_count, p2wsh_count,
-              p2tr_count, multisig_count, unknown_script_count,
-              input_count, output_count, rbf_count, witness_bytes,
-              inscription_count, inscription_bytes, inscription_envelope_bytes, brc20_count,
-              total_output_value, total_input_value,
-              fee_rate_p10, fee_rate_p90, stamps_count, largest_tx_size,
-              max_tx_fee, inscription_fees, runes_fees,
-              legacy_tx_count, segwit_tx_count, taproot_tx_count,
-              coinbase_text, fee_rate_p25, fee_rate_p75,
-              p2a_count, op_return_max_bytes, op_return_over_80_count,
-              tx_v1_count, tx_v2_count, tx_v3_count,
-              p2pk_value, p2tr_value, multisig_value, brc20_bytes,
-              coinbase_output_count, unspendable_output_count,
-              coinbase_payout_address,
-              brc20_envelope_bytes, protocol_overlap_fees,
-              coinbase_op_return_count, coinbase_op_return_bytes,
-              coinbase_has_witness_commitment, coinbase_op_return_tags,
-              weighted_fee_rate_p10, weighted_fee_rate_p25,
-              weighted_median_fee_rate, weighted_fee_rate_p75,
-              weighted_fee_rate_p90,
-              backfill_version)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45,?46,?47,?48,?49,?50,?51,?52,?53,?54,?55,?56,?57,?58,?59,?60,?61,?62,?63,?64,?65,?66,?67,?68,?69,?70,?71,?72,?73,?74,?75,?76,?77,?78,?79,?80,?81,?82,?83,?84)",
-        )?;
-        for block in blocks {
-            stmt.execute(params![
-                block.height,
-                block.hash,
-                block.time,
-                block.n_tx,
-                block.size,
-                block.weight,
-                block.difficulty,
-                block.op_return_count,
-                block.op_return_bytes,
-                block.runes_count,
-                block.runes_bytes,
-                block.omni_count,
-                block.omni_bytes,
-                block.counterparty_count,
-                block.counterparty_bytes,
-                block.data_carrier_count,
-                block.data_carrier_bytes,
-                block.version,
-                block.total_fees,
-                block.miner,
-                block.median_fee,
-                block.median_fee_rate,
-                block.coinbase_locktime,
-                block.coinbase_sequence,
-                block.segwit_spend_count,
-                block.taproot_spend_count,
-                block.taproot_keypath_count,
-                block.taproot_scriptpath_count,
-                block.p2pk_count,
-                block.p2pkh_count,
-                block.p2sh_count,
-                block.p2wpkh_count,
-                block.p2wsh_count,
-                block.p2tr_count,
-                block.multisig_count,
-                block.unknown_script_count,
-                block.input_count,
-                block.output_count,
-                block.rbf_count,
-                block.witness_bytes,
-                block.inscription_count,
-                block.inscription_bytes,
-                block.inscription_envelope_bytes,
-                block.brc20_count,
-                block.total_output_value,
-                block.total_input_value,
-                block.fee_rate_p10,
-                block.fee_rate_p90,
-                block.stamps_count,
-                block.largest_tx_size,
-                block.max_tx_fee,
-                block.inscription_fees,
-                block.runes_fees,
-                block.legacy_tx_count,
-                block.segwit_tx_count,
-                block.taproot_tx_count,
-                block.coinbase_text,
-                block.fee_rate_p25,
-                block.fee_rate_p75,
-                block.p2a_count,
-                block.op_return_max_bytes,
-                block.op_return_over_80_count,
-                block.tx_v1_count,
-                block.tx_v2_count,
-                block.tx_v3_count,
-                block.p2pk_value,
-                block.p2tr_value,
-                block.multisig_value,
-                block.brc20_bytes,
-                block.coinbase_output_count,
-                block.unspendable_output_count,
-                block.coinbase_payout_address,
-                block.brc20_envelope_bytes,
-                block.protocol_overlap_fees,
-                block.coinbase_op_return_count,
-                block.coinbase_op_return_bytes,
-                block.coinbase_has_witness_commitment,
-                block.coinbase_op_return_tags,
-                block.weighted_fee_rate_p10,
-                block.weighted_fee_rate_p25,
-                block.weighted_median_fee_rate,
-                block.weighted_fee_rate_p75,
-                block.weighted_fee_rate_p90,
-                BACKFILL_VERSION,
-            ])?;
-        }
-    }
+    insert_blocks_in_conn(&tx, blocks)?;
     // Roll the affected days up inside the same transaction as the insert.
     // This lives here rather than at the call sites because there are six
     // writers (poller, initial ingest, gap fill, backward backfill, extras
@@ -1151,6 +1160,83 @@ pub fn insert_blocks(
     refresh_daily_extended_for_timestamps(&tx, blocks.iter().map(|b| b.time))?;
     tx.commit()?;
     Ok(())
+}
+
+/// Atomically persist a newly ingested live block across `blocks`,
+/// `block_extended_stats`, `notable_txs` (flagged upserts + false-tentative
+/// deletions), `daily_blocks`, and `daily_extended_stats` in ONE single
+/// `BEGIN IMMEDIATE` transaction.
+///
+/// Eliminates the 3-transaction split and double `daily_extended_stats` refresh
+/// so crashes or concurrent readers can never observe a half-ingested block.
+/// Returns `(notable_upserted, tentative_removed)`.
+pub fn commit_live_block_atomic(
+    conn: &Connection,
+    block: &Block,
+    extended: Option<&BlockExtendedStats>,
+    notable_inserts: &[NotableTxInsert<'_>],
+    non_flagged_txids: &[&str],
+) -> rusqlite::Result<(u64, u64)> {
+    let tx = immediate_tx(conn)?;
+    insert_blocks_in_conn(&tx, std::slice::from_ref(block))?;
+    if let Some(ext) = extended {
+        upsert_block_extended_stats_in_conn(&tx, std::slice::from_ref(ext))?;
+    }
+    let mut notable_upserted = 0u64;
+    for ins in notable_inserts {
+        upsert_notable_tx(&tx, ins)?;
+        notable_upserted += 1;
+    }
+    let mut tentative_removed = 0u64;
+    if !non_flagged_txids.is_empty() {
+        let mut del_stmt =
+            tx.prepare_cached("DELETE FROM notable_txs WHERE txid = ?1")?;
+        for txid in non_flagged_txids {
+            tentative_removed += del_stmt.execute(params![txid])? as u64;
+        }
+    }
+    refresh_daily_blocks_for_timestamps(&tx, std::iter::once(block.time))?;
+    refresh_daily_extended_for_timestamps(&tx, std::iter::once(block.time))?;
+    tx.commit()?;
+    Ok((notable_upserted, tentative_removed))
+}
+
+/// Atomically persist `block_extended_stats`, `notable_txs`, and the affected
+/// UTC day's `daily_extended_stats` rollup for an already-inserted block
+/// (used by reorg reconciliation and gap/startup healing).
+/// Returns `(notable_upserted, tentative_removed)`.
+pub fn commit_reconciled_block_atomic(
+    conn: &Connection,
+    block_timestamp: u64,
+    extended: Option<&BlockExtendedStats>,
+    notable_inserts: &[NotableTxInsert<'_>],
+    non_flagged_txids: &[&str],
+) -> rusqlite::Result<(u64, u64)> {
+    let tx = immediate_tx(conn)?;
+    if let Some(ext) = extended {
+        upsert_block_extended_stats_in_conn(&tx, std::slice::from_ref(ext))?;
+        if block_timestamp > 0 {
+            refresh_daily_extended_for_timestamps(
+                &tx,
+                std::iter::once(block_timestamp),
+            )?;
+        }
+    }
+    let mut notable_upserted = 0u64;
+    for ins in notable_inserts {
+        upsert_notable_tx(&tx, ins)?;
+        notable_upserted += 1;
+    }
+    let mut tentative_removed = 0u64;
+    if !non_flagged_txids.is_empty() {
+        let mut del_stmt =
+            tx.prepare_cached("DELETE FROM notable_txs WHERE txid = ?1")?;
+        for txid in non_flagged_txids {
+            tentative_removed += del_stmt.execute(params![txid])? as u64;
+        }
+    }
+    tx.commit()?;
+    Ok((notable_upserted, tentative_removed))
 }
 
 /// Count blocks needing backfill (backfill_version below current)
@@ -4664,6 +4750,69 @@ pub fn drop_retired_round_number_index(
     conn: &Connection,
 ) -> rusqlite::Result<()> {
     conn.execute_batch("DROP INDEX IF EXISTS idx_notable_flag_round;")
+}
+
+/// Number of recent tip blocks for which `notable_txs.confirmed_hash` is kept
+/// populated (and therefore indexed in `idx_notable_txs_confirmed_hash`) to
+/// support O(1) tip-reorg revocation via `revoke_heartbeat_claims`.
+///
+/// Older historical rows retain `confirmed_height` and `confirmed_at` (and can
+/// always join `blocks.hash` on `height`), shrinking the partial index from
+/// ~447 MB (4.5M rows) down to ~1.4 MB (~14k rows).
+pub const NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS: u64 = 1_000;
+
+/// Clear `confirmed_hash = NULL` on up to `limit` historical `notable_txs` rows
+/// whose `confirmed_height <= tip_height - NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS`.
+///
+/// Forces SQLite to walk `idx_notable_txs_confirmed_hash` (`WHERE confirmed_hash IS NOT NULL`)
+/// so every trimmed row is immediately evicted from the partial index (O(N)
+/// total sweep, and ~2ms daily steady-state scans over only the ~14k recent rows).
+pub fn prune_old_notable_confirmed_hashes_chunk(
+    conn: &Connection,
+    tip_height: u64,
+    limit: usize,
+) -> rusqlite::Result<u64> {
+    if tip_height <= NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS || limit == 0 {
+        return Ok(0);
+    }
+    let cutoff = tip_height - NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS;
+    let mut stmt = conn.prepare(
+        "SELECT txid FROM notable_txs INDEXED BY idx_notable_txs_confirmed_hash
+         WHERE confirmed_hash IS NOT NULL
+           AND confirmed_height IS NOT NULL
+           AND confirmed_height <= ?1
+         LIMIT ?2",
+    )?;
+    let txids: Vec<String> = stmt
+        .query_map(params![cutoff as i64, limit as i64], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if txids.is_empty() {
+        return Ok(0);
+    }
+    let mut trimmed = 0u64;
+    let tx = immediate_tx(conn)?;
+    {
+        let mut upd = tx.prepare(
+            "UPDATE notable_txs
+             SET confirmed_hash = NULL
+             WHERE txid = ?1
+               AND confirmed_height IS NOT NULL
+               AND confirmed_height <= ?2",
+        )?;
+        for txid in &txids {
+            trimmed += upd.execute(params![txid, cutoff as i64])? as u64;
+        }
+    }
+    tx.commit()?;
+    Ok(trimmed)
+}
+
+/// Compact `idx_notable_txs_confirmed_hash` after a bulk trim so freed B-tree
+/// pages return to SQLite's freelist immediately.
+pub fn reindex_notable_confirmed_hash(
+    conn: &Connection,
+) -> rusqlite::Result<()> {
+    conn.execute_batch("REINDEX idx_notable_txs_confirmed_hash;")
 }
 
 /// Read-only helper: compute the median `blocks.median_fee_rate` over the
@@ -8302,7 +8451,7 @@ mod tests {
         let mut problems = Vec::new();
 
         // ---- write path -------------------------------------------------
-        let body = fn_body(SELF_SRC, "pub fn insert_blocks(");
+        let body = fn_body(SELF_SRC, "pub fn insert_blocks_in_conn(");
         let cols = columns_between(body, "INTO blocks", "VALUES");
         let fields = params_fields(body);
 
@@ -10113,7 +10262,7 @@ mod tests {
 
     #[test]
     fn a_column_derived_by_the_parser_is_reachable_by_a_sweep() {
-        let ins_body = fn_body(SELF_SRC, "pub fn insert_blocks(");
+        let ins_body = fn_body(SELF_SRC, "pub fn insert_blocks_in_conn(");
         let inserted = columns_between(ins_body, "INTO blocks", "VALUES");
         let upd_body = fn_body(SELF_SRC, "pub fn update_block_extras(");
         let swept = update_set_columns(upd_body);
@@ -11017,5 +11166,182 @@ mod tests {
 
         drop_retired_round_number_index(&conn).unwrap();
         assert!(!has_retired_round_number_index(&conn).unwrap());
+    }
+
+    #[test]
+    fn prune_old_notable_confirmed_hashes_keeps_recent_and_preserves_reorg_revocation(
+    ) {
+        let mut conn = setup_db();
+        let tip = 980_000u64;
+        let old_height = tip - NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS; // exactly at cutoff -> trimmed
+        let recent_height = old_height + 1; // strictly newer -> kept
+        let old_txid = "33".repeat(32);
+        let recent_txid = "44".repeat(32);
+        let mempool_txid = "55".repeat(32);
+        let old_hash = "aa".repeat(32);
+        let recent_hash = "bb".repeat(32);
+
+        for (txid, h, hash_opt) in [
+            (&old_txid, Some(old_height as i64), Some(old_hash.as_str())),
+            (
+                &recent_txid,
+                Some(recent_height as i64),
+                Some(recent_hash.as_str()),
+            ),
+            (&mempool_txid, None, None),
+        ] {
+            conn.execute(
+                "INSERT INTO notable_txs
+                    (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                     fee, vsize, input_count, output_count, first_seen, confirmed_height, confirmed_at, confirmed_hash, coin_age_blocks)
+                 VALUES (?1, 'whale', 1, 100000000, 90000.0, 100000000, 90000.0,
+                         1000, 200, 1, 2, 1700000000, ?2, 1700000100, ?3, 0)",
+                params![txid, h, hash_opt],
+            )
+            .unwrap();
+        }
+
+        let trimmed =
+            prune_old_notable_confirmed_hashes_chunk(&conn, tip, 100).unwrap();
+        assert_eq!(trimmed, 1);
+        assert_eq!(
+            prune_old_notable_confirmed_hashes_chunk(&conn, tip, 100).unwrap(),
+            0
+        );
+
+        let old_row =
+            query_notable_tx_by_txid(&conn, &old_txid).unwrap().unwrap();
+        assert_eq!(old_row.confirmed_height, Some(old_height));
+        assert_eq!(old_row.confirmed_at, Some(1_700_000_100));
+        assert_eq!(old_row.confirmed_hash, None);
+
+        let recent_row = query_notable_tx_by_txid(&conn, &recent_txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recent_row.confirmed_height, Some(recent_height));
+        assert_eq!(
+            recent_row.confirmed_hash.as_deref(),
+            Some(recent_hash.as_str())
+        );
+
+        // Reorg revocation on the recent tip block still works via idx_notable_txs_confirmed_hash.
+        revoke_heartbeat_claims(&mut conn, &recent_hash).unwrap();
+        let revoked = query_notable_tx_by_txid(&conn, &recent_txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(revoked.confirmed_height, None);
+        assert_eq!(revoked.confirmed_hash, None);
+
+        reindex_notable_confirmed_hash(&conn).unwrap();
+    }
+
+    #[test]
+    fn commit_live_block_atomic_writes_all_tables_and_rollups_in_one_tx() {
+        let conn = setup_db();
+        let false_tentative_txid = "cc".repeat(32);
+        let flagged_txid = "dd".repeat(32);
+        // Seed a false-tentative mempool row that should be pruned on commit.
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'whale', 1, 100000000, 90000.0, 100000000, 90000.0,
+                     1000, 200, 1, 2, 1750000000, NULL, 0)",
+            params![false_tentative_txid],
+        )
+        .unwrap();
+
+        let block = Block {
+            hash: "ee".repeat(32),
+            height: 900_000,
+            time: 1_750_000_000,
+            n_tx: 3,
+            size: 1000,
+            weight: 3000,
+            difficulty: 100.0,
+            ..Default::default()
+        };
+        let ext = BlockExtendedStats {
+            height: 900_000,
+            p2a_spend_count: 2,
+            coinjoin_tx_count: 1,
+            ..Default::default()
+        };
+        let ins = NotableTxInsert {
+            txid: &flagged_txid,
+            notable_type: "whale",
+            flags: 1,
+            fee: 5_000,
+            vsize: 200,
+            value: 50_000_000_000,
+            max_output_value: 50_000_000_000,
+            value_usd: 25_000_000.0,
+            effective_value: 50_000_000_000,
+            effective_value_usd: 25_000_000.0,
+            matched_output_value: 0,
+            input_count: 1,
+            output_count: 2,
+            witness_bytes: 100,
+            inscription_bytes: 0,
+            inscription_mime: None,
+            op_return_text: None,
+            first_seen: 1_750_000_000,
+            confirmed_height: Some(900_000),
+            confirmed_at: Some(1_750_000_000),
+            confirmed_hash: Some(&block.hash),
+            classifier_version: 3,
+            coin_age_blocks: 0,
+            nonstandard_reason: None,
+            detail_meta: None,
+        };
+
+        let (upserted, removed) = commit_live_block_atomic(
+            &conn,
+            &block,
+            Some(&ext),
+            &[ins],
+            &[false_tentative_txid.as_str()],
+        )
+        .unwrap();
+        assert_eq!((upserted, removed), (1, 1));
+        assert_eq!(max_height(&conn).unwrap(), Some(900_000));
+        assert!(query_notable_tx_by_txid(&conn, &false_tentative_txid)
+            .unwrap()
+            .is_none());
+        let saved_notable = query_notable_tx_by_txid(&conn, &flagged_txid)
+            .unwrap()
+            .expect("flagged notable saved");
+        assert_eq!(saved_notable.confirmed_height, Some(900_000));
+        assert_eq!(
+            saved_notable.confirmed_hash.as_deref(),
+            Some(block.hash.as_str())
+        );
+
+        let p2a_spends: i64 = conn
+            .query_row(
+                "SELECT p2a_spend_count FROM block_extended_stats WHERE height = 900000",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(p2a_spends, 2);
+
+        let daily_block_count: i64 = conn
+            .query_row(
+                "SELECT block_count FROM daily_blocks WHERE day = date(1750000000, 'unixepoch')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(daily_block_count, 1);
+
+        let daily_cj: i64 = conn
+            .query_row(
+                "SELECT coinjoin_tx_count FROM daily_extended_stats WHERE date = date(1750000000, 'unixepoch')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(daily_cj, 1);
     }
 }
