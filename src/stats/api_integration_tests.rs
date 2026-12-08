@@ -165,6 +165,12 @@ impl TestApp {
                 &[CacheTag::OnNewBlock],
                 Some(64),
             );
+        let tx_not_found_cache = cb.cache_with_capacity::<String, ()>(
+            "tx_not_found",
+            Duration::from_secs(30),
+            &[CacheTag::OnNewBlock],
+            Some(256),
+        );
         let extended_series_cache = cb
             .cache::<(u64, u64, bool), types::ExtendedSeriesData>(
                 "extended_series",
@@ -218,6 +224,8 @@ impl TestApp {
             mining_price_cache,
             daily_price_table_cache,
             tx_detail_cache,
+            tx_not_found_cache,
+            interactive_rpc_sem: Arc::new(tokio::sync::Semaphore::new(4)),
             extended_series_cache,
             merged_mining_cache,
             horizon_bit_scan_cache,
@@ -2396,4 +2404,172 @@ async fn tx_detail_distinguishes_zero_fee_truc_from_unenriched_and_degrades_clea
     assert!(b2["total_input"].is_null());
     assert_eq!(b2["input_items"][0]["label"], "44444444\u{2026}:7");
     assert!(b2["input_items"][0]["value"].is_null());
+}
+
+#[tokio::test]
+async fn health_endpoint_reports_ok_with_tip_metadata() {
+    let app = TestApp::new();
+    for i in 0..3u64 {
+        seed_block(
+            &app,
+            840_000 + i,
+            &test_hex(0x10 + i),
+            1_713_571_767 + i * 600,
+        );
+    }
+
+    let (status, body) = app.get("/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["db_ok"], true);
+    assert_eq!(body["db_block_count"], 3);
+    assert_eq!(body["db_tip_height"], 840_002);
+    assert!(body["heartbeat"].is_object());
+}
+
+#[tokio::test]
+async fn blocks_and_signaling_reject_reversed_and_overwide_ranges() {
+    let app = TestApp::new();
+    for i in 0..5u64 {
+        seed_block(
+            &app,
+            840_000 + i,
+            &test_hex(0x20 + i),
+            1_713_571_767 + i * 600,
+        );
+    }
+
+    let (st_rev, _) = app.get("/blocks?from=840004&to=840000").await;
+    assert_eq!(st_rev, StatusCode::BAD_REQUEST);
+
+    let (st_wide, _) = app.get("/blocks?from=0&to=999999").await;
+    assert_eq!(st_wide, StatusCode::BAD_REQUEST);
+
+    let (st_sig_rev, _) =
+        app.get("/signaling?bit=2&from=840004&to=840000").await;
+    assert_eq!(st_sig_rev, StatusCode::BAD_REQUEST);
+
+    let (st_sig_wide, _) = app.get("/signaling?bit=2&from=0&to=999999").await;
+    assert_eq!(st_sig_wide, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn cache_stats_rejects_proxied_non_loopback_requests() {
+    let app = TestApp::new();
+
+    // Direct request (no proxy header) succeeds for local probes/tests.
+    let (st_local, _) = app.get("/cache-stats").await;
+    assert_eq!(st_local, StatusCode::OK);
+
+    // Proxied request with a public X-Forwarded-For is rejected with 403.
+    let req = Request::builder()
+        .uri("/cache-stats")
+        .header("x-forwarded-for", "203.0.113.42")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Proxied request with loopback X-Real-IP is still permitted.
+    let req_lo = Request::builder()
+        .uri("/cache-stats")
+        .header("x-real-ip", "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    let resp_lo = app.router.clone().oneshot(req_lo).await.unwrap();
+    assert_eq!(resp_lo.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn tx_detail_parses_http500_minus_five_without_retry_and_negative_caches()
+{
+    let store = Arc::new(HeartbeatStore::new());
+    let missing_txid = test_hex(0x99);
+    let rpc_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&rpc_calls);
+
+    // Simulate real Bitcoin Core behavior: HTTP 500 carrying JSON-RPC code -5.
+    let (rpc_url, server) = spawn_mock_rpc(move |_req| {
+        calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({
+                "result": null,
+                "error": {
+                    "code": -5,
+                    "message": "No such mempool or blockchain transaction."
+                },
+                "id": "bitcoin_stats"
+            }),
+        )
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+
+    // First lookup: Core returns HTTP 500 with code -5 -> mapped to 404 with
+    // exactly 1 RPC (no verbosity=true fallback retry!).
+    let r1 = app
+        .send(
+            Request::builder()
+                .uri(format!("/tx/{missing_txid}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r1.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        rpc_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "HTTP-500 JSON-RPC -5 must not trigger a second verbosity=true fallback RPC"
+    );
+
+    // Second lookup within 30s hits the negative cache -> 404 with 0 extra RPCs.
+    let r2 = app
+        .send(
+            Request::builder()
+                .uri(format!("/tx/{missing_txid}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r2.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        rpc_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "negative cache must absorb repeated lookups for a -5 missing txid"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn tx_detail_returns_503_with_retry_after_on_upstream_outage() {
+    let store = Arc::new(HeartbeatStore::new());
+    let txid = test_hex(0xaa);
+
+    // Simulate Start9 gateway outage (HTTP 502 with non-JSON-RPC error body).
+    let (rpc_url, server) = spawn_mock_rpc(|_req| {
+        (
+            StatusCode::BAD_GATEWAY,
+            serde_json::json!({"bad_gateway": true}),
+        )
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+    let req = Request::builder()
+        .uri(format!("/tx/{txid}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.router.clone().oneshot(req).await.unwrap();
+    server.abort();
+
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("2")
+    );
+    // Outage errors must NOT poison the negative cache.
+    assert!(app.state.tx_not_found_cache.get(&txid).is_none());
 }

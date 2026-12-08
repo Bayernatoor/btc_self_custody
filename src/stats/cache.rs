@@ -230,13 +230,44 @@ where
         // caller's fetcher runs; concurrent callers' fetchers are
         // dropped without running (the OnceCell observes the first
         // initialization).
-        let slot: Arc<tokio::sync::OnceCell<V>> = {
+        //
+        // An RAII guard guarantees cleanup even if the caller future is
+        // dropped mid-await (e.g. HTTP client disconnect) or panics, and
+        // only removes an uninitialized slot when this caller is the last
+        // holder so concurrent waiters keep sharing one retry slot on error.
+        struct InflightGuard<'a, K: Eq + Hash, V> {
+            inflight: &'a Mutex<HashMap<K, Arc<tokio::sync::OnceCell<V>>>>,
+            key: K,
+            slot: Arc<tokio::sync::OnceCell<V>>,
+        }
+
+        impl<K: Eq + Hash, V> Drop for InflightGuard<'_, K, V> {
+            fn drop(&mut self) {
+                let mut inflight =
+                    self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(current) = inflight.get(&self.key) {
+                    if Arc::ptr_eq(current, &self.slot)
+                        && (self.slot.initialized()
+                            || Arc::strong_count(&self.slot) <= 2)
+                    {
+                        inflight.remove(&self.key);
+                    }
+                }
+            }
+        }
+
+        let guard = {
             let mut inflight =
                 self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            inflight
+            let slot = inflight
                 .entry(key.clone())
                 .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new()))
-                .clone()
+                .clone();
+            InflightGuard {
+                inflight: &self.inflight,
+                key: key.clone(),
+                slot,
+            }
         };
 
         // Snapshot the generation before fetching. If an invalidation lands
@@ -244,7 +275,8 @@ where
         // invalidation state and must not be installed.
         let generation_at_start = self.generation.load(Ordering::Acquire);
 
-        let result = slot
+        let result = guard
+            .slot
             .get_or_try_init(|| async {
                 let fresh = fetcher().await?;
                 {
@@ -275,20 +307,7 @@ where
             .await
             .cloned();
 
-        // Remove the slot now that the value (or error) has been
-        // observed. A subsequent caller will create a fresh slot.
-        // Compare data pointers (dyn-fat-pointer-safe via addr_eq)
-        // to avoid removing a different slot installed after ours.
-        {
-            let mut inflight =
-                self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(current) = inflight.get(&key) {
-                if Arc::ptr_eq(current, &slot) {
-                    inflight.remove(&key);
-                }
-            }
-        }
-
+        drop(guard);
         result
     }
 
@@ -1153,5 +1172,29 @@ mod tests {
         let g2 = cache.generation.load(Ordering::Acquire);
         assert!(g2 > g1, "invalidate_keys must bump generation");
         assert_eq!(cache.stats().size, 1);
+    }
+
+    #[tokio::test]
+    async fn get_or_compute_cleans_inflight_on_future_drop() {
+        let cache: Arc<Cache<String, i32>> =
+            Arc::new(Cache::new("drop-clean", Duration::from_secs(60)));
+        let c2 = Arc::clone(&cache);
+        let handle = tokio::spawn(async move {
+            let _ = c2
+                .get_or_compute("hung".to_string(), || async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok::<i32, std::convert::Infallible>(1)
+                })
+                .await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(cache.inflight.lock().unwrap().len(), 1);
+        handle.abort();
+        let _ = handle.await;
+        assert_eq!(
+            cache.inflight.lock().unwrap().len(),
+            0,
+            "dropping a get_or_compute future mid-flight must not leak inflight entries"
+        );
     }
 }

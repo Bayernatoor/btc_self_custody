@@ -57,6 +57,11 @@ struct SlotInner<T> {
 /// Minimum wait between background SWR retry attempts after an upstream error.
 const SWR_ERROR_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
+/// Short cooldown after a cold-start (no cached value) upstream error so a
+/// burst of concurrent waiters does not serialize into N back-to-back RPCs
+/// against an unreachable or overloaded node.
+const COLD_ERROR_COOLDOWN: Duration = Duration::from_secs(2);
+
 /// Snapshot of a slot's counters for the `/api/stats/cache-stats` endpoint.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SlotStats {
@@ -147,6 +152,15 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                 }
                 if state.in_flight {
                     Action::Wait
+                } else if state.last.is_none()
+                    && state
+                        .last_error_at
+                        .is_some_and(|at| at.elapsed() < COLD_ERROR_COOLDOWN)
+                {
+                    return Err(StatsError::Rpc(
+                        "upstream RPC temporarily unavailable (cooldown)"
+                            .to_string(),
+                    ));
                 } else {
                     state.in_flight = true;
                     self.misses.fetch_add(1, Ordering::Relaxed);
@@ -307,6 +321,17 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
 
         // Cold start: no previous value exists yet, so wait for the first fetch.
         self.get_or_fetch(ttl, fetch).await
+    }
+
+    /// Seed the slot with an externally fetched value (e.g. background refresher),
+    /// clearing any prior invalidation or error state and waking waiters.
+    pub fn seed(&self, val: T) {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.last = Some((val, Instant::now()));
+        state.invalidated = false;
+        state.last_error_at = None;
+        drop(state);
+        self.notify.notify_waiters();
     }
 
     /// Marks the cached entry stale so the next caller refreshes upstream,
@@ -827,6 +852,34 @@ mod tests {
         assert_eq!(v2, 5);
         assert!(s2);
         assert_eq!(slot.stats().errors, 1);
+    }
+
+    #[tokio::test]
+    async fn cold_error_cooldown_prevents_waiter_storm() {
+        let slot = Arc::new(CachedSlot::<i32>::new());
+        let calls = Arc::new(AtomicU32::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let s = Arc::clone(&slot);
+            let c = Arc::clone(&calls);
+            handles.push(tokio::spawn(async move {
+                s.get_or_fetch(Duration::from_secs(60), || async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    Err(StatsError::Rpc("node unreachable".into()))
+                })
+                .await
+            }));
+        }
+        let results = futures::future::join_all(handles).await;
+        for r in results {
+            assert!(r.unwrap().is_err());
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "cold-start waiters must hit cooldown instead of serializing N upstream RPCs"
+        );
     }
 
     // ---- LruSlot tests ----

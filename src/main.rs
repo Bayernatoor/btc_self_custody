@@ -7,7 +7,7 @@
 /// Content-Security-Policy for SSR HTML and API responses.
 ///
 /// External origins audited from `src/app.rs`, `style/tailwind.css`, and `assets/js/`:
-/// - ECharts 5 CDN (`https://cdn.jsdelivr.net`, SRI-pinned)
+/// - ECharts 5.6.0 is self-hosted under `/js/vendor/echarts.min.js` (`'self'`)
 /// - PoeticMetric analytics (`https://www.poeticmetric.com`, `https://poeticmetric.com`, `https://api.poeticmetric.com`)
 /// - Google Fonts stylesheet + font files (`https://fonts.googleapis.com`, `https://fonts.gstatic.com`)
 /// - Leptos hydration (`'unsafe-inline'`, `'wasm-unsafe-eval'`), inline SVG/PNG data URIs (`data:`), and chart/table exports (`blob:`)
@@ -16,7 +16,7 @@
 #[cfg(all(feature = "ssr", not(debug_assertions)))]
 const CONTENT_SECURITY_POLICY: &str = concat!(
     "default-src 'self'; ",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://www.poeticmetric.com https://poeticmetric.com; ",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.poeticmetric.com https://poeticmetric.com; ",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ",
     "font-src 'self' https://fonts.gstatic.com data:; ",
     "img-src 'self' data: blob:; ",
@@ -32,7 +32,7 @@ const CONTENT_SECURITY_POLICY: &str = concat!(
 #[cfg(all(feature = "ssr", debug_assertions))]
 const CONTENT_SECURITY_POLICY: &str = concat!(
     "default-src 'self'; ",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://www.poeticmetric.com https://poeticmetric.com; ",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.poeticmetric.com https://poeticmetric.com; ",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ",
     "font-src 'self' https://fonts.gstatic.com data:; ",
     "img-src 'self' data: blob:; ",
@@ -198,5 +198,6 @@ mod tests {
         assert!(csp.contains("object-src 'none'"));
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("base-uri 'self'"));
+        assert!(!csp.contains("cdn.jsdelivr.net"));
     }
 }

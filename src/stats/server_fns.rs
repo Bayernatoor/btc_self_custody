@@ -402,24 +402,19 @@ pub async fn fetch_live_stats() -> Result<LiveStats, ServerFnError> {
         }
     };
 
-    // Price cache: 60s TTL + per-key singleflight inside Cache. The
-    // 90s background refresh task writes independently. On fetch
-    // failure we surface 0.0 since the TTL-evicted cache has nothing
-    // to fall back to; the next background refresh recovers within 90s.
-    let price_usd = {
-        let state_for_price = std::sync::Arc::clone(&state);
-        state
-            .price_cache
-            .clone()
-            .get_or_compute((), move || async move {
-                state_for_price.rpc.fetch_price().await
-            })
-            .await
-            .map(|p| p.usd)
-            .unwrap_or_else(|e| {
-                tracing::warn!("Failed to fetch price: {e}");
-                0.0
-            })
+    // Price via CachedSlot SWR (60s TTL, 5s timeout, stale-on-error) so a
+    // mempool.space outage never stalls live stats for 30s or drops price to 0
+    // while a previous reading exists.
+    let price_usd = match state.rpc.fetch_price_cached_swr().await {
+        Ok((price, _stale)) => {
+            let usd = price.usd;
+            state.price_cache.insert((), price);
+            usd
+        }
+        Err(e) => {
+            tracing::warn!("Failed to fetch price: {e}");
+            state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0)
+        }
     };
 
     const MAX_SUPPLY: f64 = 21_000_000.0;
@@ -534,6 +529,14 @@ pub async fn fetch_signaling(
 ) -> Result<(Vec<SignalingBlock>, PeriodStats), ServerFnError> {
     if version_bit_out_of_range(bit) {
         return Err(bad_request(&format!("bit must be 0..={MAX_VERSION_BIT}")));
+    }
+    if from > to {
+        return Err(bad_request("from must not exceed to"));
+    }
+    if signaling_range_too_large(from, to) {
+        return Err(bad_request(&format!(
+            "Signaling range too large (max {MAX_SIGNALING_RANGE} blocks)"
+        )));
     }
     let state = state().await?;
 

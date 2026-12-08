@@ -106,10 +106,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
                 <meta name="apple-mobile-web-app-title" content="HODL BTC"/>
 
-                // ECharts for stats dashboard
-                <script defer src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"
-                    integrity="sha384-pPi0zxBAoDu6+JXW/C68UZLvBUUtU+7zonhif43rqj7pxsGyqyqzcian2Rj37Rss"
-                    crossorigin="anonymous"></script>
+                // ECharts 5.6.0 (self-hosted to eliminate floating CDN/SRI breakage)
+                <script defer src="/js/vendor/echarts.min.js"></script>
                 <script defer src="/js/stats.js"></script>
 
                 // Fallback for browsers without WebAssembly (e.g. Vanadium)

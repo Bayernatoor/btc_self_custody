@@ -20,7 +20,17 @@ pub fn chart_desc(
     })
 }
 
+/// Return `true` when the range preset represents the full history from Genesis.
+pub fn is_all_range(range: &str) -> bool {
+    range == "all"
+}
+
 /// Convert a range string (1d, 1w, 1m, etc.) to approximate block count.
+///
+/// `"all"` and `"custom"` return `u64::MAX` so they never silently clip early
+/// blocks once chain height passes 1,000,000 (or timestamp arithmetic passes
+/// ~19 years). Callers computing timestamps must check [`is_all_range`] or use
+/// `saturating_mul(600)`.
 pub fn range_to_blocks(range: &str) -> u64 {
     match range {
         "1d" => 144,
@@ -43,8 +53,8 @@ pub fn range_to_blocks(range: &str) -> u64 {
         "2y" => 105_120,
         "5y" => 262_800,
         "10y" => 525_600,
-        "all" => 999_999,
-        "custom" => 999_999, // custom ranges always use daily aggregates
+        "all" => u64::MAX,
+        "custom" => u64::MAX, // custom ranges always use daily aggregates
         _ => 12_960,
     }
 }
@@ -169,7 +179,19 @@ mod tests {
         assert_eq!(range_to_blocks("1d"), 144);
         assert_eq!(range_to_blocks("1w"), 1_008);
         assert_eq!(range_to_blocks("1y"), 52_560);
-        assert_eq!(range_to_blocks("all"), 999_999);
+        assert_eq!(range_to_blocks("all"), u64::MAX);
+        assert!(is_all_range("all"));
+        assert!(!is_all_range("1y"));
+    }
+
+    #[test]
+    fn all_range_reaches_genesis_past_block_one_million() {
+        let max_height = 1_500_000u64;
+        let latest_ts = 2_000_000_000u64; // year 2033
+        let n = range_to_blocks("all");
+        assert_eq!(max_height.saturating_sub(n), 0);
+        assert_eq!(latest_ts.saturating_sub(n.saturating_mul(600)), 0);
+        assert!(uses_daily_aggregates(n));
     }
 
     #[test]
@@ -257,12 +279,20 @@ pub async fn resolve_window(
     custom_to: Option<String>,
     stats: &crate::stats::types::StatsSummary,
 ) -> Result<(u64, u64, u64, u64), String> {
+    if is_all_range(range) {
+        return Ok((
+            stats.min_height,
+            stats.max_height,
+            0,
+            stats.latest_timestamp,
+        ));
+    }
     let n = range_to_blocks(range);
     if range != "custom" {
         return Ok((
             stats.min_height.max(stats.max_height.saturating_sub(n)),
             stats.max_height,
-            stats.latest_timestamp.saturating_sub(n * 600),
+            stats.latest_timestamp.saturating_sub(n.saturating_mul(600)),
             stats.latest_timestamp,
         ));
     }

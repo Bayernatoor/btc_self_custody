@@ -85,8 +85,8 @@ self.addEventListener('fetch', function(event) {
         return;
     }
 
-    // Other static assets: cache-first (images, fonts, small JS helpers)
-    if (PRECACHE_ASSETS.indexOf(url.pathname) !== -1) {
+    // Other static assets: cache-first (images, fonts, small JS helpers, vendored immutable libs)
+    if (PRECACHE_ASSETS.indexOf(url.pathname) !== -1 || url.pathname.startsWith('/js/vendor/')) {
         event.respondWith(
             caches.match(event.request).then(function(cached) {
                 return cached || fetch(event.request).then(function(response) {

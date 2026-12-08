@@ -1302,6 +1302,16 @@ pub struct ReadingsSnapshot {
 /// page for three days each February. Keep these as one value.
 pub const MAX_PER_BLOCK_RANGE: u64 = 5_000;
 
+/// Maximum height span accepted by `/api/stats/signaling` and `fetch_signaling`
+/// (4 full 2,016-block difficulty retarget periods). Prevents unbounded full-chain
+/// vector allocations and cache-key OOMs on the 4 GB VPS.
+pub const MAX_SIGNALING_RANGE: u64 = 8_064;
+
+/// Whether a signaling height range exceeds [`MAX_SIGNALING_RANGE`].
+pub fn signaling_range_too_large(from: u64, to: u64) -> bool {
+    to.saturating_sub(from) > MAX_SIGNALING_RANGE
+}
+
 /// Highest version bit BIP9 can signal on.
 ///
 /// A block's `nVersion` is 32 bits, but the top three are the version-bits

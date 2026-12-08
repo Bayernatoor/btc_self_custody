@@ -87,25 +87,47 @@ pub enum StatsError {
     /// Maps to 404 and echoes the message, same constraint as `BadRequest`.
     #[error("{0}")]
     NotFound(String),
+
+    /// Access to an operator-only endpoint was rejected (e.g. non-loopback
+    /// request to `/api/stats/cache-stats`). Maps to 403.
+    #[error("{0}")]
+    Forbidden(String),
 }
 
 impl IntoResponse for StatsError {
     fn into_response(self) -> Response {
+        if let Self::Forbidden(message) = &self {
+            tracing::warn!("Forbidden request: {message}");
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({ "error": message })),
+            )
+                .into_response();
+        }
         if let Self::NotFound(message) = &self {
             tracing::debug!("Not found: {message}");
-            let body = json!({ "error": message });
-            return (StatusCode::NOT_FOUND, body.to_string()).into_response();
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({ "error": message })),
+            )
+                .into_response();
         }
         if let Self::BadRequest(message) = &self {
             // Caller's fault, so `warn` rather than `error`: these are
             // expected traffic and must not bury genuine faults in the log.
             tracing::warn!("Rejected request: {message}");
-            let body = json!({ "error": message });
-            return (StatusCode::BAD_REQUEST, body.to_string()).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "error": message })),
+            )
+                .into_response();
         }
         tracing::error!("{self}");
         // Return generic message to avoid leaking internal details (IPs, paths, SQL errors)
-        let body = json!({ "error": "Internal server error" });
-        (StatusCode::INTERNAL_SERVER_ERROR, body.to_string()).into_response()
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(json!({ "error": "Internal server error" })),
+        )
+            .into_response()
     }
 }

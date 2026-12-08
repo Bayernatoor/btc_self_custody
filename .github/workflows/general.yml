@@ -40,5 +40,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # --all-targets so test code is linted too. ssr is the default feature, but
       # naming it keeps the command honest about what is being checked.
-      - name: Linting
+      - name: Linting (SSR)
         run: cargo clippy --features ssr --all-targets -- -D warnings
+
+  clippy-wasm:
+    name: Clippy (WASM hydrate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Linting (WASM)
+        run: cargo clippy --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
+
+  js-tests:
+    name: JS module & Heartbeat tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Probe JS modules
+        run: node scripts/probe-js-modules.mjs
+      - name: Heartbeat carry & soak suite
+        run: node scripts/test-heartbeat-carry.mjs
+      - name: Heartbeat feed escaping
+        run: node scripts/test-heartbeat-feed-escaping.mjs

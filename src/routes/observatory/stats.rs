@@ -554,11 +554,10 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 .unwrap_or(now_rounded);
             return (from, to);
         }
-        let n = range_to_blocks(&r);
-        let seconds = n * 600;
-        let from = if n >= 999_999 {
+        let from = if is_all_range(&r) {
             0
         } else {
+            let seconds = range_to_blocks(&r).saturating_mul(600);
             now_rounded.saturating_sub(seconds)
         };
         (from, now_rounded)

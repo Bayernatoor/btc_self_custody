@@ -202,6 +202,12 @@ pub async fn init() -> Option<(
         &[CacheTag::OnNewBlock],
         Some(256),
     );
+    let tx_not_found_cache = cb.cache_with_capacity::<String, ()>(
+        "tx_not_found",
+        Duration::from_secs(30),
+        &[CacheTag::OnNewBlock],
+        Some(4_096),
+    );
     let extended_series_cache = cb
         .cache::<(u64, u64, bool), types::ExtendedSeriesData>(
             "extended_series",
@@ -254,6 +260,8 @@ pub async fn init() -> Option<(
         mining_price_cache,
         daily_price_table_cache,
         tx_detail_cache,
+        tx_not_found_cache,
+        interactive_rpc_sem: Arc::new(tokio::sync::Semaphore::new(4)),
         extended_series_cache,
         merged_mining_cache,
         horizon_bit_scan_cache,
@@ -294,6 +302,7 @@ pub async fn init() -> Option<(
 /// test setup.
 pub(crate) fn build_api_router(state: Arc<StatsState>) -> Router {
     Router::new()
+        .route("/health", get(api::get_health))
         .route("/blocks", get(api::get_blocks))
         .route("/blocks/{height}", get(api::get_block_detail))
         .route("/stats", get(api::get_stats))
@@ -402,16 +411,36 @@ pub fn spawn_background_tasks(
         });
     }
 
-    // UTXO refresh every 10 minutes
+    // UTXO refresh every 6 hours (gettxoutsetinfo scans ~170M UTXOs on Start9).
+    // Delay the initial scan 90s after boot so startup cache-warming and ZMQ
+    // seeding don't collide with a heavy cs_main UTXO scan. Retry every 10
+    // minutes only if no reading has succeeded yet.
     {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
+            const UTXO_BOOT_DELAY: std::time::Duration =
+                std::time::Duration::from_secs(90);
+            const UTXO_REFRESH_INTERVAL: std::time::Duration =
+                std::time::Duration::from_secs(21_600);
+            const UTXO_RETRY_INTERVAL: std::time::Duration =
+                std::time::Duration::from_secs(600);
+            tokio::time::sleep(UTXO_BOOT_DELAY).await;
             loop {
-                match state.rpc.get_txout_set_info().await {
-                    Ok(info) => state.utxo_count.insert((), info.txouts),
-                    Err(e) => tracing::warn!("UTXO refresh failed: {e}"),
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                let wait = match state.rpc.get_txout_set_info().await {
+                    Ok(info) => {
+                        state.utxo_count.insert((), info.txouts);
+                        UTXO_REFRESH_INTERVAL
+                    }
+                    Err(e) => {
+                        tracing::warn!("UTXO refresh failed: {e}");
+                        if state.utxo_count.get(&()).is_some() {
+                            UTXO_REFRESH_INTERVAL
+                        } else {
+                            UTXO_RETRY_INTERVAL
+                        }
+                    }
+                };
+                tokio::time::sleep(wait).await;
             }
         });
     }

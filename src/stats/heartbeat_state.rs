@@ -26,6 +26,14 @@ pub const MAX_REPLAY_EVENTS: usize = 10_000;
 /// of large `BlockInclusion` frames cannot exhaust droplet RAM.
 pub const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum number of deltas replayed inline to a single reconnecting SSE client.
+/// Clients further behind receive `resync_required` so they fetch the pre-compressed
+/// snapshot instead of pinning multi-megabyte replay slices in slow connections.
+pub const MAX_SUBSCRIBER_REPLAY_EVENTS: usize = 1_500;
+
+/// Maximum total serialized bytes replayed inline to a single reconnecting SSE client.
+pub const MAX_SUBSCRIBER_REPLAY_BYTES: usize = 2 * 1024 * 1024;
+
 /// Capacity of the live broadcast channel fanning deltas and resync signals out
 /// to connected SSE subscribers.
 pub const LIVE_CHANNEL_CAPACITY: usize = 4_096;
@@ -65,6 +73,16 @@ impl std::ops::Deref for SerializedDelta {
     fn deref(&self) -> &Self::Target {
         &self.delta
     }
+}
+
+/// In-memory Heartbeat health metrics surfaced by `GET /api/stats/health`.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct HeartbeatHealthSummary {
+    pub initialized: bool,
+    pub coverage: &'static str,
+    pub member_count: usize,
+    pub seq: u64,
+    pub last_tx_age_secs: Option<u64>,
 }
 
 /// Pre-serialized `resync_required` SSE payload shared across live subscribers.
@@ -272,6 +290,26 @@ impl HeartbeatStore {
     /// Whether at least one authoritative checkpoint has been installed.
     pub fn is_initialized(&self) -> bool {
         self.read_inner().initialized
+    }
+
+    /// Lightweight health summary for `GET /api/stats/health` (strictly in-memory).
+    pub fn health_summary(&self) -> HeartbeatHealthSummary {
+        let inner = self.read_inner();
+        let coverage = match inner.mirror.coverage() {
+            Coverage::Complete => "complete",
+            Coverage::Partial { .. } => "partial",
+            Coverage::Unknown { .. } => "unknown",
+        };
+        let member_count = inner.mirror.members().len();
+        let last_tx_age_secs =
+            inner.arrival_times.back().map(|t| t.elapsed().as_secs());
+        HeartbeatHealthSummary {
+            initialized: inner.initialized,
+            coverage,
+            member_count,
+            seq: inner.seq,
+            last_tx_age_secs,
+        }
     }
 
     /// True when at least one pending block was observed within `max_wait_secs`
@@ -562,12 +600,30 @@ impl HeartbeatStore {
         }
 
         let start_idx = (first_needed - front.delta.seq) as usize;
-        let replay: Vec<Arc<SerializedDelta>> = inner
-            .replay
-            .iter()
-            .skip(start_idx)
-            .map(|entry| Arc::clone(&entry.delta))
-            .collect();
+        let needed_events = inner.replay.len().saturating_sub(start_idx);
+        if needed_events > MAX_SUBSCRIBER_REPLAY_EVENTS {
+            return SubscribeResult::Resync(ResyncRequired {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: inner.stream_epoch.clone(),
+                reason: "replay_too_large".to_string(),
+                latest_seq: inner.seq,
+            });
+        }
+
+        let mut total_bytes: usize = 0;
+        let mut replay = Vec::with_capacity(needed_events);
+        for entry in inner.replay.iter().skip(start_idx) {
+            total_bytes = total_bytes.saturating_add(entry.approx_bytes);
+            if total_bytes > MAX_SUBSCRIBER_REPLAY_BYTES {
+                return SubscribeResult::Resync(ResyncRequired {
+                    protocol_version: PROTOCOL_VERSION,
+                    stream_epoch: inner.stream_epoch.clone(),
+                    reason: "replay_too_large".to_string(),
+                    latest_seq: inner.seq,
+                });
+            }
+            replay.push(Arc::clone(&entry.delta));
+        }
 
         debug_assert_eq!(replay.first().map(|d| d.seq), Some(first_needed));
         debug_assert_eq!(replay.last().map(|d| d.seq), Some(inner.seq));
@@ -2421,5 +2477,35 @@ mod tests {
             }
         }
         assert_eq!(store.snapshot().stream_epoch, epoch_before);
+    }
+
+    #[test]
+    fn subscribe_from_requests_resync_when_subscriber_replay_exceeds_event_cap()
+    {
+        let store = HeartbeatStore::new();
+        store.install_checkpoint(&[], true, 1_700_000_000);
+        let (epoch, start_seq) = store.current_revision();
+        for i in 0..(MAX_SUBSCRIBER_REPLAY_EVENTS + 5) {
+            store.observe_add(format!("{i:064x}"), 1_700_000_001);
+        }
+        match store.subscribe_from(Some(&epoch), Some(start_seq)) {
+            SubscribeResult::Resync(r) => {
+                assert_eq!(r.reason, "replay_too_large");
+                assert_eq!(r.stream_epoch, epoch);
+            }
+            SubscribeResult::Stream { .. } => {
+                panic!("expected replay_too_large ResyncRequired")
+            }
+        }
+        // A recent cursor within the cap still replays inline cleanly.
+        let (_, latest_seq) = store.current_revision();
+        match store.subscribe_from(Some(&epoch), Some(latest_seq - 10)) {
+            SubscribeResult::Stream { replay, .. } => {
+                assert_eq!(replay.len(), 10);
+            }
+            SubscribeResult::Resync(r) => {
+                panic!("unexpected Resync for small lag: {r:?}")
+            }
+        }
     }
 }

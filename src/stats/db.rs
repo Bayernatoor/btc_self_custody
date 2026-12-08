@@ -2438,11 +2438,7 @@ pub fn refresh_daily_day(
                 COALESCE(AVG(fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
                 AVG(brc20_bytes),
                 SUM(p2pk_value), SUM(p2tr_value), SUM(multisig_value),
-                SUM(CASE WHEN height < 210000 THEN 5000000000
-                         WHEN height < 420000 THEN 2500000000
-                         WHEN height < 630000 THEN 1250000000
-                         WHEN height < 840000 THEN 625000000
-                         ELSE 312500000 END),
+                SUM(CASE WHEN height / 210000 >= 64 THEN 0 ELSE 5000000000 >> (height / 210000) END),
                 AVG(brc20_envelope_bytes),
                 SUM(protocol_overlap_fees),
                 COALESCE(AVG(weighted_fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
@@ -2532,11 +2528,7 @@ const REBUILD_DAILY_SQL: &str = "INSERT OR REPLACE INTO daily_blocks
                 COALESCE(AVG(fee_rate_p75) FILTER (WHERE tx_count > 1), 0.0),
                 AVG(brc20_bytes),
                 SUM(p2pk_value), SUM(p2tr_value), SUM(multisig_value),
-                SUM(CASE WHEN height < 210000 THEN 5000000000
-                         WHEN height < 420000 THEN 2500000000
-                         WHEN height < 630000 THEN 1250000000
-                         WHEN height < 840000 THEN 625000000
-                         ELSE 312500000 END),
+                SUM(CASE WHEN height / 210000 >= 64 THEN 0 ELSE 5000000000 >> (height / 210000) END),
                 AVG(brc20_envelope_bytes),
                 SUM(protocol_overlap_fees),
                 COALESCE(AVG(weighted_fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
@@ -2822,11 +2814,7 @@ pub fn query_daily_aggregates(
                 AVG(p2a_count), AVG(coinbase_output_count),
                 AVG(unspendable_output_count), AVG(brc20_bytes),
                 SUM(p2pk_value), SUM(p2tr_value), SUM(multisig_value),
-                SUM(CASE WHEN height < 210000 THEN 5000000000
-                         WHEN height < 420000 THEN 2500000000
-                         WHEN height < 630000 THEN 1250000000
-                         WHEN height < 840000 THEN 625000000
-                         ELSE 312500000 END),
+                SUM(CASE WHEN height / 210000 >= 64 THEN 0 ELSE 5000000000 >> (height / 210000) END),
                 AVG(brc20_envelope_bytes),
                 SUM(protocol_overlap_fees),
                 COALESCE(AVG(weighted_fee_rate_p10) FILTER (WHERE tx_count > 1), 0.0),
@@ -7979,11 +7967,12 @@ mod tests {
             // Derived from height rather than summed from a column, because
             // there is no `subsidy` column: the schedule is consensus, and
             // `daily_blocks` has no height for a caller to derive it from.
-            // Still asserted, on the halving boundaries and the current era.
+            // Uses integer right-shift by halving era (matching Bitcoin Core's
+            // `GetBlockSubsidy` across all 33+ halvings, never capping at era 4).
             "total_subsidy" => {
-                let halvings =
-                    ["210000", "420000", "630000", "840000", "312500000"];
-                let missing: Vec<&str> = halvings
+                let required =
+                    ["210000", ">= 64", "5000000000 >> (height / 210000)"];
+                let missing: Vec<&str> = required
                     .iter()
                     .copied()
                     .filter(|h| !expr.contains(h))
@@ -7992,7 +7981,7 @@ mod tests {
                     || !missing.is_empty())
                 .then(|| {
                     format!(
-                        "`total_subsidy` must sum the halving schedule by \
+                        "`total_subsidy` must sum the consensus halving shift by \
                              height; `{expr}` is missing {missing:?}"
                     )
                 });
@@ -10732,5 +10721,43 @@ mod tests {
         // quantum_safe ranks ahead of whale in Almanac notable highlights
         assert_eq!(rows[0].txid, tx_pq);
         assert_eq!(rows[1].txid, tx_whale);
+    }
+
+    #[test]
+    fn daily_blocks_subsidy_matches_consensus_past_fifth_halving() {
+        let conn = setup_db();
+        // One block per distinct UTC day across eras 0, 1, 2, 3, 4, 5, 6, 32, 33, 64.
+        let cases: &[(u64, u64, u64)] = &[
+            (0, 1_700_000_000, 5_000_000_000),
+            (210_000, 1_700_086_400, 2_500_000_000),
+            (420_000, 1_700_172_800, 1_250_000_000),
+            (630_000, 1_700_259_200, 625_000_000),
+            (840_000, 1_700_345_600, 312_500_000),
+            (1_050_000, 1_700_432_000, 156_250_000),
+            (1_260_000, 1_700_518_400, 78_125_000),
+            (6_720_000, 1_700_604_800, 1),
+            (6_930_000, 1_700_691_200, 0),
+            (13_440_000, 1_700_777_600, 0),
+        ];
+        for &(height, ts, _) in cases {
+            insert_test_block(&conn, height, ts, 3_000_000, 100, 1000);
+        }
+        rebuild_daily_blocks_force(&conn).unwrap();
+
+        let fast =
+            query_daily_aggregates_fast(&conn, 0, 9_999_999_999).unwrap();
+        let slow = query_daily_aggregates(&conn, 0, 9_999_999_999).unwrap();
+        assert_eq!(fast.len(), cases.len());
+        assert_eq!(slow.len(), cases.len());
+        for (i, &(height, _, expected)) in cases.iter().enumerate() {
+            assert_eq!(
+                fast[i].total_subsidy, expected,
+                "daily_blocks fast subsidy mismatch at height {height}"
+            );
+            assert_eq!(
+                slow[i].total_subsidy, expected,
+                "daily_blocks direct query subsidy mismatch at height {height}"
+            );
+        }
     }
 }

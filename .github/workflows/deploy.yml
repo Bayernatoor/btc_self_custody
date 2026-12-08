@@ -47,13 +47,14 @@ jobs:
         run: npm ci
 
       - name: Run tests
-        run: cargo test --lib
+        run: cargo test --features ssr
 
-      # The Heartbeat feed renders bytes chosen by whoever broadcast a
-      # transaction. cargo test cannot see JS, so this runs separately or it
-      # does not run at all.
-      - name: Heartbeat feed escaping
-        run: node scripts/test-heartbeat-feed-escaping.mjs
+      # cargo test cannot see JS modules, Heartbeat carry logic, or XSS escaping.
+      - name: JS module & Heartbeat tests
+        run: |
+          node scripts/probe-js-modules.mjs
+          node scripts/test-heartbeat-carry.mjs
+          node scripts/test-heartbeat-feed-escaping.mjs
 
       - name: Bump service-worker cache version
         run: |

@@ -625,6 +625,7 @@ fn valid_id_list(ids: &[String]) -> bool {
 #[derive(Clone)]
 pub struct BitcoinRpc {
     client: Client,
+    long_client: Client,
     request_timeout: Duration,
     url: String,
     user: String,
@@ -635,6 +636,7 @@ pub struct BitcoinRpc {
     mempool_info_cache: Arc<CachedSlot<MempoolInfo>>,
     blockchain_info_cache: Arc<CachedSlot<BlockchainInfo>>,
     network_hashps_cache: Arc<CachedSlot<f64>>,
+    price_slot: Arc<CachedSlot<PriceInfo>>,
     // estimate_smart_fee is parameterized by target blocks, so one slot is
     // held per observed target. Lazily created on first call per target.
     smart_fee_caches: Arc<Mutex<HashMap<u64, Arc<CachedSlot<f64>>>>>,
@@ -1519,6 +1521,16 @@ impl BitcoinRpc {
                 ))
                 .build()
                 .expect("Failed to build HTTP client"),
+            long_client: Client::builder()
+                .timeout(std::time::Duration::from_secs(300))
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .pool_idle_timeout(std::time::Duration::from_secs(30))
+                .tcp_keepalive(std::time::Duration::from_secs(15))
+                .local_address(std::net::IpAddr::V4(
+                    std::net::Ipv4Addr::UNSPECIFIED,
+                ))
+                .build()
+                .expect("Failed to build long-timeout HTTP client"),
             request_timeout: timeout,
             url,
             user,
@@ -1526,6 +1538,7 @@ impl BitcoinRpc {
             mempool_info_cache: Arc::new(CachedSlot::new()),
             blockchain_info_cache: Arc::new(CachedSlot::new()),
             network_hashps_cache: Arc::new(CachedSlot::new()),
+            price_slot: Arc::new(CachedSlot::new()),
             smart_fee_caches: Arc::new(Mutex::new(HashMap::new())),
             block_hash_cache: Arc::new(LruSlot::new(BLOCK_HASH_CACHE_CAPACITY)),
             block_data_cache: Arc::new(LruSlot::new(BLOCK_DATA_CACHE_CAPACITY)),
@@ -1667,12 +1680,22 @@ impl BitcoinRpc {
 
     /// Execute one read-only JSON-RPC HTTP POST, returning the raw response
     /// bytes. Retries once on a fresh TCP connection (`Connection: close`)
-    /// when a pooled keep-alive socket dies or a lightweight RPC times out.
-    async fn send_rpc_bytes(
+    /// ONLY for fast transport errors (`elapsed < 2s`, never after a full
+    /// timeout, so stalled Start9 RPC queues are never double-submitted).
+    ///
+    /// On non-2xx HTTP statuses (Bitcoin Core returns HTTP 500 with a JSON-RPC
+    /// error body such as `{"error":{"code":-5,...}}`), reads up to 64 KiB of
+    /// the error body so callers see the exact JSON-RPC error code instead of
+    /// a generic status failure.
+    async fn send_rpc_bytes_with_limit(
         &self,
         method: &str,
         body: &Value,
-    ) -> Result<impl AsRef<[u8]> + Send + 'static, StatsError> {
+        limit: Option<(usize, bool)>,
+    ) -> Result<Vec<u8>, StatsError> {
+        const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+        const FAST_RETRY_MAX_ELAPSED: Duration = Duration::from_secs(2);
+
         let lightweight = Self::is_lightweight_rpc(method);
         let attempt_timeout = if lightweight {
             self.request_timeout.min(Self::LIGHTWEIGHT_RPC_TIMEOUT)
@@ -1693,44 +1716,117 @@ impl BitcoinRpc {
                 req = req.header(reqwest::header::CONNECTION, "close");
             }
             match req.send().await {
-                Ok(resp) => {
-                    if !resp.status().is_success() {
+                Ok(mut resp) => {
+                    let status = resp.status();
+                    if !status.is_success() {
+                        let mut err_buf = Vec::new();
+                        while let Ok(Some(chunk)) = resp.chunk().await {
+                            let rem = MAX_ERROR_BODY_BYTES
+                                .saturating_sub(err_buf.len());
+                            if rem == 0 {
+                                break;
+                            }
+                            let take = chunk.len().min(rem);
+                            err_buf.extend_from_slice(&chunk[..take]);
+                            if err_buf.len() >= MAX_ERROR_BODY_BYTES {
+                                break;
+                            }
+                        }
+                        if let Ok(val) =
+                            serde_json::from_slice::<Value>(&err_buf)
+                        {
+                            if let Some(error) = val.get("error") {
+                                if !error.is_null() {
+                                    return Err(StatsError::Rpc(format!(
+                                        "RPC error: {error}"
+                                    )));
+                                }
+                            }
+                        }
                         return Err(StatsError::Rpc(format!(
-                            "RPC returned status {}",
-                            resp.status()
+                            "RPC returned status {status}"
                         )));
                     }
-                    match resp.bytes().await {
-                        Ok(bytes) => return Ok(bytes),
-                        Err(e)
-                            if attempt == 0
-                                && (lightweight
-                                    || started.elapsed()
-                                        < Duration::from_secs(5)) =>
+
+                    if let Some((max_bytes, is_checkpoint)) = limit {
+                        let initial_cap = match resp.content_length() {
+                            Some(len) if len > max_bytes as u64 => {
+                                return Err(if is_checkpoint {
+                                    StatsError::CheckpointCapacity
+                                } else {
+                                    StatsError::Rpc(format!(
+                                        "{method} response exceeded {max_bytes} byte limit"
+                                    ))
+                                });
+                            }
+                            Some(len) => len as usize,
+                            None => 0,
+                        };
+                        let mut bytes = Vec::with_capacity(initial_cap);
+                        let read_err = loop {
+                            match resp.chunk().await {
+                                Ok(Some(chunk)) => {
+                                    if chunk.len()
+                                        > max_bytes.saturating_sub(bytes.len())
+                                    {
+                                        return Err(if is_checkpoint {
+                                            StatsError::CheckpointCapacity
+                                        } else {
+                                            StatsError::Rpc(format!(
+                                                "{method} response exceeded {max_bytes} byte limit"
+                                            ))
+                                        });
+                                    }
+                                    bytes.extend_from_slice(&chunk);
+                                }
+                                Ok(None) => return Ok(bytes),
+                                Err(e) => break e,
+                            }
+                        };
+                        if attempt == 0
+                            && !read_err.is_timeout()
+                            && started.elapsed() < FAST_RETRY_MAX_ELAPSED
                         {
                             tracing::debug!(
                                 method,
                                 elapsed_ms = started.elapsed().as_millis(),
-                                "RPC body read failed ({e}); retrying on fresh connection"
+                                "RPC chunk read failed ({read_err}); retrying on fresh connection"
                             );
                             fresh_connection = true;
+                            continue;
                         }
-                        Err(e) => return Err(StatsError::Http(e)),
+                        return Err(StatsError::Http(read_err));
+                    } else {
+                        match resp.bytes().await {
+                            Ok(bytes) => return Ok(bytes.to_vec()),
+                            Err(e)
+                                if attempt == 0
+                                    && !e.is_timeout()
+                                    && started.elapsed()
+                                        < FAST_RETRY_MAX_ELAPSED =>
+                            {
+                                tracing::debug!(
+                                    method,
+                                    elapsed_ms = started.elapsed().as_millis(),
+                                    "RPC body read failed ({e}); retrying on fresh connection"
+                                );
+                                fresh_connection = true;
+                            }
+                            Err(e) => return Err(StatsError::Http(e)),
+                        }
                     }
                 }
                 Err(e)
                     if attempt == 0
-                        && (e.is_timeout()
-                            || e.is_connect()
+                        && !e.is_timeout()
+                        && (e.is_connect()
                             || e.is_request()
                             || e.is_body())
-                        && (lightweight
-                            || started.elapsed() < Duration::from_secs(5)) =>
+                        && started.elapsed() < FAST_RETRY_MAX_ELAPSED =>
                 {
                     tracing::debug!(
                         method,
                         elapsed_ms = started.elapsed().as_millis(),
-                        timeout = e.is_timeout(),
                         connect = e.is_connect(),
                         "RPC transport error ({e}); retrying on fresh connection"
                     );
@@ -1740,6 +1836,14 @@ impl BitcoinRpc {
             }
         }
         unreachable!("loop returns on attempt 1")
+    }
+
+    async fn send_rpc_bytes(
+        &self,
+        method: &str,
+        body: &Value,
+    ) -> Result<Vec<u8>, StatsError> {
+        self.send_rpc_bytes_with_limit(method, body, None).await
     }
 
     /// Send a JSON-RPC 1.0 request to Bitcoin Core.
@@ -3006,25 +3110,14 @@ impl BitcoinRpc {
                 })
             })
             .collect();
-        let mut response = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&batch)
-            .send()
-            .await?
-            .error_for_status()?;
         const LIMIT: usize = 4 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > LIMIT.saturating_sub(bytes.len()) {
-                return Err(StatsError::Rpc(
-                    "getmempoolentry batch response exceeded 4 MiB limit"
-                        .into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = self
+            .send_rpc_bytes_with_limit(
+                "getmempoolentry",
+                &Value::Array(batch),
+                Some((LIMIT, false)),
+            )
+            .await?;
         let replies: Vec<EntryReply> = serde_json::from_slice(&bytes)
             .map_err(|e| StatsError::Rpc(e.to_string()))?;
         let mut out: Vec<(String, Option<MempoolEntryInfo>)> =
@@ -3198,33 +3291,17 @@ impl BitcoinRpc {
             {"jsonrpc":"1.0", "id":1, "method":"getmempoolinfo", "params":[]},
             {"jsonrpc":"1.0", "id":2, "method":"getrawmempool", "params":[false, true]}
         ]);
-        let mut response = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&batch)
-            .send()
-            .await?
-            .error_for_status()?;
         // Bound even chunked bodies before decoding. A cap is an incomplete
         // observation, never a truncated checkpoint substituted for Core's set.
         const LIMIT: usize =
             super::heartbeat_membership::MAX_MEMBERS * 70 + 16_384;
-        // Bound pre-allocation to LIMIT; trusts owner node Content-Length below that cap.
-        let initial_cap = match response.content_length() {
-            Some(len) if len > LIMIT as u64 => {
-                return Err(StatsError::CheckpointCapacity);
-            }
-            Some(len) => len as usize,
-            None => 0,
-        };
-        let mut bytes = Vec::with_capacity(initial_cap);
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > LIMIT - bytes.len() {
-                return Err(StatsError::CheckpointCapacity);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = self
+            .send_rpc_bytes_with_limit(
+                "getrawmempool",
+                &batch,
+                Some((LIMIT, true)),
+            )
+            .await?;
         let (ready, checkpoint): (
             Reply<Readiness>,
             Reply<MembershipCheckpoint>,
@@ -3389,33 +3466,44 @@ impl BitcoinRpc {
     pub async fn get_txout_set_info(&self) -> Result<TxoutSetInfo, StatsError> {
         // gettxoutsetinfo scans the entire UTXO set (~165M entries).
         // Takes 60-120s on fast hardware, up to 5-10 min on a Raspberry Pi.
-        let long_client = Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
-            .build()
-            .map_err(|e| StatsError::Rpc(e.to_string()))?;
+        // Uses the shared IPv4-bound `long_client` (300s timeout).
         let body = serde_json::json!({
             "jsonrpc": "1.0",
             "id": "utxo",
             "method": "gettxoutsetinfo",
             "params": [json!("none")]
         });
-        let resp = long_client
+        let resp = self
+            .long_client
             .post(&self.url)
             .basic_auth(&self.user, Some(&self.password))
             .json(&body)
             .send()
             .await
-            .map_err(|e| StatsError::Rpc(e.to_string()))?;
-        if !resp.status().is_success() {
+            .map_err(StatsError::Http)?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(StatsError::Http)?;
+        if !status.is_success() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(error) = val.get("error") {
+                    if !error.is_null() {
+                        return Err(StatsError::Rpc(format!(
+                            "RPC error: {error}"
+                        )));
+                    }
+                }
+            }
             return Err(StatsError::Rpc(format!(
-                "RPC returned status {}",
-                resp.status()
+                "RPC returned status {status}"
             )));
         }
-        let json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| StatsError::Rpc(e.to_string()))?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| StatsError::Rpc(format!("invalid RPC JSON: {e}")))?;
+        if let Some(error) = json.get("error") {
+            if !error.is_null() {
+                return Err(StatsError::Rpc(format!("RPC error: {error}")));
+            }
+        }
         serde_json::from_value(json["result"].clone())
             .map_err(|e| StatsError::Rpc(e.to_string()))
     }
@@ -3518,24 +3606,14 @@ impl BitcoinRpc {
                 "params": [txid, true]
             }));
         }
-        let mut response = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&batch)
-            .send()
-            .await?
-            .error_for_status()?;
         const LIMIT: usize = 4 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if bytes.len() + chunk.len() > LIMIT {
-                return Err(StatsError::Rpc(
-                    "getmempool family batch response exceeded 4 MiB".into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = self
+            .send_rpc_bytes_with_limit(
+                "getmempoolancestors",
+                &Value::Array(batch),
+                Some((LIMIT, false)),
+            )
+            .await?;
         let replies: Vec<FamilyReply> = serde_json::from_slice(&bytes)
             .map_err(|e| StatsError::Rpc(format!("family batch parse: {e}")))?;
         let mut ancestors = HashMap::new();
@@ -3581,26 +3659,16 @@ impl BitcoinRpc {
                 })
             })
             .collect();
-        let mut response = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&batch)
-            .send()
-            .await?
-            .error_for_status()?;
         // Cap batch response at 8 MiB (10 normal mempool txs are ~3-10 KiB;
         // even several 400 KiB inscription txs stay well below this bound).
         const LIMIT: usize = 8 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > LIMIT.saturating_sub(bytes.len()) {
-                return Err(StatsError::Rpc(
-                    "rawtx batch response exceeded 8 MiB limit".into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = self
+            .send_rpc_bytes_with_limit(
+                "getrawtransaction",
+                &Value::Array(batch),
+                Some((LIMIT, false)),
+            )
+            .await?;
         let replies: Vec<RawHexReply> = serde_json::from_slice(&bytes)
             .map_err(|e| StatsError::Rpc(e.to_string()))?;
         let mut out: Vec<(String, Option<Vec<u8>>)> =
@@ -3659,24 +3727,14 @@ impl BitcoinRpc {
                 })
             })
             .collect();
-        let mut response = self
-            .client
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.password))
-            .json(&batch)
-            .send()
-            .await?
-            .error_for_status()?;
         const LIMIT: usize = 2 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > LIMIT.saturating_sub(bytes.len()) {
-                return Err(StatsError::Rpc(
-                    "gettxout batch response exceeded 2 MiB limit".into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = self
+            .send_rpc_bytes_with_limit(
+                "gettxout",
+                &Value::Array(batch),
+                Some((LIMIT, false)),
+            )
+            .await?;
         let replies: Vec<TxOutBatchReply> = serde_json::from_slice(&bytes)
             .map_err(|e| StatsError::Rpc(e.to_string()))?;
         let mut out: Vec<Option<GetTxOutEntry>> = vec![None; outpoints.len()];
@@ -3805,15 +3863,55 @@ impl BitcoinRpc {
         }))
     }
 
-    /// Fetch BTC/USD price from mempool.space API.
+    /// Fetch BTC/USD price from mempool.space API with a tight 5s timeout so
+    /// an external API stall can never cascade into `/api/stats/live` hangs.
     pub async fn fetch_price(&self) -> Result<PriceInfo, StatsError> {
         let resp = self
             .client
             .get("https://mempool.space/api/v1/prices")
+            .timeout(Duration::from_secs(5))
             .send()
             .await?;
+        if !resp.status().is_success() {
+            return Err(StatsError::Rpc(format!(
+                "mempool.space price API returned {}",
+                resp.status()
+            )));
+        }
         let price: PriceInfo = resp.json().await?;
+        self.price_slot.seed(price.clone());
         Ok(price)
+    }
+
+    /// Fetch BTC/USD price via `CachedSlot` SWR (60s TTL + stale-on-error) so
+    /// `/api/stats/live` and `fetch_live_stats` never block on `mempool.space`
+    /// once warm and gracefully serve the last known price during outages.
+    pub async fn fetch_price_cached_swr(
+        &self,
+    ) -> Result<(PriceInfo, bool), StatsError> {
+        let client = self.client.clone();
+        self.price_slot
+            .get_or_fetch_swr(Duration::from_secs(60), move || async move {
+                let resp = client
+                    .get("https://mempool.space/api/v1/prices")
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    return Err(StatsError::Rpc(format!(
+                        "mempool.space price API returned {}",
+                        resp.status()
+                    )));
+                }
+                let price: PriceInfo = resp.json().await?;
+                Ok(price)
+            })
+            .await
+    }
+
+    /// Seed the SWR price slot from an externally fetched price.
+    pub fn seed_price_cache(&self, price: PriceInfo) {
+        self.price_slot.seed(price);
     }
 
     /// Fetch full historical daily BTC/USD prices from blockchain.info.

@@ -298,8 +298,13 @@ pub fn create_dashboard_resource(
                 let is_daily = uses_daily_aggregates(n);
 
                 if is_daily {
-                    let from_ts =
-                        stats.latest_timestamp.saturating_sub(n * 600);
+                    let from_ts = if is_all_range(&r) {
+                        0
+                    } else {
+                        stats
+                            .latest_timestamp
+                            .saturating_sub(n.saturating_mul(600))
+                    };
                     let days =
                         fetch_daily_aggregates(from_ts, stats.latest_timestamp)
                             .await
@@ -609,10 +614,10 @@ pub fn provide_observatory_state() -> ObservatoryState {
                 }
                 return (stamp, 0u64);
             }
-            let n = range_to_blocks(&r);
-            if n >= 999_999 {
+            if is_all_range(&r) {
                 return (stamp, 0u64); // ALL range starts from genesis
             }
+            let n = range_to_blocks(&r);
             let stats = fetch_stats_summary().await.ok();
             let from_height = stats
                 .map(|s| s.min_height.max(s.max_height.saturating_sub(n)))

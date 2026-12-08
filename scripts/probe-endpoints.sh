@@ -48,6 +48,7 @@ note() {
 sfn() { local ep="$1"; shift; printf '%s' "$BASE/api/$ep"; }
 
 echo "== axum GET routes, happy path =="
+probe 200 "/health"                "$BASE/api/stats/health"
 probe 200 "/stats"                 "$BASE/api/stats/stats"
 probe 200 "/cache-stats"           "$BASE/api/stats/cache-stats"
 probe 200 "/blocks (default 144)"  "$BASE/api/stats/blocks"
@@ -83,7 +84,9 @@ probe 404 "/blocks/{height} absent"    "$BASE/api/stats/blocks/99999999"
 probe 400 "/signaling bit=99"          "$BASE/api/stats/signaling?bit=99"
 probe 400 "/signaling/periods bit=99"  "$BASE/api/stats/signaling/periods?bit=99"
 probe 200 "/signaling bit=28 (max ok)" "$BASE/api/stats/signaling?bit=28"
-note      "/blocks reversed range"         "$BASE/api/stats/blocks?from=$TIP&to=100"
+probe 400 "/blocks reversed range"     "$BASE/api/stats/blocks?from=$TIP&to=100"
+probe 400 "/blocks over-wide"          "$BASE/api/stats/blocks?from=0&to=$TIP"
+probe 400 "/signaling over-wide"       "$BASE/api/stats/signaling?bit=2&from=0&to=$TIP"
 
 echo
 echo "== server fns, happy path (PostUrl encoding, not JSON) =="

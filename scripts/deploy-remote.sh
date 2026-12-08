@@ -105,9 +105,10 @@ fi
 if command -v curl >/dev/null 2>&1; then
     HEALTHY=0
     for attempt in $(seq 1 30); do
-        if curl -fsS -o /dev/null -m 5 http://127.0.0.1:8000/; then
+        if curl -fsS -o /dev/null -m 5 http://127.0.0.1:8000/ \
+            && curl -fsS -o /dev/null -m 5 http://127.0.0.1:8000/api/stats/health; then
             HEALTHY=1
-            log "Health check passed on attempt ${attempt}"
+            log "Health check (/ and /api/stats/health) passed on attempt ${attempt}"
             break
         fi
         sleep 2
@@ -115,10 +116,9 @@ if command -v curl >/dev/null 2>&1; then
     [ "${HEALTHY}" = "1" ] || rollback "HTTP health check failed after retries"
 fi
 
-log "Cleaning up previous release"
-rm -f "${BIN_PATH}.prev"
-rm -rf "${SITE_PATH}.prev"
-rm -rf "${FAQS_PATH}.prev"
+# Retain .prev artifacts until the next deploy overwrites them so a post-deploy
+# E2E failure or regression still has a 1-command rollback on the droplet.
+log "Cleaning up staging directory (keeping .prev for rollback)"
 rm -rf "${STAGING_DIR}"
 
 log "Deploy successful"

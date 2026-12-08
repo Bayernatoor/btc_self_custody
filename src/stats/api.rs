@@ -158,6 +158,14 @@ pub struct StatsState {
     /// 10m TTL, invalidated on new block, block inclusion, and RBF replacement).
     /// Singleflight coalesces concurrent clicks and hover prefetches on the same tx.
     pub tx_detail_cache: Arc<Cache<String, serde_json::Value>>,
+    /// Bounded 30s negative cache (4,096 entries) for confirmed Core `-5`
+    /// not-found txids so random-txid probing cannot amplify into Start9 disk
+    /// `txindex` scans. Bypassed whenever `heartbeat_store` sees the tx live.
+    pub tx_not_found_cache: Arc<Cache<String, ()>>,
+    /// Concurrency cap (4 permits) for uncached interactive Core RPC lookups
+    /// (`/api/stats/tx/{txid}`, RBF fallback) so traffic spikes never saturate
+    /// Start9's `rpcthreads=16` pool.
+    pub interactive_rpc_sem: Arc<tokio::sync::Semaphore>,
     /// Extended stats series cache (per-block or daily), keyed by `(from_ts, to_ts, is_daily)`.
     pub extended_series_cache:
         Arc<Cache<(u64, u64, bool), super::types::ExtendedSeriesData>>,
@@ -335,31 +343,64 @@ pub struct SignalingPeriodsQuery {
 
 /// GET /api/blocks - query blocks by height range.
 /// Defaults to the last 144 blocks (~1 day) if no range is specified.
+/// Caps spans to [`super::types::MAX_PER_BLOCK_RANGE`] to prevent full-chain OOMs.
 pub async fn get_blocks(
     State(state): State<SharedStatsState>,
     Query(params): Query<BlocksQuery>,
 ) -> Result<Json<serde_json::Value>, StatsError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
-
-    let (from, to) = match (params.from, params.to) {
-        (Some(f), Some(t)) => (f, t),
-        _ => {
-            let stats = db::query_stats(&conn)?;
-            match stats {
-                Some(s) => {
-                    let to = params.to.unwrap_or(s.max_height);
-                    let from = params.from.unwrap_or(to.saturating_sub(144));
-                    (from, to)
-                }
-                None => return Ok(Json(serde_json::json!({ "blocks": [] }))),
-            }
+    if let (Some(f), Some(t)) = (params.from, params.to) {
+        if f > t {
+            return Err(StatsError::BadRequest(
+                "from must not exceed to".into(),
+            ));
         }
-    };
+        if super::types::block_range_too_large(f, t) {
+            return Err(StatsError::BadRequest(format!(
+                "Block range too large (max {} blocks)",
+                super::types::MAX_PER_BLOCK_RANGE
+            )));
+        }
+    }
 
-    let blocks = db::query_blocks(&conn, from, to)?;
+    let db = state.db.clone();
+    let blocks = tokio::task::spawn_blocking(move || {
+        let conn = db
+            .get()
+            .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+
+        let (from, to) = match (params.from, params.to) {
+            (Some(f), Some(t)) => (f, t),
+            _ => {
+                let stats = db::query_stats(&conn)?;
+                match stats {
+                    Some(s) => {
+                        let to = params.to.unwrap_or(s.max_height);
+                        let from =
+                            params.from.unwrap_or(to.saturating_sub(144));
+                        (from, to)
+                    }
+                    None => return Ok(Vec::new()),
+                }
+            }
+        };
+
+        if from > to {
+            return Err(StatsError::BadRequest(
+                "from must not exceed to".into(),
+            ));
+        }
+        if super::types::block_range_too_large(from, to) {
+            return Err(StatsError::BadRequest(format!(
+                "Block range too large (max {} blocks)",
+                super::types::MAX_PER_BLOCK_RANGE
+            )));
+        }
+
+        db::query_blocks(&conn, from, to).map_err(StatsError::Db)
+    })
+    .await
+    .map_err(|e| StatsError::Rpc(format!("blocks task failed: {e}")))??;
+
     Ok(Json(serde_json::json!({ "blocks": blocks })))
 }
 
@@ -409,13 +450,131 @@ pub async fn get_block_detail(
     }
 }
 
+/// Return `true` if a raw IP token represents a loopback address.
+fn is_loopback_ip(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches('"');
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    trimmed.eq_ignore_ascii_case("localhost")
+}
+
+/// Reject proxied public requests (`X-Forwarded-For` / `X-Real-IP` with a
+/// non-loopback address) while allowing direct local requests and localhost
+/// tests (`probe-endpoints.sh`, integration tests).
+fn ensure_loopback_only(
+    headers: &axum::http::HeaderMap,
+) -> Result<(), StatsError> {
+    if let Some(xff) =
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+    {
+        if xff
+            .split(',')
+            .any(|part| !part.trim().is_empty() && !is_loopback_ip(part))
+        {
+            return Err(StatsError::Forbidden(
+                "cache-stats is restricted to localhost".into(),
+            ));
+        }
+    }
+    if let Some(real_ip) =
+        headers.get("x-real-ip").and_then(|v| v.to_str().ok())
+    {
+        if !real_ip.trim().is_empty() && !is_loopback_ip(real_ip) {
+            return Err(StatsError::Forbidden(
+                "cache-stats is restricted to localhost".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Query parameters for `GET /api/stats/health`.
+#[derive(Deserialize)]
+pub struct HealthQuery {
+    /// When set to `true` (`?strict=true` or `?strict=1`), returns HTTP 503 if
+    /// the database tip is critically stale (>2h) or upstream RPCs are serving
+    /// stale data. Default `false` returns 200 whenever SQLite is responsive so
+    /// a transient Start9 hiccup during deploy does not trigger a false rollback.
+    #[serde(default)]
+    pub strict: Option<String>,
+}
+
+/// GET /api/stats/health - lightweight machine-readable health endpoint for
+/// deploy verification and external uptime monitors.
+pub async fn get_health(
+    State(state): State<SharedStatsState>,
+    Query(params): Query<HealthQuery>,
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+    let strict = matches!(
+        params.strict.as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let db = state.db.clone();
+    let db_res = tokio::task::spawn_blocking(move || {
+        let conn = db.get().map_err(|e| format!("DB pool: {e}"))?;
+        let stats =
+            db::query_stats(&conn).map_err(|e| format!("DB query: {e}"))?;
+        Ok::<_, String>(stats)
+    })
+    .await;
+
+    let (db_ok, tip_height, tip_ts, block_count) = match db_res {
+        Ok(Ok(Some(s))) => (
+            true,
+            Some(s.max_height),
+            Some(s.latest_timestamp),
+            s.block_count,
+        ),
+        Ok(Ok(None)) => (true, None, None, 0),
+        _ => (false, None, None, 0),
+    };
+
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let db_tip_age_secs = tip_ts.map(|ts| now_unix.saturating_sub(ts));
+    let rpc_stale =
+        state.rpc.cache_stats().iter().any(|(_, s)| {
+            s.errors > 0 && s.age_seconds.is_none_or(|a| a > 300)
+        });
+    let hb = state.heartbeat_store.health_summary();
+    let sse_connections = state.sse_connections.load(Ordering::Relaxed);
+
+    let tip_stale = db_tip_age_secs.is_some_and(|age| age > 7_200);
+    let degraded = !db_ok || tip_stale || rpc_stale;
+    let status_code = if !db_ok || (strict && degraded) {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        axum::http::StatusCode::OK
+    };
+
+    (
+        status_code,
+        Json(serde_json::json!({
+            "status": if !db_ok { "error" } else if degraded { "degraded" } else { "ok" },
+            "db_ok": db_ok,
+            "db_block_count": block_count,
+            "db_tip_height": tip_height,
+            "db_tip_age_secs": db_tip_age_secs,
+            "rpc_stale": rpc_stale,
+            "heartbeat": hb,
+            "sse_connections": sse_connections,
+        })),
+    )
+}
+
 /// GET /api/stats/cache-stats - per-method RPC cache hit/miss/error counters.
 /// Useful for tuning TTLs in production: if a slot shows low hit rate (<80%)
 /// the TTL may be too short or traffic too bursty; if stale_served > 0 Core
 /// was unreachable at some point and the stale-on-error fallback kicked in.
+/// Restricted to loopback requests when behind a reverse proxy.
 pub async fn get_cache_stats(
     State(state): State<SharedStatsState>,
+    headers: axum::http::HeaderMap,
 ) -> Result<CachedResponse, StatsError> {
+    ensure_loopback_only(&headers)?;
     // TTL-based slots (live-stats RPCs): report staleness, errors, age.
     let slots: Vec<serde_json::Value> = state
         .rpc
@@ -619,29 +778,22 @@ pub async fn get_live(
     });
     stale |= hf_stale;
 
-    // Price cache: 60s TTL + per-key singleflight inside Cache.
-    // Concurrent missers all wait on the same fetch, so only one HTTP
-    // call to mempool.space goes out per stale window. The 90s
-    // background task refreshes independently. On fetch failure we
-    // surface 0.0 (caller treats price=0 as unavailable); the cache
-    // has already TTL-evicted, so no stale fallback. Mempool.space
-    // outages are rare and the next background refresh recovers
-    // within 90s.
+    // Price via CachedSlot SWR (60s TTL, 5s timeout, stale-on-error) so a
+    // mempool.space outage never stalls /api/stats/live for 30s or drops price
+    // to 0 while a previous reading exists.
     let t_price_start = Instant::now();
     let cache_was_warm = state.price_cache.get(&()).is_some();
-    let state_for_price = Arc::clone(&state);
-    let price_usd = state
-        .price_cache
-        .clone()
-        .get_or_compute((), move || async move {
-            state_for_price.rpc.fetch_price().await
-        })
-        .await
-        .map(|p| p.usd)
-        .unwrap_or_else(|e| {
+    let price_usd = match state.rpc.fetch_price_cached_swr().await {
+        Ok((price, _stale)) => {
+            let usd = price.usd;
+            state.price_cache.insert((), price);
+            usd
+        }
+        Err(e) => {
             tracing::warn!("Failed to fetch price: {e}");
-            0.0
-        });
+            state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0)
+        }
+    };
     let price_did_fetch = !cache_was_warm;
     let t_price = if price_did_fetch {
         t_price_start.elapsed()
@@ -783,6 +935,7 @@ pub async fn get_daily_aggregates(
 
 /// GET /api/signaling - per-block signaling status (version bits or BIP-54 locktime).
 /// Also returns period stats for the current 2016-block retarget window.
+/// Caps spans to [`super::types::MAX_SIGNALING_RANGE`] to prevent full-chain OOMs.
 pub async fn get_signaling(
     State(state): State<SharedStatsState>,
     Query(params): Query<SignalingQuery>,
@@ -794,64 +947,92 @@ pub async fn get_signaling(
             super::types::MAX_VERSION_BIT
         )));
     }
-    let conn = state
-        .db
-        .get()
-        .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+    if let (Some(f), Some(t)) = (params.from, params.to) {
+        if f > t {
+            return Err(StatsError::BadRequest(
+                "from must not exceed to".into(),
+            ));
+        }
+        if super::types::signaling_range_too_large(f, t) {
+            return Err(StatsError::BadRequest(format!(
+                "Signaling range too large (max {} blocks)",
+                super::types::MAX_SIGNALING_RANGE
+            )));
+        }
+    }
     let use_locktime = params.method.as_deref() == Some("locktime");
+    let db = state.db.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let conn = db
+            .get()
+            .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
 
-    let stats = db::query_stats(&conn)?;
-    let (from, to) = match stats {
-        Some(s) => {
-            let to = params.to.unwrap_or(s.max_height);
-            let from = params.from.unwrap_or(to.saturating_sub(2016));
-            (from, to)
+        let stats = db::query_stats(&conn)?;
+        let (from, to) = match stats {
+            Some(s) => {
+                let to = params.to.unwrap_or(s.max_height);
+                let from = params.from.unwrap_or(to.saturating_sub(2016));
+                (from, to)
+            }
+            None => {
+                return Ok(serde_json::json!({
+                    "blocks": [],
+                    "period_stats": null
+                }))
+            }
+        };
+
+        if from > to {
+            return Err(StatsError::BadRequest(
+                "from must not exceed to".into(),
+            ));
         }
-        None => {
-            return Ok(Json(
-                serde_json::json!({ "blocks": [], "period_stats": null }),
-            ))
+        if super::types::signaling_range_too_large(from, to) {
+            return Err(StatsError::BadRequest(format!(
+                "Signaling range too large (max {} blocks)",
+                super::types::MAX_SIGNALING_RANGE
+            )));
         }
-    };
 
-    let blocks = if use_locktime {
-        db::query_signaling_locktime(&conn, from, to)?
-    } else {
-        db::query_signaling_bit(&conn, bit, from, to)?
-    };
+        let blocks = if use_locktime {
+            db::query_signaling_locktime(&conn, from, to)?
+        } else {
+            db::query_signaling_bit(&conn, bit, from, to)?
+        };
 
-    // Period stats: retarget block (period_start) is the boundary between periods.
-    // "Blocks since adjustment" starts at period_start (inclusive), matching mempool.space.
-    let period_start = (to / 2016) * 2016;
-    let period_end = period_start + 2015;
-    // Query from period_start but report mined as tip - period_start (excluding the retarget block)
-    let period_blocks = if use_locktime {
-        db::query_signaling_locktime(&conn, period_start, period_end)?
-    } else {
-        db::query_signaling_bit(&conn, bit, period_start, period_end)?
-    };
-    // The whole 2,016-block period is the population for both halves. See the
-    // twin of this block in `server_fns.rs` for why dropping the retarget
-    // block from either half is wrong.
-    let signaled_count =
-        period_blocks.iter().filter(|b| b.signaled).count() as u64;
-    let mined = period_blocks.len() as u64;
-    let pct = if mined > 0 {
-        signaled_count as f64 / mined as f64 * 100.0
-    } else {
-        0.0
-    };
+        // Period stats: retarget block (period_start) is the boundary between periods.
+        // "Blocks since adjustment" starts at period_start (inclusive), matching mempool.space.
+        let period_start = (to / 2016) * 2016;
+        let period_end = period_start + 2015;
+        let period_blocks = if use_locktime {
+            db::query_signaling_locktime(&conn, period_start, period_end)?
+        } else {
+            db::query_signaling_bit(&conn, bit, period_start, period_end)?
+        };
+        let signaled_count =
+            period_blocks.iter().filter(|b| b.signaled).count() as u64;
+        let mined = period_blocks.len() as u64;
+        let pct = if mined > 0 {
+            signaled_count as f64 / mined as f64 * 100.0
+        } else {
+            0.0
+        };
 
-    Ok(Json(serde_json::json!({
-        "blocks": blocks,
-        "period_stats": {
-            "period_start": period_start,
-            "period_end": period_end,
-            "total_blocks": mined,
-            "signaled_count": signaled_count,
-            "signaled_pct": pct
-        }
-    })))
+        Ok(serde_json::json!({
+            "blocks": blocks,
+            "period_stats": {
+                "period_start": period_start,
+                "period_end": period_end,
+                "total_blocks": mined,
+                "signaled_count": signaled_count,
+                "signaled_pct": pct
+            }
+        }))
+    })
+    .await
+    .map_err(|e| StatsError::Rpc(format!("signaling task failed: {e}")))??;
+
+    Ok(Json(payload))
 }
 
 /// GET /api/signaling/periods - signaling percentage per retarget period (all time).
@@ -1272,45 +1453,62 @@ async fn resolve_rbf_timeline(
         }
         super::heartbeat_sync::TxLookupStatus::Replaced { .. }
         | super::heartbeat_sync::TxLookupStatus::Absent { .. } => {
-            if let Ok(Ok(tx)) = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                state.rpc.get_raw_transaction(&rbf.final_txid),
-            )
-            .await
-            {
-                match tx["confirmations"].as_i64() {
-                    Some(confs) if confs > 0 => {
-                        rbf.final_status = "confirmed".to_string();
-                        let block_hash =
-                            tx["blockhash"].as_str().unwrap_or("").to_string();
-                        let bh = match tx["blockheight"].as_u64() {
-                            Some(h) => Some(h),
-                            None if !block_hash.is_empty() => {
-                                let db2 = state.db.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    db2.get().ok().and_then(|conn| {
-                                        db::query_block_height_by_hash(
-                                            &conn,
-                                            &block_hash,
-                                        )
-                                        .ok()
-                                        .flatten()
-                                    })
-                                })
-                                .await
-                                .ok()
-                                .flatten()
+            // Skip optional Core lookup if the winning txid is negative-cached
+            // or the interactive RPC semaphore is already saturated.
+            if state.tx_not_found_cache.get(&rbf.final_txid).is_none() {
+                if let Ok(_permit) = state.interactive_rpc_sem.try_acquire() {
+                    if let Ok(rpc_res) = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        state.rpc.get_raw_transaction(&rbf.final_txid),
+                    )
+                    .await
+                    {
+                        match rpc_res {
+                            Ok(tx) => match tx["confirmations"].as_i64() {
+                                Some(confs) if confs > 0 => {
+                                    rbf.final_status = "confirmed".to_string();
+                                    let block_hash = tx["blockhash"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let bh = match tx["blockheight"].as_u64() {
+                                        Some(h) => Some(h),
+                                        None if !block_hash.is_empty() => {
+                                            let db2 = state.db.clone();
+                                            tokio::task::spawn_blocking(move || {
+                                                db2.get().ok().and_then(|conn| {
+                                                    db::query_block_height_by_hash(
+                                                        &conn,
+                                                        &block_hash,
+                                                    )
+                                                    .ok()
+                                                    .flatten()
+                                                })
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                        }
+                                        None => None,
+                                    };
+                                    rbf.final_block_height = bh;
+                                }
+                                // Absent `confirmations` in Core's verbose response means unconfirmed in mempool;
+                                // negative confirmations indicate a reorged/conflicted tx, so leave as "unknown".
+                                None => {
+                                    rbf.final_status =
+                                        "unconfirmed".to_string();
+                                }
+                                Some(_) => {}
+                            },
+                            Err(ref e) if is_tx_not_found_error(e) => {
+                                state
+                                    .tx_not_found_cache
+                                    .insert(rbf.final_txid.clone(), ());
                             }
-                            None => None,
-                        };
-                        rbf.final_block_height = bh;
+                            Err(_) => {}
+                        }
                     }
-                    // Absent `confirmations` in Core's verbose response means unconfirmed in mempool;
-                    // negative confirmations indicate a reorged/conflicted tx, so leave as "unknown".
-                    None => {
-                        rbf.final_status = "unconfirmed".to_string();
-                    }
-                    Some(_) => {}
                 }
             }
         }
@@ -1662,25 +1860,92 @@ async fn resolve_missing_prevouts(
     resolved
 }
 
+/// Return `true` when a Bitcoin Core RPC error represents a genuine missing
+/// transaction (`-5` / not in mempool or txindex / genesis coinbase) rather
+/// than an upstream transport timeout or node outage.
+fn is_tx_not_found_error(err: &StatsError) -> bool {
+    match err {
+        StatsError::Rpc(msg) => {
+            msg.contains("No such mempool or blockchain transaction")
+                || msg.contains("genesis block coinbase")
+                || msg.contains("-5")
+        }
+        _ => false,
+    }
+}
+
+/// Build an HTTP error response for `get_tx_detail`, attaching `Retry-After: 2`
+/// on `503 Service Unavailable` so clients back off cleanly during node load.
+fn tx_detail_err_response(
+    status: axum::http::StatusCode,
+    msg: &'static str,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if status == axum::http::StatusCode::SERVICE_UNAVAILABLE {
+        (status, [(header::RETRY_AFTER, "2")], msg).into_response()
+    } else {
+        (status, msg).into_response()
+    }
+}
+
 /// GET /api/stats/tx/{txid} - fetch full transaction details from our own node.
 /// Uses getrawtransaction with verbose=true (requires txindex=1).
 /// Replaces the mempool.space API dependency for the tx detail modal.
 pub async fn get_tx_detail(
     State(state): State<SharedStatsState>,
     Path(txid): Path<String>,
-) -> Result<Json<serde_json::Value>, (axum::http::StatusCode, &'static str)> {
+) -> Result<Json<serde_json::Value>, axum::response::Response> {
     // Validate txid format (64 hex chars)
     if txid.len() != 64 || !txid.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err((axum::http::StatusCode::BAD_REQUEST, "Invalid txid"));
+        return Err(tx_detail_err_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid txid",
+        ));
     }
 
     let cache_key = txid.to_ascii_lowercase();
+
+    // Fast path: check live mempool mirror (~1us) before the 30s negative cache
+    // so a freshly broadcast transaction that arrives via ZMQ immediately
+    // bypasses any prior negative-cache entry.
+    let mirror_status = state.heartbeat_store.lookup_tx(&cache_key);
+    let mirror_unconfirmed_pre = matches!(
+        mirror_status,
+        super::heartbeat_sync::TxLookupStatus::Unconfirmed(_)
+    );
+    if !mirror_unconfirmed_pre
+        && state.tx_detail_cache.get(&cache_key).is_none()
+        && state.tx_not_found_cache.get(&cache_key).is_some()
+    {
+        return Err(tx_detail_err_response(
+            axum::http::StatusCode::NOT_FOUND,
+            "Transaction not found",
+        ));
+    }
+
     let state_for_fetch = Arc::clone(&state);
     let txid_for_fetch = cache_key.clone();
     let payload = state
         .tx_detail_cache
         .clone()
         .get_or_compute(cache_key, || async move {
+            // Bound concurrent uncached interactive RPCs to protect Start9's
+            // `rpcthreads=16` pool from random-txid bursts.
+            let _rpc_permit = match tokio::time::timeout(
+                Duration::from_millis(250),
+                state_for_fetch.interactive_rpc_sem.acquire(),
+            )
+            .await
+            {
+                Ok(Ok(permit)) => permit,
+                _ => {
+                    return Err((
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        "Node busy, please retry shortly",
+                    ));
+                }
+            };
+
             // Check our in-memory live mirror first (O(log n), ~1us). When the tx
             // is currently unconfirmed, fire getrawtransaction, mempool lineage BFS,
             // and RBF timeline lookup concurrently so WireGuard RTTs overlap.
@@ -1755,7 +2020,7 @@ pub async fn get_tx_detail(
 
             let tx = match tx_res {
                 Ok(tx) => tx,
-                Err(_) => {
+                Err(err) => {
                     let rbf_opt = if mirror_unconfirmed {
                         speculative_rbf
                     } else if has_rbf_record {
@@ -1797,9 +2062,22 @@ pub async fn get_tx_detail(
                             }));
                         }
                     }
+                    if is_tx_not_found_error(&err) {
+                        state_for_fetch
+                            .tx_not_found_cache
+                            .insert(txid_for_fetch.clone(), ());
+                        return Err((
+                            axum::http::StatusCode::NOT_FOUND,
+                            "Transaction not found",
+                        ));
+                    }
+                    tracing::warn!(
+                        txid = %txid_for_fetch,
+                        "Upstream RPC failed during tx detail lookup: {err}"
+                    );
                     return Err((
-                        axum::http::StatusCode::NOT_FOUND,
-                        "Transaction not found",
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        "Bitcoin node temporarily unavailable",
                     ));
                 }
             };
@@ -2256,7 +2534,8 @@ pub async fn get_tx_detail(
                 "lookout": lookout_meta,
             }))
         })
-        .await?;
+        .await
+        .map_err(|(status, msg)| tx_detail_err_response(status, msg))?;
 
     Ok(Json(payload))
 }
@@ -2441,6 +2720,8 @@ pub async fn get_heartbeat_v2_sse(
         .heartbeat_store
         .subscribe_from(Some(&epoch), Some(after));
 
+    const REPLAY_DRAIN_DEADLINE: Duration = Duration::from_secs(15);
+
     enum V2Phase {
         Replay {
             replay: std::vec::IntoIter<
@@ -2449,6 +2730,7 @@ pub async fn get_heartbeat_v2_sse(
             live_rx:
                 broadcast::Receiver<Arc<super::heartbeat_state::StoreEvent>>,
             last_replayed: u64,
+            started_at: Instant,
         },
         Live {
             live_rx:
@@ -2475,6 +2757,7 @@ pub async fn get_heartbeat_v2_sse(
                     replay: replay.into_iter(),
                     live_rx,
                     last_replayed,
+                    started_at: Instant::now(),
                 }
             }
         }
@@ -2506,7 +2789,23 @@ pub async fn get_heartbeat_v2_sse(
                         mut replay,
                         live_rx,
                         last_replayed,
+                        started_at,
                     } => {
+                        if started_at.elapsed() > REPLAY_DRAIN_DEADLINE {
+                            drop(replay);
+                            let (stream_epoch, latest_seq) =
+                                state.heartbeat_store.current_revision();
+                            let resync =
+                                super::heartbeat_sync::ResyncRequired {
+                                    protocol_version:
+                                        super::heartbeat_sync::PROTOCOL_VERSION,
+                                    stream_epoch,
+                                    reason: "replay_timeout".to_string(),
+                                    latest_seq,
+                                };
+                            phase = V2Phase::Resync(Some(resync));
+                            continue;
+                        }
                         if let Some(delta) = replay.next() {
                             return Some((
                                 Ok(Event::default()
@@ -2518,6 +2817,7 @@ pub async fn get_heartbeat_v2_sse(
                                         replay,
                                         live_rx,
                                         last_replayed,
+                                        started_at,
                                     },
                                     guard,
                                     state,
