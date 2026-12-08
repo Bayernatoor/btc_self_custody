@@ -200,7 +200,6 @@ fn wire_kind_label(slug: &str) -> &'static str {
         "non_standard" => "Non-Standard",
         "whale" => "Whale",
         "op_return_msg" => "OP_RETURN",
-        "round_number" => "Round Amt",
         "fee_outlier" => "High Fee",
         "large_inscription" => "Inscription",
         "fan_out" => "Fan-Out",
@@ -281,16 +280,6 @@ fn format_wire_entry(tx: &NotableTxInfo) -> (String, String, bool) {
                 }
             }
             (fmt_btc_sats(disp_sats), fmt_usd_compact(disp_usd), false)
-        }
-        "round_number" => {
-            let sats = if tx.matched_output_value > 0 {
-                tx.matched_output_value
-            } else if tx.max_output_value > 0 {
-                tx.max_output_value
-            } else {
-                disp_sats
-            };
-            (fmt_btc_sats(sats), fmt_usd_compact(disp_usd), false)
         }
         "fee_outlier" => {
             let rate = if tx.vsize > 0 {
@@ -1472,6 +1461,11 @@ pub fn ObservatoryOverview() -> impl IntoView {
         <Meta
             name="description"
             content="Live readings from my archival Bitcoin Core node: block height, recent blocks, next-block fee, mempool queue, 24-hour chain activity, difficulty adjustment, halving countdown, and recent notable transactions."
+        />
+        <crate::extras::schema::SocialMeta
+            title="The Bitcoin Observatory: Live Network Readings | We Hodl BTC"
+            description="Live readings from an archival Bitcoin Core node: block height, recent blocks, next-block fee, mempool queue, 24-hour chain activity, difficulty adjustment, halving countdown, and recent notable transactions."
+            url="https://www.wehodlbtc.com/observatory"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory"/>
         <StaticJsonLd doc=static_docs::OBSERVATORY/>

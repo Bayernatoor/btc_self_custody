@@ -63,7 +63,6 @@ enum TypeFilter {
     DormantCoin,
     QuantumSafe,
     NonStandard,
-    RoundNumber,
     LargeInscription,
     Consolidation,
     FanOut,
@@ -79,7 +78,6 @@ impl TypeFilter {
             Self::DormantCoin => "dormant_coin",
             Self::QuantumSafe => "quantum_safe",
             Self::NonStandard => "non_standard",
-            Self::RoundNumber => "round_number",
             Self::LargeInscription => "large_inscription",
             Self::Consolidation => "consolidation",
             Self::FanOut => "fan_out",
@@ -95,7 +93,6 @@ impl TypeFilter {
             Self::DormantCoin => "Dormant Coins",
             Self::QuantumSafe => "PQ Scripts",
             Self::NonStandard => "Non-Standard",
-            Self::RoundNumber => "Round Numbers",
             Self::LargeInscription => "Inscriptions",
             Self::Consolidation => "Consolidations",
             Self::FanOut => "Fan-outs",
@@ -111,7 +108,6 @@ impl TypeFilter {
             Self::DormantCoin => "Coins untouched for 10+ years: Satoshi-era or P2PK coinbase wakes (any value), P2PK spends >= 1 BTC, or any 10y+ spend >= 1 BTC",
             Self::QuantumSafe => "Experimental post-quantum script spends detected on chain (Grind-PQ P2WSH and hash-based Winternitz or Lamport signature scripts)",
             Self::NonStandard => "Confirmed transactions violating Bitcoin Core's IsStandardTx() relay policy (Taproot annex, unknown versions, bare scripts, oversized weight, out-of-band zero-fee)",
-            Self::RoundNumber => "Exact round BTC outputs from 1 to 10,000 BTC (>= $100K; CoinJoins excluded)",
             Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
             Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, non-dust)",
             Self::FanOut => "<= 15 inputs sprayed to 150+ value outputs (>= 20x ratio, non-dust)",
@@ -127,7 +123,6 @@ impl TypeFilter {
             Self::DormantCoin => Some("Top 10 Oldest Coins Moved"),
             Self::QuantumSafe => Some("Top 10 PQ Scripts by Value"),
             Self::NonStandard => Some("Top 10 Non-Standard by Value"),
-            Self::RoundNumber => Some("Top 10 Round Numbers by Value"),
             Self::LargeInscription => {
                 Some("Top 10 Inscriptions by Payload Size")
             }
@@ -145,7 +140,6 @@ impl TypeFilter {
             Self::DormantCoin => Some("Top 10 \u{00b7} Oldest"),
             Self::QuantumSafe => Some("Top 10 \u{00b7} PQ"),
             Self::NonStandard => Some("Top 10 \u{00b7} Non-Std"),
-            Self::RoundNumber => Some("Top 10 \u{00b7} Round #"),
             Self::LargeInscription => Some("Top 10 \u{00b7} Size"),
             Self::Consolidation => Some("Top 10 \u{00b7} Inputs"),
             Self::FanOut => Some("Top 10 \u{00b7} Outputs"),
@@ -167,7 +161,6 @@ impl TypeFilter {
             | Self::Whale
             | Self::QuantumSafe
             | Self::NonStandard
-            | Self::RoundNumber
             | Self::OpReturnMsg => TopMetric::Usd,
             Self::DormantCoin => TopMetric::CoinAge,
             Self::Consolidation => TopMetric::Inputs,
@@ -183,7 +176,6 @@ impl TypeFilter {
             "dormant_coin" => Self::DormantCoin,
             "quantum_safe" => Self::QuantumSafe,
             "non_standard" => Self::NonStandard,
-            "round_number" => Self::RoundNumber,
             "large_inscription" => Self::LargeInscription,
             "consolidation" => Self::Consolidation,
             "fan_out" => Self::FanOut,
@@ -208,7 +200,6 @@ const FILTERS: &[TypeFilter] = &[
     TypeFilter::DormantCoin,
     TypeFilter::QuantumSafe,
     TypeFilter::NonStandard,
-    TypeFilter::RoundNumber,
     TypeFilter::LargeInscription,
     TypeFilter::Consolidation,
     TypeFilter::FanOut,
@@ -569,12 +560,17 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     view! {
         <Title text="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"/>
-        <Meta name="description" content="The Lookout: full-history and live archive of notable Bitcoin transactions from 2009 to present. Tracks whale transfers, dormant coin wakes, script-level post-quantum spends, non-standard policy transactions, fee outliers, large inscriptions, consolidations, fan-outs, round numbers, and readable OP_RETURN messages."/>
+        <Meta name="description" content="The Lookout: full-history and live archive of notable Bitcoin transactions from 2009 to present. Tracks whale transfers, dormant coin wakes, script-level post-quantum spends, non-standard policy transactions, fee outliers, large inscriptions, consolidations, fan-outs, and readable OP_RETURN messages."/>
+        <crate::extras::schema::SocialMeta
+            title="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"
+            description="Full-history and live archive of notable Bitcoin transactions from 2009 to present: whales, 10y+ dormant coins, quantum-safe spends, non-standard policy txs, fee outliers, and readable OP_RETURN messages."
+            url="https://www.wehodlbtc.com/observatory/lookout"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/lookout"/>
         <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_LOOKOUT/>
 
         // SEO text (hidden, crawlable)
-        <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time and across full block history. It detects whale transfers, Satoshi-era and long-dormant coin wakes, script-level post-quantum spends, confirmed non-standard policy transactions, round-number amounts, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages. Browse historical data with filters, leaderboards, and aggregated statistics."</p>
+        <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time and across full block history. It detects whale transfers, Satoshi-era and long-dormant coin wakes, script-level post-quantum spends, confirmed non-standard policy transactions, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages. Browse historical data with filters, leaderboards, and aggregated statistics."</p>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="The Lookout"
@@ -1956,20 +1952,7 @@ fn format_detail_cell(
         return (fmt_btc(disp_sats), title, chip, None);
     }
 
-    if tx.notable_type == "round_number" {
-        let m = if tx.matched_output_value > 0 {
-            tx.matched_output_value
-        } else {
-            tx.max_output_value
-        };
-        let main = if m > 0 {
-            format!("{} out", fmt_btc(m))
-        } else {
-            fmt_btc(disp_sats)
-        };
-        (main, title, None, None)
-    } else if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0
-    {
+    if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0 {
         (
             format!("{:.1} KB", tx.inscription_bytes as f64 / 1024.0),
             format!("{} bytes payload", format_number(tx.inscription_bytes)),
@@ -2029,7 +2012,6 @@ fn secondary_tags(flags: u32, primary: &str) -> Vec<&'static str> {
         (1 << 21, "non_standard"),
         (1 << 1, "fee_outlier"),
         (1 << 4, "large_inscription"),
-        (1 << 5, "round_number"),
         (1 << 6, "op_return_msg"),
         (1 << 3, "fan_out"),
         (1 << 2, "consolidation"),
@@ -2083,7 +2065,6 @@ fn pretty_type(t: &str) -> String {
         "dormant_coin" => "Dormant Coin".to_string(),
         "non_standard" => "Non-Standard".to_string(),
         "quantum_safe" => "PQ Script".to_string(),
-        "round_number" => "Round #".to_string(),
         "large_inscription" => "Inscription".to_string(),
         "consolidation" => "Consolidation".to_string(),
         "fan_out" => "Fan-out".to_string(),

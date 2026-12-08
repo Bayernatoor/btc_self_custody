@@ -1,263 +1,402 @@
-//! Data Methodology: documents how embedded protocol data is detected, counted, and measured.
+//! Data Methodology: technical specification of how The Bitcoin Observatory
+//! sources, parses, classifies, and aggregates every metric.
 //! Route: /observatory/learn/methodology
 
 use crate::extras::schema::{static_docs, StaticJsonLd};
 use leptos::prelude::*;
 use leptos_meta::*;
 
+const TOC_ITEMS: &[(&str, &str)] = &[
+    ("pipeline", "Data Source & Pipeline"),
+    ("fees", "Blocks & Fees"),
+    ("embedded", "Embedded Data & Detection"),
+    ("addresses", "Script & Address Types"),
+    ("lookout", "The Lookout (v3)"),
+    ("post-quantum", "Post-Quantum Stock"),
+    ("mining-horizon", "Mining & Horizon"),
+    ("prices-rollups", "Prices & Daily Rollups"),
+];
+
 #[component]
 pub fn MethodologyPage() -> impl IntoView {
     view! {
         <Title text="Data Methodology | We Hodl BTC"/>
-        <Meta name="description" content="Complete data methodology for We Hodl BTC observatory: block metrics, fee calculations, address type classification, mining pool identification, embedded protocol detection, price data sourcing, and daily aggregation."/>
+        <Meta name="description" content="Technical data methodology for The Bitcoin Observatory: archival Bitcoin Core ingestion, vbyte-weighted fees, script classification, embedded protocols (Inscriptions, Runes, Counterparty, Stamps), Lookout v3 forensics, Post-Quantum UTXO stock, mining pools, and daily rollups."/>
+        <crate::extras::schema::SocialMeta
+            title="Data Methodology | The Bitcoin Observatory"
+            description="How The Bitcoin Observatory sources, parses, classifies, and aggregates Bitcoin blockchain data directly from an archival Bitcoin Core node."
+            url="https://www.wehodlbtc.com/observatory/learn/methodology"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/methodology"/>
         <StaticJsonLd doc=static_docs::ARTICLE_METHODOLOGY/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Data Methodology"
-            description="How I source, compute, and classify every metric on the observatory"
+            description="Technical specification of how metrics are sourced from Bitcoin Core, parsed, classified, and aggregated"
         />
 
-        <div class="max-w-4xl mx-auto space-y-8 pb-16">
+        <div class="max-w-6xl mx-auto pb-16 space-y-6">
 
-            // ── Taxonomy ─────────────────────────────────────────
-            <Section title="Data Taxonomy">
-                <p>"All embedded data on Bitcoin falls into two disjoint categories based on where it lives in a transaction:"</p>
-                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 sm:p-6 mt-3 font-mono text-base space-y-3">
-                    <p class="text-[#f7931a] font-semibold">"Total Embedded Data = Witness Data + OP_RETURN Data"</p>
-                    <div class="ml-4 text-white/70 space-y-1">
-                        <p>"Witness Data " <span class="text-white/40">"(segregated witness fields)"</span></p>
-                        <p class="ml-4 text-white/60">"Inscriptions " <span class="text-white/40">"(Ordinals)"</span></p>
-                        <p class="ml-8 text-white/50">"BRC-20 " <span class="text-white/40">"(subset of Inscriptions)"</span></p>
+            // ── At-a-Glance Specification Strip ──────────────────
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <SpecStat
+                    label="Primary Source"
+                    value="Bitcoin Core"
+                    sub="Raw v0 + v3 blocks · WireGuard RPC"
+                />
+                <SpecStat
+                    label="Sync & Reorgs"
+                    value="15s + ZMQ"
+                    sub="6-block reorg detection & recovery"
+                />
+                <SpecStat
+                    label="Pool Attribution"
+                    value="172 Pools"
+                    sub="207 tags · 220 addresses · OCEAN"
+                />
+                <SpecStat
+                    label="UTXO Baseline"
+                    value="163.37M UTXOs"
+                    sub="dumptxoutset #975,464 + live deltas"
+                />
+            </div>
+
+            // ── Mobile / Tablet Jump Bar ─────────────────────────
+            <nav
+                aria-label="Methodology sections"
+                class="lg:hidden flex items-center gap-2 overflow-x-auto scrollbar-hide pb-1"
+            >
+                {TOC_ITEMS.iter().map(|(id, label)| view! {
+                    <a
+                        href=format!("#{id}")
+                        class="shrink-0 px-3 py-1.5 rounded-full text-xs font-medium bg-[#0d2137] border border-white/10 text-white/75 hover:text-[#f7931a] hover:border-[#f7931a]/40 transition-colors"
+                    >
+                        {*label}
+                    </a>
+                }).collect_view()}
+            </nav>
+
+            // ── Main Content + Sticky Desktop Sidebar ────────────
+            <div class="grid grid-cols-1 lg:grid-cols-[13.5rem_1fr] gap-6 items-start">
+
+                <aside class="hidden lg:block sticky top-20 bg-[#0d2137] border border-white/10 rounded-2xl p-4">
+                    <p class="text-[11px] font-semibold uppercase tracking-wider text-[#f7931a] mb-3 px-2">
+                        "On This Page"
+                    </p>
+                    <nav aria-label="Methodology contents" class="space-y-1">
+                        {TOC_ITEMS.iter().map(|(id, label)| view! {
+                            <a
+                                href=format!("#{id}")
+                                class="block px-2.5 py-1.5 rounded-lg text-[13px] text-white/65 hover:text-white hover:bg-white/[0.05] transition-colors"
+                            >
+                                {*label}
+                            </a>
+                        }).collect_view()}
+                    </nav>
+                    <div class="mt-4 pt-4 border-t border-white/10 px-2 space-y-2">
+                        <a
+                            href="/observatory/learn/protocols"
+                            class="block text-xs text-white/55 hover:text-[#f7931a] transition-colors"
+                        >
+                            "Protocol Guide →"
+                        </a>
+                        <a
+                            href="/observatory/learn"
+                            class="block text-xs text-white/45 hover:text-white/80 transition-colors"
+                        >
+                            "← Back to Learn"
+                        </a>
                     </div>
-                    <div class="ml-4 text-white/70 space-y-1">
-                        <p>"OP_RETURN Data " <span class="text-white/40">"(nulldata script outputs)"</span></p>
-                        <p class="ml-4 text-white/50">"= Runes + Omni Layer + Counterparty + Other"</p>
-                    </div>
-                    <div class="ml-4 text-white/70 space-y-1">
-                        <p>"Stamps " <span class="text-white/40">"(bare multisig outputs with fake pubkeys)"</span></p>
-                        <p class="ml-4 text-white/50">"not currently detected, see Detection Rules"</p>
-                    </div>
+                </aside>
+
+                <div class="space-y-6 min-w-0">
+
+                    // ── 1. Data Source & Ingestion Pipeline ──────
+                    <Section id="pipeline" eyebrow="01 · Architecture" title="Data Source & Ingestion Pipeline">
+                        <p class="text-white/75">
+                            "Every on-chain metric is computed from a self-hosted archival Bitcoin Core node reachable over WireGuard. No third-party chain indexer is used for block or transaction metrics."
+                        </p>
+                        <div class="grid sm:grid-cols-3 gap-3 mt-4">
+                            <StageCard
+                                step="1"
+                                title="Consensus Bytes"
+                                badge="getblock(hash, 0)"
+                                body="Raw serialized blocks are parsed deterministically for header fields, scripts, witness envelopes, coinbase tags, and RC4-encoded protocols."
+                            />
+                            <StageCard
+                                step="2"
+                                title="Prevout Forensics"
+                                badge="getblock(hash, 3)"
+                                body="Verbosity 3 embeds vin.prevout inline, enabling exact per-TX fees, spent script-type deltas, and Lookout v3 classification without per-TX RPC fan-out."
+                            />
+                            <StageCard
+                                step="3"
+                                title="Live Stream & Storage"
+                                badge="ZMQ + SQLite WAL"
+                                body="Blocks poll every 15s alongside real-time ZMQ (hashblock, rawtx, sequence). Reorgs within 6 blocks revoke stale rows, confirmation claims, and caches automatically."
+                            />
+                        </div>
+                    </Section>
+
+                    // ── 2. Block Metrics & Fee Calculations ──────
+                    <Section id="fees" eyebrow="02 · Consensus & Economics" title="Block Metrics & Fee Calculations">
+                        <p class="text-white/75">
+                            "Fees are calculated directly from input prevouts minus outputs rather than external fee-estimation APIs. Both vbyte-weighted and equal-weight fee distributions are stored per block."
+                        </p>
+                        <div class="grid sm:grid-cols-2 gap-3 mt-4">
+                            <div class="bg-[#0a1a2e] border border-[#f7931a]/25 rounded-xl p-4">
+                                <div class="flex items-center justify-between gap-2 mb-1.5">
+                                    <span class="text-sm font-semibold text-white">"Vbyte-Weighted Fee Rate"</span>
+                                    <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-[#f7931a]/15 text-[#f7931a]">"Default"</span>
+                                </div>
+                                <p class="text-xs text-white/65 leading-relaxed">
+                                    "Percentiles (p10, p25, median, p75, p90) where each transaction's fee rate is weighted by its virtual size (ceil(weight / 4)). Matches Bitcoin Core's getblockstats feerate_percentiles and reflects what blockspace actually cleared at."
+                                </p>
+                            </div>
+                            <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                                <div class="flex items-center justify-between gap-2 mb-1.5">
+                                    <span class="text-sm font-semibold text-white">"Equal-Weight Fee Rate"</span>
+                                    <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-white/10 text-white/65">"Per-TX"</span>
+                                </div>
+                                <p class="text-xs text-white/65 leading-relaxed">
+                                    "Unweighted median and percentiles (p10, p25, p75, p90) where every non-coinbase transaction counts equally regardless of size. Useful for spotting small-tx spam skews vs. heavy batch payouts."
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="mt-4 divide-y divide-white/5 border-t border-white/5">
+                            <MetricRow name="Block Size & Weight" unit="bytes / WU" desc="Raw serialized block size and BIP-141 weight (base_size * 3 + total_size). Consensus limit is 4,000,000 WU; fullness is weight / 4,000,000."/>
+                            <MetricRow name="Transaction Count & Interval" unit="txs / secs" desc="Total transactions including coinbase, and elapsed seconds between consecutive block header timestamps (target: 600s)."/>
+                            <MetricRow name="Total & Per-TX Fees" unit="satoshis" desc="Sum of (vin.prevout - vout) across all non-coinbase transactions. Matches coinbase output minus consensus subsidy (50 BTC halved every 210,000 blocks, reaching 0 after halving 33)."/>
+                            <MetricRow name="Protocol & Overlap Fees" unit="satoshis" desc="Transactions carrying an inscription or Runes output attribute their fee to that protocol. Transactions carrying both are tracked separately in protocol_overlap_fees so combined totals never double-count."/>
+                        </div>
+                    </Section>
+
+                    // ── 3. Embedded Data & Detection Rules ───────
+                    <Section id="embedded" eyebrow="03 · Embedded Protocols" title="Embedded Data Taxonomy & Detection">
+                        <p class="text-white/75">
+                            "Non-financial embedded data sits in three disjoint parts of a Bitcoin transaction:"
+                        </p>
+
+                        <div class="grid sm:grid-cols-3 gap-3 mt-4">
+                            <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                                <p class="text-xs font-mono uppercase tracking-wide text-[#f7931a] mb-1">"Witness Data"</p>
+                                <p class="text-sm font-medium text-white">"Inscriptions (Ordinals)"</p>
+                                <p class="text-xs text-white/55 mt-1">"BRC-20 is a strict subset of Inscriptions. Benefits from the 75% SegWit witness discount."</p>
+                            </div>
+                            <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                                <p class="text-xs font-mono uppercase tracking-wide text-[#f7931a] mb-1">"OP_RETURN Outputs"</p>
+                                <p class="text-sm font-medium text-white">"Runes · Omni · Counterparty · Other"</p>
+                                <p class="text-xs text-white/55 mt-1">"Mutually exclusive subsets of nulldata outputs (0x6a). Coinbase SegWit commitments (6a24aa21a9ed) are excluded."</p>
+                            </div>
+                            <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                                <p class="text-xs font-mono uppercase tracking-wide text-[#f7931a] mb-1">"Bare Multisig"</p>
+                                <p class="text-sm font-medium text-white">"Bitcoin Stamps / SRC-20"</p>
+                                <p class="text-xs text-white/55 mt-1">"RC4-encrypted 1-of-3 bare multisig outputs tracked from block 779,652 (March 2023). Stored in the UTXO set."</p>
+                            </div>
+                        </div>
+
+                        <div class="grid sm:grid-cols-2 gap-3 mt-4">
+                            <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+                                <p class="text-xs uppercase tracking-wider text-white/45 font-semibold mb-2">"Non-Overlapping Totals"</p>
+                                <div class="font-mono text-xs sm:text-sm text-[#f7931a] space-y-1">
+                                    <p>"total_bytes = inscription_envelope_bytes + op_return_bytes"</p>
+                                    <p>"total_count = inscription_count + op_return_count"</p>
+                                </div>
+                                <p class="text-xs text-white/50 mt-2">
+                                    "Do not add BRC-20 to Inscriptions or Runes to OP_RETURN (they are subsets). Stamps are tracked separately per transaction."
+                                </p>
+                            </div>
+                            <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
+                                <p class="text-xs uppercase tracking-wider text-white/45 font-semibold mb-1.5">"Byte Accounting"</p>
+                                <p class="text-xs text-white/65"><code class="text-white/85">"inscription_bytes"</code> " — content payload only (8–20B envelope opcodes stripped)."</p>
+                                <p class="text-xs text-white/65"><code class="text-white/85">"inscription_envelope_bytes"</code> " — full witness item bytes; comparable to OP_RETURN bytes."</p>
+                                <p class="text-xs text-white/65"><code class="text-white/85">"op_return_bytes"</code> " — full scriptPubKey serialized length (opcode + pushes + payload)."</p>
+                            </div>
+                        </div>
+
+                        <div class="mt-5">
+                            <h3 class="text-xs font-semibold uppercase tracking-wider text-white/50 mb-2">"Detection Heuristics"</h3>
+                            <div class="divide-y divide-white/5 border-t border-white/5">
+                                <DetectionRow
+                                    name="Inscriptions"
+                                    rule="0063036f7264 in witness data (OP_FALSE OP_IF OP_PUSH3 'ord')"
+                                    confidence="High"
+                                    note="Standard Ordinals envelopes only. Cursed, unbound, and malformed envelopes are excluded."
+                                />
+                                <DetectionRow
+                                    name="BRC-20"
+                                    rule="7b2270223a226272632d3230 inside an inscription payload"
+                                    confidence="Medium"
+                                    note="Matches the {\"p\":\"brc-20 JSON fragment without full JSON schema validation."
+                                />
+                                <DetectionRow
+                                    name="Runes"
+                                    rule="OP_RETURN OP_13 (0x6a 0x5d) at height >= 840,000"
+                                    confidence="High"
+                                    note="Matches the Runestone specification strictly. Identical scripts before block 840,000 count as generic OP_RETURN."
+                                />
+                                <DetectionRow
+                                    name="Omni Layer"
+                                    rule="OP_RETURN payload contains ASCII 'omni' (6f6d6e69)"
+                                    confidence="Medium"
+                                    note="OP_RETURN encoding only; legacy pre-OP_RETURN bare multisig Class A/B encodings are excluded."
+                                />
+                                <DetectionRow
+                                    name="Counterparty"
+                                    rule="Cleartext 'CNTRPRTY' or RC4(key=vin[0].txid) prefix == 'CNTRPRTY'"
+                                    confidence="High"
+                                    note="Covers both cleartext and RC4-obfuscated OP_RETURN Counterparty payloads (used on mainnet since 2014)."
+                                />
+                                <DetectionRow
+                                    name="Bitcoin Stamps"
+                                    rule="1-of-3 bare multisig (height >= 779,652) where RC4(vin[0].txid, pk0[1..32])[2..8] == 'stamp:'"
+                                    confidence="High"
+                                    note="Case-insensitive header check directly on raw consensus bytes without needing full payload decryption."
+                                />
+                            </div>
+                        </div>
+
+                        <div class="mt-4 bg-white/[0.025] border border-white/10 rounded-xl p-4">
+                            <p class="text-xs font-semibold uppercase tracking-wider text-white/55 mb-2">"Known Exclusions (Conservative Lower Bounds)"</p>
+                            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-xs text-white/60 list-disc list-inside">
+                                <li>"Legacy bare multisig Omni (Class A) & Counterparty encodings"</li>
+                                <li>"Cursed, unbound, or malformed inscription envelopes"</li>
+                                <li>"Non-Ordinals witness stuffing & P2SH redeemScript stuffing"</li>
+                                <li>"BIP-341 Taproot annex payloads & novel uncatalogued schemes"</li>
+                            </ul>
+                        </div>
+                    </Section>
+
+                    // ── 4. Script & Address Types ────────────────
+                    <Section id="addresses" eyebrow="04 · Outputs & Scripts" title="Script & Address Type Classification">
+                        <p class="text-white/75">
+                            "Output types are matched directly against raw " <code class="text-white/80 text-xs">"scriptPubKey"</code> " byte templates matching Bitcoin Core's standard script definitions:"
+                        </p>
+                        <div class="grid sm:grid-cols-2 gap-2.5 mt-4">
+                            <ScriptCard name="P2PK" badge="raw pubkey" desc="33-byte or 65-byte public key + OP_CHECKSIG. Used in early 2009–2010 coinbases; rare today."/>
+                            <ScriptCard name="P2PKH" badge="1..." desc="Pay-to-Public-Key-Hash (20-byte hash160). Legacy Bitcoin addresses."/>
+                            <ScriptCard name="P2SH" badge="3..." desc="Pay-to-Script-Hash. Legacy multisig and wrapped SegWit (P2SH-P2WPKH / P2WSH)."/>
+                            <ScriptCard name="P2WPKH" badge="bc1q (20B)" desc="Native SegWit v0 key-hash outputs. Lower weight and signature malleability fix."/>
+                            <ScriptCard name="P2WSH" badge="bc1q (32B)" desc="Native SegWit v0 script-hash outputs. Modern multisig, Lightning channels, and vaults."/>
+                            <ScriptCard name="P2TR" badge="bc1p (32B)" desc="Pay-to-Taproot (SegWit v1 x-only pubkey, active since #709,632). Key-path vs. script-path spends detected from witness stacks."/>
+                            <ScriptCard name="P2A" badge="bc1pfeessrawgf" desc="Pay-to-Anchor (OP_1 OP_PUSH2 0x4e73). Anyone-can-spend ephemeral anchor for BIP-431 (TRUC) and package relay."/>
+                        </div>
+                        <p class="mt-3 text-xs text-white/55">
+                            "SegWit adoption % measures the share of non-coinbase transactions spending at least one witness input."
+                        </p>
+                    </Section>
+
+                    // ── 5. The Lookout (Notable Transactions v3) ─
+                    <Section id="lookout" eyebrow="05 · Full-Chain Forensics" title="The Lookout (Notable Transactions v3)">
+                        <p class="text-white/75">
+                            "The Lookout indexes high-signal transactions across the entire chain since genesis alongside live unconfirmed mempool activity. Mempool entries arrive tentatively via ZMQ and are deterministically reconciled against "
+                            <code class="text-white/80 text-xs">"getblock(hash, 3)"</code>
+                            " upon confirmation."
+                        </p>
+                        <div class="grid sm:grid-cols-2 gap-3 mt-4">
+                            <FeatureCard
+                                title="Self-Change & HD Peel Suppression"
+                                badge="effective_value"
+                                desc="Outputs returning to any input's scriptPubKey hash are excluded as provable self-change. A 50,000-outpoint FIFO PeelTracker detects rotating-address peel chains (>= 100 BTC or >= $5M continuing >= 90% across >= 2 hops) so whale volume measures the actual peeled transfer rather than recounting remaining change."
+                            />
+                            <FeatureCard
+                                title="Whale Transfers"
+                                badge=">= $10M"
+                                desc="Flags effective value transfers >= $10M USD (or >= 1,000 BTC pre-market) after provable self-change subtraction and rotating peel-chain adjustment."
+                            />
+                            <FeatureCard
+                                title="Dormant Coins"
+                                badge="10y+ / Satoshi Era"
+                                desc="Flags spends of UTXOs untouched for at least 525,600 blocks (~10 years) holding >= 1 BTC, plus >= 1 BTC Satoshi-era P2PK outputs mined before block 210,000."
+                            />
+                            <FeatureCard
+                                title="Non-Standard Policy"
+                                badge="Confirmed Only"
+                                desc="Confirmed transactions violating Bitcoin Core's default IsStandardTx() relay policy (non-standard version, weight > 400,000 WU, stripped size < 65B, bare multisig/non-standard scripts, Taproot annex, or solo zero-fee). Unconfirmed mempool txs are never flagged."
+                            />
+                            <FeatureCard
+                                title="Quantum-Safe Spends"
+                                badge="Script Level"
+                                desc="Detects confirmed spends executing hash-based post-quantum signature verification inside P2WSH or Tapscript (e.g., Grind-PQ / Winternitz / Lamport schemes)."
+                            />
+                            <FeatureCard
+                                title="Fee Outliers, Structural & OP_RETURN"
+                                badge="Multi-Flag"
+                                desc="Flags extreme fee blunders (>= 500 sat/vB and >= 20x rolling 144-block median, or >= 1 BTC absolute fee), consolidations (>= 100 inputs, <= 5 outputs), fan-outs (>= 150 outputs), large inscriptions (>= 100 KB), and filtered human-readable OP_RETURN messages."
+                            />
+                        </div>
+                    </Section>
+
+                    // ── 6. Post-Quantum Exposure Stock ──────────
+                    <Section id="post-quantum" eyebrow="06 · Cryptographic Exposure" title="Post-Quantum Exposure Stock">
+                        <p class="text-white/75">
+                            "Separates unspent outputs whose raw elliptic-curve public key is already visible on-chain from hashed outputs whose public key stays concealed until first spend."
+                        </p>
+                        <div class="grid sm:grid-cols-3 gap-3 mt-4">
+                            <StageCard
+                                step="A"
+                                title="UTXO Snapshot"
+                                badge="dumptxoutset #975,464"
+                                body="Anchored to a full Bitcoin Core UTXO dump (163,370,361 outputs on 11 November 2026), reconciled to the exact satoshi against consensus supply."
+                            />
+                            <StageCard
+                                step="B"
+                                title="Exposed vs. Hashed"
+                                badge="P2PK · Bare MS · P2TR"
+                                body="P2PK, Bare Multisig, and P2TR publish a raw pubkey in the locking script before spending. P2PKH, P2SH, P2WPKH, and P2WSH hide the key behind a hash unless the address is reused."
+                            />
+                            <StageCard
+                                step="C"
+                                title="Live Per-Block Deltas"
+                                badge="Continuous"
+                                body="Every block after the snapshot adds created outputs and subtracts spent prevouts per script type so the stock curve stays current automatically."
+                            />
+                        </div>
+                    </Section>
+
+                    // ── 7. Mining Pools & Horizon Signaling ─────
+                    <Section id="mining-horizon" eyebrow="07 · Miners & Consensus" title="Mining Pools & Horizon Signaling">
+                        <div class="grid sm:grid-cols-2 gap-4">
+                            <div class="space-y-2">
+                                <h3 class="text-xs font-semibold uppercase tracking-wider text-[#f7931a]">"Mining Pool Identification"</h3>
+                                <p class="text-xs text-white/65 leading-relaxed">
+                                    "Uses a vendored snapshot of " <code class="text-white/80">"mempool/mining-pools"</code> " (" <code class="text-white/80">"pools-v2.json"</code> ", MIT licensed: 172 pools, 207 coinbase tags, 220 payout addresses)."
+                                </p>
+                                <ul class="text-xs text-white/65 space-y-1.5 list-disc list-inside">
+                                    <li><strong class="text-white/85">"Primary:"</strong> " case-insensitive coinbase scriptSig tag match."</li>
+                                    <li><strong class="text-white/85">"Fallback:"</strong> " coinbase payout address & OP_RETURN identifier match."</li>
+                                    <li><strong class="text-white/85">"OCEAN:"</strong> " dynamic extraction of individual OCEAN template sub-miners."</li>
+                                    <li><strong class="text-white/85">"Unknown:"</strong> " excluded from HHI concentration so unattributed miners are never merged into one pool."</li>
+                                </ul>
+                            </div>
+                            <div class="space-y-2">
+                                <h3 class="text-xs font-semibold uppercase tracking-wider text-[#f7931a]">"Horizon Consensus Telemetry"</h3>
+                                <p class="text-xs text-white/65 leading-relaxed">
+                                    "Strictly separates live node-verified telemetry from historical reconstruction and editorial reference:"
+                                </p>
+                                <ul class="text-xs text-white/65 space-y-1.5 list-disc list-inside">
+                                    <li><strong class="text-white/85">"Live version bits:"</strong> " BIP-9 bits 0–12 across the 2,016-block window (bits 13–28 excluded due to BIP-320 Overt ASICBoost)."</li>
+                                    <li><strong class="text-white/85">"BIP-54:"</strong> " coinbase nLockTime and nSequence compatibility per block."</li>
+                                    <li><strong class="text-white/85">"Activation history:"</strong> " BIP-34 through Taproot & BIP-110 curves rebuilt directly from stored headers."</li>
+                                    <li><strong class="text-white/85">"Proposals reference:"</strong> " neutral briefs from bitcoin/bips stamped with their last review date."</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </Section>
+
+                    // ── 8. Price Data & Daily Aggregates ────────
+                    <Section id="prices-rollups" eyebrow="08 · Pricing & Performance" title="Price Data & Daily Aggregates">
+                        <div class="divide-y divide-white/5">
+                            <MetricRow name="Historical Daily Prices" unit="SQLite" desc="Stored locally in daily_prices from blockchain.info's daily market series (2010-08-18 to present) and updated daily. Early 2010–2011 gaps fall back to a documented carry-forward table; pre-market dates return $0 (unavailable)."/>
+                            <MetricRow name="Live Spot Price" unit="mempool.space" desc="Cached for 60 seconds with stale-while-revalidate fallback and a 5-second upstream timeout so third-party hiccups never stall live views."/>
+                            <MetricRow name="Chart Price Overlay" unit="4-day pad" desc="Queries a 4-day padded window around the visible date range so linear interpolation between surrounding daily closes stays exact at window edges."/>
+                            <MetricRow name="Daily Rollups" unit="> 5,000 blocks" desc="Ranges above 5,000 blocks (~35 days) switch automatically from per-block rows to daily_blocks and daily_extended_stats (averaged for rates, summed for totals)."/>
+                            <MetricRow name="UTC Day Refresh" unit="per-block" desc="Every ingested, backfilled, or reorged block atomically refreshes its own UTC day's rollup row — and removes emptied rows if a cross-midnight reorg clears a day."/>
+                        </div>
+                    </Section>
+
                 </div>
-                <p class="mt-3 text-white/60">"Inscriptions and OP_RETURN are guaranteed disjoint (different parts of the transaction). BRC-20 is always a subset of Inscriptions. Runes, Omni, Counterparty, and Other are mutually exclusive subsets of OP_RETURN."</p>
-            </Section>
-
-            // ── What I Count ────────────────────────────────────
-            <Section title="What Each Count Means">
-                <MetricRow
-                    name="Inscriptions"
-                    unit="witness envelopes"
-                    desc="Number of standard Ordinals inscription envelopes found in witness data. One transaction can contain multiple inscriptions."
-                />
-                <MetricRow
-                    name="BRC-20"
-                    unit="inscription envelopes"
-                    desc="Subset of inscriptions whose body contains the BRC-20 JSON marker. Always less than or equal to inscription count."
-                />
-                <MetricRow
-                    name="OP_RETURN outputs"
-                    unit="transaction outputs"
-                    desc="Outputs whose scriptPubKey begins with OP_RETURN (0x6a). Coinbase SegWit commitment outputs are excluded."
-                />
-                <MetricRow
-                    name="Runes"
-                    unit="OP_RETURN outputs"
-                    desc="OP_RETURN outputs matching the Runes protocol signature (OP_RETURN OP_13 prefix, or tiny scripts at block 840,000+)."
-                />
-                <MetricRow
-                    name="Omni Layer"
-                    unit="OP_RETURN outputs"
-                    desc="OP_RETURN outputs containing the 'omni' ASCII marker (hex: 6f6d6e69) in their payload."
-                />
-                <MetricRow
-                    name="Counterparty"
-                    unit="OP_RETURN outputs"
-                    desc="OP_RETURN outputs containing the 'CNTRPRTY' ASCII marker (hex: 434e545250525459)."
-                />
-                <MetricRow
-                    name="Stamps"
-                    unit="multisig outputs"
-                    desc="Not currently detected. The implemented rule looks for a 33-byte key not starting with 0x02 or 0x03, which no real Stamps output satisfies, so this metric reads zero for every block. Retained as a placeholder rather than removed so the field is not silently repurposed."
-                />
-            </Section>
-
-            // ── Byte Accounting ──────────────────────────────────
-            <Section title="Byte Accounting">
-                <p>"I track two byte measures for inscriptions and one for OP_RETURN:"</p>
-                <div class="space-y-3 mt-3">
-                    <ByteRow
-                        name="inscription_bytes (payload)"
-                        desc="Content body only. Envelope overhead (OP_FALSE, OP_IF, 'ord' marker, content-type section, separator, OP_ENDIF) is subtracted. Typically 8-20 bytes of overhead removed per inscription."
-                    />
-                    <ByteRow
-                        name="inscription_envelope_bytes (full)"
-                        desc="Full witness item bytes including the complete envelope structure and payload. Comparable to OP_RETURN script bytes."
-                    />
-                    <ByteRow
-                        name="OP_RETURN bytes (script)"
-                        desc="Full scriptPubKey byte length: includes the OP_RETURN opcode, push opcodes, and payload data. This is the on-chain serialized size."
-                    />
-                </div>
-                <p class="mt-3 text-white/60">"For comparable cross-category analysis, use inscription_envelope_bytes alongside OP_RETURN bytes (both represent full on-chain serialized footprint). Use inscription_bytes (payload) when analyzing content size alone."</p>
-            </Section>
-
-            // ── Detection Rules ──────────────────────────────────
-            <Section title="Detection Heuristics">
-                <DetectionRow
-                    name="Inscriptions"
-                    rule="Hex pattern 0063036f7264 in witness data (OP_FALSE OP_IF OP_PUSH3 'ord')."
-                    confidence="High"
-                    note="Standard Ordinals envelopes only. Cursed, non-standard, and malformed inscriptions are not detected."
-                />
-                <DetectionRow
-                    name="BRC-20"
-                    rule="Substring match for hex 7b2270223a226272632d3230 inside an inscription body."
-                    confidence="Medium"
-                    note="Matches the JSON fragment {\"p\":\"brc-20. No JSON validation is performed, so malformed BRC-20 payloads are included."
-                />
-                <DetectionRow
-                    name="Runes"
-                    rule="OP_RETURN starting with OP_13 (0x5d) at block >= 840,000, or tiny scripts <= 6 bytes at block >= 840,000."
-                    confidence="High"
-                    note="Matches the protocol specification. Before block 840,000 the same pattern is classified as generic OP_RETURN."
-                />
-                <DetectionRow
-                    name="Omni Layer"
-                    rule="OP_RETURN payload contains ASCII 'omni' (hex: 6f6d6e69)."
-                    confidence="Medium"
-                    note="OP_RETURN encoding only. Historical bare multisig (Class A/B) encodings are not detected."
-                />
-                <DetectionRow
-                    name="Counterparty"
-                    rule="OP_RETURN payload contains ASCII 'CNTRPRTY' (hex: 434e545250525459)."
-                    confidence="Medium"
-                    note="OP_RETURN encoding only. Historical multisig and pubkeyhash encodings are not detected."
-                />
-                <DetectionRow
-                    name="Stamps"
-                    rule="Bare multisig output with at least one 33-byte key not starting with 0x02/0x03."
-                    confidence="None"
-                    note="This rule does not fire. Stamps encode data in keys that are prefixed 0x02/0x03 to look valid, so the test checks the wrong property: validity would require confirming the point is on the secp256k1 curve. Measured September 2026 over the full chain: zero detections against 2.78 million bare multisig outputs, 564,321 of them during the 2023 Stamps era. Sampling block 790,240 (950 such outputs) found every one to be 1-of-3 with all keys prefixed 0x02/0x03. Correct detection needs Counterparty ARC4 decoding, which is not implemented."
-                />
-            </Section>
-
-            // ── Known Exclusions ─────────────────────────────────
-            <Section title="Known Exclusions">
-                <p>"The following data embedding techniques are " <strong>"not currently detected"</strong> ":"</p>
-                <ul class="list-disc list-inside text-white/70 space-y-1.5 mt-2">
-                    <li>"Historical Omni Layer encodings using bare multisig (Class A) or other pre-OP_RETURN methods"</li>
-                    <li>"Historical Counterparty encodings using multisig or pubkeyhash patterns"</li>
-                    <li>"Cursed, unbound, or non-standard inscription envelopes"</li>
-                    <li>"Witness data stuffing outside the standard Ordinals envelope"</li>
-                    <li>"P2SH redeemScript data stuffing"</li>
-                    <li>"Annex field data (BIP 341)"</li>
-                    <li>"Unknown or emerging protocols using novel encoding methods"</li>
-                </ul>
-                <p class="mt-3 text-white/50 text-sm">"These exclusions mean total embedded data figures are conservative lower bounds."</p>
-            </Section>
-
-            // ── Data Source ──────────────────────────────────────
-            <Section title="Data Source">
-                <p>"All data is derived from confirmed blocks fetched from a local Bitcoin Core node at verbosity level 2 (full transaction details). Block data is ingested incrementally via 60-second polling and stored in SQLite."</p>
-                <p class="mt-2">"Duplicate payloads across transactions are counted separately. Reorgs are detected and corrected within 15 seconds."</p>
-            </Section>
-
-            // ── Non-Overlapping Formula ──────────────────────────
-            <Section title="Non-Overlapping Total">
-                <p>"To compute a non-overlapping total of embedded data from the dashboard:"</p>
-                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 mt-3 font-mono text-base">
-                    <p class="text-[#f7931a]">"total_bytes = inscription_envelope_bytes + op_return_bytes"</p>
-                    <p class="text-[#f7931a] mt-1">"total_count = inscription_count + op_return_count"</p>
-                </div>
-                <p class="mt-3 text-white/60">"Do not add BRC-20 to Inscriptions, or Runes to OP_RETURN, as these are subsets."</p>
-            </Section>
-
-            // ── Block Metrics ─────────────────────────────────────
-            <Section title="Block Metrics">
-                <p>"All block data is fetched from Bitcoin Core at " <strong>"verbosity level 2"</strong> " (full transaction details including inputs, outputs, witness data, and script types)."</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="Block Size" unit="bytes" desc="Raw serialized block size as reported by Bitcoin Core. Includes header, transaction data, and witness data."/>
-                    <MetricRow name="Weight" unit="weight units" desc="BIP 141 block weight: base_size * 3 + total_size. Consensus limit is 4,000,000 WU. Weight utilization is weight / 4,000,000 * 100%."/>
-                    <MetricRow name="Transaction Count" unit="transactions" desc="Total transactions in the block including the coinbase transaction."/>
-                    <MetricRow name="Block Interval" unit="seconds" desc="Difference between this block's timestamp and the previous block's timestamp. Target is 600 seconds (10 minutes)."/>
-                </div>
-            </Section>
-
-            // ── Fee Calculations ─────────────────────────────────
-            <Section title="Fee Calculations">
-                <p>"Fees are derived from transaction data, not from any external fee estimation API."</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="Total Fees" unit="satoshis" desc="Sum of all transaction fees in the block. Each fee = sum(inputs) - sum(outputs). Equivalently: coinbase output value minus the block subsidy (50 BTC halved every 210,000 blocks)."/>
-                    <MetricRow name="Per-TX Fee" unit="satoshis" desc="For each non-coinbase transaction: sum of input values minus sum of output values. Requires txindex for input value lookups."/>
-                    <MetricRow name="Median Fee Rate" unit="sat/vB" desc="Median of all per-transaction fee rates in the block. Fee rate = fee / virtual_size. Virtual size = weight / 4."/>
-                    <MetricRow name="Fee Percentiles" unit="sat/vB" desc="p10, p25, p75, p90 fee rates computed from the sorted list of per-transaction fee rates. Used for the Fee Rate Bands chart."/>
-                    <MetricRow name="Max TX Fee" unit="satoshis" desc="Largest individual transaction fee in the block. Highlights fat-finger fees and high-priority transactions."/>
-                    <MetricRow name="Protocol Fees" unit="satoshis" desc="If a transaction contains an inscription or Runes output, its entire fee is attributed to that protocol. The detectors can match the same transaction, so one bearing both has its whole fee counted under both, and the two figures are not parts of one total."/>
-                </div>
-            </Section>
-
-            // ── Address Type Classification ──────────────────────
-            <Section title="Address Type Classification">
-                <p>"Output types are classified from the " <code class="text-white/60">"scriptPubKey.type"</code> " field returned by Bitcoin Core:"</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="P2PK" unit="outputs" desc="Pay-to-Public-Key (type: 'pubkey'). Early Bitcoin transactions, rarely used after 2010."/>
-                    <MetricRow name="P2PKH" unit="outputs" desc="Pay-to-Public-Key-Hash (type: 'pubkeyhash'). Legacy addresses starting with '1'."/>
-                    <MetricRow name="P2SH" unit="outputs" desc="Pay-to-Script-Hash (type: 'scripthash'). Addresses starting with '3', used for multisig and wrapped SegWit."/>
-                    <MetricRow name="P2WPKH" unit="outputs" desc="Pay-to-Witness-Public-Key-Hash (type: 'witness_v0_keyhash'). Native SegWit addresses starting with 'bc1q'."/>
-                    <MetricRow name="P2WSH" unit="outputs" desc="Pay-to-Witness-Script-Hash (type: 'witness_v0_scripthash'). Native SegWit multisig and complex scripts."/>
-                    <MetricRow name="P2TR" unit="outputs" desc="Pay-to-Taproot (type: 'witness_v1_taproot'). Taproot addresses starting with 'bc1p'. Available since block 709,632."/>
-                </div>
-                <p class="mt-3 text-white/60">"SegWit adoption % is calculated as the percentage of non-coinbase transactions with at least one witness input. Taproot spend types (key-path vs script-path) are detected from witness stack structure."</p>
-            </Section>
-
-            // ── Mining Pool Identification ────────────────────────
-            <Section title="Mining Pool Identification">
-                <p>"Mining pools are identified by matching patterns in the coinbase transaction:"</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="Primary method" unit="coinbase text" desc="The coinbase scriptSig is decoded to ASCII and matched against known pool signatures (case-insensitive). Covers 30+ pools: Foundry, AntPool, ViaBTC, F2Pool, MARA, OCEAN, SpiderPool, and others."/>
-                    <MetricRow name="Fallback method" unit="coinbase outputs" desc="If text matching fails, OP_RETURN outputs in the coinbase transaction are checked for pool identifiers."/>
-                    <MetricRow name="OCEAN miners" unit="template detection" desc="OCEAN pool uses a decentralized template model. Individual OCEAN template miners are identified and attributed separately."/>
-                    <MetricRow name="Unknown" unit="unidentified" desc="Blocks that match no known pool signature are labeled 'Unknown'. The HHI diversity index excludes Unknown miners to avoid inflating concentration metrics."/>
-                </div>
-            </Section>
-
-            // ── Price Data ───────────────────────────────────────
-            <Section title="Price Data">
-                <p>"Bitcoin price data is used for the price overlay on charts."</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="Source" unit="API" desc="Historical daily prices from blockchain.info/charts API. Covers 2011 to present. Pre-2011 prices are hardcoded from historical records."/>
-                    <MetricRow name="Live price" unit="mempool.space" desc="Current price from mempool.space API, cached for 60 seconds to avoid excessive requests."/>
-                    <MetricRow name="Chart overlay" unit="interpolation" desc="For per-block charts, daily price data is interpolated to each block's timestamp using linear interpolation between surrounding price points. For daily charts, prices are matched by date."/>
-                </div>
-            </Section>
-
-            // ── Soft-Fork Signaling & Horizon ────────────────────
-            <Section title="Soft-Fork Signaling & Horizon">
-                <p>"The Horizon page separates live on-chain signaling from historical reconstruction and off-chain editorial reference:"</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="Live version bits" unit="node blocks" desc="Measured directly from my node's blocks across the current 2,016-block retarget window. Scans BIP-9 signaling bits 0 through 12 on blocks carrying top-three version bits 001; bits 13 through 28 are excluded because mining hardware flips them continuously under BIP-320 (Overt ASICBoost)."/>
-                    <MetricRow name="BIP-54 compatibility" unit="coinbase fields" desc="Measured per block from each coinbase transaction's nLockTime and nSequence values across the retarget window."/>
-                    <MetricRow name="Activation history" unit="stored headers" desc="Historical soft-fork activation and failure curves (BIP-34 through BIP-110) are reconstructed directly from stored block headers and coinbase transactions."/>
-                    <MetricRow name="Consensus proposals" unit="BIPs repo" desc="Editorial reference briefs compiled from the off-chain Bitcoin BIPs repository, stamped with the latest manual review date."/>
-                </div>
-            </Section>
-
-            // ── Daily Aggregates ─────────────────────────────────
-            <Section title="Daily Aggregates">
-                <p>"For time ranges longer than ~35 days (5,000 blocks), per-block data is rolled up into daily aggregates for performance."</p>
-                <div class="space-y-2 mt-3">
-                    <MetricRow name="Aggregation" unit="daily" desc="Each day's blocks are averaged (or summed where appropriate). Dates are derived from block timestamps in UTC."/>
-                    <MetricRow name="Incremental updates" unit="automatic" desc="The daily_blocks table is updated incrementally as new blocks arrive. Only the current day's row is recomputed."/>
-                    <MetricRow name="Range switching" unit="automatic" desc="Charts automatically switch between per-block and daily data based on the selected time range. Short ranges (1D-1M) show per-block data; longer ranges (3M+) show daily aggregates."/>
-                </div>
-                <p class="mt-3 text-white/60">"Some charts are only available on per-block ranges (scatter plots, histograms) while others are only meaningful on daily ranges (adoption velocity, sunset tracker). The chart description updates to reflect which mode is active."</p>
-            </Section>
-
-            // Back link
-            <div class="text-center pt-4">
-                <a href="/observatory/learn" class="text-sm text-white/40 hover:text-[#f7931a] transition-colors">
-                    "Back to Learn"
-                </a>
             </div>
         </div>
     }
@@ -266,14 +405,92 @@ pub fn MethodologyPage() -> impl IntoView {
 // ── Helper components ────────────────────────────────────────────
 
 #[component]
-fn Section(#[prop(into)] title: String, children: Children) -> impl IntoView {
+fn SpecStat(
+    label: &'static str,
+    value: &'static str,
+    sub: &'static str,
+) -> impl IntoView {
     view! {
-        <section class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6">
-            <h2 class="text-lg text-white font-semibold mb-4">{title}</h2>
-            <div class="text-[15px] text-white/75 leading-relaxed">
+        <div class="bg-[#0d2137] border border-white/10 rounded-xl p-3.5 sm:p-4">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-white/45">{label}</p>
+            <p class="text-lg sm:text-xl font-semibold text-white font-mono mt-0.5">{value}</p>
+            <p class="text-xs text-white/55 mt-1 leading-snug">{sub}</p>
+        </div>
+    }
+}
+
+#[component]
+fn Section(
+    id: &'static str,
+    eyebrow: &'static str,
+    title: &'static str,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <section id=id class="scroll-mt-20 bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6">
+            <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">{eyebrow}</p>
+            <h2 class="text-lg sm:text-xl text-white font-semibold mb-3">{title}</h2>
+            <div class="text-[14.5px] text-white/75 leading-relaxed">
                 {children()}
             </div>
         </section>
+    }
+}
+
+#[component]
+fn StageCard(
+    step: &'static str,
+    title: &'static str,
+    badge: &'static str,
+    body: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                    <span class="w-5 h-5 rounded-full bg-[#f7931a]/15 border border-[#f7931a]/40 text-[#f7931a] font-mono text-[11px] inline-flex items-center justify-center shrink-0">
+                        {step}
+                    </span>
+                    {title}
+                </span>
+            </div>
+            <span class="text-[11px] font-mono text-white/50">{badge}</span>
+            <p class="text-xs text-white/65 leading-relaxed mt-0.5">{body}</p>
+        </div>
+    }
+}
+
+#[component]
+fn ScriptCard(
+    name: &'static str,
+    badge: &'static str,
+    desc: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-3.5">
+            <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-sm font-semibold text-white font-mono">{name}</span>
+                <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-white/[0.06] text-white/60">{badge}</span>
+            </div>
+            <p class="text-xs text-white/65 leading-relaxed">{desc}</p>
+        </div>
+    }
+}
+
+#[component]
+fn FeatureCard(
+    title: &'static str,
+    badge: &'static str,
+    desc: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+                <span class="text-sm font-semibold text-white">{title}</span>
+                <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-[#f7931a]/12 text-[#f7931a] shrink-0">{badge}</span>
+            </div>
+            <p class="text-xs text-white/65 leading-relaxed">{desc}</p>
+        </div>
     }
 }
 
@@ -284,25 +501,12 @@ fn MetricRow(
     #[prop(into)] desc: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="flex flex-col sm:flex-row gap-1 sm:gap-4 py-2 border-b border-white/5 last:border-0">
-            <div class="sm:w-40 shrink-0">
-                <span class="text-white/90 font-medium">{name}</span>
-                <span class="text-white/40 text-sm ml-1">"("{unit}")"</span>
+        <div class="flex flex-col sm:flex-row gap-1 sm:gap-4 py-2.5">
+            <div class="sm:w-48 shrink-0">
+                <span class="text-white/90 font-medium text-sm">{name}</span>
+                <span class="text-white/40 text-xs font-mono ml-1.5">"("{unit}")"</span>
             </div>
-            <p class="text-white/70">{desc}</p>
-        </div>
-    }
-}
-
-#[component]
-fn ByteRow(
-    #[prop(into)] name: &'static str,
-    #[prop(into)] desc: &'static str,
-) -> impl IntoView {
-    view! {
-        <div class="bg-white/[0.03] rounded-lg p-4">
-            <p class="text-white/85 font-mono text-sm mb-1">{name}</p>
-            <p class="text-white/60 text-sm">{desc}</p>
+            <p class="text-xs sm:text-[13.5px] text-white/65 leading-relaxed">{desc}</p>
         </div>
     }
 }
@@ -315,18 +519,20 @@ fn DetectionRow(
     #[prop(into)] note: &'static str,
 ) -> impl IntoView {
     let badge_color = match confidence {
-        "High" => "bg-green-500/20 text-green-400",
-        "Medium" => "bg-yellow-500/20 text-yellow-400",
-        _ => "bg-red-500/20 text-red-400",
+        "High" => {
+            "bg-emerald-500/15 text-emerald-300 border border-emerald-400/25"
+        }
+        "Medium" => "bg-amber-500/15 text-amber-300 border border-amber-400/25",
+        _ => "bg-red-500/15 text-red-300 border border-red-400/25",
     };
     view! {
-        <div class="py-3 border-b border-white/5 last:border-0">
-            <div class="flex items-center gap-2 mb-1">
-                <span class="text-white/90 font-medium">{name}</span>
-                <span class=format!("text-xs px-2 py-0.5 rounded-full {}", badge_color)>{confidence}</span>
+        <div class="py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <span class="text-sm text-white/95 font-medium">{name}</span>
+                <span class=format!("text-[11px] font-medium px-2 py-0.5 rounded-full {}", badge_color)>{confidence}" confidence"</span>
             </div>
-            <p class="text-white/60 text-sm font-mono mb-1">{rule}</p>
-            <p class="text-white/50 text-sm">{note}</p>
+            <p class="text-xs text-[#f7931a]/85 font-mono mb-1 break-words">{rule}</p>
+            <p class="text-xs text-white/55 leading-relaxed">{note}</p>
         </div>
     }
 }

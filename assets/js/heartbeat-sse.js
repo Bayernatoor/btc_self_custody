@@ -33,7 +33,7 @@ var CULL_TARGET = 200000;
 // ── TxFlags bitmask & notable classification ───────────────────────────────
 // Bit layout matches Rust `TxFlags`:
 //   bit 0: whale, bit 1: feeOutlier, bit 2: consolidation, bit 3: fanOut,
-//   bit 4: largeInscription, bit 5: roundNumber, bit 6: opReturnMsg,
+//   bit 4: largeInscription, bit 5: (retired), bit 6: opReturnMsg,
 //   bit 20: dormantCoin, bit 21: nonStandard, bit 22: quantumSafe
 export function decodeTxFlags(bits) {
     var b = bits | 0;
@@ -43,7 +43,6 @@ export function decodeTxFlags(bits) {
         consolidation: (b & 4) !== 0,
         fanOut: (b & 8) !== 0,
         largeInscription: (b & 16) !== 0,
-        roundNumber: (b & 32) !== 0,
         opReturnMsg: (b & 64) !== 0,
         dormantCoin: (b & (1 << 20)) !== 0,
         nonStandard: (b & (1 << 21)) !== 0,
@@ -61,7 +60,6 @@ function notableFlags(tx) {
         consolidation: !!tx.consolidation || nt === 'consolidation' || (b & 4) !== 0,
         fanOut: !!tx.fan_out || nt === 'fan_out' || (b & 8) !== 0,
         largeInscription: !!tx.large_inscription || nt === 'large_inscription' || (b & 16) !== 0,
-        roundNumber: !!tx.round_number || nt === 'round_number' || (b & 32) !== 0,
         opReturnMsg: !!tx.op_return_msg || nt === 'op_return_msg' || (b & 64) !== 0,
         dormantCoin: !!tx.dormant_coin || nt === 'dormant_coin' || (b & (1 << 20)) !== 0,
         nonStandard: !!tx.non_standard || nt === 'non_standard' || (b & (1 << 21)) !== 0,
@@ -71,7 +69,7 @@ function notableFlags(tx) {
 
 function anyNotable(f) {
     return f.whale || f.feeOutlier || f.consolidation || f.fanOut
-        || f.largeInscription || f.roundNumber || f.opReturnMsg
+        || f.largeInscription || f.opReturnMsg
         || f.dormantCoin || f.nonStandard || f.quantumSafe;
 }
 
@@ -85,7 +83,6 @@ function notableTypeFromFlags(f) {
     if (f.dormantCoin) return 'dormant_coin';
     if (f.nonStandard) return 'non_standard';
     if (f.whale) return 'whale';
-    if (f.roundNumber) return 'round_number';
     if (f.largeInscription) return 'large_inscription';
     if (f.consolidation) return 'consolidation';
     if (f.fanOut) return 'fan_out';
@@ -3390,7 +3387,7 @@ function _buildNotableRow(tx) {
     var isWhale = flags.whale, isFeeOutlier = flags.feeOutlier,
         isConsolidation = flags.consolidation, isFanOut = flags.fanOut,
         isLargeInscription = flags.largeInscription,
-        isRoundNumber = flags.roundNumber, isOpReturnMsg = flags.opReturnMsg,
+        isOpReturnMsg = flags.opReturnMsg,
         isDormantCoin = flags.dormantCoin, isNonStandard = flags.nonStandard,
         isQuantumSafe = flags.quantumSafe;
 
@@ -3430,14 +3427,6 @@ function _buildNotableRow(tx) {
         labelNodes = [
             _feedSpan('text-[#ffd700] font-bold shrink-0', 'WHALE'),
             _feedSpan('font-mono tabular-nums text-[#ffd700]/80 shrink-0', usdStr)
-        ];
-    } else if (isRoundNumber) {
-        feedType = 'round_number';
-        // Show the round output value (the part that triggered detection), not total
-        var roundBtc = (tx.max_output_value || tx.value || 0) / 100000000;
-        labelNodes = [
-            _feedSpan('text-[#90ee90] font-bold shrink-0', 'ROUND #'),
-            _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(roundBtc) + ' BTC out')
         ];
     } else if (isLargeInscription) {
         feedType = 'inscription';
@@ -3585,7 +3574,6 @@ var _filterColors = {
     'dormant_coin': '251,191,36',
     'non_standard': '251,113,133',
     'quantum_safe': '45,212,191',
-    'round_number': '144,238,144',
     'inscription': '255,0,200',
     'consolidation': '168,85,247',
     'fan_out': '0,210,255',

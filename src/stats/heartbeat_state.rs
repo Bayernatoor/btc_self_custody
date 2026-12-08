@@ -1692,7 +1692,7 @@ mod tests {
             2_500,
             200,
             100_000,
-            TxFlags::ROUND_NUMBER,
+            TxFlags::FEE_OUTLIER,
             None,
         );
         let (initial_epoch, _) = store.current_revision();
@@ -1708,7 +1708,7 @@ mod tests {
             TxLookupStatus::Unconfirmed(tx) => {
                 assert_eq!(tx.fee, Some(2_500));
                 assert_eq!(tx.vsize, Some(200));
-                assert_eq!(tx.flags, TxFlags::ROUND_NUMBER);
+                assert_eq!(tx.flags, TxFlags::FEE_OUTLIER);
             }
             other => panic!("expected unconfirmed tx1, got {other:?}"),
         }
@@ -2044,7 +2044,7 @@ mod tests {
                 fee: Some(2_000),
                 vsize: Some(200),
                 value: Some(500_000),
-                flags: TxFlags::ROUND_NUMBER,
+                flags: TxFlags::FEE_OUTLIER,
                 op_return_text: None,
             }]),
             1
@@ -2063,7 +2063,7 @@ mod tests {
                     flags,
                     op_return_text: None,
                     first_seen: Some(1_699_999_500),
-                } if txid == &tx1 && *flags == TxFlags::ROUND_NUMBER
+                } if txid == &tx1 && *flags == TxFlags::FEE_OUTLIER
             )),
             other => panic!("expected TxDetails delta, got {other:?}"),
         }
@@ -2181,7 +2181,7 @@ mod tests {
                 fee: Some(1_200),
                 vsize: Some(140),
                 value: Some(50_000),
-                flags: TxFlags::ROUND_NUMBER,
+                flags: TxFlags::FEE_OUTLIER,
                 op_return_text: None,
             },
             TxMetadataHydration {
@@ -2241,7 +2241,7 @@ mod tests {
                 assert_eq!(tx.fee, Some(1_200));
                 assert_eq!(tx.vsize, Some(140));
                 assert_eq!(tx.value, Some(50_000));
-                assert_eq!(tx.flags, TxFlags::ROUND_NUMBER);
+                assert_eq!(tx.flags, TxFlags::FEE_OUTLIER);
             }
             other => panic!("expected tx_live, got {other:?}"),
         }

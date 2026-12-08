@@ -188,7 +188,6 @@ const BRANCHES = [
     ['dormant_coin',  { dormant_coin: true, value: 5000000000 },            'DORMANT',      'text-[#fbbf24] font-bold shrink-0'],
     ['non_standard',  { non_standard: true, value: 25000 },                 'NON-STD',      'text-[#fb7185] font-bold shrink-0'],
     ['whale',         { whale: true, value: 500000000, value_usd: 250000 }, 'WHALE',       'text-[#ffd700] font-bold shrink-0'],
-    ['round_number',  { round_number: true, max_output_value: 100000000 },  'ROUND #',     'text-[#90ee90] font-bold shrink-0'],
     ['inscription',   { large_inscription: true, value: 5000 },             'INSCRIPTION', 'text-[#ff00c8] font-bold shrink-0'],
     ['consolidation', { consolidation: true, input_count: 60, output_count: 1 }, 'CONSOL',  'text-[#a855f7] font-bold shrink-0'],
     ['fan_out',       { fan_out: true, input_count: 1, output_count: 40 },  'FAN-OUT',     'text-[#00d2ff] font-bold shrink-0'],

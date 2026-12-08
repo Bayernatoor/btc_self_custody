@@ -104,6 +104,11 @@ pub fn HomePage() -> impl IntoView {
     view! {
         <Title text="We Hodl BTC - Bitcoin Self-Custody Guides & Live Blockchain Analytics"/>
         <Meta name="description" content="Free Bitcoin self-custody guides for every level, from mobile wallets to desktop. Plus The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, The Lookout, and Horizon powered by an archival Bitcoin Core node."/>
+        <crate::extras::schema::SocialMeta
+            title="We Hodl BTC — Bitcoin Self-Custody & Blockchain Analytics"
+            description="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."
+            url="https://www.wehodlbtc.com/"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/"/>
         <StaticJsonLd doc=static_docs::SITE/>
 

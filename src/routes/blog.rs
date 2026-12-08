@@ -7,6 +7,7 @@ pub fn BlogPage() -> impl IntoView {
     view! {
         <Title text="Articles | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin articles covering self-custody, network analysis, security best practices, and blockchain data insights."/>
+        <Meta name="robots" content="noindex"/>
         <Link rel="canonical" href="https://www.wehodlbtc.com/blog"/>
 
         <div

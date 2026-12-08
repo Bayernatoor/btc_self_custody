@@ -62,6 +62,62 @@ pub fn strip_md(s: &str) -> String {
     out
 }
 
+/// Renders per-route OpenGraph and Twitter Card `<meta>` tags so every page
+/// unfurls with its own title, description, and canonical URL rather than the
+/// homepage's static defaults.
+#[component]
+pub fn SocialMeta(
+    #[prop(into)] title: String,
+    #[prop(into)] description: String,
+    #[prop(into)] url: String,
+) -> impl IntoView {
+    use leptos_meta::Meta;
+    let og_title = title.clone();
+    let og_desc = description.clone();
+    let og_url = url.clone();
+    view! {
+        <Meta property="og:title" content=og_title/>
+        <Meta property="og:description" content=og_desc/>
+        <Meta property="og:url" content=og_url/>
+        <Meta name="twitter:title" content=title/>
+        <Meta name="twitter:description" content=description/>
+        <Meta name="twitter:url" content=url/>
+    }
+}
+
+/// Build a schema.org `Dataset` JSON-LD document for an individual Observatory
+/// chart page (`/observatory/chart/:slug`).
+pub fn chart_dataset_json_ld(
+    title: &str,
+    slug: &str,
+    category: &str,
+    description: &str,
+) -> String {
+    let url = format!("{SITE}/observatory/chart/{slug}");
+    render(json!({
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": format!("Bitcoin {title} Chart"),
+        "description": strip_md(description),
+        "url": url,
+        "creator": {
+            "@type": "Organization",
+            "name": BRAND,
+            "url": format!("{SITE}/")
+        },
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "isAccessibleForFree": true,
+        "temporalCoverage": "2009-01-03/..",
+        "variableMeasured": title,
+        "keywords": ["Bitcoin", category, title, "blockchain analytics"],
+        "includedInDataCatalog": {
+            "@type": "DataCatalog",
+            "name": "The Bitcoin Observatory",
+            "url": format!("{SITE}/observatory")
+        }
+    }))
+}
+
 /// Renders a JSON-LD block. `data` must already be serialised.
 #[component]
 pub fn JsonLd(data: String) -> impl IntoView {
@@ -382,6 +438,36 @@ mod tests {
                 declares,
                 *name == "site",
                 "{name}: top-level types {top:?}; site identity belongs only in site.json"
+            );
+        }
+    }
+
+    #[test]
+    fn chart_dataset_json_ld_is_valid_for_every_registered_chart() {
+        for chart in crate::stats::charts::registry::CHARTS {
+            let desc = if !chart.desc_daily.is_empty() {
+                chart.desc_daily
+            } else {
+                chart.desc_per_block
+            };
+            let doc = chart_dataset_json_ld(
+                chart.title,
+                chart.slug,
+                chart.category.label(),
+                desc,
+            );
+            assert!(
+                !doc.contains('<'),
+                "{}: raw '<' must be escaped",
+                chart.slug
+            );
+            let v: Value = serde_json::from_str(&doc).unwrap_or_else(|e| {
+                panic!("{}: invalid JSON-LD: {e}", chart.slug)
+            });
+            assert_eq!(v["@type"], "Dataset");
+            assert_eq!(
+                v["url"],
+                format!("{SITE}/observatory/chart/{}", chart.slug)
             );
         }
     }

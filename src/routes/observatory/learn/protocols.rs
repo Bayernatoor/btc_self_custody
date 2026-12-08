@@ -1,4 +1,4 @@
-//! Protocol Guide: educational page about Bitcoin data embedding protocols.
+//! Protocol Guide: technical reference for Bitcoin data embedding protocols.
 //! Route: /observatory/learn/protocols
 
 use crate::extras::schema::{static_docs, StaticJsonLd};
@@ -6,114 +6,122 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 // ---------------------------------------------------------------------------
-// Protocol data
+// Protocol data (strict chronological order)
 // ---------------------------------------------------------------------------
 
 struct Protocol {
     id: &'static str,
     name: &'static str,
-    year: &'static str,
-    method: &'static str,
-    method_detail: &'static str,
+    date: &'static str,
+    start_height: Option<&'static str>,
+    storage: &'static str,
+    signature: &'static str,
     color: &'static str,
-    description: &'static str,
-    how_it_works: &'static str,
-    fun_fact: &'static str,
+    summary: &'static str,
+    mechanism: &'static str,
+    chain_note: &'static str,
     status: &'static str,
-    prunable: bool,
-    fungible: bool,
+    utxo_prunable: bool,
+    witness_discount: bool,
+    asset_model: &'static str,
 }
 
 const PROTOCOLS: &[Protocol] = &[
     Protocol {
         id: "omni",
         name: "Omni Layer",
-        year: "2013/07",
-        method: "OP_RETURN",
-        method_detail: "Commonly encodes token operations in OP_RETURN outputs using the \"omni\" magic prefix (hex: 6f6d6e69). Earlier versions used other encoding methods.",
+        date: "2013-07",
+        start_height: None,
+        storage: "OP_RETURN",
+        signature: "OP_RETURN ... 6f6d6e69 (\"omni\")",
         color: "#3b82f6",
-
-        description: "One of the earliest token protocols on Bitcoin, originally launched as Mastercoin in 2013. Tether (USDT) initially launched on Omni in 2014 before activity later shifted primarily to Ethereum and Tron.",
-        how_it_works: "Omni commonly encodes protocol messages in OP_RETURN outputs using the 4-byte \"omni\" marker, followed by binary payloads for operations such as send, issue, and trade. Omni-aware nodes index and interpret these messages to track token balances.",
-        fun_fact: "During 2017-2018, Omni-related transactions represented a significant portion of all OP_RETURN activity on Bitcoin, largely driven by Tether transfers.",
+        summary: "One of the earliest token protocols on Bitcoin, originally launched as Mastercoin in 2013. Tether (USDT) first launched on Omni in 2014 before volume migrated primarily to Ethereum and Tron.",
+        mechanism: "Encodes binary token commands (send, issue, trade) inside OP_RETURN outputs prefixed by the 4-byte ASCII marker \"omni\". Early pre-OP_RETURN versions used Class A/B bare multisig encodings. Omni-aware indexers replay these messages to derive balances.",
+        chain_note: "During 2017–2018, Omni accounted for a large share of all Bitcoin OP_RETURN traffic, driven predominantly by Tether settlements.",
         status: "Low activity",
-        prunable: true,
-        fungible: true,
+        utxo_prunable: true,
+        witness_discount: false,
+        asset_model: "Fungible",
     },
     Protocol {
         id: "counterparty",
         name: "Counterparty",
-        year: "2014/01",
-        method: "OP_RETURN",
-        method_detail: "Messages identified by the \"CNTRPRTY\" prefix (hex: 434e545250525459), embedded via OP_RETURN and historically also multisig-style encodings.",
+        date: "2014-01",
+        start_height: None,
+        storage: "OP_RETURN",
+        signature: "OP_RETURN: cleartext or RC4(vin[0].txid) -> \"CNTRPRTY\"",
         color: "#f59e0b",
-
-        description: "Created XCP tokens through a proof-of-burn process in which roughly 2,100 BTC were sent to an unspendable address. Counterparty enabled token issuance, a decentralized exchange, and other financial primitives on Bitcoin.",
-        how_it_works: "Counterparty protocol messages were embedded in Bitcoin transactions using methods including OP_RETURN and multisig-style encodings. Messages are identified by the \"CNTRPRTY\" prefix and decoded by Counterparty nodes to execute token operations.",
-        fun_fact: "The BTC burned to create XCP was worth roughly $1.8M at the time. At today's prices it would be worth considerably more.",
+        summary: "Bootstrapped XCP via proof-of-burn (~2,100 BTC sent to a provably unspendable address) and enabled user-issued assets, a built-in decentralized exchange, and early digital collectibles on Bitcoin.",
+        mechanism: "Embeds protocol payloads prefixed with \"CNTRPRTY\" inside OP_RETURN outputs (and historically bare multisig or pubkeyhash encodings). Since 2014, mainnet payloads are typically RC4-obfuscated using vin[0].txid as the decryption key.",
+        chain_note: "The ~2,100 BTC burned to create XCP was worth roughly $1.8M in early 2014. The Observatory detects both cleartext and RC4-encrypted OP_RETURN payloads.",
         status: "Some activity",
-        prunable: true,
-        fungible: true,
-    },
-    Protocol {
-        id: "stamps",
-        name: "Stamps / SRC-20",
-        year: "2023/03",
-        method: "Bare Multisig",
-        method_detail: "Embeds data in bare multisig output scripts (not P2SH-wrapped). Supposed \"public keys\" in the multisig actually encode chunks of image data.",
-        color: "#94a3b8",
-
-        description: "Embeds image data in bare multisig-style output scripts rather than witness data. Unlike Ordinals inscriptions, the encoded data is placed in non-witness transaction outputs; while such outputs remain unspent, they consume UTXO set space rather than prunable witness space. This persistence was a deliberate design goal.",
-        how_it_works: "A transaction creates bare multisig outputs in which some supposed \"public keys\" actually encode chunks of image data. Stamp-aware indexers reconstruct the asset data from these script elements. While these outputs remain unspent, they occupy UTXO set space on every full node.",
-        fun_fact: "Stamps emerged partly as a response to discussions in the Bitcoin community about potentially pruning or filtering Ordinals witness data.",
-        status: "Active",
-        prunable: false,
-        fungible: false,
+        utxo_prunable: true,
+        witness_discount: false,
+        asset_model: "Fungible & NFTs",
     },
     Protocol {
         id: "ordinals",
-        name: "Ordinals",
-        year: "2023/01/21",
-        method: "Witness Data",
-        method_detail: "Inscribes data inside a Taproot witness script using an envelope: OP_FALSE OP_IF OP_PUSH \"ord\" [content_type] [data] OP_ENDIF.",
+        name: "Ordinals (Inscriptions)",
+        date: "2023-01",
+        start_height: Some("#767,430"),
+        storage: "Witness Data",
+        signature: "OP_FALSE OP_IF OP_PUSH3 \"ord\" [mime] OP_0 [data] OP_ENDIF",
         color: "#ec4899",
-
-        description: "Created by Casey Rodarmor. Introduces \"ordinal theory,\" a convention for assigning serial numbers to individual satoshis, and enables inscribing arbitrary data (images, text, HTML) into the witness field of transactions. Inscription data benefits from the SegWit witness discount: witness bytes count at one quarter the weight of non-witness bytes.",
-        how_it_works: "The inscription is placed inside a Taproot script-path spend. The witness contains an envelope with OP_FALSE OP_IF to create a no-op branch that carries the data. Since it's in the witness, it benefits from the 75% weight discount introduced by SegWit.",
-        fun_fact: "The first inscription this node has detected is in block 767,430, mined on 14 December 2022, and carries 833 bytes. Inscription activity grew quickly from there: block 774,628, seven weeks later, holds a single inscription of 3,938,161 bytes, which is almost an entire block.",
+        summary: "Created by Casey Rodarmor. Pairs ordinal numbering of individual satoshis with arbitrary payloads (images, text, HTML, audio) inscribed inside Taproot witness scripts.",
+        mechanism: "A commit transaction funds a Taproot script-path output; the reveal transaction spends it, placing the payload inside an unexecuted OP_FALSE OP_IF ... OP_ENDIF witness envelope. Because witness bytes count at 1/4 weight, inscriptions receive the 75% SegWit weight discount.",
+        chain_note: "The earliest inscription detected on this node sits in block #767,430 (14 Dec 2022, 833 bytes). Seven weeks later, block #774,628 carried a single 3,938,161-byte inscription filling nearly the entire block.",
         status: "Active",
-        prunable: true,
-        fungible: false,
+        utxo_prunable: true,
+        witness_discount: true,
+        asset_model: "Non-fungible / data",
     },
     Protocol {
         id: "brc20",
         name: "BRC-20",
-        year: "2023/03/08",
-        method: "Witness (JSON)",
-        method_detail: "Ordinals inscriptions, typically with text content containing JSON such as {\"p\":\"brc-20\",\"op\":\"mint\",...}.",
+        date: "2023-03",
+        start_height: None,
+        storage: "Witness (JSON)",
+        signature: "Ordinals envelope containing {\"p\":\"brc-20\",\"op\":...}",
         color: "#f472b6",
-
-        description: "An experimental fungible-token convention built on Ordinals inscriptions. Uses JSON payloads with deploy, mint, and transfer operations. Bitcoin's consensus rules do not validate BRC-20 state; off-chain indexers interpret the inscriptions to determine token balances. BRC-20 activity was a major contributor to elevated fees and mempool congestion in mid-2023.",
-        how_it_works: "A BRC-20 operation is an Ordinals inscription, typically with text content containing JSON like {\"p\":\"brc-20\",\"op\":\"mint\",\"tick\":\"ordi\",\"amt\":\"1000\"}. External indexers parse these inscriptions, apply the BRC-20 rules, and compute token balances. None of this logic exists in Bitcoin itself.",
-        fun_fact: "BRC-20 is entirely off-protocol: if two indexers disagree on how to interpret the JSON rules, users could see different token balances depending on which indexer they trust.",
+        summary: "An experimental fungible-token convention layered on top of Ordinals inscriptions using plain-text JSON messages for deploy, mint, and transfer operations.",
+        mechanism: "Each operation is a standard Ordinals inscription carrying JSON text (e.g., {\"p\":\"brc-20\",\"op\":\"mint\",\"tick\":\"ordi\",\"amt\":\"1000\"}). Bitcoin consensus does not validate BRC-20 state; off-chain indexers interpret inscription order to compute account balances.",
+        chain_note: "BRC-20 is a strict subset of Inscriptions and was a primary driver of mempool congestion and elevated fee rates in mid-2023. Indexer rule divergence can produce conflicting balance views.",
         status: "Active",
-        prunable: true,
-        fungible: true,
+        utxo_prunable: true,
+        witness_discount: true,
+        asset_model: "Fungible",
+    },
+    Protocol {
+        id: "stamps",
+        name: "Bitcoin Stamps / SRC-20",
+        date: "2023-03",
+        start_height: Some("#779,652"),
+        storage: "Bare Multisig",
+        signature: "1-of-3 bare multisig: RC4(vin[0].txid, pk0[1..32])[2..8] == \"stamp:\"",
+        color: "#94a3b8",
+        summary: "Embeds image and SRC-20 token payloads inside unspent bare multisig output scripts rather than witness data, deliberately placing data in the live UTXO set instead of prunable witness fields.",
+        mechanism: "Creates 1-of-3 bare multisig outputs where fake 33-byte public keys carry RC4-encrypted payload chunks keyed by vin[0].txid, preceded by a 2-byte big-endian length and \"stamp:\" header. Because these fake keys have no known private key, the outputs remain unspent in every node's UTXO set indefinitely.",
+        chain_note: "Emerged in March 2023 in response to debates around pruning witness data. Unlike OP_RETURN or witness inscriptions, Stamps outputs directly expand the permanent UTXO set.",
+        status: "Active",
+        utxo_prunable: false,
+        witness_discount: false,
+        asset_model: "NFTs & SRC-20",
     },
     Protocol {
         id: "runes",
         name: "Runes",
-        year: "2024/04/20",
-        method: "OP_RETURN",
-        method_detail: "Stores a \"runestone\" message in an OP_RETURN output using compact integer-based encoding for token operations.",
+        date: "2024-04",
+        start_height: Some("#840,000"),
+        storage: "OP_RETURN",
+        signature: "OP_RETURN OP_13 (0x6a 0x5d) [LEB128 runestone payload]",
         color: "#ff6b6b",
-
-        description: "A fungible token protocol created by Casey Rodarmor as a simpler, more UTXO-native alternative to BRC-20. Runes launched at Bitcoin's fourth halving block.",
-        how_it_works: "Runes stores a \"runestone\" message in an OP_RETURN output using compact encoded fields for operations such as etching, minting, and transfers. Token balances are assigned to UTXOs, so transfers happen through normal UTXO spending and creation rather than inscription-indexed account balances.",
-        fun_fact: "The simultaneous Runes launch and halving at block 840,000 caused a significant fee spike as users competed to etch the first tokens, with reported fee rates exceeding 1,000 sat/vB.",
+        summary: "A UTXO-native fungible token protocol created by Casey Rodarmor as a lighter-footprint alternative to BRC-20, activating at Bitcoin's fourth halving (block #840,000).",
+        mechanism: "Stores a compact varint-encoded \"runestone\" message in an OP_RETURN OP_13 output specifying etchings, mints, and edicts. Balances live directly on UTXOs and move through standard UTXO spending rather than account-style inscription parsing.",
+        chain_note: "The simultaneous fourth halving and Runes launch at block #840,000 triggered a historic fee spike above 1,000 sat/vB as users competed to etch the earliest token tickers.",
         status: "Active",
-        prunable: true,
-        fungible: true,
+        utxo_prunable: true,
+        witness_discount: false,
+        asset_model: "Fungible",
     },
 ];
 
@@ -123,214 +131,347 @@ const PROTOCOLS: &[Protocol] = &[
 
 #[component]
 pub fn ProtocolGuidePage() -> impl IntoView {
-    let (active_protocol, set_active_protocol) = signal(String::new());
-
     view! {
         <Title text="Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps | We Hodl BTC"/>
-        <Meta name="description" content="Technical guide to data embedding protocols on Bitcoin. Compare Omni Layer, Counterparty, Stamps, Ordinals inscriptions, BRC-20, and Runes with timelines, trade-offs, and pruning characteristics."/>
+        <Meta name="description" content="Technical guide to data embedding protocols on Bitcoin. Compare Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes with encoding rules, UTXO impact, and pruning trade-offs."/>
+        <crate::extras::schema::SocialMeta
+            title="Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps | We Hodl BTC"
+            description="Technical guide to data embedding protocols on Bitcoin: Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes."
+            url="https://www.wehodlbtc.com/observatory/learn/protocols"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/protocols"/>
         <StaticJsonLd doc=static_docs::ARTICLE_PROTOCOLS/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Bitcoin Embedding Protocols"
-            description="Omni Layer, Counterparty, Stamps, Ordinals, BRC-20, and Runes"
+            description="Technical comparison of how non-payment protocols store data inside Bitcoin transactions"
         />
 
-        <section class="max-w-6xl mx-auto px-6 pt-2 pb-24 opacity-0 animate-fadeinone">
+        <div class="max-w-6xl mx-auto pb-16 space-y-6">
 
-            // Intro paragraph
-            <div class="text-center mb-10">
-                <p class="text-base lg:text-lg text-white/70 max-w-2xl mx-auto leading-relaxed">
-                    "Since 2013, developers have found ways to embed non-payment data into Bitcoin's blockchain. From token protocols to digital art, each approach uses a different part of the transaction structure, with different trade-offs for cost, pruning, and chain impact."
-                </p>
+            // ── At-a-Glance Strip ────────────────────────────────
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <SpecStat
+                    label="Cataloged Protocols"
+                    value="6 Protocols"
+                    sub="Omni · Counterparty · Ordinals · BRC-20 · Stamps · Runes"
+                />
+                <SpecStat
+                    label="Storage Surfaces"
+                    value="3 Layers"
+                    sub="OP_RETURN · Witness Data · Bare Multisig"
+                />
+                <SpecStat
+                    label="UTXO-Set Safe"
+                    value="5 of 6"
+                    sub="Only bare multisig Stamps bloat the live UTXO set"
+                />
+                <SpecStat
+                    label="Witness Discount"
+                    value="2 of 6"
+                    sub="Ordinals & BRC-20 pay 1/4 weight per byte"
+                />
             </div>
 
-            // Vertical timeline
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-6 lg:p-8 mb-10">
-                <h2 class="text-sm text-white/60 uppercase tracking-widest font-semibold mb-6">"Timeline"</h2>
-                <div class="relative pl-8">
-                    // Vertical line
-                    <div class="absolute left-3 top-0 bottom-0 w-px bg-white/10"></div>
-
-                    {PROTOCOLS.iter().map(|p| {
-                        let id = p.id.to_string();
-                        let id_click = id.clone();
-                        let id_check = id.clone();
-                        view! {
-                            <button
-                                class="relative flex items-center gap-4 w-full text-left py-3 px-4 -ml-4 rounded-xl cursor-pointer transition-all hover:bg-white/5 group"
-                                class=("bg-white/5", move || active_protocol.get() == id_check)
-                                on:click={
-                                    let id = id_click.clone();
-                                    let scroll_id = p.id.to_string();
-                                    move |_| {
-                                        set_active_protocol.update(|a| {
-                                            if *a == id { a.clear() } else { *a = id.clone() }
-                                        });
-                                        // Smooth scroll to the protocol card via JS
-                                        let target = format!("protocol-{}", scroll_id);
-                                        if let Some(el) = leptos::prelude::document()
-                                            .get_element_by_id(&target)
-                                        {
-                                            el.scroll_into_view();
-                                        }
-                                    }
-                                }
-                            >
-                                // Dot on the timeline
-                                <div class="absolute left-[-1.07rem] w-3 h-3 rounded-full border-2 border-[#0d2137] shrink-0"
-                                    style=format!("background: {}", p.color)
-                                ></div>
-                                // Year
-                                <span class="text-xs text-white/40 font-mono w-[4.5rem] shrink-0">{p.year}</span>
-                                // Name + method
-                                <div class="flex items-center gap-2.5 flex-1 min-w-0">
-                                    <span class="text-base text-white/80 font-semibold group-hover:text-white transition-colors">{p.name}</span>
-                                    <span class="text-xs px-2 py-0.5 rounded-full border text-white/50 shrink-0"
-                                        style=format!("border-color: {}50", p.color)
-                                    >{p.method}</span>
-                                </div>
-                                // Status
-                                <span class="text-xs text-white/30 shrink-0 hidden lg:block">{p.status}</span>
-                                // Down arrow (scroll to details)
-                                <svg class="w-4 h-4 text-white/20 group-hover:text-white/40 transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                                </svg>
-                            </button>
-                        }
-                    }).collect::<Vec<_>>()}
-                </div>
-            </div>
-
-            // Protocol cards
-            <div class="space-y-8">
-                {PROTOCOLS.iter().map(|p| {
-                    let id = p.id.to_string();
-                    let id_scroll = id.clone();
-                    view! {
-                        <div
-                            id=format!("protocol-{}", p.id)
-                            class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden transition-all"
-                            class=("ring-1", move || active_protocol.get() == id_scroll)
-                            class=("ring-white/20", move || active_protocol.get() == id.clone())
-                        >
-                            // Header
-                            <div class="p-6 lg:p-8">
-                                <div class="flex items-start gap-4">
-                                    <div class="w-1.5 h-14 rounded-full shrink-0" style=format!("background: {}", p.color)></div>
-                                    <div class="flex-1">
-                                        <div class="flex items-baseline flex-wrap gap-x-3 gap-y-1 mb-3">
-                                            <h3 class="text-2xl text-white font-semibold">{p.name}</h3>
-                                            <span class="text-sm text-white/50 font-mono">{p.year}</span>
-                                            <span class="text-sm px-2.5 py-0.5 rounded-full border text-white/70"
-                                                style=format!("border-color: {}50", p.color)
-                                            >{p.method}</span>
-                                            <span class="text-sm px-2 py-0.5 rounded-full bg-white/5 text-white/50">{p.status}</span>
-                                        </div>
-                                        <p class="text-base text-white/70 leading-relaxed">{p.description}</p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            // How it works
-                            <div class="border-t border-white/5 px-6 lg:px-8 py-5 bg-[#0a1a2e]">
-                                <h4 class="text-xs text-[#8899aa] uppercase tracking-widest mb-3">"How it works"</h4>
-                                <p class="text-sm text-white/65 leading-relaxed mb-3">{p.how_it_works}</p>
-                                <code class="text-sm text-[#f7931a]/80 font-mono">{p.method_detail}</code>
-                            </div>
-
-                            // Footer: fun fact + properties
-                            <div class="border-t border-white/5 px-6 lg:px-8 py-5 flex flex-col lg:flex-row lg:items-center gap-3">
-                                <p class="text-sm text-white/50 italic flex-1">
-                                    <span class="text-[#f7931a]/70">{"\u{1f4a1} "}</span>
-                                    {p.fun_fact}
-                                </p>
-                                <div class="flex gap-2 shrink-0">
-                                    <span class="text-xs px-2.5 py-1 rounded border border-white/15"
-                                        class=("text-green-400/80", p.prunable)
-                                        class=("text-red-400/80", !p.prunable)
-                                    >
-                                        {if p.prunable { "Prunable" } else { "Unprunable" }}
-                                    </span>
-                                    <span class="text-xs px-2.5 py-1 rounded border border-white/15 text-white/50">
-                                        {if p.fungible { "Fungible tokens" } else { "Non-fungible / data" }}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                    }
-                }).collect::<Vec<_>>()}
-            </div>
-
-            // Historical note: Colored Coins
-            <div class="bg-[#0a1a2e] border border-white/5 rounded-xl p-6 mt-10">
-                <div class="flex items-start gap-3">
-                    <span class="text-white/30 text-xl shrink-0">{"\u{1f4dc}"}</span>
-                    <div>
-                        <h4 class="text-base text-white/60 font-semibold mb-2">"Historical note: Colored Coins (2012\u{2013}2015)"</h4>
-                        <p class="text-sm text-white/50 leading-relaxed">
-                            "Colored Coins was the earliest concept for representing tokens on Bitcoin, predating all protocols listed above. Rather than a single protocol, it was a family of incompatible implementations (Open Assets, EPOBC, ChromaWay) that used various techniques, from OP_RETURN markers to transaction output ordering, to \"color\" specific satoshis as representing real-world assets. Most implementations relied on external metadata servers, making on-chain detection unreliable. Colored Coins saw limited adoption but were historically significant as the first tokenization experiments on Bitcoin, directly inspiring later protocols like Counterparty and Omni. They are not tracked in the Observatory charts due to their ambiguous on-chain footprint and low volume."
-                        </p>
-                    </div>
-                </div>
-            </div>
-
-            // Comparison table
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-6 lg:p-8 mt-10">
-                <h2 class="text-sm text-white/60 uppercase tracking-widest font-semibold mb-5">"Comparison"</h2>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-base">
-                        <thead>
-                            <tr class="text-left text-white/50 text-xs uppercase tracking-wider">
-                                <th class="pb-3 pr-4">"Protocol"</th>
-                                <th class="pb-3 pr-4">"Year"</th>
-                                <th class="pb-3 pr-4">"Embedding Method"</th>
-                                <th class="pb-3 pr-4">"Prunable?"</th>
-                                <th class="pb-3 pr-4">"Token Type"</th>
-                                <th class="pb-3">"Status"</th>
-                            </tr>
-                        </thead>
-                        <tbody class="text-white/70">
-                            {PROTOCOLS.iter().map(|p| {
-                                view! {
-                                    <tr class="border-t border-white/5">
-                                        <td class="py-3 pr-4 font-medium text-white/85">
-                                            <div class="flex items-center gap-2">
-                                                <div class="w-2 h-2 rounded-full" style=format!("background: {}", p.color)></div>
-                                                {p.name}
-                                            </div>
-                                        </td>
-                                        <td class="py-3 pr-4 font-mono text-sm">{p.year}</td>
-                                        <td class="py-3 pr-4">{p.method}</td>
-                                        <td class="py-3 pr-4">
-                                            {if p.prunable {
-                                                view! { <span class="text-green-400/70">"Yes"</span> }.into_any()
-                                            } else {
-                                                view! { <span class="text-red-400/70">"No"</span> }.into_any()
-                                            }}
-                                        </td>
-                                        <td class="py-3 pr-4">{if p.fungible { "Fungible" } else { "Non-fungible" }}</td>
-                                        <td class="py-3 text-sm">{p.status}</td>
-                                    </tr>
-                                }
-                            }).collect::<Vec<_>>()}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            // CTA to charts
-            <div class="text-center mt-12">
-                <a href="/observatory/charts/embedded"
-                    class="inline-flex items-center gap-2 px-6 py-3 bg-[#f7931a] text-white text-base font-medium rounded-xl hover:bg-[#f4a949] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200"
+            // ── Mobile / Tablet Jump Bar ─────────────────────────
+            <nav
+                aria-label="Protocol guide sections"
+                class="lg:hidden flex items-center gap-2 overflow-x-auto scrollbar-hide pb-1"
+            >
+                <a
+                    href="#comparison"
+                    class="shrink-0 px-3 py-1.5 rounded-full text-xs font-medium bg-[#0d2137] border border-white/10 text-white/75 hover:text-[#f7931a] hover:border-[#f7931a]/40 transition-colors"
                 >
-                    "View Embedded Data Charts"
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-                    </svg>
+                    "Comparison"
                 </a>
-                <p class="text-xs text-white/30 mt-3">"View embedded data charts in the Observatory"</p>
+                <a
+                    href="#timeline"
+                    class="shrink-0 px-3 py-1.5 rounded-full text-xs font-medium bg-[#0d2137] border border-white/10 text-white/75 hover:text-[#f7931a] hover:border-[#f7931a]/40 transition-colors"
+                >
+                    "Timeline"
+                </a>
+                {PROTOCOLS.iter().map(|p| view! {
+                    <a
+                        href=format!("#protocol-{}", p.id)
+                        class="shrink-0 px-3 py-1.5 rounded-full text-xs font-medium bg-[#0d2137] border border-white/10 text-white/75 hover:text-[#f7931a] hover:border-[#f7931a]/40 transition-colors"
+                    >
+                        {p.name}
+                    </a>
+                }).collect_view()}
+            </nav>
+
+            // ── Main Content + Sticky Desktop Sidebar ────────────
+            <div class="grid grid-cols-1 lg:grid-cols-[13.5rem_1fr] gap-6 items-start">
+
+                <aside class="hidden lg:block sticky top-20 bg-[#0d2137] border border-white/10 rounded-2xl p-4">
+                    <p class="text-[11px] font-semibold uppercase tracking-wider text-[#f7931a] mb-3 px-2">
+                        "On This Page"
+                    </p>
+                    <nav aria-label="Protocol guide contents" class="space-y-1">
+                        <a
+                            href="#comparison"
+                            class="block px-2.5 py-1.5 rounded-lg text-[13px] text-white/65 hover:text-white hover:bg-white/[0.05] transition-colors"
+                        >
+                            "Comparison Matrix"
+                        </a>
+                        <a
+                            href="#timeline"
+                            class="block px-2.5 py-1.5 rounded-lg text-[13px] text-white/65 hover:text-white hover:bg-white/[0.05] transition-colors"
+                        >
+                            "Chronological Timeline"
+                        </a>
+                        <div class="my-2 border-t border-white/10"></div>
+                        {PROTOCOLS.iter().map(|p| view! {
+                            <a
+                                href=format!("#protocol-{}", p.id)
+                                class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] text-white/65 hover:text-white hover:bg-white/[0.05] transition-colors"
+                            >
+                                <span class="w-2 h-2 rounded-full shrink-0" style=format!("background: {}", p.color)></span>
+                                <span class="truncate">{p.name}</span>
+                            </a>
+                        }).collect_view()}
+                        <div class="my-2 border-t border-white/10"></div>
+                        <a
+                            href="#colored-coins"
+                            class="block px-2.5 py-1.5 rounded-lg text-[13px] text-white/55 hover:text-white hover:bg-white/[0.05] transition-colors"
+                        >
+                            "Colored Coins (2012)"
+                        </a>
+                    </nav>
+                    <div class="mt-4 pt-4 border-t border-white/10 px-2 space-y-2">
+                        <a
+                            href="/observatory/charts/embedded"
+                            class="block text-xs text-[#f7931a] hover:text-[#f4a949] transition-colors"
+                        >
+                            "Embedded Data Charts →"
+                        </a>
+                        <a
+                            href="/observatory/learn/methodology"
+                            class="block text-xs text-white/55 hover:text-[#f7931a] transition-colors"
+                        >
+                            "Data Methodology →"
+                        </a>
+                        <a
+                            href="/observatory/learn"
+                            class="block text-xs text-white/45 hover:text-white/80 transition-colors"
+                        >
+                            "← Back to Learn"
+                        </a>
+                    </div>
+                </aside>
+
+                <div class="space-y-6 min-w-0">
+
+                    // ── Overview + Comparison Matrix ─────────────
+                    <section id="comparison" class="scroll-mt-20 bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6">
+                        <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">"01 · At a Glance"</p>
+                        <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">"Protocol Comparison Matrix"</h2>
+                        <p class="text-sm text-white/70 leading-relaxed mb-4">
+                            "Since 2013, developers have embedded non-payment metadata into Bitcoin transactions across three distinct surfaces — each carrying different weight costs, UTXO-set impact, and pruning behavior."
+                        </p>
+                        <div class="overflow-x-auto -mx-2 px-2">
+                            <table class="w-full text-sm">
+                                <thead>
+                                    <tr class="text-left text-white/45 text-[11px] font-mono uppercase tracking-wider border-b border-white/10">
+                                        <th class="pb-2.5 pr-4">"Protocol"</th>
+                                        <th class="pb-2.5 pr-4">"Launch"</th>
+                                        <th class="pb-2.5 pr-4">"Storage"</th>
+                                        <th class="pb-2.5 pr-4">"UTXO Impact"</th>
+                                        <th class="pb-2.5 pr-4">"Weight"</th>
+                                        <th class="pb-2.5 pr-4">"Assets"</th>
+                                        <th class="pb-2.5">"Status"</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-white/5 text-white/75">
+                                    {PROTOCOLS.iter().map(|p| {
+                                        let utxo_cls = if p.utxo_prunable {
+                                            "text-emerald-300 bg-emerald-500/12 border-emerald-400/25"
+                                        } else {
+                                            "text-rose-300 bg-rose-500/12 border-rose-400/25"
+                                        };
+                                        view! {
+                                            <tr class="hover:bg-white/[0.03] transition-colors">
+                                                <td class="py-2.5 pr-4 font-medium whitespace-nowrap">
+                                                    <a
+                                                        href=format!("#protocol-{}", p.id)
+                                                        class="inline-flex items-center gap-2 text-white/90 hover:text-[#f7931a] transition-colors"
+                                                    >
+                                                        <span class="w-2 h-2 rounded-full shrink-0" style=format!("background: {}", p.color)></span>
+                                                        {p.name}
+                                                    </a>
+                                                </td>
+                                                <td class="py-2.5 pr-4 font-mono text-xs text-white/55 whitespace-nowrap">{p.date}</td>
+                                                <td class="py-2.5 pr-4 text-xs whitespace-nowrap">{p.storage}</td>
+                                                <td class="py-2.5 pr-4 whitespace-nowrap">
+                                                    <span class=format!("text-[11px] font-mono px-2 py-0.5 rounded-full border {}", utxo_cls)>
+                                                        {if p.utxo_prunable { "Prunable" } else { "Permanent UTXO" }}
+                                                    </span>
+                                                </td>
+                                                <td class="py-2.5 pr-4 font-mono text-xs text-white/60 whitespace-nowrap">
+                                                    {if p.witness_discount { "1/4 (SegWit)" } else { "Full (4 WU/B)" }}
+                                                </td>
+                                                <td class="py-2.5 pr-4 text-xs text-white/65 whitespace-nowrap">{p.asset_model}</td>
+                                                <td class="py-2.5 text-xs text-white/55 whitespace-nowrap">{p.status}</td>
+                                            </tr>
+                                        }
+                                    }).collect_view()}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                    // ── Chronological Timeline ───────────────────
+                    <section id="timeline" class="scroll-mt-20 bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6">
+                        <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">"02 · Evolution"</p>
+                        <h2 class="text-lg sm:text-xl text-white font-semibold mb-4">"Chronological Timeline"</h2>
+                        <div class="relative pl-6 space-y-1">
+                            <div class="absolute left-2 top-2 bottom-2 w-px bg-white/10"></div>
+                            {PROTOCOLS.iter().map(|p| view! {
+                                <a
+                                    href=format!("#protocol-{}", p.id)
+                                    class="relative flex items-center gap-3 py-2 px-3 -ml-2 rounded-xl hover:bg-white/[0.05] transition-colors group"
+                                >
+                                    <span
+                                        class="absolute left-[-1.28rem] w-2.5 h-2.5 rounded-full border-2 border-[#0d2137] shrink-0"
+                                        style=format!("background: {}", p.color)
+                                    ></span>
+                                    <span class="text-xs font-mono text-white/45 w-16 shrink-0">{p.date}</span>
+                                    <span class="text-sm font-semibold text-white/90 group-hover:text-[#f7931a] transition-colors">
+                                        {p.name}
+                                    </span>
+                                    <span
+                                        class="text-[11px] font-mono px-2 py-0.5 rounded-full border text-white/65 shrink-0"
+                                        style=format!("border-color: {}55", p.color)
+                                    >
+                                        {p.storage}
+                                    </span>
+                                    {p.start_height.map(|h| view! {
+                                        <span class="hidden sm:inline text-xs font-mono text-white/40">{h}</span>
+                                    })}
+                                    <span class="ml-auto text-xs text-white/40 group-hover:text-white/75 transition-colors shrink-0">
+                                        "Details ↓"
+                                    </span>
+                                </a>
+                            }).collect_view()}
+                        </div>
+                    </section>
+
+                    // ── Protocol Dossiers ────────────────────────
+                    <div class="space-y-5">
+                        {PROTOCOLS.iter().map(|p| {
+                            let utxo_badge = if p.utxo_prunable {
+                                "bg-emerald-500/12 text-emerald-300 border-emerald-400/25"
+                            } else {
+                                "bg-rose-500/12 text-rose-300 border-rose-400/25"
+                            };
+                            view! {
+                                <article
+                                    id=format!("protocol-{}", p.id)
+                                    class="scroll-mt-20 bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden"
+                                >
+                                    // Header
+                                    <div class="p-5 sm:p-6">
+                                        <div class="flex items-start gap-3.5">
+                                            <div
+                                                class="w-1.5 self-stretch rounded-full shrink-0"
+                                                style=format!("background: {}", p.color)
+                                            ></div>
+                                            <div class="flex-1 min-w-0">
+                                                <div class="flex flex-wrap items-center gap-2 mb-2">
+                                                    <h3 class="text-lg sm:text-xl text-white font-semibold">{p.name}</h3>
+                                                    <span class="text-xs font-mono text-white/50">{p.date}</span>
+                                                    {p.start_height.map(|h| view! {
+                                                        <span class="text-xs font-mono text-white/40">"· " {h}</span>
+                                                    })}
+                                                    <span
+                                                        class="text-[11px] font-mono px-2 py-0.5 rounded-full border text-white/75"
+                                                        style=format!("border-color: {}55", p.color)
+                                                    >
+                                                        {p.storage}
+                                                    </span>
+                                                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.06] text-white/60">
+                                                        {p.status}
+                                                    </span>
+                                                </div>
+                                                <p class="text-sm text-white/75 leading-relaxed">{p.summary}</p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    // Mechanism & On-Chain Signature
+                                    <div class="border-t border-white/5 px-5 sm:px-6 py-4 bg-[#0a1a2e]/85 space-y-2.5">
+                                        <p class="text-[11px] font-mono uppercase tracking-wider text-white/45">"Mechanism & On-Chain Signature"</p>
+                                        <p class="text-xs sm:text-[13.5px] text-white/70 leading-relaxed">{p.mechanism}</p>
+                                        <div class="bg-[#071322] border border-white/10 rounded-lg px-3 py-2 font-mono text-xs text-[#f7931a]/90 break-words">
+                                            {p.signature}
+                                        </div>
+                                    </div>
+
+                                    // Footer: Chain Note + Property Badges
+                                    <div class="border-t border-white/5 px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <p class="text-xs text-white/55 leading-relaxed flex-1">
+                                            <span class="font-semibold text-white/75 not-italic">"Chain note: "</span>
+                                            {p.chain_note}
+                                        </p>
+                                        <div class="flex flex-wrap gap-1.5 shrink-0">
+                                            <span class=format!("text-[11px] font-mono px-2 py-0.5 rounded-full border {}", utxo_badge)>
+                                                {if p.utxo_prunable { "Prunable" } else { "Permanent UTXO" }}
+                                            </span>
+                                            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full border border-white/15 text-white/60">
+                                                {p.asset_model}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </article>
+                            }
+                        }).collect_view()}
+                    </div>
+
+                    // ── Historical Predecessor: Colored Coins ────
+                    <section id="colored-coins" class="scroll-mt-20 bg-[#0a1a2e] border border-white/10 rounded-2xl p-5 sm:p-6">
+                        <p class="text-[11px] font-mono uppercase tracking-wider text-white/45 mb-1">"Historical Predecessor · 2012–2015"</p>
+                        <h3 class="text-base text-white/90 font-semibold mb-2">"Colored Coins"</h3>
+                        <p class="text-xs sm:text-sm text-white/60 leading-relaxed">
+                            "Colored Coins was the earliest family of proposals for representing external assets on Bitcoin (Open Assets, EPOBC, ChromaWay), predating Omni and Counterparty. Implementations tagged specific satoshis using OP_RETURN markers or output ordering and relied on external metadata servers. Because of their incompatible formats, low volume, and ambiguous on-chain footprint, Colored Coins are not tracked as a separate series in Observatory charts."
+                        </p>
+                    </section>
+
+                    // ── Bottom Cross-Links ───────────────────────
+                    <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+                        <a
+                            href="/observatory/learn/methodology"
+                            class="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0d2137] border border-white/15 hover:border-[#f7931a]/50 text-white/80 hover:text-white text-sm font-medium rounded-xl transition-colors"
+                        >
+                            "Read Detection Methodology"
+                        </a>
+                        <a
+                            href="/observatory/charts/embedded"
+                            class="inline-flex items-center gap-2 px-5 py-2.5 bg-[#f7931a] hover:bg-[#f4a949] text-white text-sm font-semibold rounded-xl transition-colors"
+                        >
+                            "Explore Embedded Data Charts"
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </a>
+                    </div>
+
+                </div>
             </div>
-        </section>
+        </div>
+    }
+}
+
+#[component]
+fn SpecStat(
+    label: &'static str,
+    value: &'static str,
+    sub: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="bg-[#0d2137] border border-white/10 rounded-xl p-3.5 sm:p-4">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-white/45">{label}</p>
+            <p class="text-lg sm:text-xl font-semibold text-white font-mono mt-0.5">{value}</p>
+            <p class="text-xs text-white/55 mt-1 leading-snug">{sub}</p>
+        </div>
     }
 }

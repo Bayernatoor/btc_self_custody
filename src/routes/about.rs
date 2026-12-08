@@ -28,6 +28,11 @@ pub fn AboutPage() -> impl IntoView {
     view! {
         <Title text="About | We Hodl BTC"/>
         <Meta name="description" content="We Hodl BTC is an open-source Bitcoin education project. Free self-custody guides, live blockchain analytics, and network monitoring powered by an archival Bitcoin Core node."/>
+        <crate::extras::schema::SocialMeta
+            title="About | We Hodl BTC"
+            description="We Hodl BTC is an open-source Bitcoin education project: free self-custody guides and The Bitcoin Observatory powered by an archival Bitcoin Core node."
+            url="https://www.wehodlbtc.com/about"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/about"/>
         <div class="max-w-5xl mx-auto mt-14 mb-24 px-6 opacity-0 animate-fadeinone lg:max-w-6xl lg:px-8 md:my-24">
 
@@ -104,7 +109,7 @@ pub fn AboutPage() -> impl IntoView {
                     <div>
                         <h2 class="text-base text-[#f7931a] font-semibold mb-3">"Contribute"</h2>
                         <p class="text-sm text-white/75 lg:text-[0.95rem] leading-relaxed">
-                            "This project is entirely free and open-source under an MIT license. Bug reports, chart ideas, and guide improvements are always welcome. Reach out on GitHub, Nostr, or email."
+                            "This project is entirely free and open-source under the GNU GPLv3 license. Bug reports, chart ideas, and guide improvements are always welcome. Reach out on GitHub, Nostr, or email."
                         </p>
                     </div>
                     <div class="grid gap-2 sm:grid-cols-2 text-sm">

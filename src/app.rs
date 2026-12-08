@@ -72,20 +72,14 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 
-                // description and keywords are set via leptos_meta in App() so pages can override
-                // Open Graph
-                <meta property="og:title" content="We Hodl BTC — Bitcoin Self-Custody & Blockchain Analytics"/>
+                // description, keywords, and per-route og:title/description/url +
+                // twitter:title/description/url are set via leptos_meta per page so
+                // every route unfurls cleanly without duplicate homepage tags.
+                // Site-constant Open Graph & Twitter Card metadata:
                 <meta property="og:type" content="website"/>
-                <meta property="og:url" content="https://www.wehodlbtc.com/"/>
                 <meta property="og:image" content="https://www.wehodlbtc.com/img/metadata_unfurl_image.png"/>
-                <meta property="og:description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."/>
                 <meta property="og:site_name" content="We Hodl BTC"/>
-
-                // Twitter
                 <meta name="twitter:card" content="summary_large_image"/>
-                <meta name="twitter:title" content="We Hodl BTC — Bitcoin Self-Custody & Blockchain Analytics"/>
-                <meta name="twitter:description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."/>
-                <meta name="twitter:url" content="https://www.wehodlbtc.com/"/>
                 <meta name="twitter:image" content="https://www.wehodlbtc.com/img/metadata_unfurl_image.png"/>
                 <meta name="twitter:site" content="@bayernatoor"/>
                 <meta name="twitter:creator" content="@bayernatoor"/>

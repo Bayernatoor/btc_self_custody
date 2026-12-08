@@ -92,9 +92,6 @@ pub enum HeartbeatEvent {
         /// Large inscription: witness data > 100KB.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         large_inscription: bool,
-        /// Round number transfer: an output matches a round BTC amount (1, 10, 100, 1000).
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        round_number: bool,
         /// OP_RETURN contains readable ASCII text (>= 4 printable chars).
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         op_return_msg: bool,
@@ -105,7 +102,7 @@ pub enum HeartbeatEvent {
         input_count: u64,
         /// Number of outputs in the transaction.
         output_count: u64,
-        /// Largest single output value in sats. Used for round_number display.
+        /// Largest single output value in sats.
         #[serde(skip_serializing_if = "is_zero")]
         max_output_value: u64,
     },
@@ -618,7 +615,6 @@ fn enrich_tx_with_context(
         consolidation: flags.consolidation,
         fan_out: flags.fan_out,
         large_inscription: flags.large_inscription,
-        round_number: flags.round_number,
         op_return_msg: flags.op_return_msg,
         op_return_text: parsed.op_return_text.clone().unwrap_or_default(),
         input_count: parsed.input_count,

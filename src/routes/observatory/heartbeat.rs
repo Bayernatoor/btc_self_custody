@@ -276,6 +276,27 @@ pub fn HeartbeatPage() -> impl IntoView {
     #[cfg(feature = "hydrate")]
     let hb_client = StoredValue::new_local(Option::<HeartbeatClient>::None);
 
+    // Handle jumps requested via the global Cmd+K Jump Bar while HeartbeatPage
+    // is already mounted (since `client.start` only reads URL params on mount).
+    #[cfg(feature = "hydrate")]
+    {
+        let obs_jump = state.heartbeat_jump;
+        let last_handled_nonce = StoredValue::new(
+            obs_jump.get_untracked().map(|(n, _)| n).unwrap_or(0),
+        );
+        Effect::new(move |_| {
+            if let Some((nonce, q)) = obs_jump.get() {
+                if nonce != last_handled_nonce.get_value() {
+                    last_handled_nonce.set_value(nonce);
+                    if let Some(client) = hb_client.get_value() {
+                        set_search_query.set(q.clone());
+                        client.search(&q);
+                    }
+                }
+            }
+        });
+    }
+
     // Signals for vital signs display
     let (hr_display, set_hr_display) = signal("--:--".to_string());
     let (hr_label, set_hr_label) = signal("Waiting...".to_string());
@@ -939,6 +960,11 @@ pub fn HeartbeatPage() -> impl IntoView {
     view! {
         <Title text="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"/>
         <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
+        <crate::extras::schema::SocialMeta
+            title="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"
+            description="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."
+            url="https://www.wehodlbtc.com/observatory/heartbeat"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
 
         // On large screens (>1800px viewport) the whole heartbeat page breaks out
@@ -1574,7 +1600,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         "Dormant Coin" => "dormant_coin",
                                                         "Non-Standard" => "non_standard",
                                                         "Whale" => "whale",
-                                                        "Round #" => "round_number",
                                                         "Large Inscription" => "large_inscription",
                                                         "Consolidation" => "consolidation",
                                                         "Fan-out" => "fan_out",

@@ -914,11 +914,23 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
     // separate indexable URL for the same page.
     let canonical =
         format!("https://www.wehodlbtc.com/observatory/chart/{}", meta.slug);
+    let dataset_ld = crate::extras::schema::chart_dataset_json_ld(
+        meta.title,
+        meta.slug,
+        meta.category.label(),
+        &desc_tag,
+    );
 
     view! {
-        <Title text=title_tag/>
-        <Meta name="description" content=desc_tag/>
+        <Title text=title_tag.clone()/>
+        <Meta name="description" content=desc_tag.clone()/>
+        <crate::extras::schema::SocialMeta
+            title=title_tag
+            description=desc_tag
+            url=canonical.clone()
+        />
         <Link rel="canonical" href=canonical/>
+        <crate::extras::schema::JsonLd data=dataset_ld/>
 
         <div class="mb-2.5 lg:mb-3 flex items-center gap-2 text-xs sm:text-sm">
             <a

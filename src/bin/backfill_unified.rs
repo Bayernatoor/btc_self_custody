@@ -1388,7 +1388,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             b.overlap_fees, a.overlap_fees
         );
         println!(
-            "  Lookout v3 notable   : {} txs (whale={}, fee={}, consol={}, fan_out={}, inscr={}, round={}, op_ret={}, dormant={}, non_std={}, pq={}, dups_suppressed={})",
+            "  Lookout v3 notable   : {} txs (whale={}, fee={}, consol={}, fan_out={}, inscr={}, op_ret={}, dormant={}, non_std={}, pq={}, dups_suppressed={})",
             report.notable_total,
             report.by_flag[0],
             report.by_flag[1],
@@ -1399,7 +1399,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             report.by_flag[6],
             report.by_flag[7],
             report.by_flag[8],
-            report.by_flag[9],
             report.op_return_dups_suppressed,
         );
     }

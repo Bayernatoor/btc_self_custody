@@ -44,4 +44,4 @@ cargo leptos build --release
 
 ## Contributing
 
-MIT licensed. Contributions, feedback, and bug reports welcome — please open an [issue on GitHub](https://github.com/Bayernatoor/btc_self_custody).
+Licensed under the [GNU GPLv3](LICENSE). Contributions, feedback, and bug reports welcome — please open an [issue on GitHub](https://github.com/Bayernatoor/btc_self_custody).

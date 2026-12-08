@@ -1487,7 +1487,6 @@
                     'dormant_coin': { label: 'Dormant Coin', color: '#fbbf24' },
                     'non_standard': { label: 'Non-Standard', color: '#fb7185' },
                     'whale': { label: 'Whale', color: '#f7931a' },
-                    'round_number': { label: 'Round #', color: '#f7931a' },
                     'large_inscription': { label: 'Inscription', color: '#f7931a' },
                     'consolidation': { label: 'Consolidation', color: '#f7931a' },
                     'fan_out': { label: 'Fan-out', color: '#f7931a' },
@@ -1499,7 +1498,7 @@
                 var lkFlags = lk.flags || 0;
                 var secDefs = [
                     [1 << 22, 'quantum_safe'], [1 << 20, 'dormant_coin'], [1 << 21, 'non_standard'],
-                    [1 << 1, 'fee_outlier'], [1 << 4, 'large_inscription'], [1 << 5, 'round_number'],
+                    [1 << 1, 'fee_outlier'], [1 << 4, 'large_inscription'],
                     [1 << 6, 'op_return_msg'], [1 << 3, 'fan_out'], [1 << 2, 'consolidation'], [1 << 0, 'whale']
                 ];
                 for (var si = 0; si < secDefs.length; si++) {

@@ -6,12 +6,14 @@
 
 // Submodules
 mod drawer;
+mod jump_bar;
 mod range;
 mod state;
 mod url_sync;
 
 // Re-export everything so `use super::shared::*` continues to work
 pub use drawer::*;
+pub use jump_bar::*;
 pub use range::*;
 pub use state::*;
 #[cfg(feature = "hydrate")]
@@ -672,8 +674,9 @@ pub fn ObservatoryNav() -> impl IntoView {
                     }).collect::<Vec<_>>()}
                 </nav>
 
-                // Right cluster: live node ticker pill + right-aligned site menu button
+                // Right cluster: quick jump bar + live node ticker pill + site menu button
                 <div class="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    <ObservatoryJumpBar/>
                     <a
                         href="/observatory/heartbeat"
                         title="Live archival node telemetry — open Block Heartbeat"
