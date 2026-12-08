@@ -1421,7 +1421,7 @@ mod client {
             }
             for entry in self.tx_detail_cache.values_mut() {
                 if !entry.is_confirmed {
-                    entry.fetched_at_ms = 0.0;
+                    entry.fetched_at_ms = f64::NEG_INFINITY;
                 }
             }
         }
@@ -3127,6 +3127,13 @@ mod client {
         /// Recompute and publish the rolling 60-second arrival rate (`tx/s`).
         /// Called on the page's existing 1s UI timer so quiet periods smoothly
         /// decay toward `0.0 tx/s` without allocating a second timer.
+        /// Force an immediate snapshot resync + SSE reconnect (used by the
+        /// stale-socket watchdog when a half-open EventSource stops delivering
+        /// events without firing `onerror`).
+        pub fn force_resync(&self) {
+            self.fetch_and_connect(true);
+        }
+
         pub fn refresh_arrival_rate(&self) {
             let now_ms = client_now_ms();
             let next_rate = {

@@ -1262,6 +1262,10 @@ pub struct ReadingsSnapshot {
     pub period_start_ts: u64,
     /// Timestamp of `period_start_height - 2016` (0 if unavailable).
     pub prev_period_start_ts: u64,
+    /// Exact percentage difficulty change at `period_start_height` computed
+    /// from `(diff[period_start] / diff[period_start - 1] - 1) * 100`.
+    #[serde(default)]
+    pub last_retarget_pct: Option<f64>,
     /// Rolling 24-hour chain rollup anchored to `tip_timestamp - 86400`.
     pub pulse_24h: Readings24h,
     /// Live cumulative key-exposed UTXO stock in satoshis (P2PK + bare multisig + P2TR).

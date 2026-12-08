@@ -97,8 +97,12 @@ pub fn format_data_size(bytes: u64) -> String {
 /// Format a f64 with comma separators and fixed decimal places.
 pub fn format_number_f64(n: f64, decimals: usize) -> String {
     let rounded = format!("{:.prec$}", n, prec = decimals);
-    // Add commas to the integer part
-    let parts: Vec<&str> = rounded.split('.').collect();
+    let (sign, rest) = match rounded.strip_prefix('-') {
+        Some(r) => ("-", r),
+        None => ("", rounded.as_str()),
+    };
+    // Add commas to the integer part (excluding any leading '-')
+    let parts: Vec<&str> = rest.split('.').collect();
     let int_part = parts[0];
     let bytes = int_part.as_bytes();
     let formatted = bytes
@@ -108,10 +112,84 @@ pub fn format_number_f64(n: f64, decimals: usize) -> String {
         .collect::<Vec<_>>()
         .join(",");
     if parts.len() > 1 {
-        format!("{}.{}", formatted, parts[1])
+        format!("{sign}{formatted}.{}", parts[1])
     } else {
-        formatted
+        format!("{sign}{formatted}")
     }
+}
+
+/// Safely write `text` to the browser clipboard when `navigator.clipboard` is
+/// available (i.e. secure HTTPS/localhost contexts). Returns `true` if the
+/// write was initiated, or `false` on SSR / insecure HTTP contexts where
+/// `navigator.clipboard` is undefined (avoiding a JS TypeError).
+pub fn copy_to_clipboard(text: &str) -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(win) = leptos::web_sys::window() {
+            let nav = win.navigator();
+            let has_clipboard = leptos::web_sys::js_sys::Reflect::get(
+                &nav,
+                &wasm_bindgen::JsValue::from_str("clipboard"),
+            )
+            .ok()
+            .is_some_and(|v| !v.is_undefined() && !v.is_null());
+            if has_clipboard {
+                let _ = nav.clipboard().write_text(text);
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+/// Poll two futures concurrently to completion without adding a WASM dependency.
+pub async fn join2<F1, F2>(f1: F1, f2: F2) -> (F1::Output, F2::Output)
+where
+    F1: std::future::Future,
+    F2: std::future::Future,
+{
+    let mut f1 = std::pin::pin!(f1);
+    let mut f2 = std::pin::pin!(f2);
+    let mut o1 = None;
+    let mut o2 = None;
+    std::future::poll_fn(|cx| {
+        if o1.is_none() {
+            if let std::task::Poll::Ready(v) = f1.as_mut().poll(cx) {
+                o1 = Some(v);
+            }
+        }
+        if o2.is_none() {
+            if let std::task::Poll::Ready(v) = f2.as_mut().poll(cx) {
+                o2 = Some(v);
+            }
+        }
+        if o1.is_some() && o2.is_some() {
+            std::task::Poll::Ready((o1.take().unwrap(), o2.take().unwrap()))
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+/// Poll three futures concurrently to completion without adding a WASM dependency.
+pub async fn join3<F1, F2, F3>(
+    f1: F1,
+    f2: F2,
+    f3: F3,
+) -> (F1::Output, F2::Output, F3::Output)
+where
+    F1: std::future::Future,
+    F2: std::future::Future,
+    F3: std::future::Future,
+{
+    let ((a, b), c) = join2(join2(f1, f2), f3).await;
+    (a, b, c)
 }
 
 #[cfg(test)]
@@ -675,5 +753,14 @@ mod window_tests {
                  {needle}"
             );
         }
+    }
+
+    #[test]
+    fn format_number_f64_handles_negative_values_cleanly() {
+        assert_eq!(super::format_number_f64(0.0, 2), "0.00");
+        assert_eq!(super::format_number_f64(-100.0, 2), "-100.00");
+        assert_eq!(super::format_number_f64(-1_234.5, 1), "-1,234.5");
+        assert_eq!(super::format_number_f64(-1_000_000.0, 0), "-1,000,000");
+        assert_eq!(super::format_number_f64(12_345.67, 2), "12,345.67");
     }
 }

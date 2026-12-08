@@ -49,24 +49,29 @@
     var nav = btn.closest('nav');
     if (!nav) return;
 
-    var dropdown = nav.querySelector('.fixed.min-w-44');
+    var dropdown = nav.querySelector('[role="menu"]');
     if (!dropdown) return;
 
+    function setOpen(open) {
+      dropdown.classList.toggle('hidden', !open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
     btn.addEventListener('click', function () {
-      dropdown.classList.toggle('hidden');
+      setOpen(dropdown.classList.contains('hidden'));
     });
 
     // Close when a link inside the dropdown is clicked
     dropdown.querySelectorAll('a').forEach(function (a) {
       a.addEventListener('click', function () {
-        dropdown.classList.add('hidden');
+        setOpen(false);
       });
     });
 
     // Close on outside click
     document.addEventListener('click', function (e) {
       if (!nav.contains(e.target)) {
-        dropdown.classList.add('hidden');
+        setOpen(false);
       }
     });
   }

@@ -3044,11 +3044,11 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         ctx.restore();
                     }
             }
-            if (spotActiveZoom && !linFamZoom) {
-                var zoomRf = seg._revealFade !== undefined ? seg._revealFade : 1;
-                flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, zoomRf, 40);
-            }
             ctx.shadowBlur = 0;
+        }
+        if (spotActiveZoom && !linFamZoom) {
+            var zoomRf = seg._revealFade !== undefined ? seg._revealFade : 1;
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, zoomRf, 40);
         }
         } // end else (non-LOD per-blip draw)
 

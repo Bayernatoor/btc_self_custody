@@ -140,9 +140,49 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 crate::stats::charts::apply_overlays(
                     &mut value, &flags, is_daily,
                 );
+                crate::stats::charts::apply_scales(&mut value, &flags);
                 serde_json::to_string(&value).unwrap_or_default()
             })
             .unwrap_or_default()
+    });
+
+    // Shared server-side histogram fetch for daily/long ranges: one
+    // fetch_stats_summary + one resolve_window + two parallel histogram calls,
+    // powering all four count/pct views without quadruplicating network requests.
+    let histograms_server = LocalResource::new(move || {
+        let r = range.get();
+        let cf = custom_from.get();
+        let ct = custom_to.get();
+        async move {
+            let n = crate::routes::observatory::helpers::range_to_blocks(&r);
+            if !uses_daily_aggregates(n) {
+                return None;
+            }
+            let stats =
+                crate::stats::server_fns::fetch_stats_summary().await.ok()?;
+            // Resolved rather than derived: a custom window read as the
+            // whole chain until 2026-09-21, because range_to_blocks maps
+            // "custom" to 999,999.
+            let (_, _, from_ts, to_ts) =
+                crate::routes::observatory::helpers::resolve_window(
+                    &r, cf, ct, &stats,
+                )
+                .await
+                .ok()?;
+            let (fullness_res, time_res) =
+                crate::routes::observatory::helpers::join2(
+                    crate::stats::server_fns::fetch_fullness_histogram(
+                        from_ts, to_ts,
+                    ),
+                    crate::stats::server_fns::fetch_block_time_histogram(
+                        from_ts, to_ts,
+                    ),
+                )
+                .await;
+            let fullness = fullness_res.ok();
+            let time = time_res.ok();
+            Some((fullness, time))
+        }
     });
 
     let fullness_dist_option = Signal::derive(move || {
@@ -163,44 +203,23 @@ pub fn NetworkChartsPage() -> impl IntoView {
             })
             .unwrap_or_default()
     });
-    let fullness_server = LocalResource::new(move || {
-        let r = range.get();
-        let cf = custom_from.get();
-        let ct = custom_to.get();
-        async move {
-            let n = crate::routes::observatory::helpers::range_to_blocks(&r);
-            if !uses_daily_aggregates(n) {
-                return None;
-            }
-            let stats =
-                crate::stats::server_fns::fetch_stats_summary().await.ok()?;
-            // Resolved rather than derived: a custom window read as the
-            // whole chain until 2026-09-21, because range_to_blocks maps
-            // "custom" to 999,999.
-            let (_, _, from_ts, to_ts) =
-                crate::routes::observatory::helpers::resolve_window(
-                    &r, cf, ct, &stats,
-                )
-                .await
-                .ok()?;
-            let buckets = crate::stats::server_fns::fetch_fullness_histogram(
-                from_ts, to_ts,
-            )
-            .await
-            .ok()?;
-            let value =
-                crate::stats::charts::block_fullness_histogram_from_buckets(
-                    &buckets,
-                );
-            Some(serde_json::to_string(&value).unwrap_or_default())
-        }
-    });
     let fullness_combined = Signal::derive(move || {
         let local = fullness_dist_option.get();
         if !local.is_empty() {
             return local;
         }
-        fullness_server.get().flatten().unwrap_or_default()
+        histograms_server
+            .get()
+            .flatten()
+            .and_then(|(f, _)| f)
+            .map(|buckets| {
+                let value =
+                    crate::stats::charts::block_fullness_histogram_from_buckets(
+                        &buckets,
+                    );
+                serde_json::to_string(&value).unwrap_or_default()
+            })
+            .unwrap_or_default()
     });
 
     let fullness_dist_pct_option = Signal::derive(move || {
@@ -214,44 +233,23 @@ pub fn NetworkChartsPage() -> impl IntoView {
             serde_json::to_string(&value).unwrap_or_default()
         }).unwrap_or_default()
     });
-    let fullness_server_pct = LocalResource::new(move || {
-        let r = range.get();
-        let cf = custom_from.get();
-        let ct = custom_to.get();
-        async move {
-            let n = crate::routes::observatory::helpers::range_to_blocks(&r);
-            if !uses_daily_aggregates(n) {
-                return None;
-            }
-            let stats =
-                crate::stats::server_fns::fetch_stats_summary().await.ok()?;
-            // Resolved rather than derived: a custom window read as the
-            // whole chain until 2026-09-21, because range_to_blocks maps
-            // "custom" to 999,999.
-            let (_, _, from_ts, to_ts) =
-                crate::routes::observatory::helpers::resolve_window(
-                    &r, cf, ct, &stats,
-                )
-                .await
-                .ok()?;
-            let buckets = crate::stats::server_fns::fetch_fullness_histogram(
-                from_ts, to_ts,
-            )
-            .await
-            .ok()?;
-            let value =
-                crate::stats::charts::block_fullness_histogram_from_buckets_pct(
-                    &buckets,
-                );
-            Some(serde_json::to_string(&value).unwrap_or_default())
-        }
-    });
     let fullness_combined_pct = Signal::derive(move || {
         let local = fullness_dist_pct_option.get();
         if !local.is_empty() {
             return local;
         }
-        fullness_server_pct.get().flatten().unwrap_or_default()
+        histograms_server
+            .get()
+            .flatten()
+            .and_then(|(f, _)| f)
+            .map(|buckets| {
+                let value =
+                    crate::stats::charts::block_fullness_histogram_from_buckets_pct(
+                        &buckets,
+                    );
+                serde_json::to_string(&value).unwrap_or_default()
+            })
+            .unwrap_or_default()
     });
     let (fullness_pct_mode, set_fullness_pct_mode) = signal(true);
     let fullness_toggled = Signal::derive(move || {
@@ -280,43 +278,23 @@ pub fn NetworkChartsPage() -> impl IntoView {
             })
             .unwrap_or_default()
     });
-    let time_server = LocalResource::new(move || {
-        let r = range.get();
-        let cf = custom_from.get();
-        let ct = custom_to.get();
-        async move {
-            let n = crate::routes::observatory::helpers::range_to_blocks(&r);
-            if !uses_daily_aggregates(n) {
-                return None;
-            }
-            let stats =
-                crate::stats::server_fns::fetch_stats_summary().await.ok()?;
-            // Resolved rather than derived: a custom window read as the
-            // whole chain until 2026-09-21, because range_to_blocks maps
-            // "custom" to 999,999.
-            let (_, _, from_ts, to_ts) =
-                crate::routes::observatory::helpers::resolve_window(
-                    &r, cf, ct, &stats,
-                )
-                .await
-                .ok()?;
-            let buckets = crate::stats::server_fns::fetch_block_time_histogram(
-                from_ts, to_ts,
-            )
-            .await
-            .ok()?;
-            let value = crate::stats::charts::block_time_histogram_from_buckets(
-                &buckets,
-            );
-            Some(serde_json::to_string(&value).unwrap_or_default())
-        }
-    });
     let time_combined = Signal::derive(move || {
         let local = time_dist_option.get();
         if !local.is_empty() {
             return local;
         }
-        time_server.get().flatten().unwrap_or_default()
+        histograms_server
+            .get()
+            .flatten()
+            .and_then(|(_, t)| t)
+            .map(|buckets| {
+                let value =
+                    crate::stats::charts::block_time_histogram_from_buckets(
+                        &buckets,
+                    );
+                serde_json::to_string(&value).unwrap_or_default()
+            })
+            .unwrap_or_default()
     });
 
     let time_dist_pct_option = Signal::derive(move || {
@@ -337,44 +315,23 @@ pub fn NetworkChartsPage() -> impl IntoView {
             })
             .unwrap_or_default()
     });
-    let time_server_pct = LocalResource::new(move || {
-        let r = range.get();
-        let cf = custom_from.get();
-        let ct = custom_to.get();
-        async move {
-            let n = crate::routes::observatory::helpers::range_to_blocks(&r);
-            if !uses_daily_aggregates(n) {
-                return None;
-            }
-            let stats =
-                crate::stats::server_fns::fetch_stats_summary().await.ok()?;
-            // Resolved rather than derived: a custom window read as the
-            // whole chain until 2026-09-21, because range_to_blocks maps
-            // "custom" to 999,999.
-            let (_, _, from_ts, to_ts) =
-                crate::routes::observatory::helpers::resolve_window(
-                    &r, cf, ct, &stats,
-                )
-                .await
-                .ok()?;
-            let buckets = crate::stats::server_fns::fetch_block_time_histogram(
-                from_ts, to_ts,
-            )
-            .await
-            .ok()?;
-            let value =
-                crate::stats::charts::block_time_histogram_from_buckets_pct(
-                    &buckets,
-                );
-            Some(serde_json::to_string(&value).unwrap_or_default())
-        }
-    });
     let time_combined_pct = Signal::derive(move || {
         let local = time_dist_pct_option.get();
         if !local.is_empty() {
             return local;
         }
-        time_server_pct.get().flatten().unwrap_or_default()
+        histograms_server
+            .get()
+            .flatten()
+            .and_then(|(_, t)| t)
+            .map(|buckets| {
+                let value =
+                    crate::stats::charts::block_time_histogram_from_buckets_pct(
+                        &buckets,
+                    );
+                serde_json::to_string(&value).unwrap_or_default()
+            })
+            .unwrap_or_default()
     });
     let (time_pct_mode, set_time_pct_mode) = signal(true);
     let time_toggled = Signal::derive(move || {

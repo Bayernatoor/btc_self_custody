@@ -518,7 +518,14 @@ pub fn merged_mining_tags_chart(data: &MergedMiningSeriesData) -> Value {
             if i >= WIN {
                 sum -= raw[i - WIN];
             }
-            out.push(sum as f64);
+            // Scale the initial partial window (0..WIN-1) to a 12-block
+            // equivalent rate so the left edge never fakes a 0-to-12 ramp (F8).
+            let val = if i + 1 < WIN {
+                round(sum as f64 * WIN as f64 / (i + 1) as f64, 1)
+            } else {
+                sum as f64
+            };
+            out.push(val);
         }
         out
     };

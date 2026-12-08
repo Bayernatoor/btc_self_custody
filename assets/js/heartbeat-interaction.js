@@ -459,6 +459,12 @@ export function setupInputHandlers(canvas) {
                 return;
             }
         }
+        // Never steal keyboard shortcuts (Escape, Space, arrows, L/F/M) while an
+        // overlay modal such as the Package Tree Inspector or Landmarks dialog is open.
+        if (typeof document !== 'undefined' && typeof document.querySelector === 'function'
+            && document.querySelector('[role="dialog"][aria-modal="true"]')) {
+            return;
+        }
         var active = typeof document !== 'undefined' ? document.activeElement : null;
         var activeTag = active && active.tagName ? active.tagName.toUpperCase() : '';
         if (active && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || active.isContentEditable)) {

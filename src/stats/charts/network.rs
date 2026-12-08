@@ -1207,6 +1207,9 @@ pub fn block_fullness_histogram_from_buckets_pct(
     }
     let labels: Vec<&str> = buckets.iter().map(|b| b.label.as_str()).collect();
     let total: u64 = buckets.iter().map(|b| b.count).sum();
+    if total == 0 {
+        return no_data_chart("Block Fullness Distribution (%)");
+    }
     let data: Vec<f64> = buckets
         .iter()
         .map(|b| round(b.count as f64 / total as f64 * 100.0, 2))
@@ -1560,6 +1563,9 @@ pub fn block_time_histogram_from_buckets_pct(
     }
     let labels: Vec<&str> = buckets.iter().map(|b| b.label.as_str()).collect();
     let total: u64 = buckets.iter().map(|b| b.count).sum();
+    if total == 0 {
+        return no_data_chart("Block Time Distribution (%)");
+    }
     let data: Vec<f64> = buckets
         .iter()
         .map(|b| round(b.count as f64 / total as f64 * 100.0, 2))

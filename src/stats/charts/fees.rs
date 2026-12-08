@@ -762,11 +762,17 @@ pub fn fee_pressure_chart(blocks: &[BlockSummary]) -> serde_json::Value {
         return no_data_chart("Fee Pressure");
     }
 
+    let use_weighted = blocks.iter().any(|b| b.weighted_median_fee_rate > 0.0);
     let data: Vec<serde_json::Value> = blocks
         .iter()
         .map(|b| {
             let weight_util_pct = b.weight as f64 / 4_000_000.0 * 100.0;
-            let median_fee_rate = (b.median_fee_rate * 100.0).round() / 100.0;
+            let raw_rate = if use_weighted {
+                b.weighted_median_fee_rate
+            } else {
+                b.median_fee_rate
+            };
+            let median_fee_rate = (raw_rate * 100.0).round() / 100.0;
             json!([round(weight_util_pct, 2), median_fee_rate, b.height])
         })
         .collect();
@@ -817,9 +823,17 @@ pub fn fee_spike_chart(blocks: &[BlockSummary]) -> serde_json::Value {
     // Coinbase-only blocks carry a 0.0 sentinel rather than a real fee rate;
     // exclude them from the trailing baseline so empty blocks do not pull the
     // moving average down and trigger false spikes.
+    let use_weighted = blocks.iter().any(|b| b.weighted_median_fee_rate > 0.0);
     let rates: Vec<Option<f64>> = blocks
         .iter()
-        .map(|b| (b.tx_count > 1).then(|| round(b.median_fee_rate, 2)))
+        .map(|b| {
+            let raw_rate = if use_weighted {
+                b.weighted_median_fee_rate
+            } else {
+                b.median_fee_rate
+            };
+            (b.tx_count > 1).then(|| round(raw_rate, 2))
+        })
         .collect();
     let ma = moving_average_over_gaps(&rates, 144);
     let ma_str = build_ma_array(blocks, &ma);

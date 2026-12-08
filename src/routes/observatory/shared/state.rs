@@ -233,13 +233,21 @@ pub fn create_dashboard_resource(
     range: ReadSignal<String>,
     custom_from: ReadSignal<Option<String>>,
     custom_to: ReadSignal<Option<String>>,
+    charts_needed: ReadSignal<bool>,
 ) -> LocalResource<DashboardValue> {
     LocalResource::new(move || {
+        let active = charts_needed.get();
         let r = range.get();
         let cf = custom_from.get();
         let ct = custom_to.get();
         let stamp = (r.clone(), cf.clone(), ct.clone());
         async move {
+            if !active {
+                return (
+                    ("__idle__".to_string(), None, None),
+                    Ok(DashboardData::Daily(Vec::new())),
+                );
+            }
             let out = async move {
                 let stats =
                     fetch_stats_summary().await.map_err(|e| e.to_string())?;
@@ -330,6 +338,27 @@ pub fn create_dashboard_resource(
 /// Returns the state struct.
 pub fn provide_observatory_state() -> ObservatoryState {
     let query = use_query_map();
+    let location = leptos_router::hooks::use_location();
+
+    // Latch `charts_needed` once the user visits any `/observatory/charts/*` or
+    // `/observatory/chart/*` route. Non-chart routes (Heartbeat, Readings,
+    // Lookout, Logbook, Almanac, Horizon, Archives, Learn) never read
+    // `dashboard_data`, `chain_size_offset`, `chain_size_total`, `retargets`,
+    // or `price_history`, so gating them avoids ~6 unnecessary API requests on
+    // every landing while preserving parent-level caching once Charts opens.
+    let is_chart_path = |p: &str| {
+        p.starts_with("/observatory/charts")
+            || p.starts_with("/observatory/chart/")
+    };
+    let (charts_needed, set_charts_needed) =
+        signal(is_chart_path(&location.pathname.get_untracked()));
+    Effect::new(move |_| {
+        if is_chart_path(&location.pathname.get())
+            && !charts_needed.get_untracked()
+        {
+            set_charts_needed.set(true);
+        }
+    });
 
     // Read initial values from URL
     let initial_range = query
@@ -401,9 +430,9 @@ pub fn provide_observatory_state() -> ObservatoryState {
     // history.replaceState (see Effect at end of function). Direct replaceState
     // avoids the race conditions that navigate() caused with Outlet transitions.
 
-    // Price history: fetch once when enabled, cache so toggling overlay is instant
+    // Price history: fetch once when enabled on a chart route, cache so toggling overlay is instant
     let price_history_resource = LocalResource::new(move || {
-        let enabled = overlay_price.get();
+        let enabled = charts_needed.get() && overlay_price.get();
         async move {
             if !enabled {
                 return Vec::new();
@@ -541,7 +570,7 @@ pub fn provide_observatory_state() -> ObservatoryState {
     // navigations. Child pages read it from context, so switching pages
     // neither refetches nor flashes a loading state.
     let dashboard_data =
-        create_dashboard_resource(range, custom_from, custom_to);
+        create_dashboard_resource(range, custom_from, custom_to, charts_needed);
 
     // True while the live (range, custom_from, custom_to) has not yet been
     // resolved by the dashboard_data resource.
@@ -591,6 +620,7 @@ pub fn provide_observatory_state() -> ObservatoryState {
 
     // Fetch cumulative size offset (total bytes before visible window)
     let chain_size_offset = LocalResource::new(move || {
+        let active = charts_needed.get();
         let r = range.get();
         let cf = custom_from.get();
         // Stamped with `(range, custom_from)` and **not** the full window key,
@@ -600,6 +630,9 @@ pub fn provide_observatory_state() -> ObservatoryState {
         // first time only the end date moved.
         let stamp = (r.clone(), cf.clone());
         async move {
+            if !active {
+                return (("__idle__".to_string(), None), 0u64);
+            }
             if r == "custom" {
                 // Custom range: use timestamp-based cumulative size query
                 if let Some(from_str) = cf {
@@ -619,13 +652,32 @@ pub fn provide_observatory_state() -> ObservatoryState {
             }
             let n = range_to_blocks(&r);
             let stats = fetch_stats_summary().await.ok();
-            let from_height = stats
-                .map(|s| s.min_height.max(s.max_height.saturating_sub(n)))
-                .unwrap_or(0);
-            let bytes = if from_height > 0 {
-                fetch_cumulative_size(from_height).await.unwrap_or(0)
+            let bytes = if uses_daily_aggregates(n) {
+                // Daily windows start on the UTC midnight of `latest_timestamp - n*600`
+                // (matching `query_daily_aggregates_fast`), so align the cumulative
+                // byte offset to the exact same UTC-day boundary instead of height (F8).
+                let from_ts = stats
+                    .map(|s| {
+                        s.latest_timestamp.saturating_sub(n.saturating_mul(600))
+                    })
+                    .unwrap_or(0);
+                let day_start_ts = (from_ts / 86_400) * 86_400;
+                if day_start_ts > 0 {
+                    fetch_cumulative_size_before_ts(day_start_ts)
+                        .await
+                        .unwrap_or(0)
+                } else {
+                    0u64
+                }
             } else {
-                0u64
+                let from_height = stats
+                    .map(|s| s.min_height.max(s.max_height.saturating_sub(n)))
+                    .unwrap_or(0);
+                if from_height > 0 {
+                    fetch_cumulative_size(from_height).await.unwrap_or(0)
+                } else {
+                    0u64
+                }
             };
             (stamp, bytes)
         }
@@ -634,10 +686,16 @@ pub fn provide_observatory_state() -> ObservatoryState {
     // A timestamp past any block, so this asks for the whole chain. Not
     // `u64::MAX`, which cannot bind to the query's i64 parameter; 4e9 is the
     // year 2096 and comfortably inside it.
-    let chain_size_total = LocalResource::new(|| async move {
-        fetch_cumulative_size_before_ts(4_000_000_000)
-            .await
-            .unwrap_or(0)
+    let chain_size_total = LocalResource::new(move || {
+        let active = charts_needed.get();
+        async move {
+            if !active {
+                return 0u64;
+            }
+            fetch_cumulative_size_before_ts(4_000_000_000)
+                .await
+                .unwrap_or(0)
+        }
     });
 
     // The window the loaded days describe, which is exactly what `retargets`
@@ -917,11 +975,15 @@ pub fn provide_observatory_state() -> ObservatoryState {
             if live != pathname {
                 return;
             }
-            // Skip chart query-param URL rewriting on pages that don't use
-            // range/overlay state (like Horizon, which owns its own `?tab=`).
-            if pathname == "/observatory/horizon"
-                || pathname == "/observatory/signaling"
-            {
+            // Only rewrite chart/logbook query parameters on routes that actually
+            // own range/overlay/scale state. Other Observatory routes (Heartbeat,
+            // Almanac, Lookout, Horizon, Archives, Readings, Learn) own their own
+            // query strings (?block=, ?tx=, ?date=, ?tab=) and must never have
+            // them wiped by chart URL sync (F5).
+            let is_range_route = pathname.starts_with("/observatory/charts")
+                || pathname.starts_with("/observatory/chart/")
+                || pathname == "/observatory/logbook";
+            if !is_range_route {
                 return;
             }
             let search = leptos::prelude::window()

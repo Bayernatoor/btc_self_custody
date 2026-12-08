@@ -2092,8 +2092,11 @@ fn add_series_overlay(
     color: &str,
 ) {
     let (min_ms, max_ms) = chart_visible_range(obj, is_daily);
-    let range_min = min_ms.saturating_sub(86_400_000);
-    let range_max = max_ms.saturating_add(86_400_000);
+    // Pad by one full 4-day price sample interval on each side so edge
+    // interpolation always has bracketing samples on 1W/1M windows (F8).
+    let pad_ms = 4 * 86_400_000u64;
+    let range_min = min_ms.saturating_sub(pad_ms);
+    let range_max = max_ms.saturating_add(pad_ms);
     let filtered: Vec<(u64, f64)> = source_data
         .iter()
         .filter(|&&(ts, _)| ts >= range_min && ts <= range_max)

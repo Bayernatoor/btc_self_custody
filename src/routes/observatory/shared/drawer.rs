@@ -468,6 +468,7 @@ pub fn ChartDrawer() -> impl IntoView {
     let (open, set_open) = signal(false);
     let (query, set_query) = signal(String::new());
     let location = use_location();
+    let navigate = StoredValue::new_local(leptos_router::hooks::use_navigate());
 
     view! {
         // Toggle tab fixed on the left edge
@@ -683,7 +684,7 @@ pub fn ChartDrawer() -> impl IntoView {
                                                                             let on_single = current_path.starts_with("/observatory/chart/");
                                                                             if on_single {
                                                                                 let url = format!("/observatory/chart/{}", slug_of(card_id));
-                                                                                let _ = leptos::prelude::window().location().set_href(&url);
+                                                                                navigate.with_value(|nav| nav(&url, Default::default()));
                                                                             } else if let Some(el) =
                                                                                 leptos::prelude::document().get_element_by_id(card_id)
                                                                             {
@@ -699,7 +700,7 @@ pub fn ChartDrawer() -> impl IntoView {
                                                                                 }
                                                                             } else {
                                                                                 let url = format!("{}#{}", path_prefix, card_id);
-                                                                                let _ = leptos::prelude::window().location().set_href(&url);
+                                                                                navigate.with_value(|nav| nav(&url, Default::default()));
                                                                             }
                                                                         }
                                                                     }

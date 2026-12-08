@@ -689,52 +689,53 @@ pub fn OnThisDayPage() -> impl IntoView {
             {move || {
                 let now = chrono::Utc::now();
                 let today = format!("{:02}-{:02}", now.month(), now.day());
-                let is_today = selected_date.get() == today;
-                let year = now.year();
-                if is_today {
-                    // Already on today: show month + day dropdowns to jump to any day
-                    // of the current year. Native <input type="date"> was confusing because
-                    // browsers let users navigate to other years and grey out the days,
-                    // without blocking the navigation itself.
-                    let today_month = now.month() as i32;
-                    let today_day = now.day() as i32;
-                    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-                    let days_in_month = move |m: i32| -> i32 {
-                        match m {
-                            4 | 6 | 9 | 11 => 30,
-                            2 => if is_leap { 29 } else { 28 },
-                            _ => 31,
-                        }
-                    };
-                    let (picker_month, set_picker_month) = signal(today_month);
-                    let (picker_day, set_picker_day) = signal(today_day);
-                    let go = move |_| {
-                        let m = picker_month.get_untracked();
-                        let d = picker_day.get_untracked();
-                        let md = format!("{m:02}-{d:02}");
-                        // Don't thrash state if user hits Go without changing anything
-                        if md == selected_date.get_untracked() { return; }
-                        set_selected_date.set(md.clone());
-                        reset_notable();
-                        #[cfg(feature = "hydrate")]
-                        {
-                            let window = leptos::prelude::window();
-                            let pathname = window.location().pathname().unwrap_or_default();
-                            let url = format!("{pathname}?date={md}");
-                            let _ = window.history().expect("history").replace_state_with_url(
-                                &wasm_bindgen::JsValue::NULL, "", Some(&url),
-                            );
-                        }
-                    };
-                    let month_names = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-                    view! {
+                let cur_md = selected_date.get();
+                let is_today = cur_md == today;
+                // Always keep the Month/Day picker visible (initialized from the
+                // currently selected date) AND allow Feb 29 regardless of whether
+                // the current calendar year is a leap year, since the Almanac
+                // compares across all Bitcoin years including 2012/2016/2020/2024 (F8).
+                let (init_month, init_day) = cur_md
+                    .split_once('-')
+                    .and_then(|(ms, ds)| Some((ms.parse::<i32>().ok()?, ds.parse::<i32>().ok()?)))
+                    .unwrap_or((now.month() as i32, now.day() as i32));
+                let days_in_month = move |m: i32| -> i32 {
+                    match m {
+                        4 | 6 | 9 | 11 => 30,
+                        2 => 29,
+                        _ => 31,
+                    }
+                };
+                let (picker_month, set_picker_month) = signal(init_month);
+                let (picker_day, set_picker_day) = signal(init_day);
+                let go = move |_| {
+                    let m = picker_month.get_untracked();
+                    let d = picker_day.get_untracked();
+                    let md = format!("{m:02}-{d:02}");
+                    // Don't thrash state if user hits Go without changing anything
+                    if md == selected_date.get_untracked() { return; }
+                    set_selected_date.set(md.clone());
+                    reset_notable();
+                    #[cfg(feature = "hydrate")]
+                    {
+                        let window = leptos::prelude::window();
+                        let pathname = window.location().pathname().unwrap_or_default();
+                        let url = format!("{pathname}?date={md}");
+                        let _ = window.history().expect("history").replace_state_with_url(
+                            &wasm_bindgen::JsValue::NULL, "", Some(&url),
+                        );
+                    }
+                };
+                let month_names = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+                view! {
+                    <div class="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
                         <div class="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                             <div class="relative min-w-0">
                                 <select
                                     aria-label="Month"
                                     class="w-full sm:w-auto appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                                     on:change=move |ev| {
-                                        let m: i32 = event_target_value(&ev).parse().unwrap_or(today_month);
+                                        let m: i32 = event_target_value(&ev).parse().unwrap_or(init_month);
                                         set_picker_month.set(m);
                                         // Clamp the day if the new month has fewer days (e.g. Mar 31 -> Feb)
                                         let max_d = days_in_month(m);
@@ -757,7 +758,7 @@ pub fn OnThisDayPage() -> impl IntoView {
                                         aria-label="Day"
                                         class="w-full sm:w-auto appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                                         on:change=move |ev| {
-                                            let d: i32 = event_target_value(&ev).parse().unwrap_or(today_day);
+                                            let d: i32 = event_target_value(&ev).parse().unwrap_or(init_day);
                                             set_picker_day.set(d);
                                         }
                                     >
@@ -784,18 +785,16 @@ pub fn OnThisDayPage() -> impl IntoView {
                                 </button>
                             </div>
                         </div>
-                    }.into_any()
-                } else {
-                    // Not on today: show Today button
-                    view! {
-                        <button
-                            type="button"
-                            class="w-full sm:w-auto text-xs font-medium text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/12 px-3 py-1.5 rounded-lg border border-white/15 hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer transition-colors"
-                            on:click=nav_today
-                        >
-                            "Back to Today"
-                        </button>
-                    }.into_any()
+                        {(!is_today).then(|| view! {
+                            <button
+                                type="button"
+                                class="w-full sm:w-auto text-xs font-medium text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/12 px-3 py-1.5 rounded-lg border border-white/15 hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer transition-colors whitespace-nowrap"
+                                on:click=nav_today
+                            >
+                                "Back to Today"
+                            </button>
+                        })}
+                    </div>
                 }
             }}
             <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">

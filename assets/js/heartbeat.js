@@ -13,7 +13,7 @@ import {
     registerBlipInSeg, txidSkylineOffset, buildBlip, updateBlipMetadata,
     rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch
 } from './heartbeat-sse.js';
-import { playBlockCue, playNotableCue, tuneSound, soundSettings, setSoundPreset } from './heartbeat-audio.js';
+import { playBlockCue, playNotableCue, tuneSound, soundSettings, setSoundPreset, detachAudioUnlock } from './heartbeat-audio.js';
 import { drawFrame } from './heartbeat-render.js';
 import {
     getHeartbeatVitals, renderRhythmStrip, getHeartbeatRecentBlocks,
@@ -1182,10 +1182,10 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
 
     var i = 0;
     var placed = 0;
-    var carryRec = { seg: seg, items: plannedCarry, nextIdx: 0 };
+    var carryRec = { seg: seg, items: plannedCarry, nextIdx: 0, flushAll: null };
     _hb._pendingCarry = carryRec;
     _hb._pendingCarryByTxid = pendingCarryByTxid;
-    var placeChunk = function() {
+    var placeChunk = function(drainAll) {
         var s = getState();
         if (!s) return;
         var curSeg = carryRec.seg;
@@ -1201,13 +1201,13 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
         ensureSegMaps(curSeg);
         var chunkStartMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         var budgetMs = (s.width && s.width < 640) ? 5 : 10;
-        var end = Math.min(i + CARRY_CHUNK, plannedCarry.length);
+        var end = drainAll ? plannedCarry.length : Math.min(i + CARRY_CHUNK, plannedCarry.length);
         var span = Math.max(1, usableSpan);
         var startGridX = Math.ceil(curSeg.x_start / 5) * 5;
         curSeg._carryEndX = startGridX + usableCols * 5;
         var chunkDone = 0;
         for (; i < end; i++) {
-            if (stagger > 0 && chunkDone > 0 && (chunkDone & 255) === 0) {
+            if (!drainAll && stagger > 0 && chunkDone > 0 && (chunkDone & 255) === 0) {
                 var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
                 if (nowMs - chunkStartMs >= budgetMs) break;
             }
@@ -1297,7 +1297,11 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
             }
         }
     };
-    placeChunk();
+    carryRec.flushAll = function() {
+        if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
+        placeChunk(true);
+    };
+    placeChunk(false);
 }
 // Exposed for the block-reveal sequencer (heartbeat-render.js), which re-lays the
 // carried leftovers during the relay beat with a stagger matched to the camera follow.
@@ -1463,6 +1467,7 @@ window.destroyHeartbeat = function() {
         document.removeEventListener('webkitfullscreenchange', _hb._fullscreenHandler);
     }
     if (window._seenNotableTxids) window._seenNotableTxids.clear();
+    detachAudioUnlock();
     setState(null);
 };
 
@@ -1647,6 +1652,13 @@ function _recoverTimelineInner(_hb, gapSecs) {
     // their entry zoom and snap cleanly back to the live head rather than leaving
     // them stranded zoomed in on an old block spike.
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(true);
+
+    // If a chunked post-block carry paused mid-fill while the screen/tab was
+    // idle and no newer block supersedes it, drain the remaining columns now so
+    // waking up never leaves a half-filled blue cliff + empty carry void.
+    if (_hb._pendingCarry && typeof _hb._pendingCarry.flushAll === 'function') {
+        _hb._pendingCarry.flushAll();
+    }
 
     var queuedBlocks = (_hb._blockQueue || []).slice();
     _hb._blockQueue = [];

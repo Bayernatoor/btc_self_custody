@@ -1909,12 +1909,15 @@ fn CopyPageLinkButton() -> impl IntoView {
                 #[cfg(feature = "hydrate")]
                 {
                     if let Ok(href) = leptos::prelude::window().location().href() {
-                        let _ = leptos::prelude::window().navigator().clipboard().write_text(&href);
-                        set_copied.set(true);
-                        leptos::prelude::set_timeout(
-                            move || set_copied.set(false),
-                            std::time::Duration::from_secs(2),
-                        );
+                        if super::helpers::copy_to_clipboard(&href) {
+                            set_copied.set(true);
+                            leptos::prelude::set_timeout(
+                                move || {
+                                    let _ = set_copied.try_set(false);
+                                },
+                                std::time::Duration::from_secs(2),
+                            );
+                        }
                     }
                 }
             }

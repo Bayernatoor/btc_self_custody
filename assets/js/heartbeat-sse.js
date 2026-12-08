@@ -938,6 +938,34 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     _hb._coverage = payload.coverage || { status: 'unknown' };
     _hb._lastSseEventTs = Date.now() / 1000;
 
+    // Finalize any active block reveal BEFORE syncing new snapshot blocks so its
+    // sealed pre-block flatline (`oldSeg`) is stripped of unharvested bricks and
+    // compressed cleanly into history. Dropping `_hb._reveal = null` afterwards
+    // without doing this fossilizes `oldSeg` at full live width (~20,000px) with
+    // stale bricks permanently visible between two confirmed blocks.
+    if (_hb._reveal) {
+        var rvOld = _hb._reveal.oldSeg;
+        var rvSpike = _hb._reveal.spikeSeg;
+        var rvInter = _hb._reveal.interBlock;
+        if (_hb._reveal.newSeg) _hb._reveal.newSeg._revealLineEnd = undefined;
+        _hb._reveal = null;
+        if (rvOld) {
+            rvOld._revealFade = undefined;
+            rvOld._hasAbsorbing = false;
+            rvOld.blips = [];
+            if (rvOld._blipsByTxid) rvOld._blipsByTxid.clear();
+            if (rvOld._colBlips) rvOld._colBlips.clear();
+            rvOld._colHeights = {};
+            rvOld._maxColHeight = 0;
+            if (!rvOld._compressed) {
+                var rvSpikeIdx = rvSpike
+                    ? _hb.timeline.indexOf(rvSpike)
+                    : (_hb.timeline.indexOf(rvOld) + 1);
+                compressSealedFlatline(_hb, rvOld, rvSpikeIdx, rvInter);
+            }
+        }
+    }
+
     var preActiveFlatlines = getActiveFlatlines(_hb);
     var preTotalActiveBlips = 0;
     for (var pafc = 0; pafc < preActiveFlatlines.length; pafc++) {
@@ -1118,10 +1146,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             var newTotalH = 0;
             for (var nhi = 0; nhi < newTxs.length; nhi++) {
                 var nt0 = newTxs[nhi];
-                var np0 = nt0.fee == null || nt0.vsize == null || nt0.vsize <= 0;
-                var nr0 = np0 ? null : (nt0.fee / nt0.vsize);
-                var nn0 = np0 ? 0.15 : Math.min(Math.log2(Math.max(0, nr0) + 1) / 6, 1.0);
-                newTotalH += (anyNotable(notableFlags(nt0)) ? (18 + nn0 * 10 + 1.5) : (np0 ? 6 : (3 + nn0 * 14 + 1.5)));
+                var nNot0 = anyNotable(notableFlags(nt0));
+                newTotalH += computeBrickHeight(nt0.vsize, nNot0, txidJitter(nt0.txid));
             }
             var targetCols = Math.max(1, Math.ceil(newTotalH / 65));
             var neededSpan = targetCols * 5;
@@ -1303,13 +1329,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         }
         var pFlags = notableFlags(ptx);
         var pNotable = anyNotable(pFlags);
-        var pPending = ptx.fee == null || ptx.vsize == null || ptx.vsize <= 0;
-        var pRate = pPending ? null : (ptx.fee / ptx.vsize);
-        var pNorm = pPending ? 0.15 : Math.min(Math.log2(Math.max(0, pRate) + 1) / 6, 1.0);
         var pJitter = txidJitter(ptx.txid);
-        var pH = pNotable
-            ? (18 + pNorm * 10 + pJitter * 3)
-            : (pPending ? (5 + pJitter * 2) : (3 + pNorm * 14 + pJitter * 3));
+        var pH = computeBrickHeight(ptx.vsize, pNotable, pJitter);
         parsedTxs[parsedCount] = ptx;
         parsedHeights[parsedCount] = pH;
         parsedJits[parsedCount] = pJitter;

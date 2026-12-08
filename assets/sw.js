@@ -40,7 +40,7 @@ self.addEventListener('message', function(event) {
     }
 });
 
-// Activate: clean up old caches
+// Activate: clean up old caches and claim clients inside waitUntil
 self.addEventListener('activate', function(event) {
     event.waitUntil(
         caches.keys().then(function(names) {
@@ -48,9 +48,10 @@ self.addEventListener('activate', function(event) {
                 names.filter(function(n) { return n !== CACHE_NAME; })
                      .map(function(n) { return caches.delete(n); })
             );
+        }).then(function() {
+            return self.clients.claim();
         })
     );
-    self.clients.claim();
 });
 
 // Fetch: cache-first for static assets, network-first for everything else
@@ -66,9 +67,11 @@ self.addEventListener('fetch', function(event) {
     // Skip API calls and server functions (always need fresh data)
     if (url.pathname.startsWith('/api/')) return;
 
-    // WASM/JS/CSS in /pkg/: network-first (filenames have no cache-busting
-    // hash, so we must always check for fresh versions after deploys)
-    if (url.pathname.startsWith('/pkg/')) {
+    // WASM/JS/CSS in /pkg/ and unhashed app scripts in /js/ (excluding immutable
+    // /js/vendor/): strict network-first with NO 4s timeout fallback to cache, so
+    // a slow mobile link never serves mixed old+new ESM modules across deploys (F7).
+    var isAppScript = url.pathname.startsWith('/js/') && !url.pathname.startsWith('/js/vendor/');
+    if (url.pathname.startsWith('/pkg/') || isAppScript) {
         event.respondWith(
             fetch(event.request).then(function(response) {
                 if (response.ok) {
@@ -85,7 +88,7 @@ self.addEventListener('fetch', function(event) {
         return;
     }
 
-    // Other static assets: cache-first (images, fonts, small JS helpers, vendored immutable libs)
+    // Other static assets: cache-first (images, fonts, vendored immutable libs)
     if (PRECACHE_ASSETS.indexOf(url.pathname) !== -1 || url.pathname.startsWith('/js/vendor/')) {
         event.respondWith(
             caches.match(event.request).then(function(cached) {
@@ -103,7 +106,10 @@ self.addEventListener('fetch', function(event) {
         return;
     }
 
-    // Everything else (HTML pages): network-first with 4s timeout fallback to cache
+    // Everything else (HTML pages): network-first with 4s timeout fallback to cache.
+    // Cache under the canonical pathname (no query string) so arbitrary ?range= /
+    // ?from=&to= / ?tx= variants never bloat Cache Storage with duplicate shells.
+    var cacheKey = url.search ? new Request(url.origin + url.pathname) : event.request;
     var networkWithTimeout = new Promise(function(resolve, reject) {
         var timer = setTimeout(function() { reject(new Error('timeout')); }, 4000);
         fetch(event.request).then(function(response) {
@@ -112,7 +118,7 @@ self.addEventListener('fetch', function(event) {
             if (response.ok) {
                 var clone = response.clone();
                 caches.open(CACHE_NAME).then(function(cache) {
-                    cache.put(event.request, clone);
+                    cache.put(cacheKey, clone);
                 });
             }
             // Always pass through server responses (including 404s with styled pages)

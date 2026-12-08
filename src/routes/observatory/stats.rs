@@ -541,7 +541,9 @@ pub fn StatsSummaryPage() -> impl IntoView {
     let ts_range = Signal::derive(move || {
         let r = range.get();
         let now = chrono::Utc::now().timestamp() as u64;
-        let now_rounded = now / 3600 * 3600; // snap to hour boundary
+        // Snap UP to the next hour boundary so cache keys stay stable per hour
+        // without truncating the most recent 0-59 minutes of confirmed blocks (F8).
+        let now_rounded = now.div_ceil(3600) * 3600;
         if r == "custom" {
             let from = custom_from
                 .get()

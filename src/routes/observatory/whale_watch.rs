@@ -39,16 +39,7 @@ fn js_show_tx_detail(_txid: &str, _local_data: ()) -> Result<(), ()> {
 }
 
 fn copy_text_clipboard(text: &str) {
-    #[cfg(feature = "hydrate")]
-    {
-        if let Some(win) = web_sys::window() {
-            let _ = win.navigator().clipboard().write_text(text);
-        }
-    }
-    #[cfg(not(feature = "hydrate"))]
-    {
-        let _ = text;
-    }
+    let _ = super::helpers::copy_to_clipboard(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -2263,6 +2254,12 @@ fn notable_txs_to_csv(items: &[NotableTxInfo]) -> String {
             .unwrap_or_default();
         let ns = tx.nonstandard_reason.as_deref().unwrap_or("");
         let opret = tx.op_return_text.as_deref().unwrap_or("");
+        let first_seen_utc = chrono::DateTime::<chrono::Utc>::from_timestamp(
+            tx.first_seen as i64,
+            0,
+        )
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| tx.first_seen.to_string());
         let row = [
             csv_cell(&tx.txid),
             csv_cell(&tx.notable_type),
@@ -2276,7 +2273,7 @@ fn notable_txs_to_csv(items: &[NotableTxInfo]) -> String {
             tx.input_count.to_string(),
             tx.output_count.to_string(),
             conf,
-            tx.first_seen.to_string(),
+            first_seen_utc,
             tx.coin_age_blocks.to_string(),
             csv_cell(ns),
             csv_cell(opret),
@@ -2327,6 +2324,7 @@ mod tests {
         assert!(csv.starts_with("txid,primary_category,secondary_categories,"));
         assert!(csv.contains("\"'=SUM(A1), \"\"hello\"\"\nworld\""));
         assert!(csv.contains(",whale,"));
+        assert!(csv.contains(",2023-11-14T22:13:20Z,"));
         assert_eq!(csv_cell(" =SUM(A1)"), "' =SUM(A1)");
         assert_eq!(csv_cell("\n=1+1"), "\"'\n=1+1\"");
         let json = notable_txs_to_json(&[tx]);

@@ -61,6 +61,7 @@ pub fn FeeChartsPage() -> impl IntoView {
                 crate::stats::charts::apply_overlays(
                     &mut value, &flags, is_daily,
                 );
+                crate::stats::charts::apply_scales(&mut value, &flags);
                 serde_json::to_string(&value).unwrap_or_default()
             })
             .unwrap_or_default()

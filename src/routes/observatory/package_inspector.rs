@@ -197,16 +197,7 @@ fn build_export_payload(
 }
 
 fn copy_text_clipboard(text: &str) {
-    #[cfg(feature = "hydrate")]
-    {
-        if let Some(win) = leptos::web_sys::window() {
-            let _ = win.navigator().clipboard().write_text(text);
-        }
-    }
-    #[cfg(not(feature = "hydrate"))]
-    {
-        let _ = text;
-    }
+    let _ = crate::routes::observatory::helpers::copy_to_clipboard(text);
 }
 
 #[derive(Default)]
@@ -360,6 +351,8 @@ pub(super) fn PackageTreeInspectorModal(
                     }
                     let key = ev.key();
                     if key == "Escape" {
+                        ev.prevent_default();
+                        ev.stop_propagation();
                         set_open.set(false);
                         return;
                     }
@@ -397,6 +390,7 @@ pub(super) fn PackageTreeInspectorModal(
                             .flatten();
                         if let Some(next_id) = next_tx {
                             ev.prevent_default();
+                            ev.stop_propagation();
                             set_focused_txid.set(Some(next_id.clone()));
                             scroll_dag_to_txid(&next_id, true);
                             scroll_table_row_into_view(&next_id);
@@ -508,7 +502,29 @@ pub(super) fn PackageTreeInspectorModal(
         });
     }
 
+    // Track the previously inspected root txid so periodic 15s SWR refreshes on
+    // the SAME pinned transaction never yank `focused_txid` or DAG scroll back
+    // to hop 0 while the user is exploring another node in the tree.
+    let last_root_txid: StoredValue<Option<String>> = StoredValue::new(None);
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let last_centered_key: StoredValue<Option<String>> = StoredValue::new(None);
+
+    // Exit fullscreen automatically if the modal opens while `#heartbeat-card`
+    // is fullscreened (portaled `<body>` modals sit behind the fullscreen layer).
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        if open.get() {
+            if let Some(doc) = leptos::prelude::window().document() {
+                if doc.fullscreen_element().is_some() {
+                    doc.exit_fullscreen();
+                }
+            }
+        }
+    });
+
     // Reset focus and close if the pinned tx is unpinned or loses lineage.
+    // Preserve the user's current `focused_txid` across SWR refreshes when
+    // `p.txid` has not changed.
     Effect::new(move |_| {
         let cur = pinned_tx.get();
         let has_lin = cur
@@ -520,17 +536,24 @@ pub(super) fn PackageTreeInspectorModal(
             set_open.set(false);
         }
         if let Some(p) = cur {
-            set_focused_txid.set(Some(p.txid));
+            let changed =
+                last_root_txid.get_value().as_deref() != Some(p.txid.as_str());
+            if changed {
+                last_root_txid.set_value(Some(p.txid.clone()));
+                set_focused_txid.set(Some(p.txid));
+            }
         } else {
+            last_root_txid.set_value(None);
             set_focused_txid.set(None);
         }
     });
 
-    // Auto-center the DAG viewport on hop 0 (the selected TX) whenever the
-    // modal opens or the inspected root transaction changes.
+    // Auto-center the DAG viewport on hop 0 (the selected TX) ONLY when the
+    // modal first opens or the inspected root transaction changes.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         if !open.get() {
+            last_centered_key.set_value(None);
             set_can_scroll_left.set(false);
             set_can_scroll_right.set(false);
             return;
@@ -538,6 +561,10 @@ pub(super) fn PackageTreeInspectorModal(
         let Some(root_id) = pinned_tx.get().map(|p| p.txid) else {
             return;
         };
+        if last_centered_key.get_value().as_deref() == Some(root_id.as_str()) {
+            return;
+        }
+        last_centered_key.set_value(Some(root_id.clone()));
         // Double-rAF ensures the modal DOM & SVG layout have committed before
         // measuring scroll_width / client_width, with an 80ms fallback pass.
         // Guards skip centering if the modal closed, unmounted, or the user

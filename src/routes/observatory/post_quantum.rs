@@ -54,15 +54,22 @@ impl PqTab {
             | "section-stock-history"
             | "section-snapshot"
             | "card-chart-pq-exposed-stock"
+            | "chart-pq-exposed-stock"
+            | "card-chart-snapshot-era"
             | "chart-snapshot-era"
+            | "card-chart-snapshot-composition"
             | "chart-snapshot-composition" => Some(Self::Holdings),
             "section-flows"
             | "section-exposure"
             | "section-reuse"
             | "card-chart-pq-exposed-value"
+            | "chart-pq-exposed-value"
             | "card-chart-pq-exposure"
+            | "chart-pq-exposure"
             | "card-chart-same-tx-reuse"
-            | "card-chart-pq-p2pk-creation" => Some(Self::Flows),
+            | "chart-same-tx-reuse"
+            | "card-chart-pq-p2pk-creation"
+            | "chart-pq-p2pk-creation" => Some(Self::Flows),
             _ => None,
         }
     }

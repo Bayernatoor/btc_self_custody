@@ -69,6 +69,7 @@
                         el._chart.dispose();
                         el._chart = null;
                         el._lastOptionJson = null;
+                        el._clickRegistered = false;
                     }, 100);
                 }
             }
@@ -76,11 +77,16 @@
     }, { rootMargin: '600px' }) : null;
 
 
-    window.setChartOptionLazy = function(elementId, optionJson) {
+    window.setChartOptionLazy = function(elementId, optionJson, _attempt) {
         var el = document.getElementById(elementId);
         if (!el) {
-            // Element doesn't exist yet: retry next frame
-            requestAnimationFrame(function() { window.setChartOptionLazy(elementId, optionJson); });
+            // Element doesn't exist yet: retry up to 3 animation frames so a
+            // unmounted/removed chart ID never spins an infinite rAF loop (F4).
+            var attempt = _attempt || 0;
+            if (attempt >= 3) return;
+            requestAnimationFrame(function() {
+                window.setChartOptionLazy(elementId, optionJson, attempt + 1);
+            });
             return;
         }
         // Always store latest JSON for re-init on scroll back
@@ -900,6 +906,10 @@
         if (_exitObserver) _exitObserver.unobserve(el);
         el._lazyObserved = false;
         el._lazyVisible = false;
+        el._clickRegistered = false;
+        el._lastOptionJson = null;
+        el._storedOptionJson = null;
+        el._pendingJson = null;
     };
 
     // Register click handler on a chart. When a data point is clicked,
@@ -2334,6 +2344,22 @@
         URL.revokeObjectURL(url);
     };
 
+    function csvEscapeCell(val) {
+        if (val == null) return '';
+        var s = String(val);
+        if (s.indexOf(',') !== -1 || s.indexOf('"') !== -1 || s.indexOf('\n') !== -1 || s.indexOf('\r') !== -1) {
+            return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+    }
+
+    function unwrapChartDatum(d) {
+        if (d != null && typeof d === 'object' && !Array.isArray(d) && 'value' in d) {
+            return d.value;
+        }
+        return d;
+    }
+
     window.downloadChartCSV = function(chartId, title, range) {
         var el = document.getElementById(chartId);
         if (!el || !el._chart) return;
@@ -2347,44 +2373,53 @@
         });
         if (series.length === 0) return;
 
-        var isCategory = option.xAxis[0] && option.xAxis[0].type === 'category';
+        var xAxis0 = option.xAxis[0] || {};
+        var isCategory = xAxis0.type === 'category';
+        var isTime = xAxis0.type === 'time';
         var rows = [];
 
         if (isCategory) {
-            // Daily mode: dates from xAxis.data, values from series.data
-            var dates = option.xAxis[0].data || [];
+            // Daily/category mode: labels from xAxis.data, values from series.data
+            var dates = xAxis0.data || [];
             var header = ['date'].concat(series.map(function(s) { return s.name || ''; }));
-            rows.push(header.join(','));
+            rows.push(header.map(csvEscapeCell).join(','));
             for (var i = 0; i < dates.length; i++) {
                 var row = [dates[i]];
                 for (var j = 0; j < series.length; j++) {
-                    var val = series[j].data ? series[j].data[i] : null;
-                    row.push(val != null ? val : '');
+                    var raw = series[j].data ? unwrapChartDatum(series[j].data[i]) : null;
+                    if (Array.isArray(raw)) raw = raw.length >= 2 ? raw[1] : raw[0];
+                    row.push(raw != null ? raw : '');
                 }
-                rows.push(row.join(','));
+                rows.push(row.map(csvEscapeCell).join(','));
             }
         } else {
-            // Per-block mode: data points are [timestamp_ms, value, height]
-            var header = ['timestamp', 'height'].concat(series.map(function(s) { return s.name || ''; }));
-            rows.push(header.join(','));
+            // Time-series ([timestamp_ms, value, height]) or numeric scatter ([x, value, height])
+            var xCol = isTime ? 'timestamp' : (xAxis0.name || 'x');
+            var header = [xCol, 'height'].concat(series.map(function(s) { return s.name || ''; }));
+            rows.push(header.map(csvEscapeCell).join(','));
 
-            // Use first series for timestamp/height reference
+            // Use first series for x/height reference
             var ref = series[0].data || [];
             for (var i = 0; i < ref.length; i++) {
-                var point = ref[i];
+                var point = unwrapChartDatum(ref[i]);
                 if (!point || !Array.isArray(point)) continue;
-                var ts = new Date(point[0]).toISOString();
+                var xVal = point[0];
+                if (isTime && typeof xVal === 'number' && isFinite(xVal)) {
+                    xVal = new Date(xVal).toISOString();
+                }
                 var height = point.length >= 3 ? point[2] : '';
-                var row = [ts, height];
+                var row = [xVal, height];
                 for (var j = 0; j < series.length; j++) {
-                    var sp = series[j].data ? series[j].data[i] : null;
+                    var sp = series[j].data ? unwrapChartDatum(series[j].data[i]) : null;
                     if (sp != null && Array.isArray(sp) && sp.length >= 2) {
                         row.push(sp[1] != null ? sp[1] : '');
+                    } else if (sp != null && !Array.isArray(sp)) {
+                        row.push(sp);
                     } else {
                         row.push('');
                     }
                 }
-                rows.push(row.join(','));
+                rows.push(row.map(csvEscapeCell).join(','));
             }
         }
 

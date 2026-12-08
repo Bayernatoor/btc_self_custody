@@ -10,6 +10,9 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(js_name = setChartOptionLazy)]
     fn set_chart_option_lazy(id: &str, option_json: &str);
+
+    #[wasm_bindgen(js_name = disposeChart)]
+    fn dispose_chart(id: &str);
 }
 
 #[cfg(feature = "hydrate")]
@@ -36,6 +39,9 @@ extern "C" {
 
 #[cfg(not(feature = "hydrate"))]
 fn set_chart_option_lazy(_id: &str, _json: &str) {}
+
+#[cfg(not(feature = "hydrate"))]
+fn dispose_chart(_id: &str) {}
 
 #[cfg(not(feature = "hydrate"))]
 pub fn show_block_detail(_height: u64) {}
@@ -66,6 +72,7 @@ pub fn Chart(
     #[prop(optional, into)] class: Option<String>,
 ) -> impl IntoView {
     let id_clone = id.clone();
+    let id_cleanup = id.clone();
     let last_json = std::cell::RefCell::new(String::new());
     Effect::new(move |_| {
         let json = option.get();
@@ -73,6 +80,9 @@ pub fn Chart(
             *last_json.borrow_mut() = json.clone();
             set_chart_option_lazy(&id_clone, &json);
         }
+    });
+    on_cleanup(move || {
+        dispose_chart(&id_cleanup);
     });
 
     let css_class =
@@ -331,9 +341,15 @@ pub fn ChartCard(
                                 #[cfg(feature = "hydrate")]
                                 {
                                     let url = super::shared::build_chart_page_url(&_slug);
-                                    let _ = leptos::prelude::window().navigator().clipboard().write_text(&url);
-                                    set_copied.set(true);
-                                    leptos::prelude::set_timeout(move || set_copied.set(false), std::time::Duration::from_secs(2));
+                                    if super::helpers::copy_to_clipboard(&url) {
+                                        set_copied.set(true);
+                                        leptos::prelude::set_timeout(
+                                            move || {
+                                                let _ = set_copied.try_set(false);
+                                            },
+                                            std::time::Duration::from_secs(2),
+                                        );
+                                    }
                                 }
                             }
                         }

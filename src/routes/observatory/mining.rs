@@ -59,23 +59,22 @@ pub fn MiningChartsPage() -> impl IntoView {
 
             // Both empty-block charts are groupings, so they are aggregated
             // server-side regardless of mode. Only pool dominance differs
-            // between per-block and daily.
-            let empty_monthly = fetch_empty_blocks_monthly(from, to)
-                .await
-                .map_err(|e| e.to_string())?;
-            let empty_by_pool = fetch_empty_blocks_by_pool(from, to)
-                .await
-                .map_err(|e| e.to_string())?;
-
-            let miners = if is_daily {
-                fetch_miner_dominance_daily(from_ts, to_ts)
-                    .await
-                    .map_err(|e| e.to_string())?
-            } else {
-                fetch_miner_dominance(from, to)
-                    .await
-                    .map_err(|e| e.to_string())?
-            };
+            // between per-block and daily. Fire all three concurrently.
+            let (empty_monthly_res, empty_by_pool_res, miners_res) = join3(
+                fetch_empty_blocks_monthly(from, to),
+                fetch_empty_blocks_by_pool(from, to),
+                async move {
+                    if is_daily {
+                        fetch_miner_dominance_daily(from_ts, to_ts).await
+                    } else {
+                        fetch_miner_dominance(from, to).await
+                    }
+                },
+            )
+            .await;
+            let empty_monthly = empty_monthly_res.map_err(|e| e.to_string())?;
+            let empty_by_pool = empty_by_pool_res.map_err(|e| e.to_string())?;
+            let miners = miners_res.map_err(|e| e.to_string())?;
             Ok::<_, String>((miners, empty_monthly, empty_by_pool))
         }
     });
@@ -164,6 +163,7 @@ pub fn MiningChartsPage() -> impl IntoView {
                             let mut value = crate::stats::charts::empty_blocks_chart(monthly);
                             if value.is_null() { return String::new(); }
                             crate::stats::charts::apply_overlays(&mut value, &flags, true);
+                            crate::stats::charts::apply_scales(&mut value, &flags);
                             serde_json::to_string(&value).unwrap_or_default()
                         })
                         .unwrap_or_default()

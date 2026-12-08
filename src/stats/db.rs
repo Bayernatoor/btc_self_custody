@@ -7386,7 +7386,7 @@ pub fn query_readings_snapshot(
     let tip_height = tip.height;
     let tip_timestamp = tip.timestamp;
 
-    // 2. Retarget epoch start timestamps (exact PK lookups)
+    // 2. Retarget epoch start timestamps & exact last-retarget difficulty delta (PK lookups)
     let period_start_height = (tip_height / 2016) * 2016;
     let period_start_ts =
         query_block_timestamp(conn, period_start_height)?.unwrap_or(0);
@@ -7394,6 +7394,30 @@ pub fn query_readings_snapshot(
         query_block_timestamp(conn, period_start_height - 2016)?.unwrap_or(0)
     } else {
         0
+    };
+    let last_retarget_pct = if period_start_height >= 2016 {
+        let curr_diff: Option<f64> = conn
+            .query_row(
+                "SELECT difficulty FROM blocks WHERE height = ?1",
+                params![period_start_height as i64],
+                |r| r.get(0),
+            )
+            .ok();
+        let prev_diff: Option<f64> = conn
+            .query_row(
+                "SELECT difficulty FROM blocks WHERE height = ?1",
+                params![(period_start_height - 1) as i64],
+                |r| r.get(0),
+            )
+            .ok();
+        match (curr_diff, prev_diff) {
+            (Some(c), Some(p)) if c > 0.0 && p > 0.0 => {
+                Some((c / p - 1.0) * 100.0)
+            }
+            _ => None,
+        }
+    } else {
+        None
     };
 
     // 3. Rolling 24-hour chain rollup (indexed on blocks.timestamp)
@@ -7634,6 +7658,7 @@ pub fn query_readings_snapshot(
         period_start_height,
         period_start_ts,
         prev_period_start_ts,
+        last_retarget_pct,
         pulse_24h,
         exposed_sats,
         recent_notables,

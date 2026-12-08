@@ -186,6 +186,15 @@ export function toggleNotableOnly() {
     return setSoundMode(_soundMode === 'notable' ? 'all' : 'notable');
 }
 
+var _detachUnlockFn = null;
+
+export function detachAudioUnlock() {
+    if (_detachUnlockFn) {
+        _detachUnlockFn();
+        _detachUnlockFn = null;
+    }
+}
+
 // Browsers suspend AudioContext until a valid user activation gesture
 // (click / touchend / keydown; iOS Safari rejects pointerdown). Keep
 // listeners active until `ctx.state === 'running'` so a scroll or tap on
@@ -199,6 +208,7 @@ export function unlockAudioOnGesture() {
     var detach = function () {
         if (!_unlockAttached) return;
         _unlockAttached = false;
+        _detachUnlockFn = null;
         for (var i = 0; i < events.length; i++) {
             try {
                 window.removeEventListener(events[i], onGesture, { passive: true });
@@ -207,6 +217,7 @@ export function unlockAudioOnGesture() {
             }
         }
     };
+    _detachUnlockFn = detach;
     var onGesture = function () {
         if (!_enabled) {
             detach();

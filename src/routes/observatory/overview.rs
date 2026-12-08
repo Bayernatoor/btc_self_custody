@@ -398,6 +398,10 @@ pub fn ObservatoryOverview() -> impl IntoView {
         signal(chrono::Utc::now().timestamp().max(0) as u64);
     leptos_use::use_interval_fn(
         move || {
+            #[cfg(feature = "hydrate")]
+            if leptos::prelude::document().hidden() {
+                return;
+            }
             set_now_secs.set(chrono::Utc::now().timestamp().max(0) as u64);
         },
         1_000,
@@ -423,6 +427,10 @@ pub fn ObservatoryOverview() -> impl IntoView {
 
     leptos_use::use_interval_fn(
         move || {
+            #[cfg(feature = "hydrate")]
+            if leptos::prelude::document().hidden() {
+                return;
+            }
             set_snap_trigger.update(|n| *n += 1);
         },
         30_000,
@@ -769,13 +777,17 @@ pub fn ObservatoryOverview() -> impl IntoView {
         let Some(snap) = cached_snap.get() else {
             return "Current 2,016-block epoch".to_string();
         };
-        if snap.prev_period_start_ts == 0
-            || snap.period_start_ts <= snap.prev_period_start_ts
+        let change = if let Some(exact) = snap.last_retarget_pct {
+            exact
+        } else if snap.prev_period_start_ts > 0
+            && snap.period_start_ts > snap.prev_period_start_ts
         {
+            let actual =
+                (snap.period_start_ts - snap.prev_period_start_ts) as f64;
+            (2016.0 * 600.0 / actual - 1.0) * 100.0
+        } else {
             return "Current 2,016-block epoch".to_string();
-        }
-        let actual = (snap.period_start_ts - snap.prev_period_start_ts) as f64;
-        let change = (2016.0 * 600.0 / actual - 1.0) * 100.0;
+        };
         if change >= 0.0 {
             format!("Last retarget +{change:.2}%")
         } else {
@@ -864,7 +876,9 @@ pub fn ObservatoryOverview() -> impl IntoView {
         if rem == 0 {
             return "\u{2014}".to_string();
         }
-        let secs = (rem as f64 * measured_block_min.get() * 60.0) as i64;
+        // Use the 10-minute consensus target over multi-year halving horizons
+        // rather than extrapolating a single noisy 2-week epoch cadence (F8).
+        let secs = (rem as f64 * 600.0) as i64;
         let est = chrono::Utc::now() + chrono::Duration::seconds(secs);
         format!("~{}", est.format("%b %-d, %Y"))
     });

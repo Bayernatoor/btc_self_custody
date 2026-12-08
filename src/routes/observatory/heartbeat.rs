@@ -224,6 +224,20 @@ pub fn HeartbeatPage() -> impl IntoView {
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (copied_tx_link, set_copied_tx_link) = signal(false);
     let (show_landmarks, set_show_landmarks) = signal(false);
+    // Exit browser fullscreen when the Landmarks modal opens so the fixed
+    // overlay is never hidden behind a fullscreened canvas container (F6).
+    #[cfg(feature = "hydrate")]
+    Effect::new(move || {
+        if show_landmarks.get() {
+            if let Some(doc) =
+                leptos::web_sys::window().and_then(|w| w.document())
+            {
+                if doc.fullscreen_element().is_some() {
+                    doc.exit_fullscreen();
+                }
+            }
+        }
+    });
     let (landmark_cat, set_landmark_cat) = signal(Option::<HofCategory>::None);
     let (landmark_filter, set_landmark_filter) = signal(String::new());
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
@@ -399,7 +413,9 @@ pub fn HeartbeatPage() -> impl IntoView {
             set_loading.set(false);
             #[cfg(feature = "hydrate")]
             leptos::prelude::set_timeout(
-                move || set_loading.set(false),
+                move || {
+                    let _ = set_loading.try_set(false);
+                },
                 std::time::Duration::from_millis(2500),
             );
 
@@ -751,6 +767,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     #[cfg(feature = "hydrate")]
     {
+        let stale_secs: StoredValue<u32> = StoredValue::new(0);
         let handle = leptos::prelude::set_interval_with_handle(
             move || {
                 set_tick.update(|t| *t += 1);
@@ -778,11 +795,31 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }
                     }
                 }
-                // Only promote "live" to "stale" from the JS stall detector so
-                // v2 states ("syncing", "partial", "disconnected") stay authoritative.
+                // Promote "live" <-> "stale" from the JS stall detector while
+                // keeping v2 states ("syncing", "partial", "disconnected")
+                // authoritative. If a half-open SSE socket stays silent for
+                // 30s past the 90s stale mark (120s total), force a resync once
+                // per 60s cooldown so dead sockets self-heal automatically.
                 let js_cs = get_heartbeat_connection_state();
-                if js_cs == "stale" && conn_state.get_untracked() == "live" {
+                let cur_cs = conn_state.get_untracked();
+                if js_cs == "stale" && cur_cs == "live" {
                     set_conn_state.set("stale".to_string());
+                    stale_secs.set_value(1);
+                } else if js_cs == "live" && cur_cs == "stale" {
+                    set_conn_state.set("live".to_string());
+                    stale_secs.set_value(0);
+                } else if js_cs == "stale" && cur_cs == "stale" {
+                    let next_s = stale_secs.get_value().saturating_add(1);
+                    stale_secs.set_value(next_s);
+                    if next_s == 30
+                        || (next_s > 30 && (next_s - 30).is_multiple_of(60))
+                    {
+                        if let Some(client) = hb_client.get_value() {
+                            client.force_resync();
+                        }
+                    }
+                } else {
+                    stale_secs.set_value(0);
                 }
                 if let Some(client) = hb_client.get_value() {
                     client.refresh_arrival_rate();
@@ -1245,14 +1282,15 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             .origin()
                                                             .unwrap_or_else(|_| "https://www.wehodlbtc.com".to_string());
                                                         let url = format!("{origin}/observatory/heartbeat?block={target_height}");
-                                                        let _ = win.navigator().clipboard().write_text(&url);
-                                                        set_copied_history_link.set(true);
-                                                        leptos::prelude::set_timeout(
-                                                            move || {
-                                                                let _ = set_copied_history_link.try_set(false);
-                                                            },
-                                                            std::time::Duration::from_millis(1500),
-                                                        );
+                                                        if crate::routes::observatory::helpers::copy_to_clipboard(&url) {
+                                                            set_copied_history_link.set(true);
+                                                            leptos::prelude::set_timeout(
+                                                                move || {
+                                                                    let _ = set_copied_history_link.try_set(false);
+                                                                },
+                                                                std::time::Duration::from_millis(1500),
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1482,9 +1520,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     on:click=move |_| {
                                                         #[cfg(feature = "hydrate")]
                                                         {
-                                                            if let Some(win) = leptos::web_sys::window() {
-                                                                let clipboard = win.navigator().clipboard();
-                                                                let _ = clipboard.write_text(&txid_copy);
+                                                            if crate::routes::observatory::helpers::copy_to_clipboard(&txid_copy) {
                                                                 set_copied_txid.set(true);
                                                                 leptos::prelude::set_timeout(
                                                                     move || {
@@ -1654,14 +1690,15 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     .origin()
                                                                     .unwrap_or_else(|_| "https://www.wehodlbtc.com".to_string());
                                                                 let url = format!("{origin}/observatory/heartbeat?tx={txid_share}");
-                                                                let _ = win.navigator().clipboard().write_text(&url);
-                                                                set_copied_tx_link.set(true);
-                                                                leptos::prelude::set_timeout(
-                                                                    move || {
-                                                                        let _ = set_copied_tx_link.try_set(false);
-                                                                    },
-                                                                    std::time::Duration::from_millis(1500),
-                                                                );
+                                                                if crate::routes::observatory::helpers::copy_to_clipboard(&url) {
+                                                                    set_copied_tx_link.set(true);
+                                                                    leptos::prelude::set_timeout(
+                                                                        move || {
+                                                                            let _ = set_copied_tx_link.try_set(false);
+                                                                        },
+                                                                        std::time::Duration::from_millis(1500),
+                                                                    );
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2360,8 +2397,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                             on:click=move |_| {
                                                                                                 #[cfg(feature = "hydrate")]
                                                                                                 {
-                                                                                                    if let Some(win) = leptos::web_sys::window() {
-                                                                                                        let _ = win.navigator().clipboard().write_text(&copy_str);
+                                                                                                    if crate::routes::observatory::helpers::copy_to_clipboard(&copy_str) {
                                                                                                         let k = row_key_click.clone();
                                                                                                         set_copied_io.set(Some(k.clone()));
                                                                                                         set_timeout(
@@ -2452,8 +2488,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                             on:click=move |_| {
                                                                                                 #[cfg(feature = "hydrate")]
                                                                                                 {
-                                                                                                    if let Some(win) = leptos::web_sys::window() {
-                                                                                                        let _ = win.navigator().clipboard().write_text(&copy_str);
+                                                                                                    if crate::routes::observatory::helpers::copy_to_clipboard(&copy_str) {
                                                                                                         let k = row_key_click.clone();
                                                                                                         set_copied_io.set(Some(k.clone()));
                                                                                                         set_timeout(

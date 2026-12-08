@@ -3190,6 +3190,98 @@ runScenario('33. Extended 9-band log fee colors (50-100 / 100-300 / 300+) & rela
     assert(step8.txid === bStorm.txid && step8.total === 1, 'band 8 (300+) spotlight must find 400 sat/vB brick');
 });
 
+// ── Scenario 34: Overnight resync cancels active reveal without fossilizing a wide flatline gap ──
+runScenario('34. Overnight resync compresses active reveal flatline & recoverTimeline flushes paused carry', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({
+        virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+        autoFollow: true, _revealEnabled: true, lastBlockTime: nowSec - 600,
+    });
+    const b206 = timeline.createBlockSegment({
+        hash: 'a6'.repeat(32), height: 979206, timestamp: nowSec - 600,
+        tx_count: 3000, total_fees: 2000000, size: 1400000, weight: 3900000, inter_block_seconds: 400,
+    }, 0);
+    const openSeg = timeline.createFlatlineSegment(b206.x_end, null);
+    s.timeline = [b206, openSeg];
+    s.virtualX = b206.x_end;
+
+    // Seed 800 mempool bricks, creating a wide flatline before #979,207 arrives
+    const txTuples = [];
+    for (let i = 0; i < 800; i++) {
+        txTuples.push([txid(600000 + i), nowSec - 800 + i, 200, 200, 50000, 0, '', i + 1]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: txTuples, recent_blocks: [], pending_blocks: [],
+        recent_confirmations: [], coverage: { status: 'complete' },
+    }), false);
+    drainRafs();
+    s.virtualX += 4000; // simulate a wide ~4,000px carried+live flatline
+
+    // Block #979,207 arrives live with negative MTP timestamp delta (-126s), arming _hb._reveal
+    const h207 = 'a7'.repeat(32);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: h207, observed_at: nowSec }));
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_inclusion', hash: h207, height: 979207, confirmed_txids: [txTuples[0][0]] }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details', hash: h207, height: 979207, timestamp: nowSec - 726,
+        tx_count: 2500, total_fees: 1500000, size: 1200000, weight: 3500000, observed_at: nowSec,
+    }));
+    assert(s._reveal && s._reveal.oldSeg === openSeg, 'expected active _hb._reveal pointing at openSeg');
+    assert(openSeg.blips.length > 0 && openSeg.x_end - openSeg.x_start > 500,
+        'expected un-compressed wide openSeg while reveal is active');
+
+    // Before the reveal finishes (display went idle overnight), an SSE resync snapshot arrives with #979,208
+    const b208 = {
+        hash: 'a8'.repeat(32), height: 979208, timestamp: nowSec + 300,
+        tx_count: 2800, total_fees: 1800000, size: 1300000, weight: 3700000, inter_block_seconds: 1026,
+    };
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: txTuples.slice(1),
+        recent_blocks: [
+            { hash: b206.hash, height: 979206, timestamp: b206.timestamp, tx_count: 3000, total_fees: 2000000, size: 1400000, weight: 3900000 },
+            { hash: h207, height: 979207, timestamp: nowSec - 726, tx_count: 2500, total_fees: 1500000, size: 1200000, weight: 3500000 },
+            b208,
+        ],
+        pending_blocks: [],
+        recent_confirmations: [],
+        coverage: { status: 'complete' },
+    }), true);
+
+    assert(s._reveal === null, 'resync must clear active _hb._reveal');
+    assert(openSeg._compressed === true, 'resync must compress oldSeg instead of fossilizing a 20,000px gap');
+    assert(openSeg.blips.length === 0, `compressed oldSeg must have 0 blips, got ${openSeg.blips.length}`);
+    assert(openSeg.x_end - openSeg.x_start === 10,
+        `negative MTP (-126s) compressed flatline must clamp to 10px, got ${openSeg.x_end - openSeg.x_start}`);
+
+    // Contiguity across timeline segments must hold after compression + resync
+    for (let i = 0; i < s.timeline.length - 1; i++) {
+        const a = s.timeline[i];
+        const b = s.timeline[i + 1];
+        assert(Math.abs(a.x_end - b.x_start) < 1e-6,
+            `timeline gap after resync compression at ${i}: ${a.x_end} !== ${b.x_start}`);
+    }
+
+    // Also verify a real chunked carry (> CARRY_CHUNK = 4000) paused mid-fill
+    // drains completely on recoverTimeline instead of leaving a blue cliff.
+    const liveSeg = s.timeline[s.timeline.length - 1];
+    const carryBatch = [];
+    for (let j = 0; j < 6000; j++) {
+        carryBatch.push(sse.buildBlip({
+            txid: txid(610000 + j), fee: 200, vsize: 200, value: 50000,
+            first_seen: nowSec - 100, flags: 0,
+        }, liveSeg.x_start, liveSeg.x_start, 0, nowSec - 100, false));
+    }
+    liveSeg.blips.length = 0;
+    liveSeg._blipsByTxid.clear();
+    liveSeg._colHeights = {};
+    liveSeg._colBlips = new Map();
+    window._hbPlaceCarried(carryBatch, 0);
+    assert(s._pendingCarry && liveSeg.blips.length === 4000,
+        `expected chunked carry paused at 4000 with _pendingCarry active, placed=${liveSeg.blips.length}`);
+    window._hbRecoverTimeline(60);
+    assert(s._pendingCarry === null && liveSeg.blips.length === 6000,
+        `recoverTimeline must synchronously flush paused _pendingCarry (placed=${liveSeg.blips.length}, pending=${!!s._pendingCarry})`);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

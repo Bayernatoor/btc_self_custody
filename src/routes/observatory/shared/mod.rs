@@ -655,6 +655,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                                         path == "/observatory"
                                     } else if href_str == "/observatory/charts/network" {
                                         path.starts_with("/observatory/charts")
+                                            || path.starts_with("/observatory/chart/")
                                     } else {
                                         path.starts_with(&href_str)
                                     };
@@ -807,6 +808,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                                         path == "/observatory"
                                     } else if href_str == "/observatory/charts/network" {
                                         path.starts_with("/observatory/charts")
+                                            || path.starts_with("/observatory/chart/")
                                     } else {
                                         path.starts_with(&href_str)
                                     };
