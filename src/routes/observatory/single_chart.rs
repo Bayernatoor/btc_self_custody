@@ -25,7 +25,7 @@ use crate::stats::charts::OverlayFlags;
 use crate::stats::server_fns::{
     fetch_block_time_histogram, fetch_empty_blocks_by_pool,
     fetch_empty_blocks_monthly, fetch_fullness_histogram,
-    fetch_miner_dominance, fetch_miner_dominance_daily, fetch_stats_summary,
+    fetch_miner_dominance, fetch_miner_dominance_daily,
 };
 use crate::stats::types::{uses_daily_aggregates, HistogramBucket, MinerShare};
 
@@ -391,7 +391,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     return Err(String::new());
                 }
                 let stats =
-                    fetch_stats_summary().await.map_err(|e| e.to_string())?;
+                    super::helpers::fetch_stats_summary_cached().await?;
                 // Mining queries take heights, the picker gives dates, and the
                 // window has to be anchored at **both** ends. A duration
                 // converted to a block count and counted back from the tip
@@ -467,7 +467,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 if !needs_buckets || !uses_daily_aggregates(n) {
                     return None;
                 }
-                let stats = fetch_stats_summary().await.ok()?;
+                let stats =
+                    super::helpers::fetch_stats_summary_cached().await.ok()?;
                 let (_, _, from_ts, to_ts) = super::helpers::resolve_window(
                     &r,
                     cf.clone(),

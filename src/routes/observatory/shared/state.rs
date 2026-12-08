@@ -249,8 +249,7 @@ pub fn create_dashboard_resource(
                 );
             }
             let out = async move {
-                let stats =
-                    fetch_stats_summary().await.map_err(|e| e.to_string())?;
+                let stats = fetch_stats_summary_cached().await?;
 
                 // Custom date range: timestamp-based queries directly
                 if r == "custom" {
@@ -651,7 +650,7 @@ pub fn provide_observatory_state() -> ObservatoryState {
                 return (stamp, 0u64); // ALL range starts from genesis
             }
             let n = range_to_blocks(&r);
-            let stats = fetch_stats_summary().await.ok();
+            let stats = fetch_stats_summary_cached().await.ok();
             let bytes = if uses_daily_aggregates(n) {
                 // Daily windows start on the UTC midnight of `latest_timestamp - n*600`
                 // (matching `query_daily_aggregates_fast`), so align the cumulative

@@ -192,6 +192,107 @@ where
     (a, b, c)
 }
 
+/// Client-side single-flight + 30s cached wrapper around `fetch_stats_summary`.
+///
+/// Multiple chart resources (`dashboard_data`, `chain_size_offset`,
+/// `histograms_server`, `use_extended_series`, `mining_data`, etc.) all need
+/// `StatsSummary` at the same time on mount and on range changes. Coalescing
+/// concurrent calls and caching for 30s collapses 3-4 redundant
+/// `/api/stats_summary` fetches per page load into 1.
+pub async fn fetch_stats_summary_cached(
+) -> Result<crate::stats::types::StatsSummary, String> {
+    #[cfg(feature = "hydrate")]
+    {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::task::{Poll, Waker};
+
+        const TTL_MS: f64 = 30_000.0;
+
+        struct InFlight {
+            result: Option<Result<crate::stats::types::StatsSummary, String>>,
+            wakers: Vec<Waker>,
+        }
+
+        struct Slot {
+            cached: Option<(f64, crate::stats::types::StatsSummary)>,
+            in_flight: Option<Rc<RefCell<InFlight>>>,
+        }
+
+        thread_local! {
+            static SLOT: RefCell<Slot> = const {
+                RefCell::new(Slot {
+                    cached: None,
+                    in_flight: None,
+                })
+            };
+        }
+
+        let now_ms = leptos::web_sys::js_sys::Date::now();
+        let existing = SLOT.with(|slot| {
+            let mut s = slot.borrow_mut();
+            if let Some((ts, ref summary)) = s.cached {
+                if now_ms - ts < TTL_MS {
+                    return Ok(summary.clone());
+                }
+            }
+            if let Some(ref flight) = s.in_flight {
+                return Err(flight.clone());
+            }
+            let flight = Rc::new(RefCell::new(InFlight {
+                result: None,
+                wakers: Vec::new(),
+            }));
+            s.in_flight = Some(flight.clone());
+            let flight_task = flight.clone();
+            leptos::task::spawn_local(async move {
+                let res = crate::stats::server_fns::fetch_stats_summary()
+                    .await
+                    .map_err(|e| e.to_string());
+                let done_ms = leptos::web_sys::js_sys::Date::now();
+                SLOT.with(|slot| {
+                    let mut s = slot.borrow_mut();
+                    if let Ok(ref ok) = res {
+                        s.cached = Some((done_ms, ok.clone()));
+                    }
+                    s.in_flight = None;
+                });
+                let wakers = {
+                    let mut f = flight_task.borrow_mut();
+                    f.result = Some(res);
+                    std::mem::take(&mut f.wakers)
+                };
+                for w in wakers {
+                    w.wake();
+                }
+            });
+            Err(flight)
+        });
+
+        match existing {
+            Ok(summary) => Ok(summary),
+            Err(flight) => {
+                std::future::poll_fn(|cx| {
+                    let mut f = flight.borrow_mut();
+                    if let Some(ref res) = f.result {
+                        Poll::Ready(res.clone())
+                    } else {
+                        f.wakers.push(cx.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await
+            }
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        crate::stats::server_fns::fetch_stats_summary()
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,9 +521,7 @@ pub fn use_extended_series(
                 return (stamp, Err(String::new()));
             }
             let out = async move {
-                let stats = crate::stats::server_fns::fetch_stats_summary()
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let stats = fetch_stats_summary_cached().await?;
                 let (from, to, from_ts, to_ts) =
                     resolve_window(&r, cf.clone(), ct.clone(), &stats).await?;
                 if from > to {
@@ -465,9 +564,7 @@ pub fn use_merged_mining_series(
                 return (stamp, Err(String::new()));
             }
             let out = async move {
-                let stats = crate::stats::server_fns::fetch_stats_summary()
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let stats = fetch_stats_summary_cached().await?;
                 let (from, to, from_ts, to_ts) =
                     resolve_window(&r, cf.clone(), ct.clone(), &stats).await?;
                 if from > to {

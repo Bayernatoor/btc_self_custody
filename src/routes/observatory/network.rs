@@ -7,9 +7,12 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 use super::components::*;
-use super::helpers::{chart_desc, extended_chart_option, use_extended_series};
+use super::helpers::{
+    chart_desc, extended_chart_option, use_extended_series, WindowStamp,
+};
 use super::shared::*;
 use crate::chart_memo;
+#[cfg(feature = "hydrate")]
 use crate::stats::types::uses_daily_aggregates;
 
 /// Network charts page: blocks, adoption, and transaction metrics in one scrollable list.
@@ -148,42 +151,60 @@ pub fn NetworkChartsPage() -> impl IntoView {
 
     // Shared server-side histogram fetch for daily/long ranges: one
     // fetch_stats_summary + one resolve_window + two parallel histogram calls,
-    // powering all four count/pct views without quadruplicating network requests.
-    let histograms_server = LocalResource::new(move || {
-        let r = range.get();
-        let cf = custom_from.get();
-        let ct = custom_to.get();
-        async move {
-            let n = crate::routes::observatory::helpers::range_to_blocks(&r);
-            if !uses_daily_aggregates(n) {
-                return None;
-            }
-            let stats =
-                crate::stats::server_fns::fetch_stats_summary().await.ok()?;
-            // Resolved rather than derived: a custom window read as the
-            // whole chain until 2026-09-21, because range_to_blocks maps
-            // "custom" to 999,999.
-            let (_, _, from_ts, to_ts) =
-                crate::routes::observatory::helpers::resolve_window(
-                    &r, cf, ct, &stats,
-                )
-                .await
-                .ok()?;
-            let (fullness_res, time_res) =
-                crate::routes::observatory::helpers::join2(
-                    crate::stats::server_fns::fetch_fullness_histogram(
-                        from_ts, to_ts,
-                    ),
-                    crate::stats::server_fns::fetch_block_time_histogram(
-                        from_ts, to_ts,
-                    ),
-                )
+    // stamped with its window and guarded by a monotonic generation so rapid
+    // range switches never flash or overwrite with stale range data.
+    type HistogramPair = (
+        Option<Vec<crate::stats::types::HistogramBucket>>,
+        Option<Vec<crate::stats::types::HistogramBucket>>,
+    );
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (histograms_server, set_histograms_server) =
+        signal(Option::<(WindowStamp, Option<HistogramPair>)>::None);
+    #[cfg(feature = "hydrate")]
+    {
+        let req_gen: StoredValue<u64> = StoredValue::new(0);
+        Effect::new(move |_| {
+            let r = range.get();
+            let cf = custom_from.get();
+            let ct = custom_to.get();
+            let stamp = (r.clone(), cf.clone(), ct.clone());
+            let my_gen = req_gen.get_value().wrapping_add(1);
+            req_gen.set_value(my_gen);
+            leptos::task::spawn_local(async move {
+                let res = async move {
+                    let n =
+                        crate::routes::observatory::helpers::range_to_blocks(&r);
+                    if !uses_daily_aggregates(n) {
+                        return None;
+                    }
+                    let stats = crate::routes::observatory::helpers::fetch_stats_summary_cached()
+                        .await
+                        .ok()?;
+                    let (_, _, from_ts, to_ts) =
+                        crate::routes::observatory::helpers::resolve_window(
+                            &r, cf, ct, &stats,
+                        )
+                        .await
+                        .ok()?;
+                    let (fullness_res, time_res) =
+                        crate::routes::observatory::helpers::join2(
+                            crate::stats::server_fns::fetch_fullness_histogram(
+                                from_ts, to_ts,
+                            ),
+                            crate::stats::server_fns::fetch_block_time_histogram(
+                                from_ts, to_ts,
+                            ),
+                        )
+                        .await;
+                    Some((fullness_res.ok(), time_res.ok()))
+                }
                 .await;
-            let fullness = fullness_res.ok();
-            let time = time_res.ok();
-            Some((fullness, time))
-        }
-    });
+                if req_gen.get_value() == my_gen {
+                    let _ = set_histograms_server.try_set(Some((stamp, res)));
+                }
+            });
+        });
+    }
 
     let fullness_dist_option = Signal::derive(move || {
         let _r = range.get();
@@ -204,13 +225,15 @@ pub fn NetworkChartsPage() -> impl IntoView {
             .unwrap_or_default()
     });
     let fullness_combined = Signal::derive(move || {
+        let want = (range.get(), custom_from.get(), custom_to.get());
         let local = fullness_dist_option.get();
         if !local.is_empty() {
             return local;
         }
         histograms_server
             .get()
-            .flatten()
+            .filter(|(stamp, _)| *stamp == want)
+            .and_then(|(_, pair)| pair)
             .and_then(|(f, _)| f)
             .map(|buckets| {
                 let value =
@@ -234,13 +257,15 @@ pub fn NetworkChartsPage() -> impl IntoView {
         }).unwrap_or_default()
     });
     let fullness_combined_pct = Signal::derive(move || {
+        let want = (range.get(), custom_from.get(), custom_to.get());
         let local = fullness_dist_pct_option.get();
         if !local.is_empty() {
             return local;
         }
         histograms_server
             .get()
-            .flatten()
+            .filter(|(stamp, _)| *stamp == want)
+            .and_then(|(_, pair)| pair)
             .and_then(|(f, _)| f)
             .map(|buckets| {
                 let value =
@@ -279,13 +304,15 @@ pub fn NetworkChartsPage() -> impl IntoView {
             .unwrap_or_default()
     });
     let time_combined = Signal::derive(move || {
+        let want = (range.get(), custom_from.get(), custom_to.get());
         let local = time_dist_option.get();
         if !local.is_empty() {
             return local;
         }
         histograms_server
             .get()
-            .flatten()
+            .filter(|(stamp, _)| *stamp == want)
+            .and_then(|(_, pair)| pair)
             .and_then(|(_, t)| t)
             .map(|buckets| {
                 let value =
@@ -316,13 +343,15 @@ pub fn NetworkChartsPage() -> impl IntoView {
             .unwrap_or_default()
     });
     let time_combined_pct = Signal::derive(move || {
+        let want = (range.get(), custom_from.get(), custom_to.get());
         let local = time_dist_pct_option.get();
         if !local.is_empty() {
             return local;
         }
         histograms_server
             .get()
-            .flatten()
+            .filter(|(stamp, _)| *stamp == want)
+            .and_then(|(_, pair)| pair)
             .and_then(|(_, t)| t)
             .map(|buckets| {
                 let value =

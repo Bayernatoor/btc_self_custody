@@ -10,7 +10,9 @@ use super::components::*;
 use super::helpers::*;
 use super::shared::*;
 use crate::chart_memo;
+#[cfg(feature = "hydrate")]
 use crate::stats::server_fns::*;
+#[cfg(feature = "hydrate")]
 use crate::stats::types::uses_daily_aggregates;
 
 /// Mining charts page: difficulty and pool distribution in one scrollable list.
@@ -30,54 +32,77 @@ pub fn MiningChartsPage() -> impl IntoView {
         crate::stats::charts::merged_mining_tags_chart,
     );
 
-    // Mining-specific data (pool dominance + empty blocks).
-    //
-    // Reads the custom dates as well as the range, which it did not until
-    // 2026-09-21. `range_to_blocks("custom")` is 999,999, so `from`
-    // saturated to `min_height` and these four charts described the whole
-    // chain while the difficulty charts above them described the selected
-    // window. Editing the dates never refetched either, because `range`
-    // stays "custom" while they change. `resolve_window` is the shared
-    // resolution the single-chart view already used.
-    let mining_data = LocalResource::new(move || {
-        let r = range.get();
-        let cf = custom_from.get();
-        let ct = custom_to.get();
-        async move {
-            let stats =
-                fetch_stats_summary().await.map_err(|e| e.to_string())?;
-            let is_daily = uses_daily_aggregates(range_to_blocks(&r));
-            let (from, to, from_ts, to_ts) =
-                resolve_window(&r, cf, ct, &stats).await?;
+    // Mining-specific data (pool dominance + empty blocks), stamped with its
+    // window and guarded by a monotonic request generation so rapid range
+    // switches (e.g. 1W -> 2Y) can never flash stale data or let an older
+    // slower response overwrite a newer window.
+    type MiningPayload = (
+        Vec<crate::stats::types::MinerShare>,
+        Vec<crate::stats::types::HistogramBucket>,
+        Vec<crate::stats::types::HistogramBucket>,
+    );
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (mining_data, set_mining_data) =
+        signal(Option::<(WindowStamp, Result<MiningPayload, String>)>::None);
+    #[cfg(feature = "hydrate")]
+    {
+        let req_gen: StoredValue<u64> = StoredValue::new(0);
+        Effect::new(move |_| {
+            let r = range.get();
+            let cf = custom_from.get();
+            let ct = custom_to.get();
+            let stamp = (r.clone(), cf.clone(), ct.clone());
+            let my_gen = req_gen.get_value().wrapping_add(1);
+            req_gen.set_value(my_gen);
+            leptos::task::spawn_local(async move {
+                let out = async move {
+                    let stats = fetch_stats_summary_cached().await?;
+                    let is_daily = uses_daily_aggregates(range_to_blocks(&r));
+                    let (from, to, from_ts, to_ts) =
+                        resolve_window(&r, cf, ct, &stats).await?;
 
-            // An empty window, so nothing is fetched. The endpoints reject a
-            // reversed range and a 500 would read as a server fault rather
-            // than as a window holding no blocks.
-            if from > to {
-                return Ok::<_, String>((Vec::new(), Vec::new(), Vec::new()));
-            }
-
-            // Both empty-block charts are groupings, so they are aggregated
-            // server-side regardless of mode. Only pool dominance differs
-            // between per-block and daily. Fire all three concurrently.
-            let (empty_monthly_res, empty_by_pool_res, miners_res) = join3(
-                fetch_empty_blocks_monthly(from, to),
-                fetch_empty_blocks_by_pool(from, to),
-                async move {
-                    if is_daily {
-                        fetch_miner_dominance_daily(from_ts, to_ts).await
-                    } else {
-                        fetch_miner_dominance(from, to).await
+                    // An empty window, so nothing is fetched. The endpoints reject a
+                    // reversed range and a 500 would read as a server fault rather
+                    // than as a window holding no blocks.
+                    if from > to {
+                        return Ok::<_, String>((
+                            Vec::new(),
+                            Vec::new(),
+                            Vec::new(),
+                        ));
                     }
-                },
-            )
-            .await;
-            let empty_monthly = empty_monthly_res.map_err(|e| e.to_string())?;
-            let empty_by_pool = empty_by_pool_res.map_err(|e| e.to_string())?;
-            let miners = miners_res.map_err(|e| e.to_string())?;
-            Ok::<_, String>((miners, empty_monthly, empty_by_pool))
-        }
-    });
+
+                    // Both empty-block charts are groupings, so they are aggregated
+                    // server-side regardless of mode. Only pool dominance differs
+                    // between per-block and daily. Fire all three concurrently.
+                    let (empty_monthly_res, empty_by_pool_res, miners_res) =
+                        join3(
+                            fetch_empty_blocks_monthly(from, to),
+                            fetch_empty_blocks_by_pool(from, to),
+                            async move {
+                                if is_daily {
+                                    fetch_miner_dominance_daily(from_ts, to_ts)
+                                        .await
+                                } else {
+                                    fetch_miner_dominance(from, to).await
+                                }
+                            },
+                        )
+                        .await;
+                    let empty_monthly =
+                        empty_monthly_res.map_err(|e| e.to_string())?;
+                    let empty_by_pool =
+                        empty_by_pool_res.map_err(|e| e.to_string())?;
+                    let miners = miners_res.map_err(|e| e.to_string())?;
+                    Ok::<_, String>((miners, empty_monthly, empty_by_pool))
+                }
+                .await;
+                if req_gen.get_value() == my_gen {
+                    let _ = set_mining_data.try_set(Some((stamp, out)));
+                }
+            });
+        });
+    }
 
     view! {
         <Title text="Bitcoin Mining Charts: Difficulty & Pool Distribution | We Hodl BTC"/>
@@ -149,40 +174,52 @@ pub fn MiningChartsPage() -> impl IntoView {
                 );
 
                 let miner_chart_option = Signal::derive(move || {
-                    mining_data.get().and_then(|r| r.ok())
-                        .map(|(ref miners, _, _)| {
-                            let value = crate::stats::charts::miner_dominance_chart(miners);
-                            serde_json::to_string(&value).unwrap_or_default()
-                        })
-                        .unwrap_or_default()
+                    let want = (range.get(), custom_from.get(), custom_to.get());
+                    let Some((stamp, Ok((ref miners, _, _)))) = mining_data.get() else {
+                        return String::new();
+                    };
+                    if stamp != want {
+                        return String::new();
+                    }
+                    let value = crate::stats::charts::miner_dominance_chart(miners);
+                    serde_json::to_string(&value).unwrap_or_default()
                 });
                 let empty_blocks_option = Signal::derive(move || {
+                    let want = (range.get(), custom_from.get(), custom_to.get());
                     let flags = overlay_flags.get();
-                    mining_data.get().and_then(|r| r.ok())
-                        .map(|(_, ref monthly, _)| {
-                            let mut value = crate::stats::charts::empty_blocks_chart(monthly);
-                            if value.is_null() { return String::new(); }
-                            crate::stats::charts::apply_overlays(&mut value, &flags, true);
-                            crate::stats::charts::apply_scales(&mut value, &flags);
-                            serde_json::to_string(&value).unwrap_or_default()
-                        })
-                        .unwrap_or_default()
+                    let Some((stamp, Ok((_, ref monthly, _)))) = mining_data.get() else {
+                        return String::new();
+                    };
+                    if stamp != want {
+                        return String::new();
+                    }
+                    let mut value = crate::stats::charts::empty_blocks_chart(monthly);
+                    if value.is_null() { return String::new(); }
+                    crate::stats::charts::apply_overlays(&mut value, &flags, true);
+                    crate::stats::charts::apply_scales(&mut value, &flags);
+                    serde_json::to_string(&value).unwrap_or_default()
                 });
                 let empty_by_pool_option = Signal::derive(move || {
-                    mining_data.get().and_then(|r| r.ok())
-                        .map(|(_, _, ref by_pool)| {
-                            let value = crate::stats::charts::empty_blocks_by_pool_chart(by_pool);
-                            serde_json::to_string(&value).unwrap_or_default()
-                        })
-                        .unwrap_or_default()
+                    let want = (range.get(), custom_from.get(), custom_to.get());
+                    let Some((stamp, Ok((_, _, ref by_pool)))) = mining_data.get() else {
+                        return String::new();
+                    };
+                    if stamp != want {
+                        return String::new();
+                    }
+                    let value = crate::stats::charts::empty_blocks_by_pool_chart(by_pool);
+                    serde_json::to_string(&value).unwrap_or_default()
                 });
                 let diversity_option = Signal::derive(move || {
-                    mining_data.get().and_then(|r| r.ok())
-                        .map(|(ref miners, _, _)| {
-                            let value = crate::stats::charts::mining_diversity_chart(miners);
-                            serde_json::to_string(&value).unwrap_or_default()
-                        })
-                        .unwrap_or_default()
+                    let want = (range.get(), custom_from.get(), custom_to.get());
+                    let Some((stamp, Ok((ref miners, _, _)))) = mining_data.get() else {
+                        return String::new();
+                    };
+                    if stamp != want {
+                        return String::new();
+                    }
+                    let value = crate::stats::charts::mining_diversity_chart(miners);
+                    serde_json::to_string(&value).unwrap_or_default()
                 });
 
                 view! {

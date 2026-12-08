@@ -325,8 +325,7 @@ pub fn SignalingPage() -> impl IntoView {
         let method = bip_method.get();
         let offset = period_offset.get();
         async move {
-            let stats =
-                fetch_stats_summary().await.map_err(|e| e.to_string())?;
+            let stats = super::helpers::fetch_stats_summary_cached().await?;
             let bit = 0u32;
 
             let current_period = stats.max_height / 2016;
