@@ -4,4 +4,10 @@ Allow: /
 # API endpoints - not for indexing
 Disallow: /api/
 
+# Meta's headless-browser web indexer fires full WASM/JS sweeps and pollutes
+# analytics without sending search referrals (facebookexternalhit stays allowed
+# so Facebook/WhatsApp link previews keep working).
+User-agent: meta-webindexer
+Disallow: /
+
 Sitemap: https://www.wehodlbtc.com/sitemap.xml
