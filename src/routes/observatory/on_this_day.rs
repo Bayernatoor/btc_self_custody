@@ -44,10 +44,6 @@ fn almanac_notable_badge(slug: &str) -> (&'static str, &'static str) {
             "Inscription",
             "bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/35",
         ),
-        "round_number" => (
-            "Round #",
-            "bg-emerald-500/15 text-emerald-200 border-emerald-400/35",
-        ),
         "op_return_msg" => (
             "Message",
             "bg-orange-500/15 text-orange-200 border-orange-400/35",
@@ -63,16 +59,6 @@ fn almanac_notable_badge(slug: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn fmt_round_btc(sats: u64) -> String {
-    if sats.is_multiple_of(100_000_000) {
-        format!("{} BTC", format_number(sats / 100_000_000))
-    } else {
-        let s = format!("{:.8}", sats as f64 / 1e8);
-        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        format!("{trimmed} BTC")
-    }
-}
-
 fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
     let sats = if tx.effective_value > 0 {
         tx.effective_value
@@ -81,22 +67,6 @@ fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
     };
     let btc = sats as f64 / 1e8;
     match tx.notable_type.as_str() {
-        "round_number" if tx.matched_output_value > 0 => {
-            let out_str = fmt_round_btc(tx.matched_output_value);
-            // Scale the tx's USD value to the matched round output when possible
-            // so the pill shows the round output's USD value, not the change too.
-            let out_usd = if sats > 0 && tx.effective_value_usd > 0.0 {
-                tx.effective_value_usd
-                    * (tx.matched_output_value as f64 / sats as f64)
-            } else {
-                0.0
-            };
-            if out_usd >= 1_000_000.0 {
-                format!("{out_str} out (${:.1}M)", out_usd / 1e6)
-            } else {
-                format!("{out_str} out")
-            }
-        }
         "fee_outlier" if tx.vsize > 0 && tx.fee > 0 => {
             let rate = tx.fee as f64 / tx.vsize as f64;
             let rate_str = if rate >= 100.0 {
@@ -636,6 +606,11 @@ pub fn OnThisDayPage() -> impl IntoView {
     view! {
         <Title text=move || format!("The Bitcoin Almanac: {} | We Hodl BTC", display_date.get())/>
         <Meta name="description" content="The Bitcoin Almanac: what happened on any calendar date across every year of Bitcoin's existence. Compare blocks, fees, prices, and milestones from 2009 to present."/>
+        <crate::extras::schema::SocialMeta
+            title="The Bitcoin Almanac: On This Day in Bitcoin History | We Hodl BTC"
+            description="What happened on any calendar date across every year of Bitcoin's existence. Compare blocks, fees, prices, and milestones from 2009 to present."
+            url="https://www.wehodlbtc.com/observatory/almanac"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/almanac"/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader

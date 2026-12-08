@@ -475,16 +475,17 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
                 ))?;
             }
         }
-        // Ten partial indexes matching literal bitmask predicates in
+        // Nine partial indexes matching literal bitmask predicates in
         // query_notable_txs / count_notable_txs for sub-ms category seeks,
         // plus effective_value_usd and dormant coin-age leaderboard indexes.
+        // (`idx_notable_flag_round` for retired bit 5 is dropped by the startup
+        // background purge once all historical round_number rows are removed.)
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_notable_flag_whale        ON notable_txs(first_seen DESC) WHERE (flags & 1)       != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_fee_outlier  ON notable_txs(first_seen DESC) WHERE (flags & 2)       != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_consol       ON notable_txs(first_seen DESC) WHERE (flags & 4)       != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_fan_out      ON notable_txs(first_seen DESC) WHERE (flags & 8)       != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_inscription  ON notable_txs(first_seen DESC) WHERE (flags & 16)      != 0;
-             CREATE INDEX IF NOT EXISTS idx_notable_flag_round        ON notable_txs(first_seen DESC) WHERE (flags & 32)      != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_op_return    ON notable_txs(first_seen DESC) WHERE (flags & 64)      != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_dormant      ON notable_txs(first_seen DESC) WHERE (flags & 1048576) != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_non_standard ON notable_txs(first_seen DESC) WHERE (flags & 2097152) != 0;
@@ -2241,6 +2242,7 @@ pub fn query_almanac_notable_txs(
                 coin_age_blocks, nonstandard_reason, op_return_text
          FROM notable_txs
          WHERE confirmed_height >= ?1 AND confirmed_height <= ?2
+           AND (flags & ~32) != 0
          ORDER BY
             CASE
                 WHEN (flags & 4194304) != 0 THEN 0
@@ -4577,6 +4579,93 @@ pub fn prune_evicted_unconfirmed_notable_txs(
     Ok(deleted)
 }
 
+/// Returns `true` when the legacy partial index for the retired `round_number`
+/// category (`flags & 32`) still exists on `notable_txs`.
+pub fn has_retired_round_number_index(
+    conn: &Connection,
+) -> rusqlite::Result<bool> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_notable_flag_round'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(exists.is_some())
+}
+
+/// Purge up to `limit` historical `round_number` (`flags & 32`) rows:
+/// - Pure `round_number` rows (`(flags & ~32) == 0`) are deleted.
+/// - Multi-tag rows that also carry another active category have bit 5 cleared,
+///   `matched_output_value` zeroed, and `notable_type` promoted when it was
+///   `'round_number'`.
+///
+/// Returns `(deleted, updated)`. Uses `idx_notable_flag_round` for sub-ms seeks.
+pub fn purge_retired_round_number_chunk(
+    conn: &Connection,
+    limit: usize,
+) -> rusqlite::Result<(u64, u64)> {
+    const RETIRED_ROUND_BIT: u32 = 1 << 5;
+    let mut stmt = conn.prepare(
+        "SELECT txid, flags, notable_type
+         FROM notable_txs
+         WHERE (flags & 32) != 0
+         LIMIT ?1",
+    )?;
+    let batch: Vec<(String, u32, String)> = stmt
+        .query_map(params![limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?.max(0) as u32,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    if batch.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let mut deleted = 0u64;
+    let mut updated = 0u64;
+    let tx = immediate_tx(conn)?;
+    {
+        let mut del = tx.prepare("DELETE FROM notable_txs WHERE txid = ?1")?;
+        let mut upd = tx.prepare(
+            "UPDATE notable_txs
+             SET flags = ?1, notable_type = ?2, matched_output_value = 0
+             WHERE txid = ?3",
+        )?;
+        for (txid, flags, notable_type) in batch {
+            let new_flags = flags & !RETIRED_ROUND_BIT;
+            if let Some(primary) =
+                super::notable::primary_type_from_flags(new_flags)
+            {
+                let next_type = if notable_type == "round_number" {
+                    primary
+                } else {
+                    notable_type.as_str()
+                };
+                updated +=
+                    upd.execute(params![new_flags as i64, next_type, txid])?
+                        as u64;
+            } else {
+                deleted += del.execute(params![txid])? as u64;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok((deleted, updated))
+}
+
+/// Drop the legacy `idx_notable_flag_round` partial index after all retired
+/// `round_number` rows have been purged.
+pub fn drop_retired_round_number_index(
+    conn: &Connection,
+) -> rusqlite::Result<()> {
+    conn.execute_batch("DROP INDEX IF EXISTS idx_notable_flag_round;")
+}
+
 /// Read-only helper: compute the median `blocks.median_fee_rate` over the
 /// preceding `window` blocks (`[height.saturating_sub(window), height)`),
 /// excluding empty (coinbase-only) blocks.
@@ -4661,7 +4750,7 @@ pub fn set_notable_backfill_state(
     Ok(())
 }
 
-/// Static literal SQL predicate matching one of the 7 partial indexes on
+/// Static literal SQL predicate matching one of the 9 partial indexes on
 /// `notable_txs.flags`. Using a literal bit constant (not a bound parameter)
 /// is required for SQLite's query planner to use the corresponding partial
 /// index.
@@ -4672,7 +4761,6 @@ fn notable_type_predicate(notable_type: &str) -> Option<&'static str> {
         "consolidation" => Some("(flags & 4) != 0"),
         "fan_out" => Some("(flags & 8) != 0"),
         "large_inscription" => Some("(flags & 16) != 0"),
-        "round_number" => Some("(flags & 32) != 0"),
         "op_return_msg" => Some("(flags & 64) != 0"),
         "dormant_coin" => Some("(flags & 1048576) != 0"),
         "non_standard" => Some("(flags & 2097152) != 0"),
@@ -4739,6 +4827,8 @@ pub fn query_notable_txs(
             // to an unindexed `WHERE notable_type = ?1` full-table scan.
             return Ok(Vec::new());
         }
+    } else {
+        conditions.push("(flags & ~32) != 0".to_string());
     }
     let effective_since = filter.since.filter(|&s| s > 0);
     if effective_since.is_some() {
@@ -4973,7 +5063,7 @@ impl From<NotableTx> for super::types::NotableTxInfo {
 /// confirmation status.
 ///
 /// Each category ranks by the metric that defines it:
-/// - `None` / `"whale"` / `"round_number"`: `effective_value_usd DESC`
+/// - `None` / `"whale"`: `effective_value_usd DESC`
 /// - `"consolidation"`: `input_count DESC`
 /// - `"fan_out"`: `output_count DESC`
 /// - `"large_inscription"`: `inscription_bytes DESC`
@@ -4997,17 +5087,12 @@ pub fn query_notable_top(
 
     let (type_pred, order_by, allows_all_time) = match notable_type {
         None | Some("") | Some("all") => {
-            (None, "effective_value_usd DESC", true)
+            (Some("(flags & ~32) != 0"), "effective_value_usd DESC", true)
         }
         Some("whale") => (
             notable_type_predicate("whale"),
             "effective_value_usd DESC",
             true,
-        ),
-        Some("round_number") => (
-            notable_type_predicate("round_number"),
-            "effective_value_usd DESC",
-            false,
         ),
         Some("consolidation") => (
             notable_type_predicate("consolidation"),
@@ -5102,20 +5187,18 @@ pub fn query_notable_stats(
 ) -> rusqlite::Result<NotableStats> {
     let agg_sql = if since == 0 {
         "SELECT
-           COUNT(*),
-           COALESCE(SUM(effective_value_usd), 0),
-           SUM(CASE WHEN (flags & 1)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 1)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 2)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 2)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 4)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 4)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 8)  != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 8)  != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 16) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 16) != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 32) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 32) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN (flags & ~32) != 0 THEN 1 ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN (flags & ~32) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 1)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 1)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 2)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 2)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 4)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 4)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 8)       != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 8)       != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 16)      != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 16)      != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 64)      != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 64)      != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 1048576) != 0 THEN 1 ELSE 0 END),
@@ -5127,8 +5210,8 @@ pub fn query_notable_stats(
          FROM notable_txs"
     } else {
         "SELECT
-           COUNT(*),
-           COALESCE(SUM(effective_value_usd), 0),
+           COALESCE(SUM(CASE WHEN (flags & ~32) != 0 THEN 1 ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN (flags & ~32) != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 1)       != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 1)       != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 2)       != 0 THEN 1 ELSE 0 END),
@@ -5139,8 +5222,6 @@ pub fn query_notable_stats(
            COALESCE(SUM(CASE WHEN (flags & 8)       != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 16)      != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 16)      != 0 THEN effective_value_usd ELSE 0 END), 0),
-           SUM(CASE WHEN (flags & 32)      != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 32)      != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 64)      != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 64)      != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 1048576) != 0 THEN 1 ELSE 0 END),
@@ -5161,7 +5242,6 @@ pub fn query_notable_stats(
             "consolidation",
             "fan_out",
             "large_inscription",
-            "round_number",
             "op_return_msg",
             "dormant_coin",
             "non_standard",
@@ -7611,8 +7691,6 @@ pub fn query_readings_snapshot(
              UNION ALL
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 16) != 0 ORDER BY first_seen DESC LIMIT 4)
              UNION ALL
-             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 32) != 0 ORDER BY first_seen DESC LIMIT 4)
-             UNION ALL
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 64) != 0 ORDER BY first_seen DESC LIMIT 4)
              UNION ALL
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 1048576) != 0 ORDER BY first_seen DESC LIMIT 4)
@@ -7633,6 +7711,7 @@ pub fn query_readings_snapshot(
         let fallback_sql = format!(
             "SELECT {NOTABLE_SELECT_COLS}
              FROM notable_txs
+             WHERE (flags & ~32) != 0
              ORDER BY first_seen DESC
              LIMIT 4"
         );
@@ -10878,5 +10957,65 @@ mod tests {
         };
         assert!(query_notable_txs(&conn, &filter, 50, 0).unwrap().is_empty());
         assert_eq!(count_notable_txs(&conn, &filter).unwrap(), 0);
+    }
+
+    #[test]
+    fn purge_retired_round_number_deletes_pure_and_promotes_multitag() {
+        let conn = setup_db();
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_notable_flag_round
+             ON notable_txs(first_seen DESC) WHERE (flags & 32) != 0;",
+        )
+        .unwrap();
+        assert!(has_retired_round_number_index(&conn).unwrap());
+
+        let pure_txid = "11".repeat(32);
+        let multi_txid = "22".repeat(32);
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 matched_output_value, fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'round_number', 32, 500000000, 250000.0, 500000000, 250000.0,
+                     500000000, 1000, 200, 1, 2, 1700000001, 840000, 0)",
+            params![pure_txid],
+        )
+        .unwrap();
+        // Multi-tag: whale (1) | round_number (32) = 33, with primary stored as 'round_number'
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 matched_output_value, fee, vsize, input_count, output_count, first_seen, confirmed_height, coin_age_blocks)
+             VALUES (?1, 'round_number', 33, 100000000000, 50000000.0, 100000000000, 50000000.0,
+                     100000000000, 2000, 220, 1, 2, 1700000002, 840000, 0)",
+            params![multi_txid],
+        )
+        .unwrap();
+
+        // Even before purge, default query_notable_txs hides pure round_number rows.
+        let before =
+            query_notable_txs(&conn, &NotableFilter::default(), 50, 0).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].txid, multi_txid);
+
+        let (deleted, updated) =
+            purge_retired_round_number_chunk(&conn, 100).unwrap();
+        assert_eq!((deleted, updated), (1, 1));
+        assert_eq!(
+            purge_retired_round_number_chunk(&conn, 100).unwrap(),
+            (0, 0)
+        );
+
+        let kept = query_notable_tx_by_txid(&conn, &multi_txid)
+            .unwrap()
+            .expect("multi-tag whale row preserved");
+        assert_eq!(kept.flags, 1);
+        assert_eq!(kept.notable_type, "whale");
+        assert_eq!(kept.matched_output_value, 0);
+        assert!(query_notable_tx_by_txid(&conn, &pure_txid)
+            .unwrap()
+            .is_none());
+
+        drop_retired_round_number_index(&conn).unwrap();
+        assert!(!has_retired_round_number_index(&conn).unwrap());
     }
 }

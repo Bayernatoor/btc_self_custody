@@ -161,6 +161,11 @@ pub fn FeeChartsPage() -> impl IntoView {
     view! {
         <Title text="Bitcoin Fee Charts: Fee Rates, Miner Revenue & Subsidy | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin transaction fee analytics from genesis to present: Bitcoin Core vbyte-weighted and equal-weight fee rate percentiles, total fees per block, subsidy versus fee revenue, BTC volume, and protocol fee breakdowns."/>
+        <crate::extras::schema::SocialMeta
+            title="Bitcoin Fee Charts: Fee Rates, Miner Revenue & Subsidy | We Hodl BTC"
+            description="Bitcoin transaction fee analytics from genesis to present: Bitcoin Core vbyte-weighted and equal-weight fee rate percentiles, total fees per block, subsidy versus fee revenue, BTC volume, and protocol fee breakdowns."
+            url="https://www.wehodlbtc.com/observatory/charts/fees"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/fees"/>
         <ChartPageLayout
             title="Fees"

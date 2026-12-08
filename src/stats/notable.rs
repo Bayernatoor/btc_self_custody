@@ -107,36 +107,6 @@ pub const FAN_OUT_MIN_AVG_SATS: u64 = 10_000;
 /// Minimum single-envelope Ordinals inscription payload size (bytes).
 pub const LARGE_INSCRIPTION_THRESHOLD: u64 = 100_000;
 
-/// Iconic round BTC targets (satoshis).
-pub const ROUND_NUMBER_AMOUNTS: &[u64] = &[
-    100_000_000,       // 1 BTC
-    500_000_000,       // 5 BTC
-    1_000_000_000,     // 10 BTC
-    2_100_000_000,     // 21 BTC
-    2_500_000_000,     // 25 BTC
-    5_000_000_000,     // 50 BTC
-    10_000_000_000,    // 100 BTC
-    25_000_000_000,    // 250 BTC
-    50_000_000_000,    // 500 BTC
-    100_000_000_000,   // 1,000 BTC
-    500_000_000_000,   // 5,000 BTC
-    1_000_000_000_000, // 10,000 BTC
-];
-
-/// One-sided below-target tolerance (sats) for 1-output "subtract fee from
-/// amount" sweeps only. Never permits values *above* the round target.
-pub const ROUND_NUMBER_SWEEP_TOLERANCE: u64 = 5_000;
-
-/// Minimum USD value for a round-number match when price data exists.
-pub const ROUND_NUMBER_MIN_USD: f64 = 100_000.0;
-
-/// Pre-market (2009-2010) BTC floor for round-number detection (1,000 BTC).
-pub const ROUND_NUMBER_PRE_MARKET_SATS: u64 = 100_000_000_000;
-
-/// Exclude equal-output CoinJoins when any single output value repeats `>= 5`
-/// times inside the same transaction.
-pub const ROUND_NUMBER_MAX_EQUAL_OUTPUTS: usize = 5;
-
 /// Maximum decoded character count persisted in `notable_txs` for a readable
 /// `OP_RETURN` message. Bitcoin Core 30 lifted `datacarriersize` past 83 B so
 /// human messages regularly exceed 200 chars; 4,000 chars preserves complete
@@ -740,7 +710,7 @@ pub struct Classification {
     pub effective_value_usd: f64,
     /// Raw total output sum in USD at `ctx.price_usd`.
     pub value_usd: f64,
-    /// Matched round-number output target (sats), or `0` if not `round_number`.
+    /// Legacy column retained for schema compatibility (always `0`).
     pub matched_output_value: u64,
     /// Oldest qualifying spent prevout age in blocks (`dormant_coin`).
     pub coin_age_blocks: u64,
@@ -870,7 +840,6 @@ pub struct NotableFlags {
     pub consolidation: bool,
     pub fan_out: bool,
     pub large_inscription: bool,
-    pub round_number: bool,
     pub op_return_msg: bool,
     pub dormant_coin: bool,
     pub non_standard: bool,
@@ -894,8 +863,6 @@ impl NotableFlags {
             Some("fee_outlier")
         } else if self.large_inscription {
             Some("large_inscription")
-        } else if self.round_number {
-            Some("round_number")
         } else if self.op_return_msg {
             Some("op_return_msg")
         } else if self.fan_out {
@@ -913,7 +880,7 @@ impl NotableFlags {
         self.to_tx_flags() != 0
     }
 
-    /// Encode as `TxFlags` bitmask (bits `0..=6` and `20..=22`).
+    /// Encode as `TxFlags` bitmask (bits `0..=4`, `6`, and `20..=22`).
     pub const fn to_tx_flags(&self) -> u32 {
         let mut bits = TxFlags::from_bools(
             self.whale,
@@ -921,7 +888,6 @@ impl NotableFlags {
             self.consolidation,
             self.fan_out,
             self.large_inscription,
-            self.round_number,
             self.op_return_msg,
         );
         if self.dormant_coin {
@@ -944,7 +910,6 @@ impl NotableFlags {
             consolidation: (bits & TxFlags::CONSOLIDATION) != 0,
             fan_out: (bits & TxFlags::FAN_OUT) != 0,
             large_inscription: (bits & TxFlags::LARGE_INSCRIPTION) != 0,
-            round_number: (bits & TxFlags::ROUND_NUMBER) != 0,
             op_return_msg: (bits & TxFlags::OP_RETURN_MSG) != 0,
             dormant_coin: (bits & TxFlags::DORMANT_COIN) != 0,
             non_standard: (bits & TxFlags::NON_STANDARD) != 0,
@@ -962,7 +927,6 @@ pub const fn flag_bit_for_slug(slug: &str) -> Option<u32> {
         b"consolidation" => Some(TxFlags::CONSOLIDATION),
         b"fan_out" => Some(TxFlags::FAN_OUT),
         b"large_inscription" => Some(TxFlags::LARGE_INSCRIPTION),
-        b"round_number" => Some(TxFlags::ROUND_NUMBER),
         b"op_return_msg" => Some(TxFlags::OP_RETURN_MSG),
         b"dormant_coin" => Some(TxFlags::DORMANT_COIN),
         b"non_standard" => Some(TxFlags::NON_STANDARD),
@@ -1088,29 +1052,23 @@ pub fn classify_tx(
     let large_inscription = ctx.height >= TAPROOT_ACTIVATION_HEIGHT
         && tx.max_inscription_bytes >= LARGE_INSCRIPTION_THRESHOLD;
 
-    // 6. Round number: scan all outputs, exclude CoinJoins (>= 5 equal outs),
-    //    exact for multi-output, one-sided below for 1-output sweeps, + $100k
-    //    (or 1,000 BTC pre-market) gate.
-    let matched_output_value = detect_round_number(tx, price);
-    let round_number = matched_output_value > 0;
-
-    // 7. OP_RETURN message: already parsed & filtered cleanly.
+    // 6. OP_RETURN message: already parsed & filtered cleanly.
     let op_return_msg = tx.op_return_text.is_some();
 
-    // 8. Dormant Coin: 10y+ Satoshi-era/P2PK coinbases (no value floor),
+    // 7. Dormant Coin: 10y+ Satoshi-era/P2PK coinbases (no value floor),
     //    10y+ P2PK spends (>= 1.0 BTC), or 10y+ coins of any script (>= 1.0 BTC).
     let dormant_match = detect_dormant_coin(tx, ctx);
     let dormant_coin = dormant_match.is_some();
     let coin_age_blocks = dormant_match.map_or(0, |m| m.age_blocks);
 
-    // 9. Non-Standard (confirmed-only): Core IsStandardTx() policy violations.
+    // 8. Non-Standard (confirmed-only): Core IsStandardTx() policy violations.
     let ns_match = collect_non_standard_reasons(tx);
     let non_standard = ns_match.is_some();
     let nonstandard_reason =
         ns_match.as_ref().map(|(primary, _)| (*primary).to_string());
 
-    // 10. Quantum-Safe: script-level post-quantum constructions (Grind-PQ P2WSH,
-    //     Hash-Sig PQ Winternitz/Lamport).
+    // 9. Quantum-Safe: script-level post-quantum constructions (Grind-PQ P2WSH,
+    //    Hash-Sig PQ Winternitz/Lamport).
     let quantum_safe = tx.pq_match.is_some();
 
     let detail_meta = build_detail_meta(
@@ -1125,7 +1083,6 @@ pub fn classify_tx(
         consolidation,
         fan_out,
         large_inscription,
-        round_number,
         op_return_msg,
         dormant_coin,
         non_standard,
@@ -1141,7 +1098,7 @@ pub fn classify_tx(
         effective_value,
         effective_value_usd,
         value_usd,
-        matched_output_value,
+        matched_output_value: 0,
         coin_age_blocks,
         nonstandard_reason,
         detail_meta,
@@ -1415,85 +1372,6 @@ fn compute_exact_self_change_adjusted(tx: &TxView) -> u64 {
         .iter()
         .filter(|o| o.is_op_return || !input_spks.contains(&o.spk_hash))
         .fold(0u64, |acc, o| acc.saturating_add(o.value))
-}
-
-/// Scan all outputs for an iconic round BTC amount. Returns the largest
-/// qualifying target (in sats) or `0` if none matched.
-fn detect_round_number(tx: &TxView, price_usd: f64) -> u64 {
-    let mut counts: HashMap<u64, usize> = HashMap::new();
-    for out in &tx.outputs {
-        if out.value > 0 {
-            let c = counts.entry(out.value).or_insert(0);
-            *c += 1;
-            if *c >= ROUND_NUMBER_MAX_EQUAL_OUTPUTS {
-                // Equal-output CoinJoin or uniform batch split.
-                return 0;
-            }
-        }
-    }
-
-    let mut input_spks: HashSet<[u8; 32]> =
-        HashSet::with_capacity(tx.inputs.len());
-    for inp in &tx.inputs {
-        if let Some(h) = inp.prevout_spk_hash {
-            input_spks.insert(h);
-        }
-    }
-
-    let val_out_cnt = if !tx.outputs.is_empty() {
-        tx.outputs.iter().filter(|o| o.value > 0).count() as u64
-    } else {
-        tx.value_output_count
-    };
-
-    let mut matched_target = 0u64;
-    if val_out_cnt == 1 {
-        // 1-value-output sweep (even with an OP_RETURN memo): allow one-sided
-        // fee subtraction below target.
-        let val = tx
-            .outputs
-            .iter()
-            .find(|o| o.value > 0)
-            .map(|o| o.value)
-            .unwrap_or(tx.max_output_value);
-        for &target in ROUND_NUMBER_AMOUNTS {
-            if val >= target.saturating_sub(ROUND_NUMBER_SWEEP_TOLERANCE)
-                && val <= target
-                && target > matched_target
-            {
-                matched_target = target;
-            }
-        }
-    } else {
-        // Multi-output tx: exact match on ANY non-self-change output.
-        for out in &tx.outputs {
-            if out.value == 0 || input_spks.contains(&out.spk_hash) {
-                continue;
-            }
-            if ROUND_NUMBER_AMOUNTS.binary_search(&out.value).is_ok()
-                && out.value > matched_target
-            {
-                matched_target = out.value;
-            }
-        }
-    }
-
-    if matched_target == 0 {
-        return 0;
-    }
-
-    let passes_gate = if price_usd > 0.0 {
-        matched_target as f64 * price_usd / 100_000_000.0
-            >= ROUND_NUMBER_MIN_USD
-    } else {
-        matched_target >= ROUND_NUMBER_PRE_MARKET_SATS
-    };
-
-    if passes_gate {
-        matched_target
-    } else {
-        0
-    }
 }
 
 /// Backwards-compatible wrapper used by `zmq_subscriber::enrich_tx` and legacy
@@ -1915,15 +1793,7 @@ mod tests {
         let res =
             classify_tx(&tx, &ctx_modern(65_000.0, 2.0), Some(&mut tracker));
         assert!(res.flags.whale);
-        assert!(
-            res.flags.round_number,
-            "multi-tag preserves 1,000 BTC round_number"
-        );
-        assert_eq!(
-            res.primary_type,
-            Some("round_number"),
-            "rarer-first priority"
-        );
+        assert_eq!(res.primary_type, Some("whale"));
     }
 
     #[test]
@@ -2173,74 +2043,6 @@ mod tests {
         assert!(res.flags.fee_outlier);
     }
 
-    // --- Round number ---
-
-    #[test]
-    fn round_number_finds_non_max_output_and_excludes_coinjoin_and_above_target(
-    ) {
-        // 15.4321 BTC change + exact 10.00000000 BTC payment -> MUST match 10 BTC!
-        let mut tx = base_tx();
-        tx.outputs = vec![
-            TxOutputView {
-                vout: 0,
-                value: 1_543_210_000,
-                spk_hash: [1; 32],
-                is_op_return: false,
-            },
-            TxOutputView {
-                vout: 1,
-                value: 1_000_000_000,
-                spk_hash: [2; 32],
-                is_op_return: false,
-            },
-        ];
-        tx.value = 2_543_210_000;
-        tx.max_output_value = 1_543_210_000;
-        let res = classify_tx(&tx, &ctx_modern(65_000.0, 2.0), None);
-        assert!(res.flags.round_number);
-        assert_eq!(res.matched_output_value, 1_000_000_000);
-
-        // CoinJoin with 5 equal 10 BTC outputs -> excluded.
-        let mut cj = base_tx();
-        cj.outputs = (0..5)
-            .map(|i| TxOutputView {
-                vout: i,
-                value: 1_000_000_000,
-                spk_hash: [i as u8; 32],
-                is_op_return: false,
-            })
-            .collect();
-        cj.output_count = 5;
-        assert!(
-            !classify_tx(&cj, &ctx_modern(65_000.0, 2.0), None)
-                .flags
-                .round_number
-        );
-
-        // 1-output sweep slightly BELOW 10 BTC (-500 sats) -> matches; slightly ABOVE (+500) -> rejected.
-        let mut sweep_below = base_tx();
-        sweep_below.output_count = 1;
-        sweep_below.outputs = vec![TxOutputView {
-            vout: 0,
-            value: 999_999_500,
-            spk_hash: [3; 32],
-            is_op_return: false,
-        }];
-        assert!(
-            classify_tx(&sweep_below, &ctx_modern(65_000.0, 2.0), None)
-                .flags
-                .round_number
-        );
-
-        let mut sweep_above = sweep_below;
-        sweep_above.outputs[0].value = 1_000_000_500;
-        assert!(
-            !classify_tx(&sweep_above, &ctx_modern(65_000.0, 2.0), None)
-                .flags
-                .round_number
-        );
-    }
-
     // --- Large inscription ---
 
     #[test]
@@ -2387,61 +2189,6 @@ mod tests {
         assert_eq!(
             extract_readable_op_return(&spk2, 950_000).as_deref(),
             Some("To: Satoshi, thank you for Bitcoin")
-        );
-    }
-
-    #[test]
-    fn round_number_ignores_exact_same_spk_self_change_and_allows_sweep_with_op_return(
-    ) {
-        // Multi-output tx returning 100 BTC back to the exact same input spk -> NOT round_number!
-        let mut tx = base_tx();
-        let self_spk = [0x88; 32];
-        tx.inputs[0].prevout_spk_hash = Some(self_spk);
-        tx.outputs = vec![
-            TxOutputView {
-                vout: 0,
-                value: 10_000_000_000,
-                spk_hash: self_spk,
-                is_op_return: false,
-            },
-            TxOutputView {
-                vout: 1,
-                value: 50_000,
-                spk_hash: [0x22; 32],
-                is_op_return: false,
-            },
-        ];
-        tx.value = 10_000_050_000;
-        tx.value_output_count = 2;
-        tx.output_count = 2;
-        assert!(
-            !classify_tx(&tx, &ctx_modern(65_000.0, 2.0), None)
-                .flags
-                .round_number
-        );
-
-        // 1 value output (9.99998 BTC) + 1 OP_RETURN -> value_output_count == 1 -> matches 10 BTC!
-        let mut sweep = base_tx();
-        sweep.outputs = vec![
-            TxOutputView {
-                vout: 0,
-                value: 999_998_000,
-                spk_hash: [0x33; 32],
-                is_op_return: false,
-            },
-            TxOutputView {
-                vout: 1,
-                value: 0,
-                spk_hash: [0x44; 32],
-                is_op_return: true,
-            },
-        ];
-        sweep.output_count = 2;
-        sweep.value_output_count = 1;
-        assert!(
-            classify_tx(&sweep, &ctx_modern(65_000.0, 2.0), None)
-                .flags
-                .round_number
         );
     }
 

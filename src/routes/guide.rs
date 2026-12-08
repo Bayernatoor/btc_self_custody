@@ -352,8 +352,13 @@ fn render_level_page(
     };
 
     view! {
-        <Title text=page_title/>
-        <Meta name="description" content=meta_desc/>
+        <Title text=page_title.clone()/>
+        <Meta name="description" content=meta_desc.clone()/>
+        <crate::extras::schema::SocialMeta
+            title=page_title
+            description=meta_desc
+            url=canonical.clone()
+        />
         <Link rel="canonical" href=canonical/>
         <div class="g2-shell">
             <Breadcrumbs crumbs=crumbs/>
@@ -653,8 +658,13 @@ fn render_part_page(
     ];
 
     view! {
-        <Title text=page_title/>
-        <Meta name="description" content=meta_desc/>
+        <Title text=page_title.clone()/>
+        <Meta name="description" content=meta_desc.clone()/>
+        <crate::extras::schema::SocialMeta
+            title=page_title
+            description=meta_desc
+            url=canonical.clone()
+        />
         <Link rel="canonical" href=canonical/>
         <div class="g2-shell">
             <Breadcrumbs crumbs=crumbs/>
@@ -705,8 +715,13 @@ fn render_wallet_page(
     let howto_ld = guide_v2.map(|g| guide_how_to(g, &canonical));
 
     view! {
-        <Title text=page_title/>
-        <Meta name="description" content=meta_desc/>
+        <Title text=page_title.clone()/>
+        <Meta name="description" content=meta_desc.clone()/>
+        <crate::extras::schema::SocialMeta
+            title=page_title
+            description=meta_desc
+            url=canonical.clone()
+        />
         <Link rel="canonical" href=canonical/>
         <JsonLd data=crumb_ld/>
         {howto_ld.map(|d| view! { <JsonLd data=d/> })}
@@ -797,8 +812,13 @@ fn render_step_page(
         format!("https://www.wehodlbtc.com/guides/{}/{}", level_id, step.id);
 
     view! {
-        <Title text=page_title/>
-        <Meta name="description" content=meta_desc/>
+        <Title text=page_title.clone()/>
+        <Meta name="description" content=meta_desc.clone()/>
+        <crate::extras::schema::SocialMeta
+            title=page_title
+            description=meta_desc
+            url=canonical.clone()
+        />
         <Link rel="canonical" href=canonical/>
         <div class=centered_layout()>
             <Breadcrumbs crumbs=crumbs/>

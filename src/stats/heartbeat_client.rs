@@ -348,7 +348,7 @@ pub fn format_fee_rate(fee_rate: Option<f64>) -> String {
 
 /// Highest-priority notable classification label and hex colour for a `TxFlags` bitmask.
 ///
-/// Priority order: Quantum-Safe, Dormant Coin, Non-Standard, Whale, Round #,
+/// Priority order: Quantum-Safe, Dormant Coin, Non-Standard, Whale,
 /// Large Inscription, Consolidation, Fan-out, Fee Outlier, OP_RETURN Msg.
 pub fn primary_notable_label(
     flags: u32,
@@ -361,8 +361,6 @@ pub fn primary_notable_label(
         Some(("Non-Standard", "#fb7185"))
     } else if TxFlags::contains(flags, TxFlags::WHALE) {
         Some(("Whale", "#ffd700"))
-    } else if TxFlags::contains(flags, TxFlags::ROUND_NUMBER) {
-        Some(("Round #", "#90ee90"))
     } else if TxFlags::contains(flags, TxFlags::LARGE_INSCRIPTION) {
         Some(("Large Inscription", "#ff00c8"))
     } else if TxFlags::contains(flags, TxFlags::CONSOLIDATION) {
@@ -4428,16 +4426,9 @@ mod tests {
             Some("Non-Standard")
         );
         assert_eq!(
-            primary_notable_label(TxFlags::WHALE | TxFlags::ROUND_NUMBER)
+            primary_notable_label(TxFlags::WHALE | TxFlags::LARGE_INSCRIPTION)
                 .map(|(l, _)| l),
             Some("Whale")
-        );
-        assert_eq!(
-            primary_notable_label(
-                TxFlags::ROUND_NUMBER | TxFlags::OP_RETURN_MSG
-            )
-            .map(|(l, _)| l),
-            Some("Round #")
         );
         assert_eq!(
             primary_notable_label(

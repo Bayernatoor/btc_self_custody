@@ -1336,6 +1336,93 @@ pub fn spawn_background_tasks(
         tracing::info!("ZMQ subscriber disabled (BITCOIN_STATS_ZMQ_TX / BITCOIN_STATS_ZMQ_BLOCK not set)");
     }
 
+    // One-time polite background purge of retired `round_number` rows (`flags & 32`).
+    // Uses the existing `idx_notable_flag_round` partial index in bounded 5,000-row
+    // chunks so live readers never stall, then drops `idx_notable_flag_round` when done.
+    // On subsequent restarts (or fresh DBs) the index-existence check exits in <0.1ms.
+    let round_purge_db = state.db.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let has_idx = match tokio::task::spawn_blocking({
+            let pool = round_purge_db.clone();
+            move || -> Result<bool, String> {
+                let conn = pool.get().map_err(|e| e.to_string())?;
+                db::has_retired_round_number_index(&conn)
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .await
+        {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                tracing::warn!("Retired round_number index check failed: {e}");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("Retired round_number check task failed: {e}");
+                return;
+            }
+        };
+        if !has_idx {
+            return;
+        }
+        tracing::info!(
+            "Purging retired round_number rows from notable_txs in background..."
+        );
+        let mut total_deleted = 0u64;
+        let mut total_updated = 0u64;
+        loop {
+            let res = tokio::task::spawn_blocking({
+                let pool = round_purge_db.clone();
+                move || -> Result<(u64, u64), String> {
+                    let conn = pool.get().map_err(|e| e.to_string())?;
+                    db::purge_retired_round_number_chunk(&conn, 5_000)
+                        .map_err(|e| e.to_string())
+                }
+            })
+            .await;
+            match res {
+                Ok(Ok((0, 0))) => break,
+                Ok(Ok((d, u))) => {
+                    total_deleted += d;
+                    total_updated += u;
+                    tokio::time::sleep(std::time::Duration::from_millis(50))
+                        .await;
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        "Retired round_number purge chunk failed (deleted={total_deleted}, updated={total_updated}): {e}"
+                    );
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Retired round_number purge task failed: {e}"
+                    );
+                    return;
+                }
+            }
+        }
+        let drop_res = tokio::task::spawn_blocking({
+            let pool = round_purge_db.clone();
+            move || -> Result<(), String> {
+                let conn = pool.get().map_err(|e| e.to_string())?;
+                db::drop_retired_round_number_index(&conn)
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .await;
+        match drop_res {
+            Ok(Ok(())) => tracing::info!(
+                "Retired round_number purge complete: deleted={total_deleted}, multi-tag updated={total_updated}; dropped idx_notable_flag_round"
+            ),
+            Ok(Err(e)) => tracing::warn!(
+                "Failed to drop idx_notable_flag_round after purge: {e}"
+            ),
+            Err(e) => tracing::warn!("Drop index task failed: {e}"),
+        }
+    });
+
     tracing::info!("Connection pool: 10 connections (WAL mode enabled)");
 }
 

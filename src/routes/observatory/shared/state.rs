@@ -133,6 +133,9 @@ pub struct ObservatoryState {
     /// `chain_size_offset` already makes. A 2.1ms query returning at most
     /// ~480 rows for the whole chain.
     pub retargets: LocalResource<RetargetsValue>,
+    /// Monotonic `(nonce, query)` trigger fired by the global Jump Bar when
+    /// jumping to a block or TX while already mounted on `/observatory/heartbeat`.
+    pub heartbeat_jump: RwSignal<Option<(u64, String)>>,
     // true while the dashboard data resource hasn't yet resolved a value
     // for the *currently selected* range/custom-window.
     pub data_loading: Signal<bool>,
@@ -926,6 +929,7 @@ pub fn provide_observatory_state() -> ObservatoryState {
         set_custom_from,
         custom_to,
         set_custom_to,
+        heartbeat_jump: RwSignal::new(None),
     };
 
     // Sync state changes back to URL via history.replaceState (bypasses router)

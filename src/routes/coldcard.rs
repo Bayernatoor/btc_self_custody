@@ -147,6 +147,11 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
             name="description"
             content="COLDCARD generated wallet seeds from a predictable random number generator from March 2021 onward. Work out how urgently you need to move your bitcoin, and what to move it to."
         />
+        <crate::extras::schema::SocialMeta
+            title="COLDCARD Seed Vulnerability: What To Do | We Hodl BTC"
+            description="COLDCARD generated wallet seeds from a predictable RNG from March 2021 onward. Assess urgency and migrate safely."
+            url="https://www.wehodlbtc.com/coldcard-migration"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/coldcard-migration"/>
         <JsonLd data=schema::article(
             "Your COLDCARD seed was not random",

@@ -179,14 +179,14 @@ impl TxFlags {
     pub const CONSOLIDATION: u32 = 1 << 2;
     pub const FAN_OUT: u32 = 1 << 3;
     pub const LARGE_INSCRIPTION: u32 = 1 << 4;
-    pub const ROUND_NUMBER: u32 = 1 << 5;
+    // bit 5 (1 << 5 = 32): retired `round_number` category — never reuse so
+    // historical SQLite rows carrying bit 5 cannot collide before purge.
     pub const OP_RETURN_MSG: u32 = 1 << 6;
     pub const NOTABLE_MASK: u32 = Self::WHALE
         | Self::FEE_OUTLIER
         | Self::CONSOLIDATION
         | Self::FAN_OUT
         | Self::LARGE_INSCRIPTION
-        | Self::ROUND_NUMBER
         | Self::OP_RETURN_MSG
         | Self::DORMANT_COIN
         | Self::NON_STANDARD
@@ -308,7 +308,6 @@ impl TxFlags {
         consolidation: bool,
         fan_out: bool,
         large_inscription: bool,
-        round_number: bool,
         op_return_msg: bool,
     ) -> u32 {
         let mut bits = 0u32;
@@ -327,9 +326,6 @@ impl TxFlags {
         if large_inscription {
             bits |= Self::LARGE_INSCRIPTION;
         }
-        if round_number {
-            bits |= Self::ROUND_NUMBER;
-        }
         if op_return_msg {
             bits |= Self::OP_RETURN_MSG;
         }
@@ -343,7 +339,6 @@ impl TxFlags {
             Some("consolidation") => Self::CONSOLIDATION,
             Some("fan_out") => Self::FAN_OUT,
             Some("large_inscription") => Self::LARGE_INSCRIPTION,
-            Some("round_number") => Self::ROUND_NUMBER,
             Some("op_return_msg") => Self::OP_RETURN_MSG,
             Some("dormant_coin") => Self::DORMANT_COIN,
             Some("non_standard") => Self::NON_STANDARD,
@@ -3095,11 +3090,10 @@ mod tests {
 
     #[test]
     fn lookup_tx_vbytes_and_flags_helpers() {
-        let flags =
-            TxFlags::from_bools(true, false, true, false, false, true, false);
+        let flags = TxFlags::from_bools(true, false, true, false, false, true);
         assert_eq!(
             flags,
-            TxFlags::WHALE | TxFlags::CONSOLIDATION | TxFlags::ROUND_NUMBER
+            TxFlags::WHALE | TxFlags::CONSOLIDATION | TxFlags::OP_RETURN_MSG
         );
         assert!(TxFlags::contains(flags, TxFlags::WHALE));
         assert!(!TxFlags::contains(flags, TxFlags::FAN_OUT));
@@ -3554,7 +3548,7 @@ mod tests {
         );
         assert_eq!(
             TxFlags::from_notable_type(Some("round_number")),
-            TxFlags::ROUND_NUMBER
+            TxFlags::NONE
         );
         assert_eq!(
             TxFlags::from_notable_type(Some("op_return_msg")),
@@ -3609,7 +3603,7 @@ mod tests {
                 fee: 750,
                 vsize: 150,
                 value: Some(25_000),
-                flags: TxFlags::ROUND_NUMBER,
+                flags: TxFlags::FEE_OUTLIER,
                 op_return_text: None,
                 first_seen: None,
             },
@@ -3624,7 +3618,7 @@ mod tests {
                     fee: Some(750),
                     vsize: Some(150),
                     value: Some(25_000),
-                    flags: TxFlags::ROUND_NUMBER,
+                    flags: TxFlags::FEE_OUTLIER,
                     op_return_text: None,
                     observed_order: 0,
                 },

@@ -286,7 +286,6 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
             'consolidation': 'CONSOLIDATION',
             'fan_out': 'FAN-OUT (BATCH PAYOUT)',
             'large_inscription': 'LARGE INSCRIPTION',
-            'round_number': 'ROUND-NUMBER TRANSFER',
             'op_return_msg': 'OP_RETURN MESSAGE'
         };
         lines.push(typeLabels[blip.notableType] || blip.notableType.toUpperCase());
@@ -360,7 +359,6 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
         'consolidation': 'rgba(168,85,247,0.8)',
         'fan_out': 'rgba(0,210,255,0.8)',
         'large_inscription': 'rgba(255,0,200,0.8)',
-        'round_number': 'rgba(144,238,144,0.8)',
         'op_return_msg': 'rgba(255,165,0,0.8)'
     };
     var blipColor = (blip.notableType && tooltipColors[blip.notableType])

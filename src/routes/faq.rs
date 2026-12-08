@@ -9,6 +9,11 @@ pub fn FaqPage() -> impl IntoView {
     view! {
         <Title text="Bitcoin FAQ & Help Desk | We Hodl BTC"/>
         <Meta name="description" content="Plain-English answers on Bitcoin self-custody, seed phrases, UTXO management, address formats, Lightning, running a node, transaction fees, RBF/CPFP, and mining."/>
+        <crate::extras::schema::SocialMeta
+            title="Bitcoin FAQ & Help Desk | We Hodl BTC"
+            description="Plain-English answers on Bitcoin self-custody, seed phrases, UTXO management, address formats, Lightning, running a node, transaction fees, RBF/CPFP, and mining."
+            url="https://www.wehodlbtc.com/faq"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/faq"/>
         <StaticJsonLd doc=static_docs::FAQ/>
 

@@ -372,6 +372,11 @@ pub fn SignalingPage() -> impl IntoView {
     view! {
         <Title text="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to 9 active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361)."/>
+        <crate::extras::schema::SocialMeta
+            title="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"
+            description="Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to 9 active consensus proposals."
+            url="https://www.wehodlbtc.com/observatory/horizon"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/horizon"/>
         <StaticJsonLd doc=static_docs::DATASET_SIGNALING/>
 

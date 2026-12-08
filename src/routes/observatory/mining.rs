@@ -107,6 +107,11 @@ pub fn MiningChartsPage() -> impl IntoView {
     view! {
         <Title text="Bitcoin Mining Charts: Difficulty & Pool Distribution | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin mining analytics with difficulty adjustment history, mining pool dominance distribution including OCEAN template miners, and empty block tracking across the network."/>
+        <crate::extras::schema::SocialMeta
+            title="Bitcoin Mining Charts: Difficulty & Pool Distribution | We Hodl BTC"
+            description="Bitcoin mining analytics with difficulty adjustment history, mining pool dominance distribution including OCEAN template miners, and empty block tracking across the network."
+            url="https://www.wehodlbtc.com/observatory/charts/mining"
+        />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/mining"/>
         <ChartPageLayout
             title="Mining"

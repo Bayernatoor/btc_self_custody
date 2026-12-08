@@ -53,18 +53,17 @@ pub struct BackfillReport {
     pub txs_scanned: u64,
     pub notable_total: u64,
     /// Counts per Lookout category:
-    /// `[whale, fee_outlier, consol, fan_out, inscr, round, op_ret, dormant, non_standard, quantum_safe]`.
-    pub by_flag: [u64; 10],
+    /// `[whale, fee_outlier, consol, fan_out, inscr, op_ret, dormant, non_standard, quantum_safe]`.
+    pub by_flag: [u64; 9],
     pub op_return_dups_suppressed: u64,
 }
 
-const REPORT_FLAG_BITS: [u32; 10] = [
+const REPORT_FLAG_BITS: [u32; 9] = [
     TxFlags::WHALE,
     TxFlags::FEE_OUTLIER,
     TxFlags::CONSOLIDATION,
     TxFlags::FAN_OUT,
     TxFlags::LARGE_INSCRIPTION,
-    TxFlags::ROUND_NUMBER,
     TxFlags::OP_RETURN_MSG,
     TxFlags::DORMANT_COIN,
     TxFlags::NON_STANDARD,
@@ -1326,11 +1325,10 @@ mod tests {
         assert_eq!(flagged[0].0, 0);
         assert_eq!(flagged[0].1.primary_type, Some("op_return_msg"));
 
-        // Tx 2 had OP_RETURN_MSG cleared, but WHALE & ROUND_NUMBER remain!
+        // Tx 2 had OP_RETURN_MSG cleared, but WHALE remains!
         assert_eq!(flagged[1].0, 1);
         assert!(!flagged[1].1.flags.op_return_msg);
         assert!(flagged[1].1.flags.whale);
-        assert!(flagged[1].1.flags.round_number);
     }
 
     #[test]
