@@ -1,0 +1,9 @@
+# Policy for `cargo deny check advisories` (.github/workflows/audit.yml).
+# Keep real security vulnerabilities strictly denied; only ignore unmaintained
+# advisories with no upstream replacement while transitive deps still pull them.
+[advisories]
+ignore = [
+    # chrono is marked unmaintained (no security vulnerability) and is also
+    # pulled in transitively by leptos-use 0.16.3.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained advisory only (no CVE); also required transitively by leptos-use 0.16.3" },
+]

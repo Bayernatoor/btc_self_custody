@@ -626,8 +626,8 @@ pub fn ObservatoryNav() -> impl IntoView {
                         href="/observatory"
                         class="inline-flex items-center gap-1.5 sm:gap-2 group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg"
                     >
-                        <span class="max-[359px]:hidden w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#0d2137]/85 border border-[#f7931a]/45 group-hover:border-[#f7931a]/80 flex items-center justify-center shrink-0 transition-colors">
-                            <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <span class="hidden sm:flex w-7 h-7 rounded-lg bg-[#0d2137]/85 border border-[#f7931a]/45 group-hover:border-[#f7931a]/80 items-center justify-center shrink-0 transition-colors">
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                 <path d="M12.2 12.6L8 20.2M12.2 12.6L16.4 20.2" stroke="rgba(255,255,255,0.78)" stroke-width="1.8" stroke-linecap="round"/>
                                 <path d="M3.2 14.3L5.6 13.2" stroke="#f7931a" stroke-width="2.1" stroke-linecap="round"/>
                                 <path d="M5.4 11.7L18.1 5.2L20.1 9.1L7.2 14.6Z" fill="#f7931a"/>
@@ -635,7 +635,8 @@ pub fn ObservatoryNav() -> impl IntoView {
                             </svg>
                         </span>
                         <span class="font-title text-[15px] sm:text-lg lg:text-base xl:text-lg font-semibold tracking-[0.02em] text-white group-hover:text-[#f7931a] transition-colors leading-none whitespace-nowrap">
-                            "The Observatory"
+                            <span class="hidden sm:inline">"The "</span>
+                            "Observatory"
                         </span>
                     </a>
                 </div>
@@ -675,12 +676,12 @@ pub fn ObservatoryNav() -> impl IntoView {
                 </nav>
 
                 // Right cluster: quick jump bar + live node ticker pill + site menu button
-                <div class="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div class="ml-auto flex items-center gap-1 sm:gap-2 shrink-0">
                     <ObservatoryJumpBar/>
                     <a
                         href="/observatory/heartbeat"
                         title="Live archival node telemetry — open Block Heartbeat"
-                        class="inline-flex items-center gap-1.5 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
+                        class="inline-flex items-center gap-1 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
                     >
                         <span
                             class=move || if live_ctx.connected.get() {
@@ -721,9 +722,9 @@ pub fn ObservatoryNav() -> impl IntoView {
                             title="Site navigation (Home, Guides, Help Desk, About)"
                             class=move || {
                                 if site_menu_open.get() {
-                                    "inline-flex items-center justify-center w-10 h-10 -mr-1.5 text-[#f7931a] bg-white/[0.10] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                                    "inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 sm:-mr-1.5 text-[#f7931a] bg-white/[0.10] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
                                 } else {
-                                    "inline-flex items-center justify-center w-10 h-10 -mr-1.5 text-white/85 hover:text-white hover:bg-white/[0.08] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                                    "inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 sm:-mr-1.5 text-white/85 hover:text-white hover:bg-white/[0.08] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
                                 }
                             }
                             on:click=move |_| set_site_menu_open.update(|v| *v = !*v)

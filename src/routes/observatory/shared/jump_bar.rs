@@ -649,7 +649,7 @@ pub fn ObservatoryJumpBar() -> impl IntoView {
             type="button"
             aria-label="Quick jump (Command+K or /)"
             title="Quick jump: paste TXID, block height, or search charts, archives & proposals (⌘K or /)"
-            class="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-white bg-[#0d2137]/85 hover:bg-[#132d4a] border border-white/25 hover:border-[#f7931a]/70 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+            class="inline-flex items-center justify-center gap-1.5 w-8 sm:w-auto h-8 px-0 sm:px-2.5 text-white bg-[#0d2137]/85 hover:bg-[#132d4a] border border-white/25 hover:border-[#f7931a]/70 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
             on:click=move |_| {
                 set_query.set(String::new());
                 set_active_idx.set(0);
