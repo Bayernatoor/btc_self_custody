@@ -847,37 +847,50 @@ mod tests {
 
         // Cold start populates synchronously.
         let (v0, s0) = slot
-            .get_or_fetch_swr(Duration::from_millis(30), || async { Ok(10) })
+            .get_or_fetch_swr(Duration::from_millis(20), || async { Ok(10) })
             .await
             .unwrap();
         assert_eq!(v0, 10);
         assert!(!s0);
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(35)).await;
 
-        // Expired hit returns cached 10 immediately without waiting on a slow
-        // upstream refresh, while refreshing in the background.
-        let start = Instant::now();
+        // Gate the background refresh on a oneshot channel rather than a
+        // wall-clock elapsed threshold: returning cached `10` while `release_tx`
+        // has not yet fired proves deterministically that SWR does not block on
+        // slow upstream refreshes, even under heavy parallel-test CPU load.
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
         let (v1, s1) = slot
-            .get_or_fetch_swr(Duration::from_millis(30), || async {
-                tokio::time::sleep(Duration::from_millis(120)).await;
+            .get_or_fetch_swr(Duration::from_millis(20), move || async move {
+                let _ = started_tx.send(());
+                let _ = release_rx.await;
                 Ok(20)
             })
             .await
             .unwrap();
-        assert!(
-            start.elapsed() < Duration::from_millis(50),
-            "SWR caller should not block on slow upstream refresh"
-        );
         assert_eq!(v1, 10);
         assert!(!s1);
 
-        // Wait for the background refresh to settle, then verify fresh value.
-        tokio::time::sleep(Duration::from_millis(180)).await;
-        let (v2, s2) = slot
-            .get_or_fetch_swr(Duration::from_secs(60), || async { Ok(99) })
+        // Background refresh must actually start and then settle once released.
+        tokio::time::timeout(Duration::from_secs(2), started_rx)
             .await
+            .expect("background SWR refresh should start")
             .unwrap();
+        let _ = release_tx.send(());
+
+        // Poll briefly until the spawned task commits the refreshed value.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (v2, s2) = loop {
+            let res = slot
+                .get_or_fetch_swr(Duration::from_secs(60), || async { Ok(99) })
+                .await
+                .unwrap();
+            if res.0 == 20 || Instant::now() >= deadline {
+                break res;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
         assert_eq!(v2, 20);
         assert!(!s2);
     }
@@ -924,7 +937,9 @@ mod tests {
         let slot = Arc::new(CachedSlot::<i32>::new());
         let ttl = Duration::from_millis(15);
         let grace = Duration::from_secs(60);
-        let cooldown = Duration::from_millis(30);
+        // Generous cooldown so OS scheduler jitter under parallel `cargo test`
+        // never expires the cooldown window before the in-cooldown assertion.
+        let cooldown = Duration::from_millis(150);
 
         slot.get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
             Ok(5)
@@ -944,7 +959,10 @@ mod tests {
         assert_eq!(v1, 5);
         assert!(!s1);
 
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while slot.stats().errors < 1 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
 
         // While retry cooldown holds after 1 error, cached value is still NOT
         // flagged stale so visitors never see a false disconnect banner.
@@ -963,7 +981,7 @@ mod tests {
         assert!(slot.stats().in_error);
 
         // Wait past retry cooldown and fail a 2nd consecutive time -> genuine outage.
-        tokio::time::sleep(Duration::from_millis(35)).await;
+        tokio::time::sleep(Duration::from_millis(170)).await;
         let (v3, s3) = slot
             .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
                 Err(StatsError::Rpc("node still unreachable".into()))
@@ -973,7 +991,10 @@ mod tests {
         assert_eq!(v3, 5);
         assert!(!s3, "2nd failure is still in flight on the spawning call");
 
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while slot.stats().errors < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
 
         // Subsequent caller now sees `is_stale = true` after 2 consecutive errors.
         let (v4, s4) = slot
@@ -987,14 +1008,18 @@ mod tests {
         assert_eq!(slot.stats().errors, 2);
 
         // Once retry cooldown passes and upstream recovers, stale clears.
-        tokio::time::sleep(Duration::from_millis(35)).await;
+        tokio::time::sleep(Duration::from_millis(170)).await;
         let _ = slot
             .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
                 Ok(42)
             })
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while slot.stats().in_error && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
 
         let (v5, s5) = slot
             .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
