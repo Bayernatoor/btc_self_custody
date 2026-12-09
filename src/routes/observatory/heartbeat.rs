@@ -749,17 +749,18 @@ pub fn HeartbeatPage() -> impl IntoView {
     // itself errors, `stale` when it succeeded but the node did not answer.
     let live_ctx = expect_context::<super::shared::LiveContext>();
     let connected = live_ctx.connected;
+    let node_unhealthy = live_ctx.node_unhealthy;
     let live_resource = live_ctx.live;
     let node_stale = Signal::derive(move || {
-        // Suppressed until the live resource has resolved once, the same
-        // guard the banner carries and for the same reason: `connected`
-        // starts `false`, so without this every first paint accuses the node
-        // of being down. Caught in SSR, where the badge rendered NODE STALE
-        // before any fetch had happened.
+        // Suppressed until the live resource has resolved once, and gated on
+        // the shared debounced `node_unhealthy` signal — identical to
+        // `NodeStatusBanner` so neither flashes on single transient hiccups
+        // and both stay locked in sync.
         if live_resource.get().is_none() {
             return false;
         }
-        !connected.get() || cached_live.get().is_some_and(|l| l.stale)
+        node_unhealthy.get()
+            && (!connected.get() || cached_live.get().is_some_and(|l| l.stale))
     });
 
     let status_color = Signal::derive(move || {

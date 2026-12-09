@@ -537,25 +537,42 @@ pub fn provide_observatory_state() -> ObservatoryState {
 
     let (cached_live, set_cached_live) = signal::<Option<LiveStats>>(None);
     let (connected, set_connected) = signal(false);
-    Effect::new(move |_| {
-        match live.get() {
-            Some(Ok(stats)) => {
-                set_live_in_flight.set(false);
-                set_live_in_flight_secs.set(0);
-                set_cached_live.set(Some(stats));
-                set_connected.set(true);
+    let (unhealthy_streak, set_unhealthy_streak) = signal(0u32);
+    let (node_unhealthy, set_node_unhealthy) = signal(false);
+    Effect::new(move |_| match live.get() {
+        Some(Ok(stats)) => {
+            set_live_in_flight.set(false);
+            set_live_in_flight_secs.set(0);
+            let healthy = !stats.stale;
+            let (next_streak, unhealthy) = next_node_health_streak(
+                unhealthy_streak.get_untracked(),
+                healthy,
+            );
+            set_unhealthy_streak.set(next_streak);
+            set_node_unhealthy.set(unhealthy);
+            set_cached_live.set(Some(stats));
+            set_connected.set(true);
+            if healthy || _last_updated.get_untracked() == "connecting..." {
                 set_last_updated.set(format!(
                     "updated {}",
                     chrono::Local::now().format("%H:%M:%S")
                 ));
             }
-            Some(Err(_)) => {
-                set_live_in_flight.set(false);
-                set_live_in_flight_secs.set(0);
+        }
+        Some(Err(_)) => {
+            set_live_in_flight.set(false);
+            set_live_in_flight_secs.set(0);
+            let (next_streak, unhealthy) = next_node_health_streak(
+                unhealthy_streak.get_untracked(),
+                false,
+            );
+            set_unhealthy_streak.set(next_streak);
+            set_node_unhealthy.set(unhealthy);
+            if unhealthy {
                 set_connected.set(false);
             }
-            None => {} // still loading
         }
+        None => {} // still loading
     });
 
     // Store live-related signals in context for overview page
@@ -566,6 +583,7 @@ pub fn provide_observatory_state() -> ObservatoryState {
         last_updated: _last_updated,
         set_last_updated,
         connected,
+        node_unhealthy,
     });
 
     // Lives in the parent (ObservatoryPage) and stays alive across Outlet
@@ -1014,6 +1032,25 @@ pub fn provide_observatory_state() -> ObservatoryState {
     state
 }
 
+/// Consecutive unhealthy live-stats polls (either fetch error or
+/// `LiveStats.stale == true`) required before surfacing the node-disconnected
+/// banner and stale badges. At the ~6s poll interval this absorbs ~12-18s of
+/// transient blips (tab wake, deploy swap, brief Core validation pause) while
+/// still reporting sustained outages honestly.
+pub const NODE_UNHEALTHY_POLL_THRESHOLD: u32 = 3;
+
+/// Pure debounce transition for client-side live-stats health tracking.
+/// Returns `(next_streak, is_unhealthy)`. Any healthy poll resets the streak
+/// to `0` and clears the warning immediately.
+pub fn next_node_health_streak(prev_streak: u32, healthy: bool) -> (u32, bool) {
+    if healthy {
+        (0, false)
+    } else {
+        let next = prev_streak.saturating_add(1);
+        (next, next >= NODE_UNHEALTHY_POLL_THRESHOLD)
+    }
+}
+
 /// Live stats context (for overview page auto-refresh UI)
 #[derive(Clone)]
 pub struct LiveContext {
@@ -1023,4 +1060,48 @@ pub struct LiveContext {
     pub last_updated: ReadSignal<String>,
     pub set_last_updated: WriteSignal<String>,
     pub connected: ReadSignal<bool>,
+    /// Debounced unhealthy flag shared by `NodeStatusBanner`, Heartbeat's
+    /// `NODE STALE` badge, and Readings' live indicator so none of them flash
+    /// on single transient hiccups and all stay synchronized.
+    pub node_unhealthy: ReadSignal<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_health_debounce_ignores_transient_blips_and_surfaces_sustained_outage(
+    ) {
+        // 1st and 2nd consecutive misses stay quiet.
+        let (streak, unhealthy) = next_node_health_streak(0, false);
+        assert_eq!(streak, 1);
+        assert!(!unhealthy);
+
+        let (streak, unhealthy) = next_node_health_streak(streak, false);
+        assert_eq!(streak, 2);
+        assert!(!unhealthy);
+
+        // Any healthy poll before threshold resets cleanly.
+        let (streak, unhealthy) = next_node_health_streak(streak, true);
+        assert_eq!(streak, 0);
+        assert!(!unhealthy);
+
+        // Sustained outage hits threshold on poll #3 and stays unhealthy.
+        let (streak, unhealthy) = next_node_health_streak(0, false);
+        let (streak, _) = next_node_health_streak(streak, false);
+        let (streak, unhealthy_at_3) = next_node_health_streak(streak, false);
+        assert!(!unhealthy);
+        assert_eq!(streak, NODE_UNHEALTHY_POLL_THRESHOLD);
+        assert!(unhealthy_at_3);
+
+        let (streak, still_unhealthy) = next_node_health_streak(streak, false);
+        assert_eq!(streak, NODE_UNHEALTHY_POLL_THRESHOLD + 1);
+        assert!(still_unhealthy);
+
+        // First healthy poll clears the banner immediately.
+        let (streak, recovered) = next_node_health_streak(streak, true);
+        assert_eq!(streak, 0);
+        assert!(!recovered);
+    }
 }

@@ -1480,13 +1480,15 @@ pub fn ObservatoryOverview() -> impl IntoView {
                     <span
                         class=move || {
                             let resolved = live_ctx.live.get().is_some();
-                            if !resolved {
+                            let unhealthy = live_ctx.node_unhealthy.get();
+                            let cached = cached_live.get();
+                            if !resolved || (!unhealthy && cached.is_none()) {
                                 return "w-2 h-2 rounded-full bg-white/25 animate-pulse shrink-0";
                             }
                             let connected = live_ctx.connected.get();
-                            let cached = cached_live.get();
-                            let stale = cached.as_ref().map(|s| s.stale).unwrap_or(false);
-                            if connected && !stale {
+                            let stale = unhealthy
+                                && cached.as_ref().map(|s| s.stale).unwrap_or(false);
+                            if !unhealthy || (connected && !stale) {
                                 "w-2 h-2 rounded-full bg-green-500 shadow-[0_0_0_3px_rgba(34,197,94,0.16)] shrink-0"
                             } else if cached.is_some() {
                                 "w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"
@@ -1497,7 +1499,9 @@ pub fn ObservatoryOverview() -> impl IntoView {
                     ></span>
                     <span class="text-sm font-semibold text-white">"Live Node Readings"</span>
                     {move || {
-                        if live_ctx.live.get().is_none() {
+                        if live_ctx.live.get().is_none()
+                            || !live_ctx.node_unhealthy.get()
+                        {
                             return view! { <span></span> }.into_any();
                         }
                         let connected = live_ctx.connected.get();

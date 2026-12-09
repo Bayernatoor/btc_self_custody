@@ -52,10 +52,20 @@ struct SlotInner<T> {
     /// next successful refresh. Also throttles rapid SWR retry storms if the
     /// node rejects connections immediately (e.g. during a Core restart).
     last_error_at: Option<Instant>,
+    /// Number of consecutive upstream refresh errors since the last good read
+    /// or `seed()`. Reset to `0` on any successful refresh.
+    consecutive_errors: u32,
 }
 
 /// Minimum wait between background SWR retry attempts after an upstream error.
 const SWR_ERROR_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// Consecutive upstream errors required before an SWR slot flags its cached
+/// fallback as `is_stale = true`. One transient Core validation stall or
+/// WireGuard hiccup logs a warning and retries after `SWR_ERROR_RETRY_COOLDOWN`
+/// without flashing a disconnect banner; sustained outages surface on the
+/// second consecutive miss.
+const SWR_STALE_ERROR_THRESHOLD: u32 = 2;
 
 /// Short cooldown after a cold-start (no cached value) upstream error so a
 /// burst of concurrent waiters does not serialize into N back-to-back RPCs
@@ -85,6 +95,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                 in_flight: false,
                 invalidated: false,
                 last_error_at: None,
+                consecutive_errors: 0,
             }),
             notify: Notify::new(),
             hits: AtomicU64::new(0),
@@ -203,6 +214,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                             state.last = Some((val.clone(), Instant::now()));
                             state.invalidated = false;
                             state.last_error_at = None;
+                            state.consecutive_errors = 0;
                             // `state` drops first (releases lock), then
                             // `_guard` drops (clears in_flight + notifies).
                             return Ok((val, false));
@@ -210,6 +222,8 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                         Err(e) => {
                             self.errors.fetch_add(1, Ordering::Relaxed);
                             state.last_error_at = Some(Instant::now());
+                            state.consecutive_errors =
+                                state.consecutive_errors.saturating_add(1);
                             // Stale-on-error: if there's a previous value,
                             // hand it back with is_stale=true. The TTL is
                             // NOT extended: next caller will try upstream
@@ -237,17 +251,45 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
     ///
     /// - **Fresh hit** (`!invalidated && age < ttl`): returns immediately with
     ///   `is_stale = false`.
+    /// - **Idle cache past grace with healthy node** (`age > grace` and
+    ///   `last_error_at == None`): the cache simply sat untouched with no
+    ///   visitors. Falls through to foreground singleflight via
+    ///   [`Self::get_or_fetch`] so the next visitor receives fresh data instead
+    ///   of a false-alarm stale flag.
     /// - **Warm expired / invalidated hit**: returns the last known value
     ///   immediately without blocking the HTTP handler, and spawns at most one
     ///   background refresh task (singleflight) to update the slot. Marks
-    ///   `is_stale = true` only when the most recent refresh errored or the
-    ///   cached reading is well past its TTL (`max(3 * ttl, 90s)`).
+    ///   `is_stale = true` only after `SWR_STALE_ERROR_THRESHOLD` consecutive
+    ///   upstream refresh failures (or when a previously errored slot ages past
+    ///   `grace = max(3 * ttl, 90s)`).
     /// - **True cold start** (`last == None`): falls back to foreground
     ///   singleflight via [`Self::get_or_fetch`] so the very first caller
     ///   receives real data rather than an empty placeholder.
     pub async fn get_or_fetch_swr<F, Fut>(
         self: &Arc<Self>,
         ttl: Duration,
+        fetch: F,
+    ) -> Result<(T, bool), StatsError>
+    where
+        T: Sync,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, StatsError>> + Send + 'static,
+    {
+        let grace = ttl.saturating_mul(3).max(Duration::from_secs(90));
+        self.get_or_fetch_swr_with_policy(
+            ttl,
+            grace,
+            SWR_ERROR_RETRY_COOLDOWN,
+            fetch,
+        )
+        .await
+    }
+
+    async fn get_or_fetch_swr_with_policy<F, Fut>(
+        self: &Arc<Self>,
+        ttl: Duration,
+        grace: Duration,
+        retry_cooldown: Duration,
         fetch: F,
     ) -> Result<(T, bool), StatsError>
     where
@@ -264,23 +306,31 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                     self.hits.fetch_add(1, Ordering::Relaxed);
                     return Ok((val.clone(), false));
                 }
-                let val_clone = val.clone();
-                let grace = ttl.saturating_mul(3).max(Duration::from_secs(90));
-                let is_stale = state.last_error_at.is_some() || age > grace;
-                let in_cooldown = state
-                    .last_error_at
-                    .is_some_and(|at| at.elapsed() < SWR_ERROR_RETRY_COOLDOWN);
-                let should_spawn = !state.in_flight && !in_cooldown;
-                if should_spawn {
-                    state.in_flight = true;
-                    self.misses.fetch_add(1, Ordering::Relaxed);
+                if age > grace && state.last_error_at.is_none() {
+                    // Cache sat idle with no upstream errors: refresh in the
+                    // foreground via singleflight rather than flagging a
+                    // healthy node as stale.
+                    (None, false)
                 } else {
-                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    let val_clone = val.clone();
+                    let is_stale = state.consecutive_errors
+                        >= SWR_STALE_ERROR_THRESHOLD
+                        || (state.last_error_at.is_some() && age > grace);
+                    let in_cooldown = state
+                        .last_error_at
+                        .is_some_and(|at| at.elapsed() < retry_cooldown);
+                    let should_spawn = !state.in_flight && !in_cooldown;
+                    if should_spawn {
+                        state.in_flight = true;
+                        self.misses.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        self.hits.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if is_stale {
+                        self.stale_served.fetch_add(1, Ordering::Relaxed);
+                    }
+                    (Some((val_clone, is_stale)), should_spawn)
                 }
-                if is_stale {
-                    self.stale_served.fetch_add(1, Ordering::Relaxed);
-                }
-                (Some((val_clone, is_stale)), should_spawn)
             } else {
                 (None, false)
             }
@@ -303,6 +353,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                             state.last = Some((fresh, Instant::now()));
                             state.invalidated = false;
                             state.last_error_at = None;
+                            state.consecutive_errors = 0;
                         }
                         Err(e) => {
                             slot.errors.fetch_add(1, Ordering::Relaxed);
@@ -311,6 +362,8 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
                             state.last_error_at = Some(Instant::now());
+                            state.consecutive_errors =
+                                state.consecutive_errors.saturating_add(1);
                             drop(state);
                             tracing::warn!(
                                 "RPC background refresh failed, serving cached value: {e}"
@@ -322,7 +375,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
             return Ok(res);
         }
 
-        // Cold start: no previous value exists yet, so wait for the first fetch.
+        // Cold start or idle cache refresh: wait for singleflight fetch.
         self.get_or_fetch(ttl, fetch).await
     }
 
@@ -333,6 +386,7 @@ impl<T: Clone + Send + 'static> CachedSlot<T> {
         state.last = Some((val, Instant::now()));
         state.invalidated = false;
         state.last_error_at = None;
+        state.consecutive_errors = 0;
         drop(state);
         self.notify.notify_waiters();
     }
@@ -829,33 +883,128 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn swr_marks_stale_after_background_error() {
+    async fn swr_idle_cache_refreshes_foreground_without_false_stale() {
         let slot = Arc::new(CachedSlot::<i32>::new());
-        slot.get_or_fetch_swr(Duration::from_millis(20), || async { Ok(5) })
+        let ttl = Duration::from_millis(15);
+        let grace = Duration::from_millis(40);
+        let cooldown = Duration::from_millis(25);
+
+        let (v0, s0) = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Ok(10)
+            })
             .await
             .unwrap();
+        assert_eq!(v0, 10);
+        assert!(!s0);
 
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        // Sit idle past `grace` with no upstream error (simulates quiet hours
+        // between visitors when the node is 100% healthy).
+        tokio::time::sleep(Duration::from_millis(60)).await;
 
-        // Trigger a background refresh that fails.
-        let (v1, _) = slot
-            .get_or_fetch_swr(Duration::from_millis(20), || async {
-                Err(StatsError::Rpc("node hiccup".into()))
+        let (v1, s1) = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Ok(25)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            v1, 25,
+            "idle healthy slot should refresh in foreground instead of serving old value"
+        );
+        assert!(
+            !s1,
+            "idle healthy slot must never emit a false-alarm stale flag"
+        );
+        assert_eq!(slot.stats().stale_served, 0);
+    }
+
+    #[tokio::test]
+    async fn swr_absorbs_single_transient_error_then_marks_stale_on_second() {
+        let slot = Arc::new(CachedSlot::<i32>::new());
+        let ttl = Duration::from_millis(15);
+        let grace = Duration::from_secs(60);
+        let cooldown = Duration::from_millis(30);
+
+        slot.get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+            Ok(5)
+        })
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        // 1st background refresh fails (transient Core/WireGuard blip).
+        let (v1, s1) = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Err(StatsError::Rpc("transient hiccup".into()))
             })
             .await
             .unwrap();
         assert_eq!(v1, 5);
+        assert!(!s1);
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
 
-        // Subsequent caller sees cached value flagged stale while cooldown holds.
+        // While retry cooldown holds after 1 error, cached value is still NOT
+        // flagged stale so visitors never see a false disconnect banner.
         let (v2, s2) = slot
-            .get_or_fetch_swr(Duration::from_millis(20), || async { Ok(99) })
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Ok(99)
+            })
             .await
             .unwrap();
         assert_eq!(v2, 5);
-        assert!(s2);
+        assert!(
+            !s2,
+            "single transient background error should not trigger stale flag"
+        );
         assert_eq!(slot.stats().errors, 1);
+        assert!(slot.stats().in_error);
+
+        // Wait past retry cooldown and fail a 2nd consecutive time -> genuine outage.
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        let (v3, s3) = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Err(StatsError::Rpc("node still unreachable".into()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(v3, 5);
+        assert!(!s3, "2nd failure is still in flight on the spawning call");
+
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        // Subsequent caller now sees `is_stale = true` after 2 consecutive errors.
+        let (v4, s4) = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Ok(99)
+            })
+            .await
+            .unwrap();
+        assert_eq!(v4, 5);
+        assert!(s4, "sustained failures must surface is_stale = true");
+        assert_eq!(slot.stats().errors, 2);
+
+        // Once retry cooldown passes and upstream recovers, stale clears.
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        let _ = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Ok(42)
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        let (v5, s5) = slot
+            .get_or_fetch_swr_with_policy(ttl, grace, cooldown, || async {
+                Ok(100)
+            })
+            .await
+            .unwrap();
+        assert_eq!(v5, 42);
+        assert!(!s5, "recovery must clear stale state");
+        assert!(!slot.stats().in_error);
     }
 
     #[tokio::test]

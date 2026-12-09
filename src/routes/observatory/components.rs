@@ -169,18 +169,19 @@ pub fn NodeStatusBanner() -> impl IntoView {
     let live_ctx = expect_context::<super::shared::LiveContext>();
     let state = expect_context::<super::shared::ObservatoryState>();
     let connected = live_ctx.connected;
+    let node_unhealthy = live_ctx.node_unhealthy;
     let last_updated = live_ctx.last_updated;
     let live = live_ctx.live;
     let cached_live = state.cached_live;
-    // Suppress until the live resource has resolved at least once, so the
-    // banner does not flash during the brief initial-load window where
-    // `connected` is still its default `false`.
+    // Suppress until the live resource has resolved at least once, and gate on
+    // the shared debounced `node_unhealthy` signal so brief hiccups (tab wake,
+    // deploy swap, single Core validation stall) never flash the banner.
     let show = Signal::derive(move || {
         if live.get().is_none() {
             return false;
         }
         let stale = cached_live.get().map(|s| s.stale).unwrap_or(false);
-        !connected.get() || stale
+        node_unhealthy.get() && (!connected.get() || stale)
     });
     view! {
         <Show when=move || show.get()>
