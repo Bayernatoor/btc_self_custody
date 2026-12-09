@@ -485,6 +485,16 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
             if (_hb._historyRaf) { cancelAnimationFrame(_hb._historyRaf); _hb._historyRaf = null; }
             var ps = _hb._pendingSnapshot;
             _hb._pendingSnapshot = null;
+            if (ps.stagingSeg && ps.stagingSeg.blips) {
+                for (var sbi = 0; sbi < ps.stagingSeg.blips.length; sbi++) {
+                    var sBlp = ps.stagingSeg.blips[sbi];
+                    if (sBlp && sBlp.txid && _hb._deferredDetails && _hb._deferredDetails.has(sBlp.txid)) {
+                        updateBlipMetadata(sBlp, _hb._deferredDetails.get(sBlp.txid));
+                        _hb._deferredDetails.delete(sBlp.txid);
+                    }
+                    appendRemaining(sBlp);
+                }
+            }
             for (var psi = ps.nextIdx; psi < ps.items.length; psi++) {
                 var sItem = ps.items[psi];
                 if (sItem && sItem.tx && ps.buildBlip) {
@@ -1302,7 +1312,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
         if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
         placeChunk(true);
     };
-    placeChunk(false);
+    placeChunk(!!_hb._instantCarry);
 }
 // Exposed for the block-reveal sequencer (heartbeat-render.js), which re-lays the
 // carried leftovers during the relay beat with a stagger matched to the camera follow.
@@ -1654,9 +1664,12 @@ function _recoverTimelineInner(_hb, gapSecs) {
     // them stranded zoomed in on an old block spike.
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(true);
 
-    // If a chunked post-block carry paused mid-fill while the screen/tab was
-    // idle and no newer block supersedes it, drain the remaining columns now so
-    // waking up never leaves a half-filled blue cliff + empty carry void.
+    // If a staged resync or chunked post-block carry paused mid-fill while the
+    // screen/tab was idle and no newer block supersedes it, drain the remaining
+    // columns now so waking up never leaves a half-filled blue cliff + empty void.
+    if (_hb._pendingSnapshot && typeof _hb._pendingSnapshot.flushAll === 'function') {
+        _hb._pendingSnapshot.flushAll();
+    }
     if (_hb._pendingCarry && typeof _hb._pendingCarry.flushAll === 'function') {
         _hb._pendingCarry.flushAll();
     }

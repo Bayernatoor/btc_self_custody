@@ -3288,6 +3288,195 @@ runScenario('34. Overnight resync compresses active reveal flatline & recoverTim
         `recoverTimeline must synchronously flush paused _pendingCarry (placed=${liveSeg.blips.length}, pending=${!!s._pendingCarry})`);
 });
 
+// ── Scenario 35: Hidden-tab return zero-sweep staging, settled isDrop=false rendering & smooth zoom tone ──
+runScenario('35. Staged visible resync atomic swap, instant hidden catch-up, isDrop=false & smooth zoom luminance', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 35a. Heavy visible resync stages off-screen so liveSeg is never wiped blank or swept left-to-right,
+    //      applies mid-stage removals, preserves brand-new live arrivals, and swaps atomically on completion.
+    document.hidden = false;
+    const s = resetState({ virtualX: 800, zoom: 1.6, width: 1440, height: 600, autoFollow: true });
+    const liveSeg = s.timeline[0];
+    liveSeg.x_start = 0;
+    sse.ensureSegMaps(liveSeg);
+    for (let i = 0; i < 600; i++) {
+        const oldB = sse.buildBlip({
+            txid: txid(700000 + i), fee: 200, vsize: 200, value: 50000,
+            first_seen: nowSec - 120, flags: 0,
+        }, (i % 100) * 5, (i % 100) * 5, 0, nowSec - 120, false);
+        sse.registerBlipInSeg(liveSeg, oldB);
+    }
+    assert(liveSeg._blipsByTxid.size === 600, 'precondition: 600 existing bricks on liveSeg');
+
+    const resyncTxs = [];
+    for (let i = 0; i < 4800; i++) {
+        resyncTxs.push([txid(710000 + i), nowSec - 600 + (i % 500), 400, 200, 50000, 0, '', 0]);
+    }
+    const resyncPayload = JSON.stringify({
+        transactions: resyncTxs,
+        recent_blocks: [],
+        pending_blocks: [],
+        recent_confirmations: [],
+        coverage: { status: 'complete' },
+    });
+    sse.hbV2InstallSnapshot(resyncPayload, true);
+    assert(liveSeg._blipsByTxid.size === 600 && s._pendingSnapshot && s._pendingSnapshot.stagingSeg,
+        `35a: visible heavy resync must keep existing liveSeg intact while staging off-screen (live=${liveSeg._blipsByTxid.size}, staged=${s._pendingSnapshot && s._pendingSnapshot.stagingSeg ? s._pendingSnapshot.stagingSeg._blipsByTxid.size : 0})`);
+
+    // Mid-stage removal of an already-staged txid AND a brand-new live arrival must both be respected on swap.
+    const victimMidStage = txid(710005);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_remove', txids: [victimMidStage] }));
+    const brandNewId = txid(799999);
+    const brandNewBlip = sse.buildBlip({
+        txid: brandNewId, fee: 800, vsize: 200, value: 75000,
+        first_seen: nowSec, flags: 0,
+    }, 790, 790, 0, nowSec, true);
+    sse.registerBlipInSeg(liveSeg, brandNewBlip);
+
+    drainRafs();
+    assert(s._pendingSnapshot === null && s._historyRaf === null, '35a: staged resync should clear pending state on commit');
+    assert(!liveSeg._blipsByTxid.has(victimMidStage), '35a: tx removed mid-stage must not resurrect on swap');
+    assert(liveSeg._blipsByTxid.has(brandNewId), '35a: brand-new live tx arriving mid-stage must survive swap');
+    assert(liveSeg._blipsByTxid.size === 4800, `35a: expected 4800 - 1 + 1 = 4800 bricks after atomic swap, got ${liveSeg._blipsByTxid.size}`);
+    assert(liveSeg._blipsByTxid.get(txid(710000)).isDrop === false, '35a: resync bricks must carry isDrop=false');
+
+    // 35b. Hidden-tab catchUpBlocks (_instantCarry) finishes synchronously in 1 pass (zero chunked left-to-right paint).
+    const sHid = resetState({ virtualX: 1200, zoom: 1.6, width: 1440, height: 600, autoFollow: true });
+    const preSeg = sHid.timeline[0];
+    preSeg.x_start = 0;
+    sse.ensureSegMaps(preSeg);
+    for (let i = 0; i < 5500; i++) {
+        const b = sse.buildBlip({
+            txid: txid(720000 + i), fee: 200, vsize: 200, value: 50000,
+            first_seen: nowSec - 200, flags: 0,
+        }, (i % 200) * 5, (i % 200) * 5, 0, nowSec - 200, false);
+        sse.registerBlipInSeg(preSeg, b);
+    }
+    document.hidden = true;
+    const blkHash = '0000000000000000000000000000000000000000000000000000000000035001';
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_inclusion', hash: blkHash, height: 980001,
+        confirmed_txids: [txid(720000), txid(720001)],
+    }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details', hash: blkHash, height: 980001,
+        timestamp: nowSec - 15, observed_at: nowSec - 15,
+        tx_count: 2, total_fees: 400, size: 1000, weight: 4000, miner: 'TestPool',
+    }));
+    document.hidden = false;
+    window._hbRecoverTimeline(60);
+    const postSeg = sHid.timeline[sHid.timeline.length - 1];
+    assert(sHid._pendingCarry === null && sHid._carryRaf === null,
+        '35b: hidden-tab catchUpBlocks must place carried leftovers synchronously without chunked rAF sweep');
+    assert(postSeg._blipsByTxid.size === 5498,
+        `35b: expected all 5498 surviving bricks settled immediately on tab return, got ${postSeg._blipsByTxid.size}`);
+
+    // 35c. Renderer respects isDrop=false (zero sky-drop at age=0) across LOD, Batched, and Detailed (zoom > 4).
+    const baseline = 300;
+    const makeSpy = () => {
+        const fills = [];
+        let curFill = '';
+        let curRects = [];
+        let pathMinX = Infinity, pathMinY = Infinity, pathMaxX = -Infinity, pathMaxY = -Infinity;
+        const trackPt = (x, y) => {
+            if (x < pathMinX) pathMinX = x;
+            if (y < pathMinY) pathMinY = y;
+            if (x > pathMaxX) pathMaxX = x;
+            if (y > pathMaxY) pathMaxY = y;
+        };
+        return {
+            fills,
+            ctx: {
+                save() {}, restore() {}, closePath() {}, stroke() {}, strokeRect() {}, setLineDash() {},
+                fillText() {}, measureText() { return { width: 10 }; },
+                createLinearGradient() { return { addColorStop() {} }; },
+                beginPath() { curRects = []; pathMinX = Infinity; pathMinY = Infinity; pathMaxX = -Infinity; pathMaxY = -Infinity; },
+                moveTo(x, y) { trackPt(x, y); },
+                lineTo(x, y) { trackPt(x, y); },
+                arcTo(x1, y1, x2, y2) { trackPt(x1, y1); trackPt(x2, y2); },
+                quadraticCurveTo(x1, y1, x2, y2) { trackPt(x1, y1); trackPt(x2, y2); },
+                rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+                fill() {
+                    if (curRects.length > 0) {
+                        fills.push({ style: curFill, rects: curRects.slice() });
+                    } else if (isFinite(pathMinX) && pathMaxX > pathMinX && pathMaxY > pathMinY) {
+                        fills.push({ style: curFill, rects: [{ x: pathMinX, y: pathMinY, w: pathMaxX - pathMinX, h: pathMaxY - pathMinY }] });
+                    }
+                },
+                fillRect(x, y, w, h) { fills.push({ style: curFill, rects: [{ x, y, w, h }] }); },
+                get fillStyle() { return curFill; }, set fillStyle(v) { curFill = v; },
+                get strokeStyle() { return ''; }, set strokeStyle(_) {},
+                set lineWidth(_) {},
+                set font(_) {}, set textAlign(_) {}, set textBaseline(_) {},
+                get globalAlpha() { return 1; }, set globalAlpha(_) {},
+            },
+        };
+    };
+
+    const sRen = resetState({ virtualX: 500, viewOffset: 0, zoom: 1.6, width: 1200, height: 600 });
+    const rSeg = sRen.timeline[0];
+    rSeg.x_start = 0;
+    sse.ensureSegMaps(rSeg);
+    const settledB = sse.buildBlip({
+        txid: txid(730001), fee: 200, vsize: 200, value: 50000,
+        first_seen: nowSec, flags: 0,
+    }, 100, 100, 0, nowSec, false);
+    settledB.brickH = 4;
+    settledB.height = 4;
+    sse.registerBlipInSeg(rSeg, settledB);
+
+    for (const [label, z, forceLod] of [['LOD', 0.2, true], ['Batched', 1.6, false], ['Detailed', 6.0, false]]) {
+        sRen.zoom = z;
+        rSeg._loadFillCount = forceLod ? 200000 : 1;
+        const spy = makeSpy();
+        render.drawFlatlineSegment(spy.ctx, rSeg, 500, 0, 500, baseline, '#00e676', true, nowSec, 60, true);
+        const brickPasses = spy.fills.filter((f) => f.style.startsWith(settledB.color));
+        assert(brickPasses.length >= 1 && brickPasses[0].rects.length >= 1, `35c (${label}): expected settled brick draw`);
+        const rect0 = brickPasses[0].rects[0];
+        const expectedBottom = baseline;
+        const actualBottom = rect0.y + rect0.h;
+        assert(Math.abs(actualBottom - expectedBottom) < 2.0,
+            `35c (${label}): isDrop=false brick at age=0 must sit on baseline (bottom=${actualBottom.toFixed(2)}, baseline=${expectedBottom})`);
+    }
+    rSeg._loadFillCount = 0;
+
+    // 35d. Zoom-in geometry & effective luminance must be smooth from 0.25x -> 4.20x (no 0.56x/0.80x/4.0x darkening snap).
+    const parseAlpha = (rgbaStr) => {
+        const m = rgbaStr.match(/,\s*([0-9.]+)\s*\)$/);
+        return m ? parseFloat(m[1]) : 1;
+    };
+    let prevSample = null;
+    let minIntroLum = Infinity;
+    for (let zi = 25; zi <= 420; zi += 2) {
+        const z = zi / 100;
+        sRen.zoom = z;
+        const spy = makeSpy();
+        render.drawFlatlineSegment(spy.ctx, rSeg, 500, 0, 500, baseline, '#00e676', true, nowSec + 5, 60, true);
+        const brickPass = spy.fills.find((f) => f.style.startsWith(settledB.color));
+        assert(brickPass && brickPass.rects.length === 1, `35d: missing brick fill at zoom=${z}`);
+        const rc = brickPass.rects[0];
+        const alpha = parseAlpha(brickPass.style);
+        const hScale = timeline.brickHeightScale(z);
+        const cellW = 5 * z;
+        const cellH = 4 * hScale;
+        const wCov = Math.min(1, rc.w / cellW);
+        const hCov = Math.min(1, rc.h / cellH);
+        const effLum = wCov * hCov * alpha;
+        if (z <= 1.60 && effLum < minIntroLum) minIntroLum = effLum;
+        if (prevSample) {
+            assert(Math.abs(effLum - prevSample.effLum) < 0.035,
+                `35d: brightness snap between zoom=${prevSample.z} (${prevSample.effLum.toFixed(3)}) and ${z} (${effLum.toFixed(3)})`);
+            assert(Math.abs(wCov - prevSample.wCov) < 0.045,
+                `35d: horizontal width snap between zoom=${prevSample.z} (${prevSample.wCov.toFixed(3)}) and ${z} (${wCov.toFixed(3)})`);
+            assert(Math.abs(hCov - prevSample.hCov) < 0.045,
+                `35d: vertical height snap between zoom=${prevSample.z} (${prevSample.hCov.toFixed(3)}) and ${z} (${hCov.toFixed(3)})`);
+        }
+        prevSample = { z, effLum, wCov, hCov };
+    }
+    assert(minIntroLum >= 0.60,
+        `35d: intro zoom luminance must stay >= 0.60 (got ${minIntroLum.toFixed(3)})`);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);
