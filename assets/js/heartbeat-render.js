@@ -18,10 +18,9 @@ var CTRL_BTNS = [
 var CTRL_BTN_SIZE = 32;
 var CTRL_BTN_GAP = 6;
 
-// Crisp fee-neutral platinum frame for Lookout Notables so brick fill always
-// communicates true fee rate while Notables remain immediately legible.
+// Crisp fee-neutral platinum frame for Lookout Notables at detailed zoom (> 4x)
+// so brick fill always communicates true fee rate while overview zoom stays clean.
 var NOTABLE_FRAME_STROKE = 'rgba(248, 250, 252, ';
-var NOTABLE_CROWN_FILL = 'rgba(255, 255, 255, ';
 // Distinct warm electric-yellow vertical left-edge stripe for live relative
 // fee overpayments (>= 4x current next-block fee & >= 15 sat/vB) — orthogonal
 // in both color and orientation to Notable platinum outer frames & top crowns.
@@ -1763,7 +1762,6 @@ var _poolLow = createColorPool();
 var _poolMid = createColorPool();
 var _poolSettled = createColorPool();
 var _poolNotable = createColorPool();
-var _poolNotableEdges = createRectBucket();
 var _poolOverpayTicks = createRectBucket();
 var _poolPkg1p1cRings = createRectBucket();
 var _poolSpotHalos = createRectBucket();
@@ -1998,7 +1996,6 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     resetColorPool(_poolDimmed);
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
-    _poolNotableEdges.len = 0;
     _poolSpotHalos.len = 0;
 
     if (rf > 0) {
@@ -2102,7 +2099,6 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                         var ny1 = nRuns[ni + 1];
                         var nrh = Math.max(2.0, ny1 - ny0);
                         pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1 - dropY, colW, nrh);
-                        pushRect(_poolNotableEdges, cx - colW * 0.5, baseline - ny1 - dropY, colW, nrh);
                     }
                 }
             }
@@ -2156,15 +2152,6 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
             flushColorPool(ctx, _poolSettled, (SEAMLESS_SETTLED_ALPHA * rf).toFixed(2));
         }
         flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
-        if (_poolNotableEdges.len > 0) {
-            var lodNeBuf = _poolNotableEdges.buf;
-            ctx.fillStyle = NOTABLE_CROWN_FILL + (0.78 * rf).toFixed(2) + ')';
-            ctx.beginPath();
-            for (var lni = 0; lni < _poolNotableEdges.len; lni += 4) {
-                ctx.rect(lodNeBuf[lni], lodNeBuf[lni + 1], Math.max(1.5, lodNeBuf[lni + 2]), 1.5);
-            }
-            ctx.fill();
-        }
         if (spotActive && !linFamilyLod) {
             flushSpotlightHalos(ctx, _poolSpotHalos, spotBand, spotXray, rf, 40);
         }
@@ -2224,7 +2211,6 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     resetColorPool(_poolMid);
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
-    _poolNotableEdges.len = 0;
     _poolOverpayTicks.len = 0;
     _poolPkg1p1cRings.len = 0;
     _poolSpotHalos.len = 0;
@@ -2368,9 +2354,6 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
             pushColorRect(_poolDimmed, baseColor, rx, ry, rw, rh);
         } else if (isNotable) {
             pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
-            if (sepT > 0.05 && rw >= 1.6 && rh >= 3) {
-                pushRect(_poolNotableEdges, rx, ry, rw, rh);
-            }
         } else if (spotMatchHere) {
             pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
         } else if (enterTier === 1) {
@@ -2416,28 +2399,9 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
     flushColorPool(ctx, _poolSettled, (settledAlpha * rf).toFixed(2));
 
-    // 2. Batched notable & spotlight-matched fills + fee-neutral platinum frame for Notables
+    // 2. Batched notable & spotlight-matched fills (clean fee-truthful bricks at <= 4x;
+    // crisp >= 2px platinum frame fades in only above 4x when inspecting detailed tiles).
     flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
-    var neLen = _poolNotableEdges.len;
-    if (neLen > 0) {
-        var neBuf = _poolNotableEdges.buf;
-        ctx.strokeStyle = NOTABLE_FRAME_STROKE + (0.78 * sepT * rf).toFixed(2) + ')';
-        ctx.lineWidth = Math.max(0.7, Math.min(1.15, zoom * 0.35));
-        ctx.beginPath();
-        for (var ei = 0; ei < neLen; ei += 4) {
-            ctx.rect(neBuf[ei], neBuf[ei + 1], neBuf[ei + 2], neBuf[ei + 3]);
-        }
-        ctx.stroke();
-        // Bright top crown inside each notable brick so it reads distinctly from normal bricks
-        ctx.fillStyle = NOTABLE_CROWN_FILL + (0.72 * sepT * rf).toFixed(2) + ')';
-        ctx.beginPath();
-        for (var ti = 0; ti < neLen; ti += 4) {
-            if (neBuf[ti + 2] >= 2.0 && neBuf[ti + 3] >= 5) {
-                ctx.rect(neBuf[ti] + 0.5, neBuf[ti + 1] + 0.5, neBuf[ti + 2] - 1, 1.5);
-            }
-        }
-        ctx.fill();
-    }
 
     // 2a. Batched vertical left-edge accent stripe for live relative fee overpayments
     // (orthogonal in color & orientation to Notable platinum frames/top crowns).
@@ -2838,23 +2802,23 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                             ctx.fillRect(rx + bevPad, ry + rh - 1.75, bevW, 1.25);
                         }
                     }
-                    // Notable txs: fee-truthful fill with a crisp platinum-white frame & top crown
+                    // Notable txs: smoothly fade in a crisp >= 2px rounded platinum frame
+                    // above 4x zoom (keeps overview/mid zoom pure & shimmer-free).
                     if (blip.notableType && !dimmedZoom) {
                         ctx.shadowBlur = 0;
-                        ctx.strokeStyle = NOTABLE_FRAME_STROKE + '0.92)';
-                        var notLw = Math.max(1.5, Math.min(2.6, zoom * 0.36));
-                        var notIns = notLw / 2;
-                        ctx.lineWidth = notLw;
-                        if (useRound) {
-                            ctx.beginPath();
-                            roundRect(ctx, rx + notIns, ry + notIns, Math.max(0.5, rw - notLw), Math.max(0.5, rh - notLw), Math.max(cornerR - notIns, 0));
-                            ctx.stroke();
-                        } else {
-                            ctx.strokeRect(rx + notIns, ry + notIns, Math.max(0.5, rw - notLw), Math.max(0.5, rh - notLw));
-                        }
-                        if (rw > 4 && rh > 6) {
-                            ctx.fillStyle = NOTABLE_CROWN_FILL + '0.68)';
-                            ctx.fillRect(rx + notLw, ry + notLw, Math.max(1, rw - notLw * 2), Math.min(2.5, Math.max(1.5, rh * 0.08)));
+                        var notFrameFade = Math.min(1, (zoom - 4) / 1.5);
+                        if (notFrameFade > 0.02) {
+                            var notLw = Math.max(2.0, Math.min(2.6, zoom * 0.36));
+                            var notIns = notLw / 2;
+                            ctx.strokeStyle = NOTABLE_FRAME_STROKE + (0.85 * notFrameFade).toFixed(3) + ')';
+                            ctx.lineWidth = notLw;
+                            if (useRound) {
+                                ctx.beginPath();
+                                roundRect(ctx, rx + notIns, ry + notIns, Math.max(0.5, rw - notLw), Math.max(0.5, rh - notLw), Math.max(cornerR - notIns, 0));
+                                ctx.stroke();
+                            } else {
+                                ctx.strokeRect(rx + notIns, ry + notIns, Math.max(0.5, rw - notLw), Math.max(0.5, rh - notLw));
+                            }
                         }
                     }
                     ctx.shadowBlur = 0;
