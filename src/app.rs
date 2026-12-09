@@ -178,8 +178,8 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
 
     view! {
-        <Title text="We Hodl BTC - Bitcoin Self-Custody Guides & Blockchain Analytics"/>
-        <Meta name="description" content="Free Bitcoin self-custody guides and The Bitcoin Observatory: 77 interactive blockchain charts, live mempool Heartbeat, notable transaction archive, and Horizon consensus tracking."/>
+        <Title text="We Hodl BTC - The Bitcoin Observatory & Self-Custody Guides"/>
+        <Meta name="description" content="The Bitcoin Observatory and free Bitcoin self-custody guides: interactive blockchain charts, live mempool Heartbeat, The Lookout notable transaction archive, and Horizon consensus tracking from an archival Bitcoin Core node."/>
         <Meta name="keywords" content="Bitcoin, self-custody, hardware wallet, Sparrow Wallet, multisig, Bitcoin security, blockchain analytics, Bitcoin charts, mining difficulty, SegWit, Taproot, BIP signaling, mempool, Bitcoin node"/>
 
         <Router>

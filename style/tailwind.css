@@ -962,6 +962,14 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   animation: readings-row-flash 1.5s ease-out both;
 }
 
+.hp-hero-glow {
+  background: radial-gradient(
+    ellipse 78% 46% at 50% 10%,
+    rgba(30, 96, 152, 0.34) 0%,
+    rgba(18, 60, 100, 0) 72%
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   .readings-tick-a,
   .readings-tick-b,

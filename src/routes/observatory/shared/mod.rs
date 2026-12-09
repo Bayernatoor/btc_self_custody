@@ -703,7 +703,15 @@ pub fn ObservatoryNav() -> impl IntoView {
                         }}
                     </a>
 
-                    <div node_ref=site_menu_ref class="relative shrink-0">
+                    <div
+                        node_ref=site_menu_ref
+                        class="relative shrink-0"
+                        on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                            if ev.key() == "Escape" && site_menu_open.get() {
+                                set_site_menu_open.set(false);
+                            }
+                        }
+                    >
                         <button
                             id="obs-site-switcher-btn"
                             type="button"
@@ -711,83 +719,130 @@ pub fn ObservatoryNav() -> impl IntoView {
                             aria-haspopup="menu"
                             aria-expanded=move || site_menu_open.get().to_string()
                             title="Site navigation (Home, Guides, Help Desk, About)"
-                            class="inline-flex items-center justify-center w-8 h-8 text-white/85 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                            class=move || {
+                                if site_menu_open.get() {
+                                    "inline-flex items-center justify-center w-10 h-10 -mr-1.5 text-[#f7931a] bg-white/[0.10] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                                } else {
+                                    "inline-flex items-center justify-center w-10 h-10 -mr-1.5 text-white/85 hover:text-white hover:bg-white/[0.08] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                                }
+                            }
                             on:click=move |_| set_site_menu_open.update(|v| *v = !*v)
                         >
-                            <svg
-                                class="w-4 h-4 pointer-events-none transition-transform duration-200"
-                                class:rotate-90=move || site_menu_open.get()
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                                stroke-width="2"
-                                aria-hidden="true"
-                            >
-                                <path
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    d="M4 6h16M4 12h16M4 18h16"
-                                    class:hidden=move || site_menu_open.get()
-                                />
-                                <path
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    d="M6 18L18 6M6 6l12 12"
-                                    class:hidden=move || !site_menu_open.get()
-                                />
-                            </svg>
+                            <span class="relative w-[18px] h-[14px] pointer-events-none" aria-hidden="true">
+                                <span class=move || {
+                                    if site_menu_open.get() {
+                                        "absolute left-0 top-[6px] w-full h-[1.75px] rounded-full bg-current rotate-45 transition-all duration-200 origin-center"
+                                    } else {
+                                        "absolute left-0 top-0 w-full h-[1.75px] rounded-full bg-current transition-all duration-200 origin-center"
+                                    }
+                                }></span>
+                                <span class=move || {
+                                    if site_menu_open.get() {
+                                        "absolute right-0 top-[6px] w-full h-[1.75px] rounded-full bg-current opacity-0 scale-x-0 transition-all duration-200"
+                                    } else {
+                                        "absolute right-0 top-[6px] w-[13px] h-[1.75px] rounded-full bg-current transition-all duration-200"
+                                    }
+                                }></span>
+                                <span class=move || {
+                                    if site_menu_open.get() {
+                                        "absolute left-0 top-[6px] w-full h-[1.75px] rounded-full bg-current -rotate-45 transition-all duration-200 origin-center"
+                                    } else {
+                                        "absolute left-0 top-[12px] w-full h-[1.75px] rounded-full bg-current transition-all duration-200 origin-center"
+                                    }
+                                }></span>
+                            </span>
                         </button>
 
                         // Right-anchored site navigation popover (mirrors NavBar dropdown)
                         <div
                             role="menu"
-                            class="absolute right-0 top-full mt-2 w-56 bg-[#0d2137] border border-white/15 rounded-xl shadow-2xl ring-1 ring-black/25 p-1.5 z-50"
+                            class="absolute right-0 top-full mt-2.5 z-50 w-72 overflow-hidden"
                             class:hidden=move || !site_menu_open.get()
                         >
-                        <a
-                            href="/"
-                            role="menuitem"
-                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                            on:click=move |_| set_site_menu_open.set(false)
-                        >
-                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5M5.25 9.75V19.5a1.5 1.5 0 001.5 1.5h3.75v-6h3v6h3.75a1.5 1.5 0 001.5-1.5V9.75"/>
-                            </svg>
-                            <span>"Home"</span>
-                        </a>
-                        <a
-                            href="/guides"
-                            role="menuitem"
-                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                            on:click=move |_| set_site_menu_open.set(false)
-                        >
-                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
-                            </svg>
-                            <span>"Self-Custody Guides"</span>
-                        </a>
-                        <a
-                            href="/faq"
-                            role="menuitem"
-                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                            on:click=move |_| set_site_menu_open.set(false)
-                        >
-                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                            </svg>
-                            <span>"Help Desk"</span>
-                        </a>
-                        <a
-                            href="/about"
-                            role="menuitem"
-                            class="group flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium text-white/85 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                            on:click=move |_| set_site_menu_open.set(false)
-                        >
-                            <svg class="w-4 h-4 text-[#f7931a]/80 group-hover:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                            </svg>
-                            <span>"About"</span>
-                        </a>
+                            <div class="bg-[#0a1a2d]/95 backdrop-blur-md border border-white/15 rounded-2xl shadow-[0_24px_60px_rgba(0,0,0,0.48)] ring-1 ring-white/[0.05] p-2 animate-slidedown">
+                                // Primary destinations
+                                <div class="space-y-1">
+                                    <a
+                                        href="/"
+                                        role="menuitem"
+                                        class="group flex items-center gap-3 px-2.5 py-2.5 rounded-xl border border-transparent text-white/90 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        on:click=move |_| set_site_menu_open.set(false)
+                                    >
+                                        <span class="w-8 h-8 rounded-lg bg-[#f7931a]/12 border border-[#f7931a]/25 flex items-center justify-center shrink-0">
+                                            <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5M5.25 9.75V19.5a1.5 1.5 0 001.5 1.5h3.75v-6h3v6h3.75a1.5 1.5 0 001.5-1.5V9.75"/>
+                                            </svg>
+                                        </span>
+                                        <span class="min-w-0 flex-1">
+                                            <span class="block text-[13.5px] font-semibold leading-tight group-hover:text-[#f4a949] transition-colors">
+                                                "Home"
+                                            </span>
+                                            <span class="block text-[11px] text-white/50 leading-snug mt-0.5">
+                                                "Front door & project overview"
+                                            </span>
+                                        </span>
+                                        <span class="text-xs text-white/30 group-hover:text-[#f7931a] transition-colors shrink-0" aria-hidden="true">
+                                            "\u{2192}"
+                                        </span>
+                                    </a>
+
+                                    <a
+                                        href="/guides"
+                                        role="menuitem"
+                                        class="group flex items-center gap-3 px-2.5 py-2.5 rounded-xl border border-transparent text-white/90 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        on:click=move |_| set_site_menu_open.set(false)
+                                    >
+                                        <span class="w-8 h-8 rounded-lg bg-[#f7931a]/12 border border-[#f7931a]/25 flex items-center justify-center shrink-0">
+                                            <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
+                                            </svg>
+                                        </span>
+                                        <span class="min-w-0 flex-1">
+                                            <span class="block text-[13.5px] font-semibold leading-tight group-hover:text-[#f4a949] transition-colors">
+                                                "Self-Custody Guides"
+                                            </span>
+                                            <span class="block text-[11px] text-white/50 leading-snug mt-0.5">
+                                                "Step-by-step wallet walkthroughs"
+                                            </span>
+                                        </span>
+                                        <span class="text-xs text-white/30 group-hover:text-[#f7931a] transition-colors shrink-0" aria-hidden="true">
+                                            "\u{2192}"
+                                        </span>
+                                    </a>
+                                </div>
+
+                                <div class="my-1.5 border-t border-white/10"></div>
+
+                                // Secondary pages (aligned on the same w-8 icon rail)
+                                <div class="space-y-0.5">
+                                    <a
+                                        href="/faq"
+                                        role="menuitem"
+                                        class="group flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-white/80 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        on:click=move |_| set_site_menu_open.set(false)
+                                    >
+                                        <span class="w-8 h-8 rounded-lg bg-white/[0.05] border border-white/10 group-hover:bg-[#f7931a]/10 group-hover:border-[#f7931a]/30 flex items-center justify-center shrink-0 transition-colors">
+                                            <svg class="w-4 h-4 text-white/60 group-hover:text-[#f7931a] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                            </svg>
+                                        </span>
+                                        <span>"Help Desk"</span>
+                                    </a>
+                                    <a
+                                        href="/about"
+                                        role="menuitem"
+                                        class="group flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-white/80 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        on:click=move |_| set_site_menu_open.set(false)
+                                    >
+                                        <span class="w-8 h-8 rounded-lg bg-white/[0.05] border border-white/10 group-hover:bg-[#f7931a]/10 group-hover:border-[#f7931a]/30 flex items-center justify-center shrink-0 transition-colors">
+                                            <svg class="w-4 h-4 text-white/60 group-hover:text-[#f7931a] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                            </svg>
+                                        </span>
+                                        <span>"About"</span>
+                                    </a>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
