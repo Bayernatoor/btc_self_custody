@@ -1002,13 +1002,13 @@ pub fn parse_native_block(
                                     if let Some(m) =
                                         script_parse::classify_pq_script(
                                             leaf_script,
+                                            true,
                                         )
                                     {
-                                        if view_pq_match.is_none_or(|e| {
-                                            m.script_bytes > e.script_bytes
-                                        }) {
-                                            view_pq_match = Some(m);
-                                        }
+                                        script_parse::update_pq_match(
+                                            &mut view_pq_match,
+                                            m,
+                                        );
                                     }
                                 }
                             }
@@ -1042,12 +1042,13 @@ pub fn parse_native_block(
                         push_ns(&mut view_ns_reasons, "p2wsh_policy");
                     }
                     if ws.len() >= 300 {
-                        if let Some(m) = script_parse::classify_pq_script(ws) {
-                            if view_pq_match
-                                .is_none_or(|e| m.script_bytes > e.script_bytes)
-                            {
-                                view_pq_match = Some(m);
-                            }
+                        if let Some(m) =
+                            script_parse::classify_pq_script(ws, false)
+                        {
+                            script_parse::update_pq_match(
+                                &mut view_pq_match,
+                                m,
+                            );
                         }
                     }
                 }
@@ -1138,12 +1139,10 @@ pub fn parse_native_block(
                 }
             }
             if !is_op_return && raw_spk.len() >= 300 {
-                if let Some(m) = script_parse::classify_pq_script(raw_spk) {
-                    if view_pq_match
-                        .is_none_or(|e| m.script_bytes > e.script_bytes)
-                    {
-                        view_pq_match = Some(m);
-                    }
+                if let Some(m) =
+                    script_parse::classify_pq_script(raw_spk, false)
+                {
+                    script_parse::update_pq_match(&mut view_pq_match, m);
                 }
             }
             let spk_hash = hash_script_pubkey(raw_spk);

@@ -53,12 +53,12 @@ pub struct BackfillReport {
     pub txs_scanned: u64,
     pub notable_total: u64,
     /// Counts per Lookout category:
-    /// `[whale, fee_outlier, consol, fan_out, inscr, op_ret, dormant, non_standard, quantum_safe]`.
-    pub by_flag: [u64; 9],
+    /// `[whale, fee_outlier, consol, fan_out, inscr, op_ret, dormant, non_standard, quantum_safe, tapscript_vm]`.
+    pub by_flag: [u64; 10],
     pub op_return_dups_suppressed: u64,
 }
 
-const REPORT_FLAG_BITS: [u32; 9] = [
+const REPORT_FLAG_BITS: [u32; 10] = [
     TxFlags::WHALE,
     TxFlags::FEE_OUTLIER,
     TxFlags::CONSOLIDATION,
@@ -68,6 +68,7 @@ const REPORT_FLAG_BITS: [u32; 9] = [
     TxFlags::DORMANT_COIN,
     TxFlags::NON_STANDARD,
     TxFlags::QUANTUM_SAFE,
+    TxFlags::TAPSCRIPT_VM,
 ];
 
 impl BackfillReport {
@@ -156,19 +157,6 @@ pub fn parse_block_v3(
 fn push_unique_reason(reasons: &mut Vec<&'static str>, code: &'static str) {
     if !reasons.contains(&code) {
         reasons.push(code);
-    }
-}
-
-fn update_pq_match(
-    slot: &mut Option<script_parse::PqScriptMatch>,
-    candidate: script_parse::PqScriptMatch,
-) {
-    let replace = match slot {
-        None => true,
-        Some(existing) => candidate.script_bytes > existing.script_bytes,
-    };
-    if replace {
-        *slot = Some(candidate);
     }
 }
 
@@ -349,9 +337,10 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                                                 if let Some(m) =
                                                     script_parse::classify_pq_script(
                                                         &leaf_script,
+                                                        true,
                                                     )
                                                 {
-                                                    update_pq_match(
+                                                    script_parse::update_pq_match(
                                                         &mut pq_match,
                                                         m,
                                                     );
@@ -396,10 +385,10 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                     if ws_len >= 300 {
                         if let Some(ws_bytes) = script_parse::decode_hex(ws_hex)
                         {
-                            if let Some(m) =
-                                script_parse::classify_pq_script(&ws_bytes)
-                            {
-                                update_pq_match(&mut pq_match, m);
+                            if let Some(m) = script_parse::classify_pq_script(
+                                &ws_bytes, false,
+                            ) {
+                                script_parse::update_pq_match(&mut pq_match, m);
                             }
                         }
                     }
@@ -464,8 +453,10 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
 
             // Bare output PQ script check (e.g. direct hash-sig output >= 300 B).
             if !is_op_return && spk_bytes.len() >= 300 {
-                if let Some(m) = script_parse::classify_pq_script(&spk_bytes) {
-                    update_pq_match(&mut pq_match, m);
+                if let Some(m) =
+                    script_parse::classify_pq_script(&spk_bytes, false)
+                {
+                    script_parse::update_pq_match(&mut pq_match, m);
                 }
             }
 
@@ -1550,6 +1541,7 @@ mod tests {
             (TxFlags::DORMANT_COIN, "idx_notable_flag_dormant"),
             (TxFlags::NON_STANDARD, "idx_notable_flag_non_standard"),
             (TxFlags::QUANTUM_SAFE, "idx_notable_flag_quantum_safe"),
+            (TxFlags::TAPSCRIPT_VM, "idx_notable_flag_tapscript_vm"),
         ] {
             let p: String = conn
                 .query_row(

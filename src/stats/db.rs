@@ -475,7 +475,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
                 ))?;
             }
         }
-        // Nine partial indexes matching literal bitmask predicates in
+        // Ten partial indexes matching literal bitmask predicates in
         // query_notable_txs / count_notable_txs for sub-ms category seeks,
         // plus effective_value_usd and dormant coin-age leaderboard indexes.
         // (`idx_notable_flag_round` for retired bit 5 is dropped by the startup
@@ -490,6 +490,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              CREATE INDEX IF NOT EXISTS idx_notable_flag_dormant      ON notable_txs(first_seen DESC) WHERE (flags & 1048576) != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_non_standard ON notable_txs(first_seen DESC) WHERE (flags & 2097152) != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_flag_quantum_safe ON notable_txs(first_seen DESC) WHERE (flags & 4194304) != 0;
+             CREATE INDEX IF NOT EXISTS idx_notable_flag_tapscript_vm ON notable_txs(first_seen DESC) WHERE (flags & 67108864) != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_dormant_age       ON notable_txs(coin_age_blocks DESC, first_seen DESC) WHERE (flags & 1048576) != 0;
              CREATE INDEX IF NOT EXISTS idx_notable_eff_value_usd     ON notable_txs(effective_value_usd DESC, first_seen DESC);
              CREATE TABLE IF NOT EXISTS daily_prices (
@@ -503,8 +504,53 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
                  tip_at_start       INTEGER NOT NULL,
                  next_chunk_end     INTEGER NOT NULL,
                  updated_at         INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS schema_migrations (
+                 name       TEXT PRIMARY KEY,
+                 applied_at INTEGER NOT NULL
              );",
         )?;
+
+        // One-shot migration: reclassify pre-split Tapscript BitVM2 / Winternitz
+        // hash-ladder rows from `quantum_safe` (bit 22) to `tapscript_vm` (bit 26).
+        // Gated by `schema_migrations` so future large non-Taproot bare/P2WSH
+        // PQ spends are never reclassified on subsequent restarts.
+        const PQ_SPLIT_MIGRATION: &str = "split_pq_and_tapscript_vm_v1";
+        let already_migrated: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = ?1)",
+                params![PQ_SPLIT_MIGRATION],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            != 0;
+        if !already_migrated {
+            conn.execute_batch(
+                "SAVEPOINT pq_split_migration;
+                 UPDATE notable_txs
+                 SET
+                     flags = (flags & ~4194304) | 67108864,
+                     notable_type = CASE
+                         WHEN notable_type = 'quantum_safe' THEN 'tapscript_vm'
+                         ELSE notable_type
+                     END,
+                     detail_meta = CASE
+                         WHEN detail_meta IS NOT NULL AND json_valid(detail_meta)
+                         THEN json_set(detail_meta, '$.pq_family', 'tapscript_hash_ladder')
+                         ELSE detail_meta
+                     END
+                 WHERE (flags & 4194304) != 0
+                   AND detail_meta IS NOT NULL
+                   AND json_valid(detail_meta)
+                   AND (
+                       CAST(json_extract(detail_meta, '$.pq_op_count') AS INTEGER) > 1000
+                       OR CAST(json_extract(detail_meta, '$.pq_script_bytes') AS INTEGER) > 10000
+                   );
+                 INSERT OR IGNORE INTO schema_migrations (name, applied_at)
+                 VALUES ('split_pq_and_tapscript_vm_v1', strftime('%s','now'));
+                 RELEASE pq_split_migration;",
+            )?;
+        }
     }
 
     // A height alone cannot identify which branch confirmed a historical row.
@@ -2332,10 +2378,11 @@ pub fn query_almanac_notable_txs(
          ORDER BY
             CASE
                 WHEN (flags & 4194304) != 0 THEN 0
-                WHEN (flags & 1048576) != 0 THEN 1
-                WHEN (flags & 2097152) != 0 THEN 2
-                WHEN (flags & 2) != 0 THEN 3
-                ELSE 4
+                WHEN (flags & 67108864) != 0 THEN 1
+                WHEN (flags & 1048576) != 0 THEN 2
+                WHEN (flags & 2097152) != 0 THEN 3
+                WHEN (flags & 2) != 0 THEN 4
+                ELSE 5
             END ASC,
             effective_value_usd DESC,
             value DESC
@@ -4914,6 +4961,7 @@ fn notable_type_predicate(notable_type: &str) -> Option<&'static str> {
         "dormant_coin" => Some("(flags & 1048576) != 0"),
         "non_standard" => Some("(flags & 2097152) != 0"),
         "quantum_safe" => Some("(flags & 4194304) != 0"),
+        "tapscript_vm" => Some("(flags & 67108864) != 0"),
         _ => None,
     }
 }
@@ -5278,6 +5326,11 @@ pub fn query_notable_top(
             "effective_value_usd DESC, first_seen DESC",
             true,
         ),
+        Some("tapscript_vm") => (
+            notable_type_predicate("tapscript_vm"),
+            "effective_value_usd DESC, first_seen DESC",
+            true,
+        ),
         // op_return_msg and unknown categories do not have a numeric leaderboard.
         _ => return Ok(Vec::new()),
     };
@@ -5355,7 +5408,9 @@ pub fn query_notable_stats(
            SUM(CASE WHEN (flags & 2097152) != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 2097152) != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 4194304) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 4194304) != 0 THEN effective_value_usd ELSE 0 END), 0)
+           COALESCE(SUM(CASE WHEN (flags & 4194304) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 67108864) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 67108864) != 0 THEN effective_value_usd ELSE 0 END), 0)
          FROM notable_txs"
     } else {
         "SELECT
@@ -5378,7 +5433,9 @@ pub fn query_notable_stats(
            SUM(CASE WHEN (flags & 2097152) != 0 THEN 1 ELSE 0 END),
            COALESCE(SUM(CASE WHEN (flags & 2097152) != 0 THEN effective_value_usd ELSE 0 END), 0),
            SUM(CASE WHEN (flags & 4194304) != 0 THEN 1 ELSE 0 END),
-           COALESCE(SUM(CASE WHEN (flags & 4194304) != 0 THEN effective_value_usd ELSE 0 END), 0)
+           COALESCE(SUM(CASE WHEN (flags & 4194304) != 0 THEN effective_value_usd ELSE 0 END), 0),
+           SUM(CASE WHEN (flags & 67108864) != 0 THEN 1 ELSE 0 END),
+           COALESCE(SUM(CASE WHEN (flags & 67108864) != 0 THEN effective_value_usd ELSE 0 END), 0)
          FROM notable_txs WHERE first_seen >= ?1"
     };
 
@@ -5395,6 +5452,7 @@ pub fn query_notable_stats(
             "dormant_coin",
             "non_standard",
             "quantum_safe",
+            "tapscript_vm",
         ];
         let mut by_type = Vec::new();
         for (i, slug) in slugs.iter().enumerate() {
@@ -7847,6 +7905,8 @@ pub fn query_readings_snapshot(
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 2097152) != 0 ORDER BY first_seen DESC LIMIT 4)
              UNION ALL
              SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 4194304) != 0 ORDER BY first_seen DESC LIMIT 4)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTABLE_SELECT_COLS} FROM notable_txs WHERE (flags & 67108864) != 0 ORDER BY first_seen DESC LIMIT 4)
          )
          GROUP BY txid
          ORDER BY first_seen DESC
@@ -11021,6 +11081,132 @@ mod tests {
         // quantum_safe ranks ahead of whale in Almanac notable highlights
         assert_eq!(rows[0].txid, tx_pq);
         assert_eq!(rows[1].txid, tx_whale);
+    }
+
+    #[test]
+    fn init_schema_migrates_legacy_tapscript_pq_rows_idempotently() {
+        let conn = setup_db();
+        let tx_pqsb = "11".repeat(32);
+        let tx_pqb_bare = "22".repeat(32);
+        let tx_bitvm_ops = "33".repeat(32);
+        let tx_bitvm_bytes = "44".repeat(32);
+        let q_bit = crate::stats::heartbeat_sync::TxFlags::QUANTUM_SAFE as i64;
+        let t_bit = crate::stats::heartbeat_sync::TxFlags::TAPSCRIPT_VM as i64;
+        let ns_bit = crate::stats::heartbeat_sync::TxFlags::NON_STANDARD as i64;
+
+        // Genuine Grind-PQ P2WSH (<=1000 ops & <=10KB)
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, detail_meta)
+             VALUES (?1, 'quantum_safe', ?2, 30066, 28.0, 30066, 28.0, 2384, 1191, 1, 1, 1700000001, 979436,
+                     '{\"pq_family\":\"grind_pq_p2wsh\",\"pq_script_bytes\":2686,\"pq_op_count\":636}')",
+            params![tx_pqsb, q_bit],
+        )
+        .unwrap();
+        // Genuine bare PQB v1 (<=1000 ops & <=10KB)
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, detail_meta)
+             VALUES (?1, 'quantum_safe', ?2, 100000, 90.0, 100000, 90.0, 1500, 700, 1, 1, 1700000002, 979115,
+                     '{\"pq_family\":\"pqb_v1\",\"pq_script_bytes\":2500,\"pq_op_count\":880}')",
+            params![tx_pqb_bare, q_bit | ns_bit],
+        )
+        .unwrap();
+        // Legacy-flagged BitVM2 Tapscript (3285 ops, 4679 B)
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, detail_meta)
+             VALUES (?1, 'quantum_safe', ?2, 11056800, 11700.0, 11056800, 11700.0, 15000, 2000, 378, 1, 1700000003, 899722,
+                     '{\"pq_family\":\"hash_sig_pq\",\"pq_script_bytes\":4679,\"pq_op_count\":3285}')",
+            params![tx_bitvm_ops, q_bit | ns_bit],
+        )
+        .unwrap();
+        // Legacy-flagged oversized Tapscript (>10KB)
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, detail_meta)
+             VALUES (?1, 'quantum_safe', ?2, 2898400, 3200.0, 2898400, 3200.0, 8000, 4000, 2, 2, 1700000004, 898457,
+                     '{\"pq_family\":\"hash_sig_pq\",\"pq_script_bytes\":15000,\"pq_op_count\":900}')",
+            params![tx_bitvm_bytes, q_bit],
+        )
+        .unwrap();
+
+        // Simulate a pre-migration DB (before `split_pq_and_tapscript_vm_v1` ran).
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE name = 'split_pq_and_tapscript_vm_v1'",
+            [],
+        )
+        .unwrap();
+
+        // Run init_schema twice to verify migration + idempotency.
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        // A future large non-Taproot bare/P2WSH PQ spend inserted AFTER the
+        // one-shot migration must stay `quantum_safe` across restarts.
+        let tx_future_large_pq = "55".repeat(32);
+        conn.execute(
+            "INSERT INTO notable_txs
+                (txid, notable_type, flags, value, value_usd, effective_value, effective_value_usd,
+                 fee, vsize, input_count, output_count, first_seen, confirmed_height, detail_meta)
+             VALUES (?1, 'quantum_safe', ?2, 500000, 450.0, 500000, 450.0, 4000, 3500, 1, 1, 1700000005, 985000,
+                     '{\"pq_family\":\"hash_sig_pq\",\"pq_script_bytes\":12000,\"pq_op_count\":1500}')",
+            params![tx_future_large_pq, q_bit],
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+
+        let fetch = |txid: &str| -> (String, i64, String) {
+            conn.query_row(
+                "SELECT notable_type, flags, detail_meta FROM notable_txs WHERE txid = ?1",
+                params![txid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+
+        let (nt1, fl1, dm1) = fetch(&tx_pqsb);
+        assert_eq!(nt1, "quantum_safe");
+        assert_eq!(fl1, q_bit);
+        assert!(dm1.contains("\"grind_pq_p2wsh\""));
+
+        let (nt2, fl2, dm2) = fetch(&tx_pqb_bare);
+        assert_eq!(nt2, "quantum_safe");
+        assert_eq!(fl2, q_bit | ns_bit);
+        assert!(dm2.contains("\"pqb_v1\""));
+
+        let (nt3, fl3, dm3) = fetch(&tx_bitvm_ops);
+        assert_eq!(nt3, "tapscript_vm");
+        assert_eq!(fl3, t_bit | ns_bit);
+        assert_eq!(fl3 & q_bit, 0);
+        assert!(dm3.contains("\"tapscript_hash_ladder\""));
+
+        let (nt4, fl4, dm4) = fetch(&tx_bitvm_bytes);
+        assert_eq!(nt4, "tapscript_vm");
+        assert_eq!(fl4, t_bit);
+        assert_eq!(fl4 & q_bit, 0);
+        assert!(dm4.contains("\"tapscript_hash_ladder\""));
+
+        let (nt5, fl5, dm5) = fetch(&tx_future_large_pq);
+        assert_eq!(nt5, "quantum_safe");
+        assert_eq!(fl5, q_bit);
+        assert!(dm5.contains("\"hash_sig_pq\""));
+
+        // Verify counts & top leaderboards stay completely separated.
+        assert_eq!(count_quantum_safe_notables(&conn).unwrap(), 3);
+        let pq_top =
+            query_notable_top(&conn, 0, 10, Some("quantum_safe"), false, false)
+                .unwrap();
+        assert_eq!(pq_top.len(), 3);
+        let vm_top =
+            query_notable_top(&conn, 0, 10, Some("tapscript_vm"), false, false)
+                .unwrap();
+        assert_eq!(vm_top.len(), 2);
+        assert_eq!(vm_top[0].txid, tx_bitvm_ops);
     }
 
     #[test]

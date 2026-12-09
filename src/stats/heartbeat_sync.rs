@@ -190,7 +190,8 @@ impl TxFlags {
         | Self::OP_RETURN_MSG
         | Self::DORMANT_COIN
         | Self::NON_STANDARD
-        | Self::QUANTUM_SAFE;
+        | Self::QUANTUM_SAFE
+        | Self::TAPSCRIPT_VM;
     pub const ALL: u32 = Self::NOTABLE_MASK;
 
     // Protocol & X-Ray flags (bits 7..=17)
@@ -243,6 +244,10 @@ impl TxFlags {
     /// equal spendable outputs of at least `10,000` sats, matching
     /// `detect_coinjoin`).
     pub const COINJOIN: u32 = 1 << 25;
+    /// Tapscript (`P2TR`) hash-ladder / BitVM2 / Winternitz ZK verifier spend.
+    /// Separated from `QUANTUM_SAFE` because `P2TR` exposes a secp256k1 key-path
+    /// and BitVM2 uses Winternitz OTS for state passing, not PQ custody.
+    pub const TAPSCRIPT_VM: u32 = 1 << 26;
 
     pub const fn new(bits: u32) -> Self {
         Self(bits)
@@ -343,6 +348,7 @@ impl TxFlags {
             Some("dormant_coin") => Self::DORMANT_COIN,
             Some("non_standard") => Self::NON_STANDARD,
             Some("quantum_safe") => Self::QUANTUM_SAFE,
+            Some("tapscript_vm") => Self::TAPSCRIPT_VM,
             _ => Self::NONE,
         }
     }

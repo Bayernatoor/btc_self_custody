@@ -153,19 +153,6 @@ fn push_unique_reason(reasons: &mut Vec<&'static str>, code: &'static str) {
     }
 }
 
-fn update_pq_match(
-    slot: &mut Option<script_parse::PqScriptMatch>,
-    candidate: script_parse::PqScriptMatch,
-) {
-    let replace = match slot {
-        None => true,
-        Some(existing) => candidate.script_bytes > existing.script_bytes,
-    };
-    if replace {
-        *slot = Some(candidate);
-    }
-}
-
 /// Parse a typed `getblock(hash, 3)` payload in a single pass into [`Block`],
 /// optional validated [`PolledBlockSeed`], optional [`BlockExtendedStats`], and
 /// Lookout [`TxView`]s.
@@ -817,9 +804,10 @@ pub fn parse_typed_block_v3(
                                                     if let Some(m) =
                                                         script_parse::classify_pq_script(
                                                             leaf_script,
+                                                            true,
                                                         )
                                                     {
-                                                        update_pq_match(
+                                                        script_parse::update_pq_match(
                                                             &mut view_pq_match,
                                                             m,
                                                         );
@@ -866,10 +854,13 @@ pub fn parse_typed_block_v3(
                                 if !ws_bytes.is_empty() {
                                     if let Some(m) =
                                         script_parse::classify_pq_script(
-                                            ws_bytes,
+                                            ws_bytes, false,
                                         )
                                     {
-                                        update_pq_match(&mut view_pq_match, m);
+                                        script_parse::update_pq_match(
+                                            &mut view_pq_match,
+                                            m,
+                                        );
                                     }
                                 }
                             }
@@ -1112,9 +1103,12 @@ pub fn parse_typed_block_v3(
                     }
                     if !is_op_return && raw_spk.len() >= 300 {
                         if let Some(m) =
-                            script_parse::classify_pq_script(&raw_spk)
+                            script_parse::classify_pq_script(&raw_spk, false)
                         {
-                            update_pq_match(&mut view_pq_match, m);
+                            script_parse::update_pq_match(
+                                &mut view_pq_match,
+                                m,
+                            );
                         }
                     }
                     view_outputs.push(TxOutputView {

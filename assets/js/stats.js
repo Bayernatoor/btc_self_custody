@@ -1484,6 +1484,7 @@
             if (!resolvedTags && lk && lk.notable_type) {
                 var ntLabelMap = {
                     'quantum_safe': { label: 'PQ Script', color: '#2dd4bf' },
+                    'tapscript_vm': { label: 'BitVM / Tapscript', color: '#818cf8' },
                     'dormant_coin': { label: 'Dormant Coin', color: '#fbbf24' },
                     'non_standard': { label: 'Non-Standard', color: '#fb7185' },
                     'whale': { label: 'Whale', color: '#f7931a' },
@@ -1497,7 +1498,7 @@
                 resolvedTags = [primaryMeta];
                 var lkFlags = lk.flags || 0;
                 var secDefs = [
-                    [1 << 22, 'quantum_safe'], [1 << 20, 'dormant_coin'], [1 << 21, 'non_standard'],
+                    [1 << 22, 'quantum_safe'], [1 << 26, 'tapscript_vm'], [1 << 20, 'dormant_coin'], [1 << 21, 'non_standard'],
                     [1 << 1, 'fee_outlier'], [1 << 4, 'large_inscription'],
                     [1 << 6, 'op_return_msg'], [1 << 3, 'fan_out'], [1 << 2, 'consolidation'], [1 << 0, 'whale']
                 ];
@@ -1596,14 +1597,23 @@
                     container.appendChild(dBox);
                 }
 
-                // 2. Experimental PQ script details (family + script stats)
+                // 2. Experimental PQ script / BitVM Tapscript hash-ladder details
                 if (lMeta && lMeta.pq_family) {
+                    var isTapscriptVm = lMeta.pq_family === 'tapscript_hash_ladder';
                     var qBox = document.createElement('div');
-                    qBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.32);display:flex;flex-direction:column;gap:4px;';
-                    var pqLabel = lMeta.pq_family === 'grind_pq_p2wsh' ? 'Grind-PQ P2WSH'
+                    qBox.style.cssText = isTapscriptVm
+                        ? 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(129,140,248,0.08);border:1px solid rgba(129,140,248,0.34);display:flex;flex-direction:column;gap:4px;'
+                        : 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.32);display:flex;flex-direction:column;gap:4px;';
+                    var pqLabel = isTapscriptVm ? 'Tapscript Hash-Ladder'
+                        : lMeta.pq_family === 'grind_pq_p2wsh' ? 'Grind-PQ P2WSH'
                         : lMeta.pq_family === 'pqb_v1' ? 'PQB v1'
                         : lMeta.pq_family === 'hash_sig_pq' ? 'Hash-Sig PQ' : String(lMeta.pq_family);
-                    appendInfoLine(qBox, 'Experimental PQ Script', pqLabel, '#99f6e4');
+                    appendInfoLine(
+                        qBox,
+                        isTapscriptVm ? 'BitVM / Tapscript' : 'Experimental PQ Script',
+                        pqLabel,
+                        isTapscriptVm ? '#c7d2fe' : '#99f6e4'
+                    );
                     var pqParts = [];
                     if (typeof lMeta.pq_script_bytes === 'number') pqParts.push(lMeta.pq_script_bytes.toLocaleString() + ' B');
                     if (typeof lMeta.pq_op_count === 'number') pqParts.push(lMeta.pq_op_count.toLocaleString() + ' ops');

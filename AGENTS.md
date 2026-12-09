@@ -433,6 +433,17 @@ gitignored, so nothing in it reaches a fresh clone or another machine.
 - Never push without being asked. Stage work and hand over the commit command; GPG signing
   fails in sandboxed runs. **The handed-over command takes `-s`**, so it carries a
   `Signed-off-by` line: `git commit -s -m "..."`.
+- **Self-review before handing over `git commit`.** After tests and clippy go green, switch out
+  of builder mode and inspect `git diff --cached` as a hostile reviewer before presenting the
+  commit command:
+  1. **Sibling sweep:** `rg` for an existing sibling category, flag, or raw bitmask literal (not
+     just the new symbol) so hardcoded SQL `UNION ALL` / `CASE` lists and JS switch tables stay
+     in sync.
+  2. **Restart and future-data check:** For any `init_schema` migration, cache, or background
+     writer, verify what happens on restart #2 and with future rows (one-shot data migrations
+     belong behind `schema_migrations`, never re-run unconditionally).
+  3. **Fresh-eyes pass on large diffs:** For changes touching 10+ files, DB schemas, or parsers,
+     run a read-only review subagent over `git diff --cached` before handing back.
 - Comments explain why the current code is as it is, never how it got there.
 - Prefer writing under 50 lines to adding a dependency. Lock exact versions.
 - **That rule does not cover implementing a standard someone else has already vetted.** The point

@@ -196,6 +196,7 @@ fn fmt_elapsed_live(wait_secs: u64) -> String {
 fn wire_kind_label(slug: &str) -> &'static str {
     match slug {
         "quantum_safe" => "PQ Script",
+        "tapscript_vm" => "BitVM / Tapscript",
         "dormant_coin" => "Dormant",
         "non_standard" => "Non-Standard",
         "whale" => "Whale",
@@ -261,12 +262,18 @@ fn format_wire_entry(tx: &NotableTxInfo) -> (String, String, bool) {
                         "grind_pq_p2wsh" => "Grind-PQ P2WSH",
                         "pqb_v1" => "PQB v1",
                         "hash_sig_pq" => "Hash-Sig PQ",
+                        "tapscript_hash_ladder" => "Tapscript Hash-Ladder",
                         _ => "PQ Script",
                     })
                 })
                 .unwrap_or("PQ Script");
             (family.to_string(), fmt_btc_sats(disp_sats), false)
         }
+        "tapscript_vm" => (
+            "Tapscript Hash-Ladder".to_string(),
+            fmt_btc_sats(disp_sats),
+            false,
+        ),
         "op_return_msg" => {
             if let Some(ref msg) = tx.op_return_text {
                 if !msg.trim().is_empty() {

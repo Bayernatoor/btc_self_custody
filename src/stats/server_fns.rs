@@ -1581,12 +1581,14 @@ pub async fn fetch_notable_top(
 
     // Prevent crafted ancient `since` values from triggering multi-million-row
     // sorts on non-indexed categories. `whale`, `dormant_coin` (indexed by
-    // `idx_notable_dormant_age`), and `quantum_safe` (indexed by
-    // `idx_notable_flag_quantum_safe`) support all-time leaderboards cleanly.
+    // `idx_notable_dormant_age`), `quantum_safe` (`idx_notable_flag_quantum_safe`),
+    // and `tapscript_vm` (`idx_notable_flag_tapscript_vm`) support all-time
+    // leaderboards cleanly.
     if let Some(ref t) = norm_type {
         if t != "whale"
             && t != "dormant_coin"
             && t != "quantum_safe"
+            && t != "tapscript_vm"
             && !unconf_only
         {
             let now = chrono::Utc::now().timestamp().max(0) as u64;

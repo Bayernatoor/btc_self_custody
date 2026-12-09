@@ -62,6 +62,7 @@ enum TypeFilter {
     Whale,
     DormantCoin,
     QuantumSafe,
+    TapscriptVm,
     NonStandard,
     LargeInscription,
     Consolidation,
@@ -77,6 +78,7 @@ impl TypeFilter {
             Self::Whale => "whale",
             Self::DormantCoin => "dormant_coin",
             Self::QuantumSafe => "quantum_safe",
+            Self::TapscriptVm => "tapscript_vm",
             Self::NonStandard => "non_standard",
             Self::LargeInscription => "large_inscription",
             Self::Consolidation => "consolidation",
@@ -92,6 +94,7 @@ impl TypeFilter {
             Self::Whale => "Whales",
             Self::DormantCoin => "Dormant Coins",
             Self::QuantumSafe => "PQ Scripts",
+            Self::TapscriptVm => "BitVM / Tapscript",
             Self::NonStandard => "Non-Standard",
             Self::LargeInscription => "Inscriptions",
             Self::Consolidation => "Consolidations",
@@ -106,7 +109,8 @@ impl TypeFilter {
             Self::All => "All notable transactions",
             Self::Whale => "Effective transfer >= $10M USD or >= 1,000 BTC (self-change and peel-chain adjusted)",
             Self::DormantCoin => "Coins untouched for 10+ years: Satoshi-era or P2PK coinbase wakes (any value), P2PK spends >= 1 BTC, or any 10y+ spend >= 1 BTC",
-            Self::QuantumSafe => "Experimental post-quantum script spends detected on chain (Grind-PQ P2WSH and hash-based Winternitz or Lamport signature scripts)",
+            Self::QuantumSafe => "Non-Taproot post-quantum custody script spends (Grind-PQ P2WSH / PQSB, PQB v1, and legacy/P2WSH hash-based signature locks)",
+            Self::TapscriptVm => "Taproot script-path hash-ladder spends (BitVM2 / Winternitz state commitments and ZK verifier leaves; not quantum-safe custody due to the P2TR key-path)",
             Self::NonStandard => "Confirmed transactions violating Bitcoin Core's IsStandardTx() relay policy (Taproot annex, unknown versions, bare scripts, oversized weight, out-of-band zero-fee)",
             Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
             Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, non-dust)",
@@ -122,6 +126,7 @@ impl TypeFilter {
             Self::Whale => Some("Top 10 Whales by Effective Value"),
             Self::DormantCoin => Some("Top 10 Oldest Coins Moved"),
             Self::QuantumSafe => Some("Top 10 PQ Scripts by Value"),
+            Self::TapscriptVm => Some("Top 10 BitVM / Tapscript by Value"),
             Self::NonStandard => Some("Top 10 Non-Standard by Value"),
             Self::LargeInscription => {
                 Some("Top 10 Inscriptions by Payload Size")
@@ -139,6 +144,7 @@ impl TypeFilter {
             Self::Whale => Some("Top 10 \u{00b7} Whales"),
             Self::DormantCoin => Some("Top 10 \u{00b7} Oldest"),
             Self::QuantumSafe => Some("Top 10 \u{00b7} PQ"),
+            Self::TapscriptVm => Some("Top 10 \u{00b7} BitVM"),
             Self::NonStandard => Some("Top 10 \u{00b7} Non-Std"),
             Self::LargeInscription => Some("Top 10 \u{00b7} Size"),
             Self::Consolidation => Some("Top 10 \u{00b7} Inputs"),
@@ -151,7 +157,11 @@ impl TypeFilter {
     fn leaderboard_supports_all_time(self) -> bool {
         matches!(
             self,
-            Self::All | Self::Whale | Self::DormantCoin | Self::QuantumSafe
+            Self::All
+                | Self::Whale
+                | Self::DormantCoin
+                | Self::QuantumSafe
+                | Self::TapscriptVm
         )
     }
 
@@ -160,6 +170,7 @@ impl TypeFilter {
             Self::All
             | Self::Whale
             | Self::QuantumSafe
+            | Self::TapscriptVm
             | Self::NonStandard
             | Self::OpReturnMsg => TopMetric::Usd,
             Self::DormantCoin => TopMetric::CoinAge,
@@ -175,6 +186,7 @@ impl TypeFilter {
             "whale" => Self::Whale,
             "dormant_coin" => Self::DormantCoin,
             "quantum_safe" => Self::QuantumSafe,
+            "tapscript_vm" => Self::TapscriptVm,
             "non_standard" => Self::NonStandard,
             "large_inscription" => Self::LargeInscription,
             "consolidation" => Self::Consolidation,
@@ -199,6 +211,7 @@ const FILTERS: &[TypeFilter] = &[
     TypeFilter::Whale,
     TypeFilter::DormantCoin,
     TypeFilter::QuantumSafe,
+    TypeFilter::TapscriptVm,
     TypeFilter::NonStandard,
     TypeFilter::LargeInscription,
     TypeFilter::Consolidation,
@@ -665,7 +678,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     <span class="text-[#f7931a] font-semibold">"Change & peel-chain adjustment."</span>
                     " Whale classification subtracts exact same-address self-change (from spent prevout scripts) and multi-hop rotating-address peel-chain change so exchange hot-wallet churn does not inflate volume or hijack the leaderboard."
                 </p>
-                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; dormant coin wakes track coins untouched for 10+ years (Satoshi-era coinbases of any value, P2PK spends >= 1 BTC, and 10y+ spends >= 1 BTC); non-standard flags confirmed Core policy violations (excluding pure dust and Core 30 OP_RETURN sizes); PQ scripts track experimental post-quantum script constructions such as Grind-PQ P2WSH and hash-based signature scripts; OP_RETURN messages use full pushdata decoding; large inscriptions measure the largest single Taproot envelope payload."</p>
+                <p class="text-white/70 text-xs">"Fee outliers adapt to the rolling 144-block fee regime; dormant coin wakes track coins untouched for 10+ years (Satoshi-era coinbases of any value, P2PK spends >= 1 BTC, and 10y+ spends >= 1 BTC); non-standard flags confirmed Core policy violations (excluding pure dust and Core 30 OP_RETURN sizes); PQ scripts track non-Taproot post-quantum custody script spends such as Grind-PQ P2WSH, PQB v1, and P2WSH/legacy hash-based signatures; BitVM / Tapscript separates Taproot script-path hash-ladder verifiers (BitVM2 / Winternitz state commitments and ZK leaves); OP_RETURN messages use full pushdata decoding; large inscriptions measure the largest single Taproot envelope payload."</p>
             </div>
         </Show>
 
@@ -1716,7 +1729,7 @@ fn TxMobileCard(
                 detail_main
             }
         }
-        "non_standard" | "quantum_safe" => {
+        "non_standard" | "quantum_safe" | "tapscript_vm" => {
             if let Some(chip) = detail_chip {
                 format!("{chip} \u{00b7} {detail_main}")
             } else {
@@ -1836,6 +1849,7 @@ fn TxMobileCard(
 fn primary_badge_class(slug: &str) -> &'static str {
     match slug {
         "quantum_safe" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35",
+        "tapscript_vm" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-indigo-500/15 text-indigo-200 border border-indigo-400/35",
         "dormant_coin" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-amber-500/15 text-amber-200 border border-amber-400/35",
         "non_standard" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-rose-500/15 text-rose-200 border border-rose-400/35",
         _ => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15",
@@ -1875,6 +1889,7 @@ fn pretty_pq_family(slug: &str) -> &'static str {
         "grind_pq_p2wsh" => "Grind-PQ P2WSH",
         "pqb_v1" => "PQB v1",
         "hash_sig_pq" => "Hash-Sig PQ",
+        "tapscript_hash_ladder" => "Tapscript Hash-Ladder",
         _ => "PQ Script",
     }
 }
@@ -1920,13 +1935,18 @@ fn format_detail_cell(
         return (main, hover, None, origin_h);
     }
 
-    if tx.notable_type == "quantum_safe" {
+    if tx.notable_type == "quantum_safe" || tx.notable_type == "tapscript_vm" {
+        let fallback = if tx.notable_type == "tapscript_vm" {
+            "Tapscript Hash-Ladder"
+        } else {
+            "PQ Script"
+        };
         let family = meta_json
             .as_ref()
             .and_then(|m| m.get("pq_family"))
             .and_then(|v| v.as_str())
             .map(pretty_pq_family)
-            .unwrap_or("PQ Script");
+            .unwrap_or(fallback);
         let script_bytes = meta_json
             .as_ref()
             .and_then(|m| m.get("pq_script_bytes"))
@@ -1937,7 +1957,11 @@ fn format_detail_cell(
             .and_then(|v| v.as_u64());
         let chip = match (script_bytes, op_count) {
             (Some(sb), Some(ops)) => {
-                format!("{family} ({} B, {ops} ops)", format_number(sb))
+                format!(
+                    "{family} ({} B, {} ops)",
+                    format_number(sb),
+                    format_number(ops)
+                )
             }
             _ => family.to_string(),
         };
@@ -2008,6 +2032,7 @@ fn effective_display_sats(tx: &NotableTxInfo) -> u64 {
 fn secondary_tags(flags: u32, primary: &str) -> Vec<&'static str> {
     const ALL: &[(u32, &str)] = &[
         (1 << 22, "quantum_safe"),
+        (1 << 26, "tapscript_vm"),
         (1 << 20, "dormant_coin"),
         (1 << 21, "non_standard"),
         (1 << 1, "fee_outlier"),
@@ -2065,6 +2090,7 @@ fn pretty_type(t: &str) -> String {
         "dormant_coin" => "Dormant Coin".to_string(),
         "non_standard" => "Non-Standard".to_string(),
         "quantum_safe" => "PQ Script".to_string(),
+        "tapscript_vm" => "BitVM / Tapscript".to_string(),
         "large_inscription" => "Inscription".to_string(),
         "consolidation" => "Consolidation".to_string(),
         "fan_out" => "Fan-out".to_string(),
@@ -2113,6 +2139,7 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
     };
     let primary_color = match tx.notable_type.as_str() {
         "quantum_safe" => "#2dd4bf",
+        "tapscript_vm" => "#818cf8",
         "dormant_coin" => "#fbbf24",
         "non_standard" => "#fb7185",
         _ => "#f7931a",

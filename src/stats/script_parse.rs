@@ -462,10 +462,16 @@ pub enum PqScriptFamily {
     /// over dozens of 20B/32B hash commitments with `OP_HASH160`/`OP_RIPEMD160`/
     /// `OP_SHA256`/`OP_SHA1` + `OP_EQUAL[VERIFY]`.
     PqbV1,
-    /// Hash-based signature scheme in Bitcoin Script (QSB, Winternitz OTS,
-    /// Lamport): large script with dense hash opcodes paired with `OP_SIZE`
-    /// preimage checks or `OP_IF`/`OP_NOTIF` hash-ladder branches.
+    /// Hash-based signature scheme in non-Taproot Bitcoin Script (QSB,
+    /// Winternitz OTS, Lamport): large script with dense hash opcodes paired
+    /// with `OP_SIZE` preimage checks or `OP_IF`/`OP_NOTIF` hash-ladder
+    /// branches.
     HashSigPq,
+    /// Tapscript (`P2TR` script-path leaf) hash-ladder / Winternitz / BitVM2
+    /// or ZK verifier script. Uses hash-based OTS commitments for state
+    /// passing rather than quantum-safe custody (the parent `P2TR` output
+    /// exposes a secp256k1 key-path and BitVM2 relies on pre-signed Schnorr).
+    TapscriptHashLadder,
 }
 
 impl PqScriptFamily {
@@ -474,6 +480,7 @@ impl PqScriptFamily {
             Self::GrindPqP2wsh => "grind_pq_p2wsh",
             Self::PqbV1 => "pqb_v1",
             Self::HashSigPq => "hash_sig_pq",
+            Self::TapscriptHashLadder => "tapscript_hash_ladder",
         }
     }
 
@@ -482,11 +489,24 @@ impl PqScriptFamily {
             Self::GrindPqP2wsh => "Grind-PQ P2WSH",
             Self::PqbV1 => "PQB v1",
             Self::HashSigPq => "Hash-Sig / Winternitz",
+            Self::TapscriptHashLadder => "BitVM / Tapscript",
         }
+    }
+
+    /// True for genuine non-Taproot post-quantum custody constructions
+    /// (P2WSH or bare legacy script — no exposed secp256k1 key-path).
+    pub const fn is_quantum_safe(self) -> bool {
+        !matches!(self, Self::TapscriptHashLadder)
+    }
+
+    /// True for Tapscript (`P2TR`) hash-ladder / BitVM2 / ZK verifier leaves.
+    pub const fn is_tapscript_vm(self) -> bool {
+        matches!(self, Self::TapscriptHashLadder)
     }
 }
 
-/// Summary of a detected script-level post-quantum construction.
+/// Summary of a detected script-level post-quantum or Tapscript hash-ladder
+/// construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PqScriptMatch {
     pub family: PqScriptFamily,
@@ -497,12 +517,43 @@ pub struct PqScriptMatch {
     pub hash_ops: u32,
 }
 
+/// Merge a candidate script match into `slot`. Genuine non-Taproot PQ custody
+/// matches always take precedence over Tapscript hash-ladder matches; within
+/// the same bucket, keep the larger script.
+pub fn update_pq_match(
+    slot: &mut Option<PqScriptMatch>,
+    candidate: PqScriptMatch,
+) {
+    let replace = match slot {
+        None => true,
+        Some(existing) => match (
+            candidate.family.is_quantum_safe(),
+            existing.family.is_quantum_safe(),
+        ) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => candidate.script_bytes > existing.script_bytes,
+        },
+    };
+    if replace {
+        *slot = Some(candidate);
+    }
+}
+
 /// Single-pass opcode walk classifying script-level post-quantum constructions
-/// (Grind-PQ P2WSH and PQB / QSB / Winternitz / Lamport hash-based schemes).
+/// (Grind-PQ P2WSH and PQB / QSB / Winternitz / Lamport hash-based schemes)
+/// and Tapscript (`P2TR`) BitVM2 / Winternitz hash-ladder verifiers.
+///
+/// Pass `is_tapscript = true` when inspecting a Taproot (`0xc0`) leaf script:
+/// Tapscript spends live behind a `P2TR` key-path and are classified as
+/// [`PqScriptFamily::TapscriptHashLadder`] rather than quantum-safe custody.
 ///
 /// Explicitly skips unexecuted Ordinals inscription envelopes (`OP_FALSE OP_IF
 /// "ord" ... OP_ENDIF`) so arbitrary data pushes never trigger false positives.
-pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
+pub fn classify_pq_script(
+    script: &[u8],
+    is_tapscript: bool,
+) -> Option<PqScriptMatch> {
     if script.len() < 300 {
         return None;
     }
@@ -610,7 +661,11 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
         && has_hash_equalverify
     {
         return Some(PqScriptMatch {
-            family: PqScriptFamily::GrindPqP2wsh,
+            family: if is_tapscript {
+                PqScriptFamily::TapscriptHashLadder
+            } else {
+                PqScriptFamily::GrindPqP2wsh
+            },
             script_bytes: script.len(),
             opcodes,
             commitments,
@@ -629,7 +684,11 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
         && has_hash_equalverify
     {
         return Some(PqScriptMatch {
-            family: PqScriptFamily::PqbV1,
+            family: if is_tapscript {
+                PqScriptFamily::TapscriptHashLadder
+            } else {
+                PqScriptFamily::PqbV1
+            },
             script_bytes: script.len(),
             opcodes,
             commitments,
@@ -638,7 +697,8 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
         });
     }
 
-    // 3. Hash-based PQ signatures (QSB, Winternitz OTS, Lamport).
+    // 3. Hash-based PQ signatures (QSB, Winternitz OTS, Lamport) and
+    // Tapscript BitVM2 / Winternitz ZK verifier leaves.
     // Guard against ordinary large `pkh()` Miniscript trees (`OP_IF ... OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG ...`)
     // where `hash_ops` tracks `checksig_ops` 1:1.
     if script.len() >= 500
@@ -647,7 +707,11 @@ pub fn classify_pq_script(script: &[u8]) -> Option<PqScriptMatch> {
         && (checksig_ops <= 2 || hash_ops >= checksig_ops.saturating_mul(4))
     {
         return Some(PqScriptMatch {
-            family: PqScriptFamily::HashSigPq,
+            family: if is_tapscript {
+                PqScriptFamily::TapscriptHashLadder
+            } else {
+                PqScriptFamily::HashSigPq
+            },
             script_bytes: script.len(),
             opcodes,
             commitments,
@@ -1237,8 +1301,11 @@ mod tests {
         push_bytes(&mut s, &[0x03; 33]);
         s.push(OP_CHECKSIG);
 
-        let m = classify_pq_script(&s).expect("must detect Grind-PQ P2WSH");
+        let m =
+            classify_pq_script(&s, false).expect("must detect Grind-PQ P2WSH");
         assert_eq!(m.family, PqScriptFamily::GrindPqP2wsh);
+        assert!(m.family.is_quantum_safe());
+        assert!(!m.family.is_tapscript_vm());
         assert_eq!(m.commitments, 90);
         assert_eq!(m.checksig_ops, 41);
         assert_eq!(m.hash_ops, 10);
@@ -1253,9 +1320,19 @@ mod tests {
             push_bytes(&mut wots, &[i; 32]);
             wots.push(OP_EQUALVERIFY);
         }
-        let wm = classify_pq_script(&wots).expect("must detect Hash-Sig PQ");
+        let wm =
+            classify_pq_script(&wots, false).expect("must detect Hash-Sig PQ");
         assert_eq!(wm.family, PqScriptFamily::HashSigPq);
+        assert!(wm.family.is_quantum_safe());
         assert_eq!(wm.hash_ops, 20);
+
+        // Same hash-ladder script inside a Tapscript leaf (`is_tapscript = true`)
+        // classifies as BitVM / Tapscript rather than quantum-safe custody.
+        let tvm = classify_pq_script(&wots, true)
+            .expect("must detect Tapscript hash-ladder");
+        assert_eq!(tvm.family, PqScriptFamily::TapscriptHashLadder);
+        assert!(!tvm.family.is_quantum_safe());
+        assert!(tvm.family.is_tapscript_vm());
 
         // PQB v1 bare/witness table-indexed PQ lock (mirrors d7984f9a... in #978,800)
         let mut pqb = Vec::new();
@@ -1274,10 +1351,18 @@ mod tests {
         }
         pqb.push(OP_SHA1);
         pqb.push(OP_EQUALVERIFY);
-        let pm = classify_pq_script(&pqb).expect("must detect PQB v1");
+        let pm = classify_pq_script(&pqb, false).expect("must detect PQB v1");
         assert_eq!(pm.family, PqScriptFamily::PqbV1);
         assert_eq!(pm.commitments, 36);
         assert_eq!(pm.hash_ops, 13);
+
+        // `update_pq_match` always prefers genuine PQ custody over a larger Tapscript leaf.
+        let mut slot = Some(PqScriptMatch {
+            script_bytes: 50_000,
+            ..tvm
+        });
+        update_pq_match(&mut slot, m);
+        assert_eq!(slot.unwrap().family, PqScriptFamily::GrindPqP2wsh);
     }
 
     #[test]
@@ -1291,7 +1376,7 @@ mod tests {
             Some("application/octet-stream"),
             &[&fake_payload],
         ));
-        assert!(classify_pq_script(&ins).is_none());
+        assert!(classify_pq_script(&ins, true).is_none());
 
         // Inline-digest Grind-PQ layout (`OP_HASH160 <20B> OP_EQUALVERIFY`) must also match
         let mut inline_grind = Vec::new();
@@ -1308,7 +1393,7 @@ mod tests {
             inline_grind.push(OP_CHECKSIGVERIFY);
         }
         inline_grind.push(OP_1);
-        let im = classify_pq_script(&inline_grind)
+        let im = classify_pq_script(&inline_grind, false)
             .expect("must detect inline-digest Grind-PQ");
         assert_eq!(im.family, PqScriptFamily::GrindPqP2wsh);
 
@@ -1336,7 +1421,7 @@ mod tests {
             pkh_tree.push(OP_ENDIF);
         }
         assert!(pkh_tree.len() >= 500);
-        assert!(classify_pq_script(&pkh_tree).is_none());
+        assert!(classify_pq_script(&pkh_tree, false).is_none());
 
         // 15-of-15 P2WSH multisig (>500B, 15 pubkeys, 0 hash ops)
         let mut ms = vec![0x5f]; // OP_15
@@ -1345,7 +1430,7 @@ mod tests {
         }
         ms.push(0x5f);
         ms.push(OP_CHECKMULTISIG);
-        assert!(classify_pq_script(&ms).is_none());
+        assert!(classify_pq_script(&ms, false).is_none());
     }
 
     #[test]

@@ -1598,6 +1598,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 {notable.map(|(label, color)| {
                                                     let slug = match label {
                                                         "PQ Script" => "quantum_safe",
+                                                        "BitVM / Tapscript" => "tapscript_vm",
                                                         "Dormant Coin" => "dormant_coin",
                                                         "Non-Standard" => "non_standard",
                                                         "Whale" => "whale",

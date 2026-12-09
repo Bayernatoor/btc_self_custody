@@ -173,7 +173,7 @@ async fn main() {
             report.op_return_dups_suppressed
         );
         println!(
-            "  whale={} fee_outlier={} consolidation={} fan_out={} large_inscription={} op_return_msg={} dormant_coin={} non_standard={} quantum_safe={}",
+            "  whale={} fee_outlier={} consolidation={} fan_out={} large_inscription={} op_return_msg={} dormant_coin={} non_standard={} quantum_safe={} tapscript_vm={}",
             report.by_flag[0],
             report.by_flag[1],
             report.by_flag[2],
@@ -183,6 +183,7 @@ async fn main() {
             report.by_flag[6],
             report.by_flag[7],
             report.by_flag[8],
+            report.by_flag[9],
         );
     }
 

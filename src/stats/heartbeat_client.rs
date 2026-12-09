@@ -348,13 +348,15 @@ pub fn format_fee_rate(fee_rate: Option<f64>) -> String {
 
 /// Highest-priority notable classification label and hex colour for a `TxFlags` bitmask.
 ///
-/// Priority order: Quantum-Safe, Dormant Coin, Non-Standard, Whale,
-/// Large Inscription, Consolidation, Fan-out, Fee Outlier, OP_RETURN Msg.
+/// Priority order: Quantum-Safe, BitVM / Tapscript, Dormant Coin, Non-Standard,
+/// Whale, Large Inscription, Consolidation, Fan-out, Fee Outlier, OP_RETURN Msg.
 pub fn primary_notable_label(
     flags: u32,
 ) -> Option<(&'static str, &'static str)> {
     if TxFlags::contains(flags, TxFlags::QUANTUM_SAFE) {
         Some(("PQ Script", "#2dd4bf"))
+    } else if TxFlags::contains(flags, TxFlags::TAPSCRIPT_VM) {
+        Some(("BitVM / Tapscript", "#818cf8"))
     } else if TxFlags::contains(flags, TxFlags::DORMANT_COIN) {
         Some(("Dormant Coin", "#fbbf24"))
     } else if TxFlags::contains(flags, TxFlags::NON_STANDARD) {
@@ -4414,6 +4416,13 @@ mod tests {
         assert_eq!(
             primary_notable_label(TxFlags::ALL).map(|(l, _)| l),
             Some("PQ Script")
+        );
+        assert_eq!(
+            primary_notable_label(
+                TxFlags::TAPSCRIPT_VM | TxFlags::DORMANT_COIN
+            )
+            .map(|(l, _)| l),
+            Some("BitVM / Tapscript")
         );
         assert_eq!(
             primary_notable_label(TxFlags::DORMANT_COIN | TxFlags::WHALE)

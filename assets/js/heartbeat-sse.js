@@ -34,7 +34,7 @@ var CULL_TARGET = 200000;
 // Bit layout matches Rust `TxFlags`:
 //   bit 0: whale, bit 1: feeOutlier, bit 2: consolidation, bit 3: fanOut,
 //   bit 4: largeInscription, bit 5: (retired), bit 6: opReturnMsg,
-//   bit 20: dormantCoin, bit 21: nonStandard, bit 22: quantumSafe
+//   bit 20: dormantCoin, bit 21: nonStandard, bit 22: quantumSafe, bit 26: tapscriptVm
 export function decodeTxFlags(bits) {
     var b = bits | 0;
     return {
@@ -46,7 +46,8 @@ export function decodeTxFlags(bits) {
         opReturnMsg: (b & 64) !== 0,
         dormantCoin: (b & (1 << 20)) !== 0,
         nonStandard: (b & (1 << 21)) !== 0,
-        quantumSafe: (b & (1 << 22)) !== 0
+        quantumSafe: (b & (1 << 22)) !== 0,
+        tapscriptVm: (b & (1 << 26)) !== 0
     };
 }
 
@@ -63,14 +64,15 @@ function notableFlags(tx) {
         opReturnMsg: !!tx.op_return_msg || nt === 'op_return_msg' || (b & 64) !== 0,
         dormantCoin: !!tx.dormant_coin || nt === 'dormant_coin' || (b & (1 << 20)) !== 0,
         nonStandard: !!tx.non_standard || nt === 'non_standard' || (b & (1 << 21)) !== 0,
-        quantumSafe: !!tx.quantum_safe || nt === 'quantum_safe' || (b & (1 << 22)) !== 0
+        quantumSafe: !!tx.quantum_safe || nt === 'quantum_safe' || (b & (1 << 22)) !== 0,
+        tapscriptVm: !!tx.tapscript_vm || nt === 'tapscript_vm' || (b & (1 << 26)) !== 0
     };
 }
 
 function anyNotable(f) {
     return f.whale || f.feeOutlier || f.consolidation || f.fanOut
         || f.largeInscription || f.opReturnMsg
-        || f.dormantCoin || f.nonStandard || f.quantumSafe;
+        || f.dormantCoin || f.nonStandard || f.quantumSafe || f.tapscriptVm;
 }
 
 // Primary notableType label in priority order matching the backend
@@ -80,6 +82,7 @@ function anyNotable(f) {
 // frame + height floor instead.
 function notableTypeFromFlags(f) {
     if (f.quantumSafe) return 'quantum_safe';
+    if (f.tapscriptVm) return 'tapscript_vm';
     if (f.dormantCoin) return 'dormant_coin';
     if (f.nonStandard) return 'non_standard';
     if (f.whale) return 'whale';
@@ -3389,7 +3392,7 @@ function _buildNotableRow(tx) {
         isLargeInscription = flags.largeInscription,
         isOpReturnMsg = flags.opReturnMsg,
         isDormantCoin = flags.dormantCoin, isNonStandard = flags.nonStandard,
-        isQuantumSafe = flags.quantumSafe;
+        isQuantumSafe = flags.quantumSafe, isTapscriptVm = flags.tapscriptVm;
 
     var btcVal = (tx.value || 0) / 100000000;
     var feeRate = tx.fee != null && tx.vsize ? formatFeeRate(tx.fee / tx.vsize) : '?';
@@ -3408,6 +3411,12 @@ function _buildNotableRow(tx) {
         feedType = 'quantum_safe';
         labelNodes = [
             _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
+            _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
+        ];
+    } else if (isTapscriptVm) {
+        feedType = 'tapscript_vm';
+        labelNodes = [
+            _feedSpan('text-[#818cf8] font-bold shrink-0', 'BITVM / TAPSCRIPT'),
             _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
         ];
     } else if (isDormantCoin) {
@@ -3574,6 +3583,7 @@ var _filterColors = {
     'dormant_coin': '251,191,36',
     'non_standard': '251,113,133',
     'quantum_safe': '45,212,191',
+    'tapscript_vm': '129,140,248',
     'inscription': '255,0,200',
     'consolidation': '168,85,247',
     'fan_out': '0,210,255',

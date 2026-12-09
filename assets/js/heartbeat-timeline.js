@@ -248,7 +248,8 @@ export function feeBandIndex(feeRate, feePending) {
 export var TX_DORMANT_COIN  = 1 << 20;
 export var TX_NON_STANDARD  = 1 << 21;
 export var TX_QUANTUM_SAFE  = 1 << 22;
-var TX_NOTABLE_MASK = 0x7f | TX_DORMANT_COIN | TX_NON_STANDARD | TX_QUANTUM_SAFE; // bits 0..=6 + 20..=22
+export var TX_TAPSCRIPT_VM  = 1 << 26;
+var TX_NOTABLE_MASK = 0x7f | TX_DORMANT_COIN | TX_NON_STANDARD | TX_QUANTUM_SAFE | TX_TAPSCRIPT_VM; // bits 0..=6 + 20..=22 + 26
 var TX_RBF          = 1 << 7;
 var TX_SEGWIT       = 1 << 8;
 var TX_META_KNOWN   = 1 << 9;

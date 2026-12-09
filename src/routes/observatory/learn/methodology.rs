@@ -316,9 +316,9 @@ pub fn MethodologyPage() -> impl IntoView {
                                 desc="Confirmed transactions violating Bitcoin Core's default IsStandardTx() relay policy (non-standard version, weight > 400,000 WU, stripped size < 65B, bare multisig/non-standard scripts, Taproot annex, or solo zero-fee). Unconfirmed mempool txs are never flagged."
                             />
                             <FeatureCard
-                                title="Quantum-Safe Spends"
+                                title="PQ Scripts & BitVM / Tapscript"
                                 badge="Script Level"
-                                desc="Detects confirmed spends executing hash-based post-quantum signature verification inside P2WSH or Tapscript (e.g., Grind-PQ / Winternitz / Lamport schemes)."
+                                desc="Separates non-Taproot post-quantum custody spends (Grind-PQ P2WSH / PQSB, PQB v1, and P2WSH/legacy hash-based signatures) from Taproot script-path hash-ladder verifiers (BitVM2 / Winternitz state commitments and ZK leaves, which still expose a P2TR key-path)."
                             />
                             <FeatureCard
                                 title="Fee Outliers, Structural & OP_RETURN"

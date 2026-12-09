@@ -844,17 +844,21 @@ pub struct NotableFlags {
     pub dormant_coin: bool,
     pub non_standard: bool,
     pub quantum_safe: bool,
+    pub tapscript_vm: bool,
 }
 
 impl NotableFlags {
     /// Rarer-first primary display badge.
     ///
-    /// Places `quantum_safe` > `dormant_coin` > `non_standard` above generic
-    /// value/structural badges so a 2009 Satoshi-era coinbase wake or PQ spend
-    /// keeps its signature badge while still matching `Whales` via `flags`.
+    /// Places `quantum_safe` > `tapscript_vm` > `dormant_coin` > `non_standard`
+    /// above generic value/structural badges so PQ spends, BitVM2/Tapscript
+    /// verifiers, and 2009 Satoshi-era wakes keep their signature badge while
+    /// still matching `Whales` / `Consolidations` via `flags`.
     pub fn primary_type(&self) -> Option<&'static str> {
         if self.quantum_safe {
             Some("quantum_safe")
+        } else if self.tapscript_vm {
+            Some("tapscript_vm")
         } else if self.dormant_coin {
             Some("dormant_coin")
         } else if self.non_standard {
@@ -880,7 +884,7 @@ impl NotableFlags {
         self.to_tx_flags() != 0
     }
 
-    /// Encode as `TxFlags` bitmask (bits `0..=4`, `6`, and `20..=22`).
+    /// Encode as `TxFlags` bitmask (bits `0..=4`, `6`, `20..=22`, and `26`).
     pub const fn to_tx_flags(&self) -> u32 {
         let mut bits = TxFlags::from_bools(
             self.whale,
@@ -899,6 +903,9 @@ impl NotableFlags {
         if self.quantum_safe {
             bits |= TxFlags::QUANTUM_SAFE;
         }
+        if self.tapscript_vm {
+            bits |= TxFlags::TAPSCRIPT_VM;
+        }
         bits
     }
 
@@ -914,6 +921,7 @@ impl NotableFlags {
             dormant_coin: (bits & TxFlags::DORMANT_COIN) != 0,
             non_standard: (bits & TxFlags::NON_STANDARD) != 0,
             quantum_safe: (bits & TxFlags::QUANTUM_SAFE) != 0,
+            tapscript_vm: (bits & TxFlags::TAPSCRIPT_VM) != 0,
         }
     }
 }
@@ -931,6 +939,7 @@ pub const fn flag_bit_for_slug(slug: &str) -> Option<u32> {
         b"dormant_coin" => Some(TxFlags::DORMANT_COIN),
         b"non_standard" => Some(TxFlags::NON_STANDARD),
         b"quantum_safe" => Some(TxFlags::QUANTUM_SAFE),
+        b"tapscript_vm" => Some(TxFlags::TAPSCRIPT_VM),
         _ => None,
     }
 }
@@ -1067,9 +1076,11 @@ pub fn classify_tx(
     let nonstandard_reason =
         ns_match.as_ref().map(|(primary, _)| (*primary).to_string());
 
-    // 9. Quantum-Safe: script-level post-quantum constructions (Grind-PQ P2WSH,
-    //    Hash-Sig PQ Winternitz/Lamport).
-    let quantum_safe = tx.pq_match.is_some();
+    // 9. Quantum-Safe (non-Taproot P2WSH/bare PQ custody: Grind-PQ P2WSH,
+    //    PQB v1, QSB / Hash-Sig) vs 10. BitVM / Tapscript (P2TR Tapscript
+    //    hash-ladder / Winternitz / ZK verifier leaves).
+    let quantum_safe = tx.pq_match.is_some_and(|m| m.family.is_quantum_safe());
+    let tapscript_vm = tx.pq_match.is_some_and(|m| m.family.is_tapscript_vm());
 
     let detail_meta = build_detail_meta(
         dormant_match.as_ref(),
@@ -1087,6 +1098,7 @@ pub fn classify_tx(
         dormant_coin,
         non_standard,
         quantum_safe,
+        tapscript_vm,
     };
     let flags_bits = flags.to_tx_flags();
     let primary_type = flags.primary_type();
@@ -2441,6 +2453,41 @@ mod tests {
         assert_eq!(meta["pq_family"], "grind_pq_p2wsh");
         assert_eq!(meta["pq_script_bytes"], 1_852);
         assert_eq!(meta["pq_commitments"], 12);
+    }
+
+    #[test]
+    fn tapscript_hash_ladder_sets_tapscript_vm_not_quantum_safe() {
+        let tx = TxView {
+            txid: "dd".repeat(32),
+            is_confirmed: true,
+            nonstandard_reasons: vec!["oversized_weight"],
+            pq_match: Some(script_parse::PqScriptMatch {
+                family: script_parse::PqScriptFamily::TapscriptHashLadder,
+                script_bytes: 945_706,
+                opcodes: 817_485,
+                commitments: 64,
+                checksig_ops: 0,
+                hash_ops: 4_096,
+            }),
+            ..Default::default()
+        };
+        let cls = classify_tx(&tx, &ctx_modern(90_000.0, 2.0), None);
+        assert!(!cls.flags.quantum_safe);
+        assert!(cls.flags.tapscript_vm);
+        assert!(cls.flags.non_standard);
+        assert_eq!(cls.primary_type, Some("tapscript_vm"));
+        assert_eq!(cls.flags_bits & TxFlags::QUANTUM_SAFE, 0);
+        assert_ne!(cls.flags_bits & TxFlags::TAPSCRIPT_VM, 0);
+        assert_ne!(cls.flags_bits & TxFlags::NON_STANDARD, 0);
+        assert_eq!(
+            flag_bit_for_slug("tapscript_vm"),
+            Some(TxFlags::TAPSCRIPT_VM)
+        );
+        let meta: serde_json::Value =
+            serde_json::from_str(cls.detail_meta.as_deref().unwrap()).unwrap();
+        assert_eq!(meta["pq_family"], "tapscript_hash_ladder");
+        assert_eq!(meta["pq_script_bytes"], 945_706);
+        assert_eq!(meta["pq_op_count"], 817_485);
     }
 
     #[test]

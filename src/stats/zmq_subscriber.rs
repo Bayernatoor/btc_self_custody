@@ -1582,11 +1582,8 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 has_multisig = true;
             }
             if spk.len() >= 300 {
-                if let Some(m) = script_parse::classify_pq_script(spk) {
-                    if pq_match.is_none_or(|e| m.script_bytes > e.script_bytes)
-                    {
-                        pq_match = Some(m);
-                    }
+                if let Some(m) = script_parse::classify_pq_script(spk, false) {
+                    script_parse::update_pq_match(&mut pq_match, m);
                 }
             }
         }
@@ -1642,12 +1639,10 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 wit_cursor = item_end;
             }
             if wit_items.len() == 1 && wit_items[0].len() >= 300 {
-                if let Some(m) = script_parse::classify_pq_script(wit_items[0])
+                if let Some(m) =
+                    script_parse::classify_pq_script(wit_items[0], false)
                 {
-                    if pq_match.is_none_or(|e| m.script_bytes > e.script_bytes)
-                    {
-                        pq_match = Some(m);
-                    }
+                    script_parse::update_pq_match(&mut pq_match, m);
                 }
             } else if wit_items.len() >= 2 {
                 for env in
@@ -1666,13 +1661,10 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                         has_multisig = true;
                     }
                     if leaf.len() >= 300 {
-                        if let Some(m) = script_parse::classify_pq_script(leaf)
+                        if let Some(m) =
+                            script_parse::classify_pq_script(leaf, true)
                         {
-                            if pq_match
-                                .is_none_or(|e| m.script_bytes > e.script_bytes)
-                            {
-                                pq_match = Some(m);
-                            }
+                            script_parse::update_pq_match(&mut pq_match, m);
                         }
                     }
                 } else {
@@ -1685,13 +1677,10 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                         has_multisig = true;
                     }
                     if last.len() >= 300 {
-                        if let Some(m) = script_parse::classify_pq_script(last)
+                        if let Some(m) =
+                            script_parse::classify_pq_script(last, false)
                         {
-                            if pq_match
-                                .is_none_or(|e| m.script_bytes > e.script_bytes)
-                            {
-                                pq_match = Some(m);
-                            }
+                            script_parse::update_pq_match(&mut pq_match, m);
                         }
                     }
                 }

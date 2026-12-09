@@ -25,6 +25,10 @@ fn almanac_notable_badge(slug: &str) -> (&'static str, &'static str) {
             "PQ Spend",
             "bg-cyan-500/15 text-cyan-200 border-cyan-400/35",
         ),
+        "tapscript_vm" => (
+            "BitVM / Tapscript",
+            "bg-indigo-500/15 text-indigo-200 border-indigo-400/35",
+        ),
         "dormant_coin" => (
             "Dormant",
             "bg-amber-500/15 text-amber-200 border-amber-400/35",

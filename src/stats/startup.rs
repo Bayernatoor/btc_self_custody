@@ -1285,8 +1285,12 @@ pub fn spawn_background_tasks(
                             if parsed.op_return_text.is_some() {
                                 flags |= super::heartbeat_sync::TxFlags::OP_RETURN_MSG;
                             }
-                            if parsed.pq_match.is_some() {
-                                flags |= super::heartbeat_sync::TxFlags::QUANTUM_SAFE;
+                            if let Some(m) = parsed.pq_match {
+                                if m.family.is_quantum_safe() {
+                                    flags |= super::heartbeat_sync::TxFlags::QUANTUM_SAFE;
+                                } else if m.family.is_tapscript_vm() {
+                                    flags |= super::heartbeat_sync::TxFlags::TAPSCRIPT_VM;
+                                }
                             }
                             let hb_op_return =
                                 super::notable::truncate_heartbeat_op_return(

@@ -279,6 +279,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     if (blip.notableType) {
         var typeLabels = {
             'quantum_safe': 'PQ SCRIPT SPEND',
+            'tapscript_vm': 'BITVM / TAPSCRIPT',
             'dormant_coin': 'DORMANT COINS MOVED',
             'non_standard': 'NON-STANDARD TX',
             'whale': 'WHALE',
@@ -352,6 +353,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     }
     var tooltipColors = {
         'quantum_safe': 'rgba(45,212,191,0.9)',
+        'tapscript_vm': 'rgba(129,140,248,0.9)',
         'dormant_coin': 'rgba(251,191,36,0.85)',
         'non_standard': 'rgba(251,113,133,0.85)',
         'whale': 'rgba(255,215,0,0.8)',
