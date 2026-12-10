@@ -3788,6 +3788,64 @@ impl BitcoinRpc {
         Ok(out)
     }
 
+    /// Check UTXO unspent status for a batch of output indices on one
+    /// transaction via a single JSON-RPC batch of `gettxout(txid, n, true)`
+    /// (`include_mempool = true`). Returns `vout -> true` (currently unspent in
+    /// the UTXO set or mempool) and `vout -> false` (spent). Entries whose
+    /// individual RPC reply errored are omitted so callers never guess.
+    pub(crate) async fn check_outputs_unspent_batch(
+        &self,
+        txid: &str,
+        vouts: &[u32],
+    ) -> Result<std::collections::HashMap<u32, bool>, StatsError> {
+        let mut map = std::collections::HashMap::new();
+        if vouts.is_empty() {
+            return Ok(map);
+        }
+        #[derive(Deserialize)]
+        struct TxOutPresenceReply {
+            id: usize,
+            #[serde(default)]
+            result: Option<Value>,
+            #[serde(default)]
+            error: Option<Value>,
+        }
+        let batch: Vec<Value> = vouts
+            .iter()
+            .enumerate()
+            .map(|(i, &vout)| {
+                json!({
+                    "jsonrpc": "1.0",
+                    "id": i,
+                    "method": "gettxout",
+                    "params": [txid, vout, true]
+                })
+            })
+            .collect();
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let bytes = self
+            .send_rpc_bytes_with_limit(
+                "gettxout",
+                &Value::Array(batch),
+                Some((LIMIT, false)),
+            )
+            .await?;
+        let replies: Vec<TxOutPresenceReply> =
+            serde_json::from_slice(&bytes)
+                .map_err(|e| StatsError::Rpc(e.to_string()))?;
+        for reply in replies {
+            if reply.error.is_some() {
+                continue;
+            }
+            if let Some(&vout) = vouts.get(reply.id) {
+                let is_unspent =
+                    reply.result.as_ref().is_some_and(|v| !v.is_null());
+                map.insert(vout, is_unspent);
+            }
+        }
+        Ok(map)
+    }
+
     /// Fetch full block JSON at verbosity 3 (includes `vin[].prevout` and
     /// per-tx `fee`, available on Bitcoin Core >= 24.0). Kept separate from
     /// `get_block_fresh` (verbosity 2) so Lookout v2 does not conflict with

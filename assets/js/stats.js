@@ -2600,6 +2600,19 @@
 
             var right = document.createElement('div');
             right.className = 'txa-io-right';
+            if (out.spent === false || out.spent === true) {
+                var spentPill = document.createElement('span');
+                spentPill.className = 'txa-spent-pill ' + (out.spent ? 'spent' : 'unspent');
+                spentPill.textContent = out.spent ? 'Spent' : 'Unspent';
+                spentPill.title = out.spent
+                    ? (tx.confirmed
+                        ? 'Spent: this output has already been consumed by a later transaction.'
+                        : 'Spent in mempool: consumed by an unconfirmed child transaction.')
+                    : (tx.confirmed
+                        ? 'Unspent: this output is currently live in the UTXO set.'
+                        : 'Unspent: waiting in the mempool and not yet spent by a child transaction.');
+                right.appendChild(spentPill);
+            }
             var valS = document.createElement('span');
             if (out.value_sats === 0 && out.badge.indexOf('OP_RETURN') === 0) {
                 valS.className = 'txa-io-val-muted';
@@ -2619,14 +2632,32 @@
             var bodyEl = document.createElement('div');
             bodyEl.className = 'txa-io-body';
 
-            if (out.address && out.address.charAt(0) !== '"' && out.badge.indexOf('OP_RETURN') !== 0) {
-                var adRow = document.createElement('div');
-                adRow.className = 'txa-kv-row';
-                var adLbl = document.createElement('span');
-                adLbl.textContent = 'Address: ';
-                adRow.appendChild(adLbl);
-                adRow.appendChild(makeCopyBtn(out.address, out.address, false));
-                bodyEl.appendChild(adRow);
+            var hasAddrRow = out.address && out.address.charAt(0) !== '"' && out.badge.indexOf('OP_RETURN') !== 0;
+            if (hasAddrRow || out.spent === false || out.spent === true) {
+                var outMetaRow = document.createElement('div');
+                outMetaRow.className = 'txa-kv-row';
+                if (hasAddrRow) {
+                    var adWrap = document.createElement('div');
+                    var adLbl = document.createElement('span');
+                    adLbl.textContent = 'Address: ';
+                    adWrap.appendChild(adLbl);
+                    adWrap.appendChild(makeCopyBtn(out.address, out.address, false));
+                    outMetaRow.appendChild(adWrap);
+                }
+                if (out.spent === false || out.spent === true) {
+                    var utxoWrap = document.createElement('div');
+                    var utxoLbl = document.createElement('span');
+                    utxoLbl.textContent = 'UTXO Status: ';
+                    var utxoVal = document.createElement('strong');
+                    utxoVal.style.color = out.spent ? 'rgba(241,245,249,0.82)' : '#4ade80';
+                    utxoVal.textContent = out.spent
+                        ? (tx.confirmed ? 'Spent' : 'Spent in mempool')
+                        : (tx.confirmed ? 'Unspent' : 'Unspent in mempool');
+                    utxoWrap.appendChild(utxoLbl);
+                    utxoWrap.appendChild(utxoVal);
+                    outMetaRow.appendChild(utxoWrap);
+                }
+                bodyEl.appendChild(outMetaRow);
             }
             if (out.pq_note) {
                 var pqW = document.createElement('div');

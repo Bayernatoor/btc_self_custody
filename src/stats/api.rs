@@ -1765,6 +1765,68 @@ pub(crate) fn script_info_from_raw_script(
 ///
 /// Uses a shared per-call deadline so partial results from Tier 1 or earlier
 /// Tier 2 chunks are always preserved on timeout.
+/// Genesis block coinbase txid — consensus quirk keeps its 50 BTC output out of
+/// Bitcoin Core's UTXO set (`gettxout` returns `null`), so never mark it Spent.
+const GENESIS_COINBASE_TXID: &str =
+    "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b";
+
+/// Query Bitcoin Core `gettxout(txid, n, true)` in one bounded batch for
+/// spendable outputs in `vout_slice` (indices `start_idx..start_idx+len`).
+/// Returns `vout -> is_unspent`; returns an empty map on Genesis coinbase or
+/// RPC failure/timeout so callers never fabricate spent status.
+async fn fetch_output_unspent_map(
+    rpc: &super::rpc::BitcoinRpc,
+    txid: &str,
+    vout_slice: &[serde_json::Value],
+    start_idx: usize,
+) -> HashMap<u32, bool> {
+    if txid.eq_ignore_ascii_case(GENESIS_COINBASE_TXID) || vout_slice.is_empty()
+    {
+        return HashMap::new();
+    }
+    let mut indices = Vec::with_capacity(vout_slice.len());
+    for (offset, out) in vout_slice.iter().enumerate() {
+        let spk = &out["scriptPubKey"];
+        let spk_type = spk["type"].as_str().unwrap_or("");
+        let spk_hex = spk["hex"].as_str().unwrap_or("");
+        if spk_type == "nulldata"
+            || spk_hex.starts_with("6a")
+            || spk_hex.starts_with("6A")
+        {
+            continue;
+        }
+        if let Ok(vout_idx) = u32::try_from(start_idx + offset) {
+            indices.push(vout_idx);
+        }
+    }
+    if indices.is_empty() {
+        return HashMap::new();
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        rpc.check_outputs_unspent_batch(txid, &indices),
+    )
+    .await
+    {
+        Ok(Ok(map)) => map,
+        Ok(Err(e)) => {
+            tracing::debug!(
+                txid = %txid,
+                error = %e,
+                "output UTXO unspent batch check failed"
+            );
+            HashMap::new()
+        }
+        Err(_) => {
+            tracing::debug!(
+                txid = %txid,
+                "output UTXO unspent batch check timed out"
+            );
+            HashMap::new()
+        }
+    }
+}
+
 async fn resolve_missing_prevouts(
     rpc: &super::rpc::BitcoinRpc,
     vin: &[serde_json::Value],
@@ -2222,56 +2284,74 @@ pub async fn get_tx_detail(
                 .unwrap_or(0);
 
             // Resolve missing preview prevouts (Core omits `vin[].prevout` for
-            // unconfirmed mempool txs and verbosity-1 fallbacks) and overlap
-            // with cold-mirror lineage BFS when both are needed.
-            let (resolved_prevouts, lineage) =
-                match (vin, confirmations == 0, mirror_unconfirmed) {
-                    (Some(inputs), true, false) if !is_coinbase => {
-                        let (prevs, lin_res) = tokio::join!(
-                            resolve_missing_prevouts(
+            // unconfirmed mempool txs and verbosity-1 fallbacks), cold-mirror
+            // lineage BFS, and live UTXO unspent status for the preview outputs
+            // concurrently so WireGuard RTTs overlap.
+            let preview_vout_slice = vout
+                .map(|outputs| &outputs[..outputs.len().min(MAX_IO_PREVIEW)])
+                .unwrap_or(&[]);
+            let ((resolved_prevouts, lineage), output_unspent_map) = tokio::join!(
+                async {
+                    match (vin, confirmations == 0, mirror_unconfirmed) {
+                        (Some(inputs), true, false) if !is_coinbase => {
+                            let (prevs, lin_res) = tokio::join!(
+                                resolve_missing_prevouts(
+                                    &state_for_fetch.rpc,
+                                    inputs,
+                                    true,
+                                ),
+                                tokio::time::timeout(
+                                    std::time::Duration::from_secs(3),
+                                    fetch_mempool_lineage(
+                                        &state_for_fetch.rpc,
+                                        &state_for_fetch.heartbeat_store,
+                                        &txid_for_fetch,
+                                    ),
+                                ),
+                            );
+                            (prevs, lin_res.ok().flatten())
+                        }
+                        (Some(inputs), is_unconf, _) if !is_coinbase => {
+                            let prevs = resolve_missing_prevouts(
                                 &state_for_fetch.rpc,
                                 inputs,
-                                true,
-                            ),
-                            tokio::time::timeout(
+                                is_unconf,
+                            )
+                            .await;
+                            let lin = if is_unconf {
+                                speculative_lineage
+                            } else {
+                                None
+                            };
+                            (prevs, lin)
+                        }
+                        (_, true, true) => {
+                            (HashMap::new(), speculative_lineage)
+                        }
+                        (_, true, false) => {
+                            let lin = tokio::time::timeout(
                                 std::time::Duration::from_secs(3),
                                 fetch_mempool_lineage(
                                     &state_for_fetch.rpc,
                                     &state_for_fetch.heartbeat_store,
                                     &txid_for_fetch,
                                 ),
-                            ),
-                        );
-                        (prevs, lin_res.ok().flatten())
+                            )
+                            .await
+                            .ok()
+                            .flatten();
+                            (HashMap::new(), lin)
+                        }
+                        _ => (HashMap::new(), None),
                     }
-                    (Some(inputs), is_unconf, _) if !is_coinbase => {
-                        let prevs = resolve_missing_prevouts(
-                            &state_for_fetch.rpc,
-                            inputs,
-                            is_unconf,
-                        )
-                        .await;
-                        let lin =
-                            if is_unconf { speculative_lineage } else { None };
-                        (prevs, lin)
-                    }
-                    (_, true, true) => (HashMap::new(), speculative_lineage),
-                    (_, true, false) => {
-                        let lin = tokio::time::timeout(
-                            std::time::Duration::from_secs(3),
-                            fetch_mempool_lineage(
-                                &state_for_fetch.rpc,
-                                &state_for_fetch.heartbeat_store,
-                                &txid_for_fetch,
-                            ),
-                        )
-                        .await
-                        .ok()
-                        .flatten();
-                        (HashMap::new(), lin)
-                    }
-                    _ => (HashMap::new(), None),
-                };
+                },
+                fetch_output_unspent_map(
+                    &state_for_fetch.rpc,
+                    &txid_for_fetch,
+                    preview_vout_slice,
+                    0,
+                ),
+            );
 
             let lookup_resolved =
                 |i: &serde_json::Value| -> Option<&ResolvedPrevout> {
@@ -2630,12 +2710,16 @@ pub async fn get_tx_detail(
                     )
                 })
                 .collect();
-            let anatomy = super::tx_anatomy::build_tx_anatomy(
+            let mut anatomy = super::tx_anatomy::build_tx_anatomy(
                 &tx,
                 &prevout_refs,
                 fee_opt,
                 block_height,
                 all_prevouts_present,
+            );
+            super::tx_anatomy::apply_output_spent_status(
+                &mut anatomy.outputs,
+                &output_unspent_map,
             );
 
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
@@ -2909,7 +2993,7 @@ pub async fn get_tx_io_page(
         None
     };
 
-    let page = super::tx_anatomy::dissect_io_page(
+    let mut page = super::tx_anatomy::dissect_io_page(
         &tx,
         &prevout_refs,
         block_height,
@@ -2923,6 +3007,26 @@ pub async fn get_tx_io_page(
             "Invalid side",
         )
     })?;
+
+    if params.side == "out" {
+        if let Some(vout) = tx["vout"].as_array() {
+            let start = offset.min(vout.len());
+            let end = start.saturating_add(limit).min(vout.len());
+            if start < end {
+                let unspent_map = fetch_output_unspent_map(
+                    &state.rpc,
+                    &txid.to_ascii_lowercase(),
+                    &vout[start..end],
+                    start,
+                )
+                .await;
+                super::tx_anatomy::apply_output_spent_status(
+                    &mut page.outputs,
+                    &unspent_map,
+                );
+            }
+        }
+    }
 
     Ok(Json(page))
 }

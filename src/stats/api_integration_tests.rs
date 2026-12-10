@@ -2087,9 +2087,31 @@ async fn tx_detail_resolves_unconfirmed_prevouts_tier1_and_tier2_dedup() {
                 .and_then(|r| r["method"].as_str())
                 .unwrap_or("");
             if first_method == "gettxout" {
+                let is_output_spent_check = batch
+                    .first()
+                    .and_then(|r| r["params"][0].as_str())
+                    == Some(target_clone.as_str());
+                if is_output_spent_check {
+                    let replies: Vec<serde_json::Value> = batch
+                        .iter()
+                        .map(|item| {
+                            assert_eq!(
+                                item["params"][2].as_bool(),
+                                Some(true),
+                                "output spent check MUST pass include_mempool=true"
+                            );
+                            serde_json::json!({
+                                "id": item["id"],
+                                "result": { "value": 0.008, "confirmations": 0 },
+                                "error": null
+                            })
+                        })
+                        .collect();
+                    return (StatusCode::OK, serde_json::Value::Array(replies));
+                }
                 t1_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // Return replies in REVERSE order to verify `reply.id` correlation,
-                // and assert every request passes `include_mempool = false`.
+                // and assert every Tier-1 prevout request passes `include_mempool = false`.
                 let mut replies: Vec<serde_json::Value> = batch
                     .iter()
                     .map(|item| {
@@ -2278,7 +2300,16 @@ async fn tx_detail_over_25_inputs_uses_mirror_fee_never_partial_sum() {
             if batch.first().and_then(|r| r["method"].as_str())
                 == Some("gettxout")
             {
-                mbl.store(batch.len(), std::sync::atomic::Ordering::SeqCst);
+                let is_tier1_prevout = batch
+                    .first()
+                    .and_then(|r| r["params"][2].as_bool())
+                    == Some(false);
+                if is_tier1_prevout {
+                    mbl.fetch_max(
+                        batch.len(),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                }
                 let replies: Vec<serde_json::Value> = batch
                     .iter()
                     .map(|item| {
@@ -3052,6 +3083,180 @@ async fn tx_stack_paging_returns_true_indices_and_decodes_grind_pq_items() {
     assert_eq!(items[4]["index"], 4);
     assert!(items[4]["display_hex"].as_str().is_some());
     assert!(items[4]["copy_hex"].as_str().is_some());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn tx_output_spent_status_reports_unspent_spent_skips_op_return_and_genesis(
+) {
+    let store = Arc::new(HeartbeatStore::new());
+    let txid = "ab".repeat(32);
+    let genesis_txid =
+        "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b";
+    let txid_clone = txid.clone();
+
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        if let Some(arr) = req.as_array() {
+            // Batched gettxout(txid, vout, true):
+            // vout 0 -> unspent (Some), vout 1 -> spent (null), vout 25 -> unspent, vout 26 -> spent
+            let mut replies = Vec::with_capacity(arr.len());
+            for item in arr {
+                let id = item["id"].clone();
+                let params = item["params"].as_array();
+                let req_txid = params
+                    .and_then(|p| p.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let vout = params
+                    .and_then(|p| p.get(1))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(999);
+                let include_mempool = params
+                    .and_then(|p| p.get(2))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                assert!(
+                    include_mempool,
+                    "output spent check must pass include_mempool=true"
+                );
+                assert_ne!(
+                    req_txid, genesis_txid,
+                    "genesis coinbase must not query gettxout"
+                );
+                let result = if vout == 0 || vout == 25 {
+                    serde_json::json!({ "value": 0.001, "confirmations": 10 })
+                } else {
+                    serde_json::Value::Null
+                };
+                replies.push(serde_json::json!({
+                    "result": result,
+                    "error": null,
+                    "id": id
+                }));
+            }
+            return (StatusCode::OK, serde_json::Value::Array(replies));
+        }
+        let method = req["method"].as_str().unwrap_or("");
+        if method == "getrawtransaction" {
+            let req_txid = req["params"]
+                .as_array()
+                .and_then(|p| p.first())
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if req_txid == genesis_txid {
+                return (
+                    StatusCode::OK,
+                    serde_json::json!({
+                        "result": {
+                            "txid": genesis_txid,
+                            "version": 1,
+                            "locktime": 0,
+                            "size": 204,
+                            "weight": 816,
+                            "vsize": 204,
+                            "confirmations": 900_000,
+                            "vin": [{ "coinbase": "04ffff001d0104", "sequence": 0xffff_ffff_u64 }],
+                            "vout": [{
+                                "value": 50.0,
+                                "scriptPubKey": {
+                                    "type": "pubkey",
+                                    "hex": format!("4104{}ac", "11".repeat(64))
+                                }
+                            }]
+                        },
+                        "error": null,
+                        "id": req["id"]
+                    }),
+                );
+            }
+            // Build 27 outputs: #0 P2WPKH (unspent), #1 P2TR (spent), #2 OP_RETURN (skipped),
+            // #3..#24 P2WPKH (spent), #25 P2WPKH (unspent), #26 P2WPKH (spent).
+            let mut vout = Vec::new();
+            vout.push(serde_json::json!({
+                "value": 0.001,
+                "scriptPubKey": { "type": "witness_v0_keyhash", "address": "bc1qunspent0", "hex": format!("0014{}", "11".repeat(20)) }
+            }));
+            vout.push(serde_json::json!({
+                "value": 0.002,
+                "scriptPubKey": { "type": "witness_v1_taproot", "address": "bc1pspent1", "hex": format!("5120{}", "22".repeat(32)) }
+            }));
+            vout.push(serde_json::json!({
+                "value": 0.0,
+                "scriptPubKey": { "type": "nulldata", "hex": "6a04686f646c" }
+            }));
+            for k in 3..27u32 {
+                vout.push(serde_json::json!({
+                    "value": 0.0005,
+                    "scriptPubKey": { "type": "witness_v0_keyhash", "address": format!("bc1qout{k}"), "hex": format!("0014{:040x}", k + 10) }
+                }));
+            }
+            return (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": {
+                        "txid": txid_clone,
+                        "version": 2,
+                        "locktime": 0,
+                        "size": 1200,
+                        "weight": 4800,
+                        "vsize": 1200,
+                        "confirmations": 10,
+                        "vin": [{
+                            "txid": "99".repeat(32),
+                            "vout": 0,
+                            "sequence": 0xffff_fffd_u64,
+                            "scriptSig": { "hex": "" },
+                            "txinwitness": ["55".repeat(64)],
+                            "prevout": {
+                                "value": 0.02,
+                                "scriptPubKey": { "type": "witness_v1_taproot", "address": "bc1pin", "hex": format!("5120{}", "aa".repeat(32)) }
+                            }
+                        }],
+                        "vout": vout
+                    },
+                    "error": null,
+                    "id": req["id"]
+                }),
+            );
+        }
+        (
+            StatusCode::OK,
+            serde_json::json!({ "result": null, "error": null, "id": req["id"] }),
+        )
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+
+    // 1. Main /tx/{txid}: #0 unspent (spent=false), #1 spent (spent=true), #2 OP_RETURN (omitted)
+    let (status, detail) = app.get(&format!("/tx/{txid}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let outs = detail["anatomy"]["outputs"].as_array().unwrap();
+    assert_eq!(outs[0]["spent"], false);
+    assert_eq!(outs[0]["pq_note"], "Key hashed until spent (HASH160).");
+    assert_eq!(outs[1]["spent"], true);
+    assert!(outs[2].get("spent").is_none());
+    assert_eq!(outs[3]["spent"], true);
+    assert_eq!(
+        outs[3]["pq_note"],
+        "Key was hashed (HASH160) while unspent; revealed when spent."
+    );
+
+    // 2. Paged /tx/{txid}/io?side=out&offset=25&limit=25: #25 unspent, #26 spent
+    let (status, page) = app
+        .get(&format!("/tx/{txid}/io?side=out&offset=25&limit=25"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let paged_outs = page["outputs"].as_array().unwrap();
+    assert_eq!(paged_outs.len(), 2);
+    assert_eq!(paged_outs[0]["spent"], false);
+    assert_eq!(paged_outs[1]["spent"], true);
+
+    // 3. Genesis coinbase must never falsely report spent=true
+    let (status, gen) = app.get(&format!("/tx/{genesis_txid}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(gen["anatomy"]["outputs"][0].get("spent").is_none());
 
     server.abort();
 }

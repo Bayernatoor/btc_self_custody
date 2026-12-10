@@ -268,6 +268,11 @@ pub struct DissectedOutput {
     pub pq_status: &'static str, // "ok" | "warn" | "danger" | "neutral"
     pub pq_note: String,
     pub is_reused: bool,
+    /// Live UTXO spend status from Bitcoin Core `gettxout(txid, n, true)`:
+    /// `Some(false)` = Unspent, `Some(true)` = Spent, `None` = unspendable
+    /// (`OP_RETURN`, Genesis coinbase) or unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spent: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script_explain: Option<String>,
     pub asm: Vec<AsmToken>,
@@ -856,6 +861,44 @@ pub fn dissect_io_page(
             })
         }
         _ => None,
+    }
+}
+
+/// Populate `DissectedOutput::spent` from Bitcoin Core's `gettxout(..., true)`
+/// presence map (`vout -> is_unspent`). Skips `OP_RETURN` outputs (provably
+/// unspendable) and leaves any missing entries as `None` (never guesses).
+pub fn apply_output_spent_status(
+    outputs: &mut [DissectedOutput],
+    unspent_map: &HashMap<u32, bool>,
+) {
+    for out in outputs {
+        if out.badge.starts_with("OP_RETURN") {
+            out.spent = None;
+            continue;
+        }
+        if let Ok(vout) = u32::try_from(out.index) {
+            if let Some(&is_unspent) = unspent_map.get(&vout) {
+                let is_spent = !is_unspent;
+                out.spent = Some(is_spent);
+                if is_spent && !out.is_reused {
+                    match out.pq_note.as_str() {
+                        "Key hashed until spent (HASH160)." => {
+                            out.pq_note = "Key was hashed (HASH160) while unspent; revealed when spent."
+                                .to_string();
+                        }
+                        "Script hashed until spent (SHA-256)." => {
+                            out.pq_note = "Script was hashed (SHA-256) while unspent; revealed when spent."
+                                .to_string();
+                        }
+                        "RedeemScript hashed until spent (HASH160)." => {
+                            out.pq_note = "RedeemScript was hashed (HASH160) while unspent; revealed when spent."
+                                .to_string();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3396,6 +3439,7 @@ fn dissect_output(
         pq_status,
         pq_note,
         is_reused,
+        spent: None,
         script_explain,
         asm,
         total_ops,

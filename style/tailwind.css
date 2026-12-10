@@ -540,6 +540,17 @@
   color: #f8fafc; font-variant-numeric: tabular-nums;
 }
 .txa-io-val-muted { color: rgba(241,245,249,0.62); font-weight: 500; font-size: 11px; }
+.txa-spent-pill {
+  font-family: 'SF Mono', 'Fira Code', ui-monospace, monospace;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.03em;
+  padding: 1px 6px; border-radius: 999px; white-space: nowrap;
+}
+.txa-spent-pill.unspent {
+  color: #4ade80; border: 1px solid rgba(74,222,128,0.40); background: rgba(74,222,128,0.10);
+}
+.txa-spent-pill.spent {
+  color: rgba(241,245,249,0.72); border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06);
+}
 .txa-caret { font-size: 11px; color: #f7931a; font-weight: 700; white-space: nowrap; }
 
 .txa-fold-btn {
