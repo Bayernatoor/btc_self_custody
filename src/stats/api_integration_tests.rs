@@ -2672,3 +2672,386 @@ async fn cache_stats_rejects_duplicate_and_non_ascii_proxy_headers() {
         .await;
     assert_eq!(resp_bad.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn tx_detail_endpoint_returns_verified_anatomy_and_raw_hex_map() {
+    let store = Arc::new(HeartbeatStore::new());
+    let txid = test_hex(0x42);
+
+    // Construct a minimal valid BIP-144 P2TR key-path spend raw wire hex
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&2i32.to_le_bytes()); // nVersion = 2
+    raw.extend_from_slice(&[0x00, 0x01]); // SegWit marker + flag
+    raw.push(0x01); // 1 input
+    raw.extend_from_slice(&[0xaa; 32]); // prevout txid
+    raw.extend_from_slice(&0u32.to_le_bytes()); // prevout vout 0
+    raw.push(0x00); // empty scriptSig
+    raw.extend_from_slice(&0xffff_fffdu32.to_le_bytes()); // RBF sequence
+    raw.push(0x01); // 1 output
+    raw.extend_from_slice(&99_000u64.to_le_bytes()); // 99,000 sats
+    raw.push(22);
+    raw.extend_from_slice(&[0x00, 0x14]);
+    raw.extend_from_slice(&[0x11; 20]);
+    raw.push(0x01); // 1 witness item
+    raw.push(64);
+    raw.extend_from_slice(&[0x55; 64]); // 64B Schnorr sig
+    raw.extend_from_slice(&979_434u32.to_le_bytes()); // nLockTime
+
+    let raw_hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let total = raw.len();
+    let base = total - 68;
+    let weight = (base * 4 + 68) as u64;
+    let vsize = weight.div_ceil(4);
+    let txid_clone = txid.clone();
+
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        match method {
+            "getrawtransaction" => (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": {
+                        "txid": txid_clone,
+                        "version": 2,
+                        "locktime": 979434,
+                        "size": total,
+                        "weight": weight,
+                        "vsize": vsize,
+                        "hex": raw_hex,
+                        "confirmations": 12,
+                        "blockhash": "00".repeat(32),
+                        "blockheight": 979435,
+                        "blocktime": 1_760_000_000_u64,
+                        "vin": [{
+                            "txid": "aa".repeat(32),
+                            "vout": 0,
+                            "sequence": 0xffff_fffd_u64,
+                            "scriptSig": { "hex": "" },
+                            "txinwitness": ["55".repeat(64)],
+                            "prevout": {
+                                "value": 0.00100000,
+                                "scriptPubKey": {
+                                    "type": "witness_v1_taproot",
+                                    "address": "bc1pintegrationtest",
+                                    "hex": format!("5120{}", "33".repeat(32))
+                                }
+                            }
+                        }],
+                        "vout": [{
+                            "value": 0.00099000,
+                            "scriptPubKey": {
+                                "type": "witness_v0_keyhash",
+                                "address": "bc1qintegrationdest",
+                                "hex": format!("0014{}", "11".repeat(20))
+                            }
+                        }]
+                    },
+                    "error": null,
+                    "id": req["id"]
+                }),
+            ),
+            "getblockheader" => (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": { "height": 979435 },
+                    "error": null,
+                    "id": req["id"]
+                }),
+            ),
+            _ => (
+                StatusCode::OK,
+                serde_json::json!({ "result": null, "error": null, "id": req["id"] }),
+            ),
+        }
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+    let resp = app
+        .send(
+            Request::builder()
+                .uri(format!("/tx/{txid}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    server.abort();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    let anatomy = &v["anatomy"];
+    assert!(
+        anatomy.is_object(),
+        "expected anatomy object in /tx/{{txid}} response"
+    );
+    assert_eq!(anatomy["weight_breakdown"]["base_bytes"], base);
+    assert_eq!(anatomy["weight_breakdown"]["witness_bytes"], 68);
+    assert_eq!(anatomy["weight_breakdown"]["weight"], weight);
+    assert_eq!(anatomy["weight_breakdown"]["vsize"], vsize);
+    assert_eq!(anatomy["locktime_sub"], "Anti-fee-sniping (tip - 1)");
+    assert_eq!(anatomy["inputs"][0]["badge"], "P2TR · Key-Path");
+    assert_eq!(anatomy["outputs"][0]["badge"], "P2WPKH");
+    assert_eq!(anatomy["wire_hex"]["total_bytes"], total);
+    let slices = anatomy["wire_hex"]["slices"].as_array().unwrap();
+    let sum_len: usize = slices
+        .iter()
+        .map(|s| s["byte_len"].as_u64().unwrap() as usize)
+        .sum();
+    assert_eq!(sum_len, total);
+}
+
+#[tokio::test]
+async fn tx_script_and_io_paging_endpoints_return_bounded_pages() {
+    let store = Arc::new(HeartbeatStore::new());
+    let txid = "cd".repeat(32);
+    let ws_hex = "61".repeat(200); // 200 OP_NOP witnessScript
+    let mut vin = Vec::new();
+    for i in 0..30u32 {
+        vin.push(serde_json::json!({
+            "txid": format!("{i:064x}"),
+            "vout": 0,
+            "sequence": 0xffff_fffd_u64,
+            "scriptSig": { "hex": "" },
+            "txinwitness": [ws_hex],
+            "prevout": {
+                "value": 0.001,
+                "scriptPubKey": {
+                    "type": "witness_v0_scripthash",
+                    "address": format!("bc1qvault{i}"),
+                    "hex": format!("0020{}", "44".repeat(32))
+                }
+            }
+        }));
+    }
+    let mut vout = Vec::new();
+    for i in 0..28u32 {
+        vout.push(serde_json::json!({
+            "value": 0.001,
+            "scriptPubKey": {
+                "type": "witness_v0_keyhash",
+                "address": format!("bc1qout{i}"),
+                "hex": format!("0014{:040x}", i + 1)
+            }
+        }));
+    }
+    let txid_clone = txid.clone();
+    let vin_clone = vin.clone();
+    let vout_clone = vout.clone();
+
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        match method {
+            "getrawtransaction" => (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": {
+                        "txid": txid_clone,
+                        "version": 2,
+                        "locktime": 0,
+                        "size": 1000,
+                        "weight": 4000,
+                        "vsize": 1000,
+                        "confirmations": 5,
+                        "vin": vin_clone,
+                        "vout": vout_clone,
+                    },
+                    "error": null,
+                    "id": req["id"]
+                }),
+            ),
+            _ => (
+                StatusCode::OK,
+                serde_json::json!({ "result": null, "error": null, "id": req["id"] }),
+            ),
+        }
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+
+    // 1. Script paging: offset=128 returns remaining 72 opcodes
+    let (status, body) = app
+        .get(&format!(
+            "/tx/{txid}/script?side=in&index=0&offset=128&limit=256"
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total_ops"], 200);
+    assert_eq!(body["returned"], 72);
+    assert_eq!(body["remaining"], 0);
+    assert_eq!(body["tokens"].as_array().unwrap().len(), 72);
+
+    // 2. I/O paging (inputs): offset=25 returns 5 inputs (#25..#29)
+    let (status, body) = app
+        .get(&format!("/tx/{txid}/io?side=in&offset=25&limit=25"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 30);
+    assert_eq!(body["remaining"], 0);
+    let ins = body["inputs"].as_array().unwrap();
+    assert_eq!(ins.len(), 5);
+    assert_eq!(ins[0]["index"], 25);
+    assert_eq!(ins[4]["index"], 29);
+
+    // 3. I/O paging (outputs): offset=25 returns 3 outputs (#25..#27)
+    let (status, body) = app
+        .get(&format!("/tx/{txid}/io?side=out&offset=25&limit=25"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 28);
+    assert_eq!(body["remaining"], 0);
+    let outs = body["outputs"].as_array().unwrap();
+    assert_eq!(outs.len(), 3);
+    assert_eq!(outs[0]["index"], 25);
+
+    // 4. Invalid side and malformed txid rejected cleanly with 400
+    let bad_side = app
+        .send(
+            Request::builder()
+                .uri(format!("/tx/{txid}/script?side=bogus&index=0"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(bad_side.status(), StatusCode::BAD_REQUEST);
+    let bad_txid = app
+        .send(
+            Request::builder()
+                .uri("/tx/not-a-txid/io?side=in")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(bad_txid.status(), StatusCode::BAD_REQUEST);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn tx_stack_paging_returns_true_indices_and_decodes_grind_pq_items() {
+    let store = Arc::new(HeartbeatStore::new());
+    let txid = "ef".repeat(32);
+
+    // 50 witness arguments + 1 WitnessScript = 51 total witness items
+    let mut wit: Vec<String> = Vec::with_capacity(51);
+    // [0]: 71B standard ECDSA DER sig (SIGHASH_ALL)
+    wit.push(
+        "304402202e2a77834cd32eb091fda641abadce4b6016c70ab7b53d59d96dbcbc6cfeac8702200c3452ccd603451abcccf8e1926cd89f81fcc869aeb9b2815961991b23dd890801"
+            .to_string(),
+    );
+    // [1]: 58B Grind-PQ G/2 short-R ECDSA sig
+    wit.push(
+        "303802153b78ce563f89a0ed9414f5aa28ad0d96d6795f9c63021f17a69576f22005bec299f5dbb5c98f9ceb0229c32c51b8bbf58e72e82ea59201"
+            .to_string(),
+    );
+    // [2]: 33B compressed pubkey
+    wit.push(
+        "0243ebf460033d504dc0d7d2a149fe257f4ed49cb4fd67ce1f25758efecd8a0a0b"
+            .to_string(),
+    );
+    // [3]: 1B script integer 0x20 (32)
+    wit.push("20".to_string());
+    // [4..49]: 32B hash preimages
+    for k in 4..50u8 {
+        wit.push(format!("{k:02x}").repeat(32));
+    }
+    // [50]: WitnessScript
+    wit.push("61".repeat(60));
+
+    let txid_clone = txid.clone();
+    let wit_clone = wit.clone();
+    let (rpc_url, server) = spawn_mock_rpc(move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        match method {
+            "getrawtransaction" => (
+                StatusCode::OK,
+                serde_json::json!({
+                    "result": {
+                        "txid": txid_clone,
+                        "version": 2,
+                        "locktime": 0,
+                        "size": 2000,
+                        "weight": 4000,
+                        "vsize": 1000,
+                        "confirmations": 3,
+                        "vin": [{
+                            "txid": "11".repeat(32),
+                            "vout": 0,
+                            "sequence": 0xffff_fffd_u64,
+                            "scriptSig": { "hex": "" },
+                            "txinwitness": wit_clone,
+                            "prevout": {
+                                "value": 0.001,
+                                "scriptPubKey": {
+                                    "type": "witness_v0_scripthash",
+                                    "address": "bc1qvault",
+                                    "hex": format!("0020{}", "55".repeat(32))
+                                }
+                            }
+                        }],
+                        "vout": [{
+                            "value": 0.0009,
+                            "scriptPubKey": {
+                                "type": "witness_v1_taproot",
+                                "address": "bc1pdest",
+                                "hex": format!("5120{}", "66".repeat(32))
+                            }
+                        }]
+                    },
+                    "error": null,
+                    "id": req["id"]
+                }),
+            ),
+            _ => (
+                StatusCode::OK,
+                serde_json::json!({ "result": null, "error": null, "id": req["id"] }),
+            ),
+        }
+    })
+    .await;
+
+    let app = TestApp::with_rpc_url(rpc_url, store);
+
+    // 1. Main /tx/{txid} reports stack_total=51, grouped [0..49] expandable_count=50, and WitnessScript at [50]
+    let (status, detail) = app.get(&format!("/tx/{txid}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let in0 = &detail["anatomy"]["inputs"][0];
+    assert_eq!(in0["stack_total"], 51);
+    assert_eq!(in0["stack"][0]["index"], 0);
+    assert_eq!(in0["stack"][0]["index_end"], 49);
+    assert_eq!(in0["stack"][0]["expandable_count"], 50);
+    assert_eq!(in0["stack"][1]["index"], 50);
+    assert!(in0["script_explain"].as_str().unwrap().contains("SHA-256"));
+
+    // 2. /tx/{txid}/stack?index=0&offset=0&limit=64 decodes all 50 unlocking arguments accurately
+    let (status, page) = app
+        .get(&format!("/tx/{txid}/stack?index=0&offset=0&limit=64"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 50);
+    assert_eq!(page["returned"], 50);
+    assert_eq!(page["remaining"], 0);
+    let items = page["items"].as_array().unwrap();
+    assert!(items[0]["label"]
+        .as_str()
+        .unwrap()
+        .contains("ECDSA Signature"));
+    assert!(items[1]["label"].as_str().unwrap().contains("G/2 short-R"));
+    assert!(items[2]["label"]
+        .as_str()
+        .unwrap()
+        .contains("Compressed Public Key"));
+    assert!(items[3]["label"]
+        .as_str()
+        .unwrap()
+        .contains("Stack Integer (32)"));
+    assert_eq!(items[4]["index"], 4);
+    assert!(items[4]["display_hex"].as_str().is_some());
+    assert!(items[4]["copy_hex"].as_str().is_some());
+
+    server.abort();
+}

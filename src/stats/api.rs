@@ -1627,6 +1627,7 @@ pub(crate) struct ResolvedPrevout {
     pub script_type: String,
     pub label: String,
     pub copy: Option<String>,
+    pub script_hex: Option<String>,
     pub value_sats: u64,
 }
 
@@ -1769,12 +1770,21 @@ async fn resolve_missing_prevouts(
     vin: &[serde_json::Value],
     is_unconfirmed: bool,
 ) -> HashMap<(String, u32), ResolvedPrevout> {
+    let slice = &vin[..vin.len().min(MAX_IO_PREVIEW)];
+    resolve_missing_prevouts_slice(rpc, slice, is_unconfirmed).await
+}
+
+async fn resolve_missing_prevouts_slice(
+    rpc: &super::rpc::BitcoinRpc,
+    vin_slice: &[serde_json::Value],
+    is_unconfirmed: bool,
+) -> HashMap<(String, u32), ResolvedPrevout> {
     let mut resolved: HashMap<(String, u32), ResolvedPrevout> = HashMap::new();
     let mut missing: Vec<(String, u32)> = Vec::new();
     let mut seen_outpoints: std::collections::HashSet<(String, u32)> =
         std::collections::HashSet::new();
 
-    for inp in vin.iter().take(MAX_IO_PREVIEW) {
+    for inp in vin_slice {
         if !inp["coinbase"].is_null() {
             continue;
         }
@@ -1835,6 +1845,7 @@ async fn resolve_missing_prevouts(
                                 script_type,
                                 label,
                                 copy,
+                                script_hex: entry.script_pub_key.hex,
                                 value_sats: entry.value_sats,
                             },
                         );
@@ -1912,12 +1923,20 @@ async fn resolve_missing_prevouts(
                                     script_info_from_raw_script(
                                         txout.script_pubkey.as_script(),
                                     );
+                                let mut spk_hex = String::with_capacity(
+                                    txout.script_pubkey.len() * 2,
+                                );
+                                for b in txout.script_pubkey.as_bytes() {
+                                    use std::fmt::Write;
+                                    let _ = write!(&mut spk_hex, "{b:02x}");
+                                }
                                 resolved.insert(
                                     (ptxid.clone(), pvout),
                                     ResolvedPrevout {
                                         script_type,
                                         label,
                                         copy,
+                                        script_hex: Some(spk_hex),
                                         value_sats: txout.value.to_sat(),
                                     },
                                 );
@@ -2398,18 +2417,19 @@ pub async fn get_tx_detail(
                         })
                     })
                     .unwrap_or(false);
-            let is_rbf = !is_coinbase
-                && vin
-                    .map(|inputs| {
-                        inputs.iter().any(|i| {
-                            i["sequence"]
-                                .as_u64()
-                                .map(|s| s < 0xFFFFFFFE)
-                                .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false);
             let is_truc = version == Some(3);
+            let is_rbf = !is_coinbase
+                && (is_truc
+                    || vin
+                        .map(|inputs| {
+                            inputs.iter().any(|i| {
+                                i["sequence"]
+                                    .as_u64()
+                                    .map(|s| s < 0xFFFFFFFE)
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false));
 
             let mut features = Vec::new();
             if is_coinbase {
@@ -2589,6 +2609,35 @@ pub async fn get_tx_detail(
                     })
                 });
 
+            // Synthesize pure-Rust Transaction Anatomy (Base vs Witness exact
+            // weight accounting, per-I/O witness/script dissection, Raw Hex
+            // byte-range map, and self-custody audit checks) in <1 ms with 0
+            // extra RPCs.
+            let prevout_refs: HashMap<
+                (String, u32),
+                super::tx_anatomy::PrevoutRef,
+            > = resolved_prevouts
+                .iter()
+                .map(|(k, rp)| {
+                    (
+                        k.clone(),
+                        super::tx_anatomy::PrevoutRef {
+                            script_type: rp.script_type.clone(),
+                            address: rp.copy.clone(),
+                            script_hex: rp.script_hex.clone(),
+                            value_sats: Some(rp.value_sats),
+                        },
+                    )
+                })
+                .collect();
+            let anatomy = super::tx_anatomy::build_tx_anatomy(
+                &tx,
+                &prevout_refs,
+                fee_opt,
+                block_height,
+                all_prevouts_present,
+            );
+
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
                 "txid": txid_for_fetch,
                 "replaced": false,
@@ -2619,12 +2668,329 @@ pub async fn get_tx_detail(
                 "rbf": rbf,
                 "op_return_text": decoded_op_return,
                 "lookout": lookout_meta,
+                "anatomy": anatomy,
             }))
         })
         .await
         .map_err(|(status, msg)| tx_detail_err_response(status, msg))?;
 
     Ok(Json(payload))
+}
+
+/// Shared validation, negative-cache check, semaphore-bounded Core RPC fetch,
+/// and `-5` negative-cache population for on-demand `/tx/{txid}/{script,io,stack}`
+/// paging endpoints so random-txid probing cannot bypass `tx_not_found_cache`.
+/// Returns the semaphore permit alongside the raw tx JSON so downstream prevout
+/// resolution remains bounded by `interactive_rpc_sem`.
+async fn fetch_tx_for_anatomy_page(
+    state: &SharedStatsState,
+    txid: &str,
+) -> Result<
+    (serde_json::Value, tokio::sync::OwnedSemaphorePermit),
+    axum::response::Response,
+> {
+    if txid.len() != 64 || !txid.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(tx_detail_err_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid txid",
+        ));
+    }
+
+    let cache_key = txid.to_ascii_lowercase();
+    let mirror_unconfirmed_pre = matches!(
+        state.heartbeat_store.lookup_tx(&cache_key),
+        super::heartbeat_sync::TxLookupStatus::Unconfirmed(_)
+    );
+    if !mirror_unconfirmed_pre
+        && state.tx_detail_cache.get(&cache_key).is_none()
+        && state.tx_not_found_cache.get(&cache_key).is_some()
+    {
+        return Err(tx_detail_err_response(
+            axum::http::StatusCode::NOT_FOUND,
+            "Transaction not found",
+        ));
+    }
+
+    let rpc_permit = match tokio::time::timeout(
+        Duration::from_millis(250),
+        Arc::clone(&state.interactive_rpc_sem).acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            return Err(tx_detail_err_response(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "Node busy, please retry shortly",
+            ));
+        }
+    };
+
+    match state.rpc.get_raw_transaction(&cache_key).await {
+        Ok(v) => Ok((v, rpc_permit)),
+        Err(err) => {
+            if is_tx_not_found_error(&err) {
+                state.tx_not_found_cache.insert(cache_key, ());
+                return Err(tx_detail_err_response(
+                    axum::http::StatusCode::NOT_FOUND,
+                    "Transaction not found",
+                ));
+            }
+            Err(tx_detail_err_response(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "Bitcoin node temporarily unavailable",
+            ))
+        }
+    }
+}
+
+/// Query parameters for `GET /api/stats/tx/{txid}/script`.
+#[derive(Deserialize)]
+pub struct TxScriptPageQuery {
+    pub side: String,
+    pub index: usize,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// GET /api/stats/tx/{txid}/script - on-demand bounded opcode disassembly page
+/// for a single input or output script, allowing users to reveal every opcode
+/// in large WitnessScripts / Tapscripts / scriptPubKeys without bloating the
+/// initial `/api/stats/tx/{txid}` response.
+pub async fn get_tx_script_page(
+    State(state): State<SharedStatsState>,
+    Path(txid): Path<String>,
+    Query(params): Query<TxScriptPageQuery>,
+) -> Result<Json<super::tx_anatomy::ScriptPage>, axum::response::Response> {
+    if params.side != "in" && params.side != "out" {
+        return Err(tx_detail_err_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid side; expected 'in' or 'out'",
+        ));
+    }
+    let (tx, _rpc_permit) = fetch_tx_for_anatomy_page(&state, &txid).await?;
+
+    // For unconfirmed inputs whose prevout isn't embedded by Core, resolve just
+    // this single input's prevout so script type detection (P2SH vs P2WSH vs P2TR)
+    // is authoritative.
+    let mut prevout_refs: HashMap<
+        (String, u32),
+        super::tx_anatomy::PrevoutRef,
+    > = HashMap::new();
+    if params.side == "in" {
+        let confirmations = tx["confirmations"]
+            .as_i64()
+            .map(|c| c.max(0) as u64)
+            .unwrap_or(0);
+        if let Some(inp) =
+            tx["vin"].as_array().and_then(|v| v.get(params.index))
+        {
+            if inp["coinbase"].is_null() && inp["prevout"].is_null() {
+                let resolved = resolve_missing_prevouts_slice(
+                    &state.rpc,
+                    std::slice::from_ref(inp),
+                    confirmations == 0,
+                )
+                .await;
+                for (k, rp) in resolved {
+                    prevout_refs.insert(
+                        k,
+                        super::tx_anatomy::PrevoutRef {
+                            script_type: rp.script_type,
+                            address: rp.copy,
+                            script_hex: rp.script_hex,
+                            value_sats: Some(rp.value_sats),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let offset = params.offset.unwrap_or(0);
+    let limit = params.limit.unwrap_or(256).clamp(1, 512);
+    let page = super::tx_anatomy::dissect_script_page(
+        &tx,
+        &prevout_refs,
+        &params.side,
+        params.index,
+        offset,
+        limit,
+    )
+    .ok_or_else(|| {
+        tx_detail_err_response(
+            axum::http::StatusCode::NOT_FOUND,
+            "Input or output index out of range",
+        )
+    })?;
+
+    Ok(Json(page))
+}
+
+/// Query parameters for `GET /api/stats/tx/{txid}/io`.
+#[derive(Deserialize)]
+pub struct TxIoPageQuery {
+    pub side: String,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// GET /api/stats/tx/{txid}/io - on-demand bounded page of dissected inputs or
+/// outputs for large transactions (e.g. consolidations or batched fan-outs).
+pub async fn get_tx_io_page(
+    State(state): State<SharedStatsState>,
+    Path(txid): Path<String>,
+    Query(params): Query<TxIoPageQuery>,
+) -> Result<Json<super::tx_anatomy::IoPage>, axum::response::Response> {
+    if params.side != "in" && params.side != "out" {
+        return Err(tx_detail_err_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid side; expected 'in' or 'out'",
+        ));
+    }
+    let (tx, _rpc_permit) = fetch_tx_for_anatomy_page(&state, &txid).await?;
+
+    let offset = params.offset.unwrap_or(0);
+    let limit = params.limit.unwrap_or(25).clamp(1, 50);
+    let confirmations = tx["confirmations"]
+        .as_i64()
+        .map(|c| c.max(0) as u64)
+        .unwrap_or(0);
+
+    // Resolve prevouts for the requested input page when Core omitted them
+    // (unconfirmed mempool transactions).
+    let mut prevout_refs: HashMap<
+        (String, u32),
+        super::tx_anatomy::PrevoutRef,
+    > = HashMap::new();
+    if params.side == "in" {
+        if let Some(vin) = tx["vin"].as_array() {
+            let start = offset.min(vin.len());
+            let end = start.saturating_add(limit).min(vin.len());
+            if start < end {
+                let resolved = resolve_missing_prevouts_slice(
+                    &state.rpc,
+                    &vin[start..end],
+                    confirmations == 0,
+                )
+                .await;
+                for (k, rp) in resolved {
+                    prevout_refs.insert(
+                        k,
+                        super::tx_anatomy::PrevoutRef {
+                            script_type: rp.script_type,
+                            address: rp.copy,
+                            script_hex: rp.script_hex,
+                            value_sats: Some(rp.value_sats),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let block_hash = tx["blockhash"].as_str().map(str::to_string);
+    let block_height = if let Some(ref bh) = block_hash {
+        let db = state.db.clone();
+        let bh_clone = bh.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.get().ok()?;
+            conn.query_row(
+                "SELECT height FROM blocks WHERE hash = ?1",
+                rusqlite::params![bh_clone],
+                |r| r.get::<_, u64>(0),
+            )
+            .ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+
+    let page = super::tx_anatomy::dissect_io_page(
+        &tx,
+        &prevout_refs,
+        block_height,
+        &params.side,
+        offset,
+        limit,
+    )
+    .ok_or_else(|| {
+        tx_detail_err_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid side",
+        )
+    })?;
+
+    Ok(Json(page))
+}
+
+/// Query parameters for `GET /api/stats/tx/{txid}/stack`.
+#[derive(Deserialize)]
+pub struct TxStackPageQuery {
+    pub index: usize,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// GET /api/stats/tx/{txid}/stack - on-demand bounded page of individual
+/// decoded witness / scriptSig unlocking stack items for one input.
+pub async fn get_tx_stack_page(
+    State(state): State<SharedStatsState>,
+    Path(txid): Path<String>,
+    Query(params): Query<TxStackPageQuery>,
+) -> Result<Json<super::tx_anatomy::StackPage>, axum::response::Response> {
+    let (tx, _rpc_permit) = fetch_tx_for_anatomy_page(&state, &txid).await?;
+
+    let mut prevout_refs: HashMap<
+        (String, u32),
+        super::tx_anatomy::PrevoutRef,
+    > = HashMap::new();
+    let confirmations = tx["confirmations"]
+        .as_i64()
+        .map(|c| c.max(0) as u64)
+        .unwrap_or(0);
+    if let Some(inp) = tx["vin"].as_array().and_then(|v| v.get(params.index)) {
+        if inp["coinbase"].is_null() && inp["prevout"].is_null() {
+            let resolved = resolve_missing_prevouts_slice(
+                &state.rpc,
+                std::slice::from_ref(inp),
+                confirmations == 0,
+            )
+            .await;
+            for (k, rp) in resolved {
+                prevout_refs.insert(
+                    k,
+                    super::tx_anatomy::PrevoutRef {
+                        script_type: rp.script_type,
+                        address: rp.copy,
+                        script_hex: rp.script_hex,
+                        value_sats: Some(rp.value_sats),
+                    },
+                );
+            }
+        }
+    }
+
+    let offset = params.offset.unwrap_or(0);
+    let limit = params.limit.unwrap_or(64).clamp(1, 128);
+    let page = super::tx_anatomy::dissect_stack_page(
+        &tx,
+        &prevout_refs,
+        params.index,
+        offset,
+        limit,
+    )
+    .ok_or_else(|| {
+        tx_detail_err_response(
+            axum::http::StatusCode::NOT_FOUND,
+            "Input index out of range",
+        )
+    })?;
+
+    Ok(Json(page))
 }
 
 /// Query parameters for `GET /api/stats/heartbeat/v2`.

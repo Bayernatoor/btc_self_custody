@@ -2077,6 +2077,11 @@ function _hbV2ApplyEffectInner(_hb, effect) {
         case 'membership_remove': {
             var remTxids = effect.txids;
             if (!Array.isArray(remTxids) || remTxids.length === 0) return;
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('wehodl:tx-update', {
+                    detail: { kind: 'removed', txids: remTxids }
+                }));
+            }
             var remSet = new Set(remTxids);
             var dirtyBySeg = new Map();
 
@@ -2148,6 +2153,11 @@ function _hbV2ApplyEffectInner(_hb, effect) {
 
         case 'block_inclusion': {
             if (!effect.hash || !Array.isArray(effect.confirmed_txids)) return;
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('wehodl:tx-update', {
+                    detail: { kind: 'confirmed', height: effect.height || 0, txids: effect.confirmed_txids }
+                }));
+            }
             var confSet = new Set(effect.confirmed_txids);
             _hb._exactConfirmedByHash.set(effect.hash, {
                 height: effect.height || 0,

@@ -1258,6 +1258,7 @@
                     }, 1500);
                 };
                 modal.classList.remove('hidden');
+                syncDetailModalScrollLock();
             })
             .catch(function(e) { console.error('Block detail error:', e); });
     };
@@ -1266,9 +1267,34 @@
         _blockDetailReqId++;
         var modal = document.getElementById('block-detail-modal');
         if (modal) modal.classList.add('hidden');
+        syncDetailModalScrollLock();
         var tip = document.getElementById('btc-tooltip');
         if (tip) tip.classList.remove('visible');
     };
+
+    // Lock background page scroll cleanly (with scrollbar-width compensation)
+    // whenever either detail modal is open so scrolling past the bottom of the
+    // modal or over the backdrop never scrolls the underlying page.
+    var _modalScrollLocked = false;
+    function syncDetailModalScrollLock() {
+        if (typeof document === 'undefined' || !document.documentElement || !document.body) return;
+        var blkModal = document.getElementById('block-detail-modal');
+        var txModal = document.getElementById('tx-detail-modal');
+        var anyOpen = (blkModal && !blkModal.classList.contains('hidden'))
+            || (txModal && !txModal.classList.contains('hidden'));
+        if (anyOpen && !_modalScrollLocked) {
+            var gutter = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+            document.documentElement.style.overflow = 'hidden';
+            document.body.style.overflow = 'hidden';
+            if (gutter > 0) document.body.style.paddingRight = gutter + 'px';
+            _modalScrollLocked = true;
+        } else if (!anyOpen && _modalScrollLocked) {
+            document.documentElement.style.overflow = '';
+            document.body.style.overflow = '';
+            document.body.style.paddingRight = '';
+            _modalScrollLocked = false;
+        }
+    }
 
     // ── Transaction detail cache + polite hover prefetch ────
     var _txDetailCache = new Map();
@@ -1312,9 +1338,11 @@
     }
 
     window.prefetchTxDetail = function(txid) {
-        if (!txid || txid.length !== 64) return;
-        if (getCachedTxDetail(txid) || _txDetailInFlight.has(txid)) return;
-        fetchTxDetailCached(txid);
+        if (!txid) return;
+        var norm = String(txid).trim().toLowerCase();
+        if (norm.length !== 64) return;
+        if (getCachedTxDetail(norm) || _txDetailInFlight.has(norm)) return;
+        fetchTxDetailCached(norm);
     };
 
     window.scheduleTxPrefetch = function(txid) {
@@ -1322,11 +1350,13 @@
             clearTimeout(_txPrefetchTimer);
             _txPrefetchTimer = null;
         }
-        if (!txid || txid.length !== 64) return;
-        if (getCachedTxDetail(txid) || _txDetailInFlight.has(txid)) return;
+        if (!txid) return;
+        var norm = String(txid).trim().toLowerCase();
+        if (norm.length !== 64) return;
+        if (getCachedTxDetail(norm) || _txDetailInFlight.has(norm)) return;
         _txPrefetchTimer = setTimeout(function() {
             _txPrefetchTimer = null;
-            fetchTxDetailCached(txid);
+            fetchTxDetailCached(norm);
         }, 100);
     };
 
@@ -1337,36 +1367,128 @@
         }
     };
 
-    // ── Transaction detail modal ────────────────────────────
-    window.showTxDetail = function(txid, localData) {
-        window.cancelTxPrefetch();
-        var modal = document.getElementById('tx-detail-modal');
-        if (!modal) return;
-        var reqId = ++_txDetailReqId;
+    // ── Shared Bitcoin Script opcode glossary (educational inline explainers) ──
+    var TX_OPCODE_DOCS = {
+        OP_0: 'Pushes an empty byte vector (0). In scriptPubKey, witness version 0 (P2WPKH or P2WSH).',
+        OP_1NEGATE: 'Pushes the integer -1 onto the execution stack.',
+        OP_1: 'Pushes integer 1. Followed by a 32-byte key in scriptPubKey, signals Taproot (BIP-341).',
+        OP_2: 'Pushes integer 2 onto the stack (commonly a 2-of-N multisig threshold).',
+        OP_3: 'Pushes integer 3 onto the stack (commonly a 3-key multisig quorum).',
+        OP_4: 'Pushes integer 4 onto the stack.',
+        OP_5: 'Pushes integer 5 onto the stack.',
+        OP_6: 'Pushes integer 6 onto the stack.',
+        OP_7: 'Pushes integer 7 onto the stack.',
+        OP_8: 'Pushes integer 8 onto the stack.',
+        OP_9: 'Pushes integer 9 onto the stack.',
+        OP_10: 'Pushes integer 10 onto the stack.',
+        OP_11: 'Pushes integer 11 onto the stack.',
+        OP_12: 'Pushes integer 12 onto the stack.',
+        OP_13: 'Pushes integer 13. Immediately after OP_RETURN, identifies a Runes protocol Runestone.',
+        OP_14: 'Pushes integer 14 onto the stack.',
+        OP_15: 'Pushes integer 15 onto the stack.',
+        OP_16: 'Pushes integer 16 onto the stack.',
+        OP_NOP: 'Does nothing; reserved no-op opcode.',
+        OP_IF: 'Executes the following branch if the top stack item is non-zero.',
+        OP_NOTIF: 'Executes the following branch if the top stack item is zero.',
+        OP_ELSE: 'Starts the alternate branch of an OP_IF / OP_NOTIF conditional.',
+        OP_ENDIF: 'Ends an OP_IF / OP_NOTIF block.',
+        OP_VERIFY: 'Pops the top stack item and fails the script immediately if it is false (0).',
+        OP_RETURN: 'Marks the output provably unspendable so nodes can prune it from the UTXO set.',
+        OP_TOALTSTACK: 'Moves the top item from the main stack onto the alternate stack.',
+        OP_FROMALTSTACK: 'Moves the top item from the alternate stack back to the main stack.',
+        OP_IFDUP: 'Duplicates the top stack item only if it is non-zero.',
+        OP_DEPTH: 'Pushes the current number of items on the main execution stack.',
+        OP_DUP: 'Duplicates the top item on the execution stack.',
+        OP_DROP: 'Removes the top item from the execution stack.',
+        OP_2DROP: 'Removes the top two items from the execution stack.',
+        OP_2DUP: 'Duplicates the top two items on the execution stack.',
+        OP_NIP: 'Removes the second-to-top item from the execution stack.',
+        OP_SWAP: 'Swaps the top two items on the execution stack.',
+        OP_TUCK: 'Copies the top stack item and inserts it beneath the second-to-top item.',
+        OP_OVER: 'Copies the second-from-top stack item onto the top of the stack.',
+        OP_PICK: 'Copies the item N positions down in the stack to the top.',
+        OP_ROLL: 'Moves the item N positions down in the stack to the top.',
+        OP_ROT: 'Rotates the top three items on the stack.',
+        OP_SIZE: 'Pushes the byte length of the top stack item without popping it.',
+        OP_EQUAL: 'Pushes 1 if the top two stack items are byte-for-byte equal, else 0.',
+        OP_EQUALVERIFY: 'Asserts the top two stack items are identical, failing the script if not.',
+        OP_1ADD: 'Adds 1 to the top stack number.',
+        OP_1SUB: 'Subtracts 1 from the top stack number.',
+        OP_NOT: 'Logical NOT: turns 0 into 1, and any non-zero value into 0.',
+        OP_0NOTEQUAL: 'Pushes 0 if the top value is 0, otherwise pushes 1.',
+        OP_ADD: 'Adds the top two stack numbers.',
+        OP_SUB: 'Subtracts the top stack number from the second-from-top.',
+        OP_BOOLAND: 'Pushes 1 if both top stack items are non-zero, else 0.',
+        OP_BOOLOR: 'Pushes 1 if either of the top two stack items is non-zero, else 0.',
+        OP_NUMEQUAL: 'Pushes 1 if the top two stack numbers are numerically equal.',
+        OP_NUMEQUALVERIFY: 'Asserts the top two stack numbers are numerically equal.',
+        OP_LESSTHAN: 'Pushes 1 if the second-from-top number is less than the top number.',
+        OP_GREATERTHAN: 'Pushes 1 if the second-from-top number is greater than the top number.',
+        OP_LESSTHANOREQUAL: 'Pushes 1 if the second-from-top number is less than or equal to the top number.',
+        OP_GREATERTHANOREQUAL: 'Pushes 1 if the second-from-top number is greater than or equal to the top number.',
+        OP_MIN: 'Pushes the smaller of the top two stack numbers.',
+        OP_MAX: 'Pushes the larger of the top two stack numbers.',
+        OP_WITHIN: 'Pushes 1 if x is within the half-open interval [min, max), else 0.',
+        OP_RIPEMD160: 'Hashes the top stack item with RIPEMD-160 (20-byte digest).',
+        OP_SHA1: 'Hashes the top stack item with SHA-1 (20-byte digest).',
+        OP_SHA256: 'Hashes the top stack item with SHA-256 (32-byte digest).',
+        OP_HASH160: 'Computes RIPEMD-160(SHA-256(x)), producing a 20-byte hash.',
+        OP_HASH256: 'Computes double SHA-256 (SHA-256(SHA-256(x))), producing a 32-byte hash.',
+        OP_CODESEPARATOR: 'Separates the signed portion of the script for legacy/Tapscript sighashes.',
+        OP_CHECKSIG: 'Verifies a cryptographic signature against a public key and the transaction sighash.',
+        OP_CHECKSIGVERIFY: 'Verifies a signature and immediately fails the script if invalid.',
+        OP_CHECKMULTISIG: 'Verifies M valid ECDSA signatures against N public keys in order (pops 1 extra dummy item).',
+        OP_CHECKMULTISIGVERIFY: 'Verifies M-of-N ECDSA signatures and immediately fails the script if invalid.',
+        OP_CHECKSIGADD: 'BIP-342 Tapscript opcode: checks a Schnorr signature and increments an accumulator for M-of-N multisig.',
+        OP_CHECKLOCKTIMEVERIFY: 'BIP-65 absolute timelock: fails if transaction nLockTime is earlier than the required height or timestamp.',
+        OP_CHECKSEQUENCEVERIFY: 'BIP-112 relative timelock: fails if the input UTXO has not aged by the required blocks or seconds.'
+    };
 
-        var body = document.getElementById('tx-detail-body');
-        body.textContent = '';
+    // ── Transaction Anatomy modal renderer ──────────────────
+    function renderTxAnatomySurface(container, txid, tx, localData, viewState) {
+        container.textContent = '';
+        var openKeys = (viewState && viewState.openKeys) ? viewState.openKeys : new Set();
+        var shortTxid = txid.length === 64 ? (txid.substring(0, 12) + '\u2026' + txid.slice(-8)) : txid;
+        var root = document.createElement('div');
+        root.className = 'txa-root';
+
+        var openOtherTx = function(nextTxid) {
+            if (!nextTxid || nextTxid.length !== 64) return;
+            if (typeof window.showTxDetail === 'function') {
+                window.showTxDetail(nextTxid);
+            }
+        };
+
+        var openBlock = function(heightNum) {
+            if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
+            if (typeof window.showBlockDetail === 'function') window.showBlockDetail(heightNum);
+        };
 
         var fmtSize = function(bytes) {
-            if (bytes == null) return '\u2014';
+            if (bytes == null) return '--';
             if (bytes >= 1000000) return (bytes / 1e6).toFixed(2) + ' MB';
             if (bytes >= 1000) return (bytes / 1e3).toFixed(1) + ' kB';
-            return bytes + ' B';
+            return Number(bytes).toLocaleString() + ' B';
         };
-
-        var fmtFee = function(sats) {
-            if (sats == null) return '\u2014';
-            if (sats >= 100000) {
-                return sats.toLocaleString() + ' sats (' + (sats / 1e8).toFixed(5) + ' BTC)';
-            }
-            return sats.toLocaleString() + ' sats';
+        var fmtBtc = function(sats) {
+            return sats == null ? '--' : (Number(sats) / 1e8).toFixed(8) + ' BTC';
         };
-
-        var titleEl = document.getElementById('tx-detail-title');
-        var shortTxid = txid.substring(0, 14) + '\u2026' + txid.slice(-12);
-        titleEl.textContent = 'Transaction';
-        titleEl.className = 'text-white font-semibold tracking-tight';
-
+        var fmtFeeSats = function(sats) {
+            if (sats == null) return '--';
+            return Number(sats).toLocaleString() + ' sats';
+        };
+        var fmtRate = function(r) {
+            if (r == null || !isFinite(r)) return '--';
+            var n = Number(r);
+            return (n > 0 && n < 1 ? n.toFixed(2) : n.toFixed(1)) + ' sat/vB';
+        };
+        var fmtUsd = function(v) {
+            if (v == null || !isFinite(v) || v <= 0) return null;
+            if (v >= 1e9) return '$' + (v / 1e9).toFixed(2) + 'B';
+            if (v >= 1e6) return '$' + (v / 1e6).toFixed(2) + 'M';
+            if (v >= 1e3) return '$' + (v / 1e3).toFixed(1) + 'K';
+            return '$' + v.toFixed(0);
+        };
         var fmtTimestamp = function(ts) {
             if (!ts || !isFinite(ts) || ts <= 0) return null;
             var d = new Date(ts * 1000);
@@ -1381,139 +1503,191 @@
             else if (ageSec < 86400) ageStr = Math.floor(ageSec / 3600) + 'h ' + Math.floor((ageSec % 3600) / 60) + 'm ago';
             else if (ageSec < 365 * 86400) ageStr = Math.floor(ageSec / 86400) + 'd ' + Math.floor((ageSec % 86400) / 3600) + 'h ago';
             else ageStr = (ageSec / (365.25 * 86400)).toFixed(1) + 'y ago';
-
             var now = new Date();
             var sameYear = d.getFullYear() === now.getFullYear();
-            var sameDay = sameYear
-                && d.getMonth() === now.getMonth()
-                && d.getDate() === now.getDate()
-                && ageSec < 18 * 3600;
-            var clock;
-            if (sameDay) {
-                clock = hh + ':' + mm + ':' + ss;
-            } else if (sameYear) {
-                clock = months[d.getMonth()] + ' ' + d.getDate() + ', ' + hh + ':' + mm + ':' + ss;
-            } else {
-                clock = months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + ', ' + hh + ':' + mm + ':' + ss;
-            }
+            var sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate() && ageSec < 18 * 3600;
+            var clock = sameDay ? (hh + ':' + mm + ':' + ss)
+                : sameYear ? (months[d.getMonth()] + ' ' + d.getDate() + ', ' + hh + ':' + mm + ':' + ss)
+                : (months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + ', ' + hh + ':' + mm + ':' + ss);
             return clock + ' (' + ageStr + ')';
         };
-
-        var localFirstSeen = localData && (localData.firstSeen || localData.first_seen) ? (localData.firstSeen || localData.first_seen) : null;
-
-        var fmtUsd = function(v) {
-            if (v == null || !isFinite(v) || v <= 0) return null;
-            if (v >= 1e9) return '$' + (v / 1e9).toFixed(2) + 'B';
-            if (v >= 1e6) return '$' + (v / 1e6).toFixed(2) + 'M';
-            if (v >= 1e3) return '$' + (v / 1e3).toFixed(1) + 'K';
-            return '$' + v.toFixed(0);
+        var shortAddr = function(s) {
+            if (!s) return '';
+            return s.length > 26 ? (s.substring(0, 12) + '\u2026' + s.slice(-8)) : s;
         };
 
-        var buildFooterLink = function() {
-            var link = document.createElement('div');
-            link.style.cssText = 'text-align:center;padding-top:4px';
-            var a = document.createElement('a');
-            a.href = 'https://mempool.space/tx/' + txid;
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            a.style.cssText = 'color:#f7931a;font-size:12px;opacity:0.85;transition:opacity 0.15s';
-            a.textContent = 'View on mempool.space \u2192';
-            a.addEventListener('mouseenter', function() { a.style.opacity = '1'; });
-            a.addEventListener('mouseleave', function() { a.style.opacity = '0.85'; });
-            link.appendChild(a);
-            return link;
+        var makeCopyBtn = function(label, valueToCopy, fixedWidth) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'txa-btn' + (fixedWidth ? ' txa-copy-fixed' : '');
+            btn.textContent = label;
+            btn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                copyToClipboard(valueToCopy);
+                btn.textContent = 'Copied \u2713';
+                btn.classList.add('copied');
+                setTimeout(function() {
+                    btn.textContent = label;
+                    btn.classList.remove('copied');
+                }, 1400);
+            });
+            return btn;
         };
 
-        var appendBanners = function(container, landmarks, apiTx) {
-            if (Array.isArray(landmarks) && landmarks.length > 0) {
-                for (var li = 0; li < landmarks.length; li++) {
-                    var lm = landmarks[li];
+        // 1. Header bar: status pill, copyable TXID pill, features, Heartbeat link
+        var head = document.createElement('div');
+        head.className = 'txa-head';
+
+        var idRow = document.createElement('div');
+        idRow.className = 'txa-id-row';
+
+        var bh = tx.block_height != null ? Number(tx.block_height) : (localData && localData.confirmedHeight != null ? Number(localData.confirmedHeight) : null);
+        if (tx.replaced) {
+            var repPill = document.createElement('span');
+            repPill.className = 'txa-pill warn';
+            repPill.textContent = 'Replaced via RBF';
+            idRow.appendChild(repPill);
+        } else if (tx.confirmed) {
+            var confEl = document.createElement(bh != null ? 'button' : 'span');
+            if (bh != null) {
+                confEl.type = 'button';
+                confEl.className = 'txa-pill ok clickable';
+                confEl.textContent = 'Confirmed #' + bh.toLocaleString();
+                confEl.addEventListener('click', function() { openBlock(bh); });
+            } else {
+                confEl.className = 'txa-pill ok';
+                confEl.textContent = 'Confirmed';
+            }
+            idRow.appendChild(confEl);
+        } else {
+            var memPill = document.createElement('span');
+            memPill.className = 'txa-pill warn';
+            memPill.textContent = 'In Mempool';
+            idRow.appendChild(memPill);
+        }
+
+        var txidPill = document.createElement('span');
+        txidPill.className = 'txa-txid-pill';
+        var txidSpan = document.createElement('span');
+        txidSpan.className = 'txa-txid';
+        txidSpan.textContent = shortTxid;
+        txidSpan.title = txid;
+        txidPill.appendChild(txidSpan);
+        txidPill.appendChild(makeCopyBtn('Copy', txid, true));
+        idRow.appendChild(txidPill);
+
+        head.appendChild(idRow);
+
+        var actions = document.createElement('div');
+        actions.className = 'txa-actions-row';
+        if (Array.isArray(tx.features)) {
+            for (var fi = 0; fi < tx.features.length; fi++) {
+                var fChip = document.createElement('span');
+                fChip.className = 'txa-chip';
+                fChip.textContent = String(tx.features[fi]);
+                actions.appendChild(fChip);
+            }
+        }
+        var onHeartbeat = typeof window !== 'undefined' && window.location && window.location.pathname.indexOf('/observatory/heartbeat') === 0;
+        if (!onHeartbeat) {
+            var hbLink = document.createElement('a');
+            hbLink.href = '/observatory/heartbeat?tx=' + encodeURIComponent(txid);
+            hbLink.className = 'txa-btn accent';
+            hbLink.textContent = 'Heartbeat \u2192';
+            hbLink.addEventListener('click', function(e) {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0 && typeof window.closeTxDetail === 'function') {
+                    window.closeTxDetail();
+                }
+            });
+            actions.appendChild(hbLink);
+        }
+        head.appendChild(actions);
+        root.appendChild(head);
+
+        var an = tx.anatomy || null;
+
+        // 2. Archive landmarks, Lookout tags/v3 signals, decoded OP_RETURN (preserved)
+        var resolvedNotableTags = null;
+        var appendBanners = function() {
+            if (Array.isArray(tx.landmarks) && tx.landmarks.length > 0) {
+                for (var li = 0; li < tx.landmarks.length; li++) {
+                    var lm = tx.landmarks[li];
                     var lmColor = lm.color || '#f7931a';
                     var card = document.createElement('div');
-                    card.style.cssText = 'margin-bottom:10px;padding:10px 12px;border-radius:10px;background:rgba(247,147,26,0.08);border:1px solid ' + lmColor + '55;';
-
+                    card.style.cssText = 'padding:10px 12px;border-radius:10px;background:rgba(247,147,26,0.08);border:1px solid ' + lmColor + '55;';
                     var topRow = document.createElement('div');
-                    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-family:monospace;font-size:10px;';
+                    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-family:monospace;font-size:10.5px;';
                     var catBadge = document.createElement('span');
                     catBadge.style.cssText = 'color:' + lmColor + ';font-weight:700;text-transform:uppercase;letter-spacing:0.06em;';
                     catBadge.textContent = '\u2605 ' + (lm.category || 'Landmark');
                     var dateSpan = document.createElement('span');
-                    dateSpan.style.cssText = 'color:rgba(255,255,255,0.6);';
+                    dateSpan.style.cssText = 'color:rgba(241,245,249,0.78);';
                     dateSpan.textContent = lm.date || '';
                     topRow.appendChild(catBadge);
                     topRow.appendChild(dateSpan);
                     card.appendChild(topRow);
-
                     var lmTitle = document.createElement('div');
                     lmTitle.style.cssText = 'font-weight:600;font-size:13px;color:#ffffff;margin-bottom:4px;';
                     lmTitle.textContent = lm.title || '';
                     card.appendChild(lmTitle);
-
                     var lmDesc = document.createElement('p');
-                    lmDesc.style.cssText = 'margin:0;font-size:12px;line-height:1.5;color:rgba(255,255,255,0.82);';
+                    lmDesc.style.cssText = 'margin:0;font-size:12px;line-height:1.5;color:rgba(241,245,249,0.88);';
                     lmDesc.textContent = lm.description || '';
                     card.appendChild(lmDesc);
-
                     if (window.location.pathname !== '/observatory/archives') {
-                        var lmActions = document.createElement('div');
-                        lmActions.style.cssText = 'margin-top:8px;font-size:11px;font-family:monospace;';
-                        var archLink = document.createElement('a');
-                        archLink.href = lm.slug ? '/observatory/archives?category=all#' + lm.slug : '/observatory/archives';
-                        archLink.style.cssText = 'color:rgba(247,147,26,0.9);text-decoration:none;';
-                        archLink.textContent = 'Read in The Archives \u2192';
-                        archLink.addEventListener('click', function(e) {
-                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        var lmAct = document.createElement('div');
+                        lmAct.style.cssText = 'margin-top:7px;font-size:11px;font-family:monospace;';
+                        var archA = document.createElement('a');
+                        archA.href = lm.slug ? '/observatory/archives?category=all#' + lm.slug : '/observatory/archives';
+                        archA.style.cssText = 'color:#f7931a;text-decoration:none;';
+                        archA.textContent = 'Read in The Archives \u2192';
+                        archA.addEventListener('click', function(e) {
+                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0 && typeof window.closeTxDetail === 'function') {
                                 window.closeTxDetail();
                             }
                         });
-                        lmActions.appendChild(archLink);
-                        card.appendChild(lmActions);
+                        lmAct.appendChild(archA);
+                        card.appendChild(lmAct);
                     }
-                    container.appendChild(card);
+                    root.appendChild(card);
                 }
             }
 
-            // Merge Lookout metadata from `localData` (instant pre-fetch preview)
-            // with `/api/stats/tx/{txid}` `tx.lookout` & full decoded `tx.op_return_text`
-            // (so pre-backfill 200-char rows and modals opened outside The Lookout
-            // still show complete OP_RETURN text, category tags, and v3 details).
-            var lk = (apiTx && apiTx.lookout) ? apiTx.lookout : null;
-            var resolvedTags = (localData && Array.isArray(localData.tags) && localData.tags.length > 0)
-                ? localData.tags
-                : null;
+            var lk = tx.lookout || null;
+            var resolvedTags = (localData && Array.isArray(localData.tags) && localData.tags.length > 0) ? localData.tags : null;
             if (!resolvedTags && lk && lk.notable_type) {
                 var ntLabelMap = {
-                    'quantum_safe': { label: 'PQ Script', color: '#2dd4bf' },
-                    'tapscript_vm': { label: 'BitVM / Tapscript', color: '#818cf8' },
-                    'dormant_coin': { label: 'Dormant Coin', color: '#fbbf24' },
-                    'non_standard': { label: 'Non-Standard', color: '#fb7185' },
-                    'whale': { label: 'Whale', color: '#f7931a' },
-                    'large_inscription': { label: 'Inscription', color: '#f7931a' },
-                    'consolidation': { label: 'Consolidation', color: '#f7931a' },
-                    'fan_out': { label: 'Fan-out', color: '#f7931a' },
-                    'fee_outlier': { label: 'Fee Outlier', color: '#f7931a' },
-                    'op_return_msg': { label: 'Message', color: '#f7931a' }
+                    quantum_safe: { label: 'PQ Script', color: '#2dd4bf' },
+                    tapscript_vm: { label: 'BitVM / Tapscript', color: '#818cf8' },
+                    dormant_coin: { label: 'Dormant Coin', color: '#fbbf24' },
+                    non_standard: { label: 'Non-Standard', color: '#fb7185' },
+                    whale: { label: 'Whale', color: '#f7931a' },
+                    large_inscription: { label: 'Inscription', color: '#f7931a' },
+                    consolidation: { label: 'Consolidation', color: '#f7931a' },
+                    fan_out: { label: 'Fan-out', color: '#f7931a' },
+                    fee_outlier: { label: 'Fee Outlier', color: '#f7931a' },
+                    op_return_msg: { label: 'Message', color: '#f7931a' }
                 };
                 var primaryMeta = ntLabelMap[lk.notable_type] || { label: String(lk.notable_type), color: '#f7931a' };
                 resolvedTags = [primaryMeta];
                 var lkFlags = lk.flags || 0;
                 var secDefs = [
                     [1 << 22, 'quantum_safe'], [1 << 26, 'tapscript_vm'], [1 << 20, 'dormant_coin'], [1 << 21, 'non_standard'],
-                    [1 << 1, 'fee_outlier'], [1 << 4, 'large_inscription'],
-                    [1 << 6, 'op_return_msg'], [1 << 3, 'fan_out'], [1 << 2, 'consolidation'], [1 << 0, 'whale']
+                    [1 << 1, 'fee_outlier'], [1 << 4, 'large_inscription'], [1 << 6, 'op_return_msg'],
+                    [1 << 3, 'fan_out'], [1 << 2, 'consolidation'], [1 << 0, 'whale']
                 ];
                 for (var si = 0; si < secDefs.length; si++) {
                     if ((lkFlags & secDefs[si][0]) !== 0 && secDefs[si][1] !== lk.notable_type) {
                         var sm = ntLabelMap[secDefs[si][1]];
-                        if (sm) resolvedTags.push({ label: sm.label, color: '#a3b5c7' });
+                        if (sm) resolvedTags.push({ label: sm.label, color: '#cbd5e1' });
                     }
                 }
             }
-
-            // Category badges row
-            if (resolvedTags && resolvedTags.length > 0) {
+            resolvedNotableTags = resolvedTags;
+            // If there is no Anatomy hero card to host notable tags, render them standalone
+            if ((!an || !an.summary) && resolvedTags && resolvedTags.length > 0) {
                 var tagRow = document.createElement('div');
-                tagRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;';
+                tagRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
                 for (var ti = 0; ti < resolvedTags.length; ti++) {
                     var tg = resolvedTags[ti];
                     if (!tg || !tg.label) continue;
@@ -1523,10 +1697,10 @@
                     pill.textContent = tg.label;
                     tagRow.appendChild(pill);
                 }
-                container.appendChild(tagRow);
+                root.appendChild(tagRow);
             }
 
-            // Compact Lookout v3 signal strip (Dormant Coin / Quantum-Safe / Non-Standard)
+            // Dormant Coin / Non-Standard policy boxes
             var resolvedAgeBlocks = Number((localData && localData.coinAgeBlocks) || (lk && lk.coin_age_blocks) || 0);
             var resolvedNsReason = (localData && localData.nonstandardReason) || (lk && lk.nonstandard_reason) || null;
             var resolvedDetailMeta = (localData && localData.detailMeta) || (lk && lk.detail_meta) || null;
@@ -1537,670 +1711,1595 @@
                 } else if (resolvedDetailMeta && typeof resolvedDetailMeta === 'object') {
                     lMeta = resolvedDetailMeta;
                 }
-
-                var appendInfoLine = function(parent, label, valueNodeOrText, accentColor) {
+                var addSignalLine = function(parent, label, valNodeOrText, color) {
                     var line = document.createElement('div');
-                    line.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:monospace;font-size:11.5px;line-height:1.45;';
+                    line.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:monospace;font-size:11.5px;';
                     var k = document.createElement('span');
-                    k.style.cssText = 'color:rgba(255,255,255,0.65);flex-shrink:0;';
+                    k.style.cssText = 'color:rgba(241,245,249,0.78);flex-shrink:0;';
                     k.textContent = label;
                     line.appendChild(k);
-                    if (typeof valueNodeOrText === 'string') {
+                    if (typeof valNodeOrText === 'string') {
                         var v = document.createElement('span');
-                        v.style.cssText = 'color:' + (accentColor || '#ffffff') + ';text-align:right;font-weight:600;';
-                        v.textContent = valueNodeOrText;
+                        v.style.cssText = 'color:' + (color || '#ffffff') + ';text-align:right;font-weight:600;';
+                        v.textContent = valNodeOrText;
                         line.appendChild(v);
-                    } else if (valueNodeOrText) {
-                        line.appendChild(valueNodeOrText);
+                    } else if (valNodeOrText) {
+                        line.appendChild(valNodeOrText);
                     }
                     parent.appendChild(line);
                 };
-
-                // 1. Dormant Coin details (age + clickable origin block + tier)
-                var ageBlocks = resolvedAgeBlocks;
-                if (ageBlocks > 0 || (lMeta && lMeta.dormant_tier)) {
+                if (resolvedAgeBlocks > 0 || (lMeta && lMeta.dormant_tier)) {
                     var dBox = document.createElement('div');
-                    dBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.32);display:flex;flex-direction:column;gap:4px;';
-                    var tierMap = {
-                        'satoshi_coinbase': 'Satoshi-era Coinbase',
-                        'p2pk_spend': 'P2PK Spend',
-                        '10y_plus': '10y+ Dormant'
-                    };
-                    if (ageBlocks > 0) {
-                        var yrs = ageBlocks / 52596;
-                        var ageLabel = yrs >= 1 ? (yrs.toFixed(1) + 'y') : (Math.round(ageBlocks / 144) + 'd');
+                    dBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(251,191,36,0.09);border:1px solid rgba(251,191,36,0.36);display:flex;flex-direction:column;gap:4px;';
+                    var tierMap = { satoshi_coinbase: 'Satoshi-era Coinbase', p2pk_spend: 'P2PK Spend', '10y_plus': '10y+ Dormant' };
+                    if (resolvedAgeBlocks > 0) {
+                        var yrs = resolvedAgeBlocks / 52596;
+                        var ageLabel = yrs >= 1 ? (yrs.toFixed(1) + 'y') : (Math.round(resolvedAgeBlocks / 144) + 'd');
                         var tierTxt = (lMeta && lMeta.dormant_tier && tierMap[lMeta.dormant_tier]) ? (' \u00b7 ' + tierMap[lMeta.dormant_tier]) : '';
-                        appendInfoLine(dBox, 'Dormant Age', ageLabel + ' (' + ageBlocks.toLocaleString() + ' blocks)' + tierTxt, '#fde68a');
+                        addSignalLine(dBox, 'Dormant Age', ageLabel + ' (' + resolvedAgeBlocks.toLocaleString() + ' blocks)' + tierTxt, '#fde68a');
                     }
                     if (lMeta && typeof lMeta.origin_height === 'number') {
-                        var origWrap = document.createElement('span');
-                        origWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;';
                         var origBtn = document.createElement('button');
                         origBtn.type = 'button';
-                        origBtn.style.cssText = 'color:#fbbf24;font-family:monospace;font-size:11.5px;font-weight:600;background:none;border:none;padding:0;cursor:pointer;text-decoration:underline;';
+                        origBtn.className = 'txa-prevout-btn';
                         origBtn.textContent = '#' + lMeta.origin_height.toLocaleString();
-                        (function(oh) {
-                            origBtn.addEventListener('click', function() {
-                                if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
-                                if (typeof window.showBlockDetail === 'function') window.showBlockDetail(oh);
-                            });
-                        })(lMeta.origin_height);
-                        origWrap.appendChild(origBtn);
-                        if (typeof lMeta.dormant_sats === 'number' && lMeta.dormant_sats > 0) {
-                            var amtSpan = document.createElement('span');
-                            amtSpan.style.cssText = 'color:rgba(255,255,255,0.75);font-size:11px;';
-                            amtSpan.textContent = '(' + (lMeta.dormant_sats / 1e8).toFixed(4) + ' BTC)';
-                            origWrap.appendChild(amtSpan);
-                        }
-                        appendInfoLine(dBox, 'Origin Block', origWrap);
+                        (function(oh) { origBtn.addEventListener('click', function() { openBlock(oh); }); })(lMeta.origin_height);
+                        addSignalLine(dBox, 'Origin Block', origBtn);
                     }
-                    container.appendChild(dBox);
+                    root.appendChild(dBox);
                 }
-
-                // 2. Experimental PQ script / BitVM Tapscript hash-ladder details
-                if (lMeta && lMeta.pq_family) {
-                    var isTapscriptVm = lMeta.pq_family === 'tapscript_hash_ladder';
-                    var qBox = document.createElement('div');
-                    qBox.style.cssText = isTapscriptVm
-                        ? 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(129,140,248,0.08);border:1px solid rgba(129,140,248,0.34);display:flex;flex-direction:column;gap:4px;'
-                        : 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.32);display:flex;flex-direction:column;gap:4px;';
-                    var pqLabel = isTapscriptVm ? 'Tapscript Hash-Ladder'
-                        : lMeta.pq_family === 'grind_pq_p2wsh' ? 'Grind-PQ P2WSH'
-                        : lMeta.pq_family === 'pqb_v1' ? 'PQB v1'
-                        : lMeta.pq_family === 'hash_sig_pq' ? 'Hash-Sig PQ' : String(lMeta.pq_family);
-                    appendInfoLine(
-                        qBox,
-                        isTapscriptVm ? 'BitVM / Tapscript' : 'Experimental PQ Script',
-                        pqLabel,
-                        isTapscriptVm ? '#c7d2fe' : '#99f6e4'
-                    );
-                    var pqParts = [];
-                    if (typeof lMeta.pq_script_bytes === 'number') pqParts.push(lMeta.pq_script_bytes.toLocaleString() + ' B');
-                    if (typeof lMeta.pq_op_count === 'number') pqParts.push(lMeta.pq_op_count.toLocaleString() + ' ops');
-                    if (typeof lMeta.pq_hash_ops === 'number' && lMeta.pq_hash_ops > 0) pqParts.push(lMeta.pq_hash_ops + ' hash ops');
-                    if (pqParts.length > 0) {
-                        appendInfoLine(qBox, 'Script Profile', pqParts.join(' \u00b7 '), 'rgba(255,255,255,0.88)');
-                    }
-                    container.appendChild(qBox);
-                }
-
-                // 3. Non-Standard policy violation details
                 var nsList = (lMeta && Array.isArray(lMeta.ns_reasons) && lMeta.ns_reasons.length > 0)
-                    ? lMeta.ns_reasons
-                    : (resolvedNsReason ? [resolvedNsReason] : []);
+                    ? lMeta.ns_reasons : (resolvedNsReason ? [resolvedNsReason] : []);
                 if (nsList.length > 0) {
                     var nsLabels = {
-                        'taproot_annex': 'Taproot Annex',
-                        'unknown_tapleaf': 'Unknown Tapleaf',
-                        'op_success': 'OP_SUCCESS',
-                        'unknown_witness_v': 'Unknown Witness Ver',
-                        'nonstandard_script': 'Non-Std Script',
-                        'bare_multisig_gt3': 'Bare Multisig >3',
-                        'oversized_weight': '>400k WU',
-                        'p2wsh_policy': 'P2WSH Policy',
-                        'invalid_version': 'Unusual Version',
-                        'undersized_tx': '<65B Stripped',
-                        'scriptsig_policy': 'ScriptSig Policy',
-                        'zero_fee_solo': '0-Fee Out-of-Band'
+                        taproot_annex: 'Taproot Annex', unknown_tapleaf: 'Unknown Tapleaf', op_success: 'OP_SUCCESS',
+                        unknown_witness_v: 'Unknown Witness Ver', nonstandard_script: 'Non-Std Script',
+                        bare_multisig_gt3: 'Bare Multisig >3', oversized_weight: '>400k WU', p2wsh_policy: 'P2WSH Policy',
+                        invalid_version: 'Unusual Version', undersized_tx: '<65B Stripped', scriptsig_policy: 'ScriptSig Policy',
+                        zero_fee_solo: '0-Fee Out-of-Band'
                     };
-                    var prettyNs = nsList.map(function(code) { return nsLabels[code] || String(code); }).join(', ');
                     var nsBox = document.createElement('div');
-                    nsBox.style.cssText = 'margin-bottom:10px;padding:8px 11px;border-radius:10px;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.32);display:flex;flex-direction:column;gap:4px;';
-                    appendInfoLine(nsBox, 'Policy Violation', prettyNs, '#fecdd3');
-                    container.appendChild(nsBox);
+                    nsBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(251,113,133,0.09);border:1px solid rgba(251,113,133,0.36);';
+                    addSignalLine(nsBox, 'Policy Violation', nsList.map(function(c) { return nsLabels[c] || String(c); }).join(', '), '#fecdd3');
+                    root.appendChild(nsBox);
                 }
             }
 
-            // Decoded OP_RETURN message callout (strictly textContent, never innerHTML).
-            // Prefer the full Core-decoded `apiTx.op_return_text` when longer than any
-            // cached/pre-backfill `localData.opReturnText` string.
+            // Decoded OP_RETURN text
             var resolvedOpRet = '';
-            var candidates = [
-                apiTx && apiTx.op_return_text ? String(apiTx.op_return_text) : '',
+            var cands = [
+                tx.op_return_text ? String(tx.op_return_text) : '',
                 localData && localData.opReturnText ? String(localData.opReturnText) : '',
                 lk && lk.op_return_text ? String(lk.op_return_text) : ''
             ];
-            for (var ci = 0; ci < candidates.length; ci++) {
-                if (candidates[ci].length > resolvedOpRet.length) {
-                    resolvedOpRet = candidates[ci];
-                }
+            for (var ci = 0; ci < cands.length; ci++) {
+                if (cands[ci].length > resolvedOpRet.length) resolvedOpRet = cands[ci];
             }
             if (resolvedOpRet) {
                 var msgBox = document.createElement('div');
-                msgBox.style.cssText = 'margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,165,0,0.08);border:1px solid rgba(255,165,0,0.35);';
+                msgBox.style.cssText = 'padding:10px 12px;border-radius:9px;background:rgba(247,147,26,0.08);border:1px solid rgba(247,147,26,0.38);';
                 var msgHead = document.createElement('div');
-                msgHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-family:monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:#ffa500;';
-                var msgLabel = document.createElement('span');
-                msgLabel.textContent = 'OP_RETURN Message';
-                var copyMsgBtn = document.createElement('button');
-                copyMsgBtn.type = 'button';
-                copyMsgBtn.style.cssText = 'padding:2px 7px;border-radius:5px;background:rgba(255,165,0,0.16);border:1px solid rgba(255,165,0,0.35);color:#ffd599;cursor:pointer;font-family:monospace;font-size:10px;';
-                copyMsgBtn.textContent = 'Copy';
-                (function(rawMsg, btn) {
-                    btn.addEventListener('click', function() {
-                        copyToClipboard(rawMsg);
-                        btn.textContent = 'Copied!';
-                        setTimeout(function() { btn.textContent = 'Copy'; }, 1400);
-                    });
-                })(resolvedOpRet, copyMsgBtn);
-                msgHead.appendChild(msgLabel);
-                msgHead.appendChild(copyMsgBtn);
+                msgHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;';
+                var msgLbl = document.createElement('span');
+                msgLbl.className = 'txa-eyebrow';
+                msgLbl.textContent = 'OP_RETURN Message';
+                msgHead.appendChild(msgLbl);
+                msgHead.appendChild(makeCopyBtn('Copy', resolvedOpRet));
                 msgBox.appendChild(msgHead);
-
                 var msgBody = document.createElement('div');
-                msgBody.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.5;color:#ffffff;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;';
+                msgBody.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.5;color:#ffffff;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto;';
                 msgBody.textContent = resolvedOpRet;
                 msgBox.appendChild(msgBody);
-                container.appendChild(msgBox);
+                root.appendChild(msgBox);
             }
         };
+        appendBanners();
 
-        var makeCopyIcon = function() {
-            var ns = 'http://www.w3.org/2000/svg';
-            var svg = document.createElementNS(ns, 'svg');
-            svg.setAttribute('width', '12');
-            svg.setAttribute('height', '12');
-            svg.setAttribute('viewBox', '0 0 24 24');
-            svg.setAttribute('fill', 'none');
-            svg.setAttribute('stroke', 'currentColor');
-            svg.setAttribute('stroke-width', '2');
-            svg.style.cssText = 'flex-shrink:0;opacity:0.65;transition:opacity 0.15s';
-            var rect = document.createElementNS(ns, 'rect');
-            rect.setAttribute('x', '9');
-            rect.setAttribute('y', '9');
-            rect.setAttribute('width', '13');
-            rect.setAttribute('height', '13');
-            rect.setAttribute('rx', '2');
-            rect.setAttribute('ry', '2');
-            var path = document.createElementNS(ns, 'path');
-            path.setAttribute('d', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1');
-            svg.appendChild(rect);
-            svg.appendChild(path);
-            return svg;
-        };
+        // Replaced (evicted) RBF tx fallback
+        if (tx.replaced && tx.rbf && tx.rbf.final_txid) {
+            var repBox = document.createElement('div');
+            repBox.className = 'txa-summary';
+            var repEy = document.createElement('div');
+            repEy.className = 'txa-eyebrow';
+            repEy.textContent = 'Evicted by RBF Replacement';
+            var repTxt = document.createElement('div');
+            repTxt.className = 'txa-summary-text';
+            repTxt.textContent = 'This version was replaced in the mempool via BIP-125 RBF and evicted by Bitcoin Core.';
+            var repJump = document.createElement('div');
+            repJump.style.cssText = 'margin-top:6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;';
+            var finId = String(tx.rbf.final_txid);
+            var jumpBtn = document.createElement('button');
+            jumpBtn.type = 'button';
+            jumpBtn.className = 'txa-btn accent';
+            jumpBtn.textContent = 'Inspect replacement ' + finId.substring(0, 10) + '\u2026' + finId.slice(-6) + ' \u2192';
+            jumpBtn.addEventListener('click', function() { openOtherTx(finId); });
+            repJump.appendChild(jumpBtn);
+            if (tx.rbf.final_status === 'confirmed' && tx.rbf.final_block_height) {
+                var fbBtn = document.createElement('button');
+                fbBtn.type = 'button';
+                fbBtn.className = 'txa-pill ok clickable';
+                fbBtn.textContent = 'Confirmed #' + Number(tx.rbf.final_block_height).toLocaleString();
+                fbBtn.addEventListener('click', function() { openBlock(Number(tx.rbf.final_block_height)); });
+                repJump.appendChild(fbBtn);
+            }
+            repBox.appendChild(repEy);
+            repBox.appendChild(repTxt);
+            repBox.appendChild(repJump);
+            root.appendChild(repBox);
+        }
 
-        var buildIoCard = function(inItems, totalIn, outItems, totalOut) {
-            var hasIn = Array.isArray(inItems) && inItems.length > 0;
-            var hasOut = Array.isArray(outItems) && outItems.length > 0;
-            if (!hasIn && !hasOut) return null;
-
-            var tIn = totalIn || (hasIn ? inItems.length : 0);
-            var tOut = totalOut || (hasOut ? outItems.length : 0);
-            var startOpen = (hasIn ? inItems.length : 0) + (hasOut ? outItems.length : 0) <= 8;
-
-            var card = document.createElement('div');
-            card.style.cssText = 'border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.14);overflow:hidden;margin-top:4px;';
-
-            var toggle = document.createElement('button');
-            toggle.type = 'button';
-            toggle.style.cssText = 'width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:none;border:none;color:rgba(255,255,255,0.92);font-family:monospace;font-size:11px;cursor:pointer;text-align:left;';
-            var lbl = document.createElement('span');
-            lbl.textContent = 'Inputs & Outputs (' + tIn.toLocaleString() + ' \u2192 ' + tOut.toLocaleString() + ')';
-            var arrow = document.createElement('span');
-            arrow.textContent = startOpen ? '\u25BE' : '\u25B8';
-            arrow.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.75);';
-            toggle.appendChild(lbl);
-            toggle.appendChild(arrow);
-            card.appendChild(toggle);
-
-            var panel = document.createElement('div');
-            panel.style.cssText = (startOpen ? 'display:block;' : 'display:none;')
-                + 'padding:6px 10px 10px;border-top:1px solid rgba(255,255,255,0.10);max-height:240px;overflow-y:auto;';
-
-            var appendGroup = function(groupTitle, items, totalCount, addTopGap) {
-                if (!Array.isArray(items) || items.length === 0) return;
-                var wrap = document.createElement('div');
-                if (addTopGap) wrap.style.marginTop = '10px';
-
-                var hdr = document.createElement('div');
-                hdr.style.cssText = 'font-family:monospace;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:rgba(255,255,255,0.82);margin-bottom:4px;';
-                hdr.textContent = groupTitle + ' (' + (totalCount || items.length).toLocaleString() + ')';
-                wrap.appendChild(hdr);
-
-                for (var i = 0; i < items.length; i++) {
-                    var it = items[i];
-                    var st = (it && it.script_type) ? String(it.script_type) : null;
-                    var rawLabel = (it && it.label) ? String(it.label) : '';
-                    var showLabel = rawLabel.length > 0 && rawLabel !== st;
-                    var displayLabel = rawLabel.length > 28
-                        ? (rawLabel.substring(0, 14) + '\u2026' + rawLabel.slice(-10))
-                        : rawLabel;
-                    var valStr = (it && it.value != null)
-                        ? (it.value / 1e8).toFixed(8) + ' BTC'
-                        : '--';
-
-                    var row = document.createElement('div');
-                    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;'
-                        + (i < items.length - 1 ? 'border-bottom:1px solid rgba(255,255,255,0.06);' : '');
-
-                    var left = document.createElement('div');
-                    left.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;';
-
-                    if (st) {
-                        var badge = document.createElement('span');
-                        badge.style.cssText = 'padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);font-family:monospace;font-size:9px;font-weight:600;color:rgba(255,255,255,0.82);white-space:nowrap;flex-shrink:0;';
-                        badge.textContent = st;
-                        left.appendChild(badge);
-                    }
-
-                    if (it && it.copy && showLabel) {
-                        var copyBtn = document.createElement('button');
-                        copyBtn.type = 'button';
-                        copyBtn.setAttribute('data-tip', 'Click to copy: ' + it.copy);
-                        copyBtn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;background:none;border:none;padding:0;color:rgba(255,255,255,0.85);font-family:monospace;font-size:11px;cursor:pointer;text-align:left;';
-                        var txtSpan = document.createElement('span');
-                        txtSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                        txtSpan.textContent = displayLabel;
-                        var iconSlot = document.createElement('span');
-                        iconSlot.style.cssText = 'display:inline-flex;align-items:center;flex-shrink:0;';
-                        iconSlot.appendChild(makeCopyIcon());
-                        copyBtn.appendChild(txtSpan);
-                        copyBtn.appendChild(iconSlot);
-                        (function(btn, slot, fullCopy) {
-                            btn.addEventListener('mouseenter', function() { btn.style.color = '#ffffff'; });
-                            btn.addEventListener('mouseleave', function() { btn.style.color = 'rgba(255,255,255,0.85)'; });
-                            btn.addEventListener('click', function() {
-                                copyToClipboard(fullCopy);
-                                slot.textContent = 'Copied';
-                                slot.style.color = '#22c55e';
-                                slot.style.fontSize = '9px';
-                                slot.style.fontWeight = '600';
-                                setTimeout(function() {
-                                    slot.textContent = '';
-                                    slot.style.color = '';
-                                    slot.style.fontSize = '';
-                                    slot.style.fontWeight = '';
-                                    slot.appendChild(makeCopyIcon());
-                                }, 1400);
-                            });
-                        })(copyBtn, iconSlot, it.copy);
-                        left.appendChild(copyBtn);
-                    } else if (showLabel) {
-                        var plain = document.createElement('span');
-                        plain.style.cssText = 'font-family:monospace;font-size:11px;color:rgba(255,255,255,0.8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                        plain.setAttribute('data-tip', rawLabel);
-                        plain.textContent = displayLabel;
-                        left.appendChild(plain);
-                    }
-
-                    var right = document.createElement('span');
-                    right.style.cssText = 'font-family:monospace;font-size:11px;color:rgba(255,255,255,0.94);font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0;';
-                    right.textContent = valStr;
-
-                    row.appendChild(left);
-                    row.appendChild(right);
-                    wrap.appendChild(row);
+        // 3. Transaction Anatomy plain-English hero callout (with integrated notable badges)
+        if (an && an.summary) {
+            var sumBox = document.createElement('div');
+            sumBox.className = 'txa-summary';
+            var sumTop = document.createElement('div');
+            sumTop.className = 'txa-summary-top';
+            var ey = document.createElement('div');
+            ey.className = 'txa-eyebrow';
+            ey.textContent = 'Transaction Anatomy';
+            sumTop.appendChild(ey);
+            if (resolvedNotableTags && resolvedNotableTags.length > 0) {
+                var tagSlot = document.createElement('div');
+                tagSlot.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+                for (var nti = 0; nti < resolvedNotableTags.length; nti++) {
+                    var ntg = resolvedNotableTags[nti];
+                    if (!ntg || !ntg.label) continue;
+                    var ntc = ntg.color || '#f7931a';
+                    var npill = document.createElement('span');
+                    npill.style.cssText = 'padding:1px 7px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:700;background:' + ntc + '22;color:' + ntc + ';border:1px solid ' + ntc + '55;';
+                    npill.textContent = ntg.label;
+                    tagSlot.appendChild(npill);
                 }
+                sumTop.appendChild(tagSlot);
+            }
+            var st = document.createElement('div');
+            st.className = 'txa-summary-text';
+            st.textContent = an.summary;
+            sumBox.appendChild(sumTop);
+            sumBox.appendChild(st);
+            root.appendChild(sumBox);
+        }
 
-                if (totalCount && totalCount > items.length) {
-                    var more = document.createElement('div');
-                    more.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.55);padding-top:4px;font-family:monospace;';
-                    more.textContent = '+ ' + (totalCount - items.length).toLocaleString() + ' more (see mempool.space)';
-                    wrap.appendChild(more);
+        // 4. Unified 2-tier Overview Ledger (4 KPI cells + recessed transfer/timing footer)
+        var metaItems = [];
+        if (tx.total_input != null && tx.total_input > 0) metaItems.push(['Input', fmtBtc(tx.total_input)]);
+        if (tx.total_output != null) {
+            var effUsd = localData ? ((localData.effectiveValueUsd > 0) ? localData.effectiveValueUsd : localData.valueUsd) : null;
+            var uSuf = fmtUsd(effUsd);
+            metaItems.push(['Output', fmtBtc(tx.total_output) + (uSuf ? ' (' + uSuf + ')' : '')]);
+        }
+        if (tx.confirmed && tx.confirmations) metaItems.push(['Confs', Number(tx.confirmations).toLocaleString()]);
+        if (tx.block_time) { var btStr = fmtTimestamp(tx.block_time); if (btStr) metaItems.push(['Block Time', btStr]); }
+        var fsTs = (localData && (localData.firstSeen || localData.first_seen)) || tx.first_seen;
+        if (fsTs) { var fsStr = fmtTimestamp(fsTs); if (fsStr) metaItems.push(['First Seen', fsStr]); }
+        if (tx.version != null) metaItems.push(['Version', tx.version === 3 ? 'v3 (TRUC)' : ('v' + tx.version)]);
+
+        if (!tx.replaced || an) {
+            var ledger = document.createElement('div');
+            ledger.className = 'txa-ledger';
+            var metricsGrid = document.createElement('div');
+            metricsGrid.className = 'txa-metrics';
+            var addMetric = function(k, v, sub) {
+                var card = document.createElement('div');
+                card.className = 'txa-metric';
+                var kEl = document.createElement('div');
+                kEl.className = 'txa-metric-k';
+                kEl.textContent = k;
+                var vEl = document.createElement('div');
+                vEl.className = 'txa-metric-v';
+                vEl.textContent = v;
+                var sEl = document.createElement('div');
+                sEl.className = 'txa-metric-sub';
+                sEl.textContent = sub;
+                card.appendChild(kEl);
+                card.appendChild(vEl);
+                card.appendChild(sEl);
+                metricsGrid.appendChild(card);
+            };
+            var feeVal = tx.fee_known ? tx.fee : (localData && localData.fee != null ? localData.fee : null);
+            var rateVal = tx.fee_known ? tx.fee_rate : (localData && localData.feeRate != null ? localData.feeRate : null);
+            var vsizeVal = tx.vsize || (an && an.weight_breakdown ? an.weight_breakdown.vsize : null) || (localData && localData.vsize) || null;
+            var weightVal = tx.weight || (an && an.weight_breakdown ? an.weight_breakdown.weight : null) || null;
+            var rawSizeVal = tx.size || (an && an.weight_breakdown ? an.weight_breakdown.total_bytes : null) || null;
+
+            if (tx.is_coinbase) {
+                addMetric('Block Reward', fmtBtc(tx.total_output), 'Subsidy + fees');
+            } else {
+                addMetric('Fee Paid', fmtFeeSats(feeVal), rateVal != null ? fmtRate(rateVal) : 'Fee pending');
+            }
+            addMetric(
+                'Virtual Size',
+                vsizeVal ? Number(vsizeVal).toLocaleString() + ' vB' : '--',
+                (weightVal ? Number(weightVal).toLocaleString() + ' WU' : '') + (rawSizeVal ? ' \u00b7 ' + fmtSize(rawSizeVal) + ' raw' : '')
+            );
+            addMetric(
+                'LockTime',
+                an ? an.locktime_label : (tx.locktime ? '#' + Number(tx.locktime).toLocaleString() : '0 (None)'),
+                an ? an.locktime_sub : (tx.version != null ? ('v' + tx.version) : '')
+            );
+            addMetric(
+                'Spend Path',
+                an ? an.primary_spend_path : (tx.is_coinbase ? 'Coinbase' : 'Standard'),
+                an ? an.primary_spend_sub : ((tx.inputs || 0) + ' in \u2192 ' + (tx.outputs || 0) + ' out')
+            );
+            ledger.appendChild(metricsGrid);
+
+            if (metaItems.length > 0) {
+                var metaStrip = document.createElement('div');
+                metaStrip.className = 'txa-meta-strip';
+                for (var mi = 0; mi < metaItems.length; mi++) {
+                    var kv = document.createElement('span');
+                    kv.className = 'txa-meta-kv';
+                    var ks = document.createElement('span');
+                    ks.textContent = metaItems[mi][0];
+                    var vs = document.createElement('strong');
+                    vs.textContent = metaItems[mi][1];
+                    kv.appendChild(ks);
+                    kv.appendChild(vs);
+                    metaStrip.appendChild(kv);
                 }
+                ledger.appendChild(metaStrip);
+            }
+            root.appendChild(ledger);
+        }
 
-                panel.appendChild(wrap);
+        // 5. Base vs Witness Breakdown bar
+        if (an && an.weight_breakdown && an.weight_breakdown.total_bytes > 0) {
+            var wData = an.weight_breakdown;
+            var basePct = Math.max(4, Math.min(100, Math.round((wData.base_bytes / wData.total_bytes) * 100)));
+            var witPct = wData.witness_bytes > 0 ? Math.max(0, 100 - basePct) : 0;
+            var wWrap = document.createElement('div');
+            wWrap.className = 'txa-weight';
+            var wTop = document.createElement('div');
+            wTop.className = 'txa-weight-top';
+            var wTitle = document.createElement('span');
+            wTitle.textContent = 'Base vs Witness Breakdown';
+            wTop.appendChild(wTitle);
+            if (wData.saved_vb > 0) {
+                var wSave = document.createElement('strong');
+                var pctTxt = wData.saved_pct > 0 ? (wData.saved_pct + '%') : '<1%';
+                var satTxt = (wData.saved_sats != null && wData.saved_sats > 0) ? (' \u00b7 ~' + Number(wData.saved_sats).toLocaleString() + ' sats') : '';
+                wSave.textContent = 'SegWit saved ' + Number(wData.saved_vb).toLocaleString() + ' vB (' + pctTxt + satTxt + ')';
+                wTop.appendChild(wSave);
+            } else {
+                var wNoSave = document.createElement('span');
+                wNoSave.style.cssText = 'color:#fbbf24;font-family:monospace;font-weight:600;';
+                wNoSave.textContent = 'No SegWit witness discount (0% saved)';
+                wTop.appendChild(wNoSave);
+            }
+            wWrap.appendChild(wTop);
+
+            var track = document.createElement('div');
+            track.className = 'txa-bar-track';
+            var bBar = document.createElement('div');
+            bBar.className = 'txa-bar-base';
+            bBar.style.width = basePct + '%';
+            track.appendChild(bBar);
+            if (witPct > 0) {
+                var witBar = document.createElement('div');
+                witBar.className = 'txa-bar-wit';
+                witBar.style.width = witPct + '%';
+                track.appendChild(witBar);
+            }
+            wWrap.appendChild(track);
+
+            var wLeg = document.createElement('div');
+            wLeg.className = 'txa-weight-legend';
+            var makeLegItem = function(dotColor, txt) {
+                var s = document.createElement('span');
+                var d = document.createElement('span');
+                d.className = 'txa-dot';
+                d.style.background = dotColor;
+                s.appendChild(d);
+                s.appendChild(document.createTextNode(txt));
+                return s;
+            };
+            wLeg.appendChild(makeLegItem('#f7931a', 'Base ' + Number(wData.base_bytes).toLocaleString() + ' B (4 WU/B)'));
+            wLeg.appendChild(makeLegItem('#38bdf8', 'Witness ' + Number(wData.witness_bytes).toLocaleString() + ' B (1 WU/B)'));
+            wWrap.appendChild(wLeg);
+            root.appendChild(wWrap);
+        }
+
+        // 6. RBF Replacement Timeline (clickable version hops)
+        if (tx.rbf && Array.isArray(tx.rbf.timeline) && tx.rbf.timeline.length > 1) {
+            var rbf = tx.rbf;
+            var rbfSec = document.createElement('div');
+            rbfSec.className = 'txa-sec-row';
+            var rbfT = document.createElement('span');
+            rbfT.className = 'txa-sec-title';
+            rbfT.textContent = 'RBF Replacement Timeline (' + rbf.timeline.length + ' versions)';
+            rbfSec.appendChild(rbfT);
+            root.appendChild(rbfSec);
+
+            var rbfList = document.createElement('div');
+            rbfList.style.cssText = 'display:flex;flex-direction:column;gap:5px;';
+            for (var hi = 0; hi < rbf.timeline.length; hi++) {
+                var hop = rbf.timeline[hi];
+                var hopId = String(hop.txid || '');
+                var isCur = hopId.toLowerCase() === txid.toLowerCase();
+                var isLast = hi === rbf.timeline.length - 1;
+                var hRate = (hop.fee != null && hop.vsize > 0) ? (hop.fee / hop.vsize) : null;
+                var hStatus = !isLast ? 'Replaced'
+                    : (rbf.final_status === 'confirmed'
+                        ? (rbf.final_block_height ? ('#' + Number(rbf.final_block_height).toLocaleString()) : 'Confirmed')
+                        : (rbf.final_status === 'unconfirmed' ? 'Active' : 'Latest'));
+                var hopBtn = document.createElement('button');
+                hopBtn.type = 'button';
+                hopBtn.style.cssText = isCur
+                    ? 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 10px;border-radius:7px;background:rgba(247,147,26,0.16);border:1px solid rgba(247,147,26,0.5);color:#ffffff;font-family:monospace;font-size:11.5px;text-align:left;cursor:default;'
+                    : 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 10px;border-radius:7px;background:#122b46;border:1px solid rgba(255,255,255,0.14);color:rgba(241,245,249,0.9);font-family:monospace;font-size:11.5px;text-align:left;cursor:pointer;';
+                var lSp = document.createElement('span');
+                lSp.textContent = 'v' + (hi + 1) + ' \u00b7 ' + hopId.substring(0, 10) + '\u2026' + hopId.slice(-6);
+                var rSp = document.createElement('span');
+                rSp.style.color = !isLast ? 'rgba(241,245,249,0.72)' : ((rbf.final_status === 'confirmed' || rbf.final_status === 'unconfirmed') ? '#4ade80' : '#f7931a');
+                rSp.textContent = fmtRate(hRate) + ' \u00b7 ' + hStatus;
+                hopBtn.appendChild(lSp);
+                hopBtn.appendChild(rSp);
+                if (!isCur) {
+                    (function(targetId) { hopBtn.addEventListener('click', function() { openOtherTx(targetId); }); })(hopId);
+                }
+                rbfList.appendChild(hopBtn);
+            }
+            root.appendChild(rbfList);
+        }
+
+        // 7. Mempool Package & Lineage (unconfirmed parent/child chains)
+        if (tx.lineage) {
+            var lin = tx.lineage;
+            var pkgVsize = Math.max(lin.ancestor_vsize || 0, lin.descendant_vsize || 0);
+            var linBox = document.createElement('div');
+            linBox.className = 'txa-weight';
+            var linHead = document.createElement('div');
+            linHead.className = 'txa-sec-row';
+            var linTitle = document.createElement('span');
+            linTitle.className = 'txa-sec-title';
+            linTitle.textContent = 'Mempool Package & Lineage';
+            var linMeta = document.createElement('span');
+            linMeta.className = 'txa-chip';
+            linMeta.textContent = (lin.ancestor_count || 1) + ' anc \u00b7 ' + (lin.descendant_count || 1) + ' desc \u00b7 ' + Number(pkgVsize).toLocaleString() + ' vB';
+            linHead.appendChild(linTitle);
+            linHead.appendChild(linMeta);
+            linBox.appendChild(linHead);
+            if (lin.effective_fee_rate != null) {
+                var effRow = document.createElement('div');
+                effRow.style.cssText = 'font-family:monospace;font-size:11.5px;color:rgba(241,245,249,0.88);';
+                var tagNote = lin.cpfp_boosted ? ' (CPFP boosted)' : (lin.paying_for_parent ? ' (paying for parent)' : '');
+                effRow.textContent = 'Effective Mining Rate: ' + fmtRate(lin.effective_fee_rate) + tagNote;
+                linBox.appendChild(effRow);
+            }
+            var appendRelRow = function(lblTxt, list, cls, arrow) {
+                if (!Array.isArray(list) || list.length === 0) return;
+                var rw = document.createElement('div');
+                rw.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;';
+                var l = document.createElement('span');
+                l.style.cssText = 'font-family:monospace;font-size:10.5px;color:rgba(241,245,249,0.78);margin-right:4px;';
+                l.textContent = lblTxt + ':';
+                rw.appendChild(l);
+                for (var ri = 0; ri < list.length; ri++) {
+                    var relId = String(list[ri]);
+                    var relBtn = document.createElement('button');
+                    relBtn.type = 'button';
+                    relBtn.className = 'txa-btn ' + cls;
+                    relBtn.textContent = arrow + ' ' + relId.substring(0, 8) + '\u2026' + relId.slice(-6);
+                    (function(nid) { relBtn.addEventListener('click', function() { openOtherTx(nid); }); })(relId);
+                    rw.appendChild(relBtn);
+                }
+                linBox.appendChild(rw);
+            };
+            appendRelRow('Parents', lin.parents, 'info', '\u2191');
+            appendRelRow('Children', lin.children, 'accent', '\u2193');
+            root.appendChild(linBox);
+        }
+
+        // Helper: render interactive disassembled ASM block with clickable opcodes,
+        // clickable data pushes (full hex + copy), and on-demand opcode paging.
+        var buildAsmSection = function(parentEl, asmTokens, scriptMeta) {
+            if (!Array.isArray(asmTokens) || asmTokens.length === 0) return;
+
+            var totalOps = (scriptMeta && scriptMeta.totalOps > 0) ? scriptMeta.totalOps : asmTokens.length;
+            var scriptBytes = (scriptMeta && scriptMeta.scriptBytes > 0) ? scriptMeta.scriptBytes : 0;
+            var hasRealScriptHeader = scriptMeta && (scriptMeta.scriptLabel || scriptMeta.side === 'out') && scriptBytes > 0;
+            if (hasRealScriptHeader) {
+                var scLabel = document.createElement('div');
+                scLabel.className = 'txa-sub-label';
+                var scLeft = document.createElement('span');
+                scLeft.textContent = scriptMeta.side === 'out'
+                    ? 'Locking Script (scriptPubKey)'
+                    : ('Executed Script \u00b7 ' + scriptMeta.scriptLabel);
+                var scRight = document.createElement('span');
+                scRight.textContent = Number(scriptBytes).toLocaleString() + ' B \u00b7 ' + Number(totalOps).toLocaleString() + ' ops';
+                scLabel.appendChild(scLeft);
+                scLabel.appendChild(scRight);
+                parentEl.appendChild(scLabel);
+            }
+            if (scriptMeta && scriptMeta.scriptExplain) {
+                var scExp = document.createElement('div');
+                scExp.className = 'txa-script-explain';
+                scExp.textContent = scriptMeta.scriptExplain;
+                parentEl.appendChild(scExp);
+            }
+
+            var asmBox = document.createElement('div');
+            asmBox.className = 'txa-asm';
+            var noteSlot = document.createElement('div');
+            var activeTokEl = null;
+            var hasInteractiveTok = false;
+            var loadedOps = 0;
+
+            var kindClass = {
+                'op': 'txa-tok-op',
+                'op-hash': 'txa-tok-hash',
+                'op-sig': 'txa-tok-sig',
+                'op-push': 'txa-tok-push',
+                'op-trunc': 'txa-tok-trunc'
             };
 
-            appendGroup('Inputs', inItems, tIn, false);
-            appendGroup('Outputs', outItems, tOut, hasIn);
+            var showTokenNote = function(el, buildBodyFn) {
+                if (activeTokEl === el) {
+                    el.classList.remove('active');
+                    activeTokEl = null;
+                    noteSlot.textContent = '';
+                    return;
+                }
+                if (activeTokEl) activeTokEl.classList.remove('active');
+                el.classList.add('active');
+                activeTokEl = el;
+                noteSlot.textContent = '';
+                var note = document.createElement('div');
+                note.className = 'txa-asm-note';
+                buildBodyFn(note);
+                noteSlot.appendChild(note);
+            };
 
-            toggle.addEventListener('click', function() {
-                var open = panel.style.display !== 'none';
-                panel.style.display = open ? 'none' : 'block';
-                arrow.textContent = open ? '\u25B8' : '\u25BE';
+            var appendTokens = function(tokens) {
+                for (var ai = 0; ai < tokens.length; ai++) {
+                    if (loadedOps > 0 || ai > 0) asmBox.appendChild(document.createTextNode(' '));
+                    var tok = tokens[ai];
+                    var sp = document.createElement('span');
+                    var cls = kindClass[tok.kind] || 'txa-tok-push';
+                    var opDoc = null;
+                    if (tok.op) {
+                        if (TX_OPCODE_DOCS[tok.op]) {
+                            opDoc = TX_OPCODE_DOCS[tok.op];
+                        } else if (tok.op.indexOf('OP_SUCCESS') === 0) {
+                            opDoc = 'BIP-342 Tapscript soft-fork hook: makes the entire leaf succeed unconditionally (non-standard under default relay policy).';
+                        }
+                    }
+                    if (opDoc) {
+                        hasInteractiveTok = true;
+                        sp.className = cls + ' txa-op-btn';
+                        sp.title = 'Click to explain ' + tok.op;
+                        (function(el, opName, docStr) {
+                            el.addEventListener('click', function() {
+                                showTokenNote(el, function(note) {
+                                    var c = document.createElement('code');
+                                    c.textContent = opName;
+                                    note.appendChild(c);
+                                    note.appendChild(document.createTextNode(docStr));
+                                });
+                            });
+                        })(sp, tok.op, opDoc);
+                    } else if (tok.push_explain) {
+                        hasInteractiveTok = true;
+                        sp.className = cls + ' txa-push-btn';
+                        sp.title = 'Click to inspect data push';
+                        (function(el, pushBytes, pushExplain, pushHex) {
+                            el.addEventListener('click', function() {
+                                showTokenNote(el, function(note) {
+                                    var c = document.createElement('code');
+                                    c.textContent = 'DATA PUSH (' + Number(pushBytes != null ? pushBytes : 0).toLocaleString() + ' B)';
+                                    note.appendChild(c);
+                                    note.appendChild(document.createTextNode(pushExplain));
+                                    if (pushHex && pushHex.length > 0) {
+                                        var hexRow = document.createElement('div');
+                                        hexRow.className = 'txa-asm-note-hex';
+                                        var hexVal = document.createElement('span');
+                                        hexVal.textContent = pushHex;
+                                        hexRow.appendChild(hexVal);
+                                        if (pushHex.indexOf('...') === -1) {
+                                            hexRow.appendChild(makeCopyBtn('Copy', pushHex, true));
+                                        }
+                                        note.appendChild(hexRow);
+                                    }
+                                });
+                            });
+                        })(sp, tok.push_bytes, tok.push_explain, tok.push_hex || '');
+                    } else {
+                        sp.className = cls;
+                    }
+                    sp.textContent = tok.text;
+                    asmBox.appendChild(sp);
+                }
+                loadedOps += tokens.length;
+            };
+
+            appendTokens(asmTokens);
+            parentEl.appendChild(asmBox);
+
+            // On-demand opcode paging button when script exceeds initial 128-op preview
+            if (scriptMeta && totalOps > loadedOps) {
+                var moreOpsBtn = document.createElement('button');
+                moreOpsBtn.type = 'button';
+                moreOpsBtn.className = 'txa-fold-btn';
+                var loadingOps = false;
+                var syncMoreOpsLabel = function() {
+                    var rem = Math.max(0, totalOps - loadedOps);
+                    if (rem <= 0) {
+                        if (moreOpsBtn.parentNode) moreOpsBtn.parentNode.removeChild(moreOpsBtn);
+                        return;
+                    }
+                    var step = Math.min(256, rem);
+                    moreOpsBtn.textContent = rem <= 256
+                        ? ('Show all ' + rem.toLocaleString() + ' remaining opcodes \u25be')
+                        : ('Show next ' + step + ' opcodes (' + rem.toLocaleString() + ' remaining) \u25be');
+                };
+                syncMoreOpsLabel();
+                moreOpsBtn.addEventListener('click', function() {
+                    if (loadingOps) return;
+                    loadingOps = true;
+                    moreOpsBtn.textContent = 'Loading opcodes from node\u2026';
+                    var url = '/api/stats/tx/' + encodeURIComponent(txid)
+                        + '/script?side=' + encodeURIComponent(scriptMeta.side)
+                        + '&index=' + encodeURIComponent(scriptMeta.index)
+                        + '&offset=' + encodeURIComponent(loadedOps)
+                        + '&limit=256';
+                    fetch(url)
+                        .then(function(r) { return r.ok ? r.json() : null; })
+                        .then(function(pageData) {
+                            loadingOps = false;
+                            if (!pageData || !Array.isArray(pageData.tokens) || pageData.tokens.length === 0) {
+                                syncMoreOpsLabel();
+                                return;
+                            }
+                            appendTokens(pageData.tokens);
+                            if (typeof pageData.total_ops === 'number' && pageData.total_ops > totalOps) {
+                                totalOps = pageData.total_ops;
+                            }
+                            if (pageData.remaining <= 0) {
+                                loadedOps = totalOps;
+                            }
+                            syncMoreOpsLabel();
+                        })
+                        .catch(function() {
+                            loadingOps = false;
+                            syncMoreOpsLabel();
+                        });
+                });
+                parentEl.appendChild(moreOpsBtn);
+            }
+
+            if (hasInteractiveTok) {
+                var hint = document.createElement('div');
+                hint.className = 'txa-hint';
+                hint.textContent = 'Click any dotted opcode or data push above to inspect it.';
+                noteSlot.appendChild(hint);
+            }
+            parentEl.appendChild(noteSlot);
+        };
+
+        // 8. Inputs & Outputs (collapsed by default, smart 5-row fold, on-demand paging for large txs)
+        var IO_FOLD_THRESHOLD = 6;
+        var IO_FOLD_KEEP = 5;
+        var allIoCards = [];
+        var syncExpandAllBtn = null;
+        var formatTypeSummary = function(counts) {
+            if (!Array.isArray(counts) || counts.length === 0) return null;
+            var parts = [];
+            for (var ti = 0; ti < counts.length && ti < 4; ti++) {
+                parts.push(Number(counts[ti].count).toLocaleString() + ' ' + counts[ti].label);
+            }
+            if (counts.length > 4) parts.push('+' + (counts.length - 4) + ' more');
+            return parts.join(' \u00b7 ');
+        };
+
+        var buildInputCard = function(inp, startFolded) {
+            var card = document.createElement('div');
+            card.className = 'txa-io-card' + (startFolded ? ' folded' : '');
+            var openKey = 'in:' + inp.index;
+
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'txa-io-head';
+            var left = document.createElement('div');
+            left.className = 'txa-io-left';
+            var idxEl = document.createElement('span');
+            idxEl.className = 'txa-io-idx';
+            idxEl.textContent = '#' + inp.index;
+            var bdg = document.createElement('span');
+            bdg.className = 'txa-io-badge';
+            bdg.textContent = inp.badge;
+            var addr = document.createElement('span');
+            addr.className = 'txa-io-addr';
+            addr.textContent = inp.address ? shortAddr(inp.address)
+                : (inp.prevout_txid ? (inp.prevout_txid.substring(0, 10) + '\u2026:' + inp.prevout_vout) : '');
+            left.appendChild(idxEl);
+            left.appendChild(bdg);
+            if (addr.textContent) left.appendChild(addr);
+
+            var right = document.createElement('div');
+            right.className = 'txa-io-right';
+            if (inp.value_sats != null) {
+                var valS = document.createElement('span');
+                valS.textContent = fmtBtc(inp.value_sats);
+                right.appendChild(valS);
+            }
+            var caret = document.createElement('span');
+            caret.className = 'txa-caret';
+            caret.textContent = 'Inspect \u25be';
+            right.appendChild(caret);
+            btn.appendChild(left);
+            btn.appendChild(right);
+            card.appendChild(btn);
+
+            var bodyEl = document.createElement('div');
+            bodyEl.className = 'txa-io-body';
+
+            var kvRow = document.createElement('div');
+            kvRow.className = 'txa-kv-row';
+            if (inp.prevout_txid) {
+                var pvWrap = document.createElement('div');
+                var pvLbl = document.createElement('span');
+                pvLbl.textContent = 'Prevout: ';
+                var pvBtn = document.createElement('button');
+                pvBtn.type = 'button';
+                pvBtn.className = 'txa-prevout-btn';
+                pvBtn.title = 'Jump to parent tx ' + inp.prevout_txid;
+                pvBtn.textContent = inp.prevout_txid.substring(0, 10) + '\u2026' + inp.prevout_txid.slice(-6) + ':' + inp.prevout_vout + ' \u2197';
+                pvBtn.addEventListener('click', function() { openOtherTx(inp.prevout_txid); });
+                pvWrap.appendChild(pvLbl);
+                pvWrap.appendChild(pvBtn);
+                kvRow.appendChild(pvWrap);
+            }
+            if (inp.address && inp.prevout_txid) {
+                var adWrap = document.createElement('div');
+                var adLbl = document.createElement('span');
+                adLbl.textContent = 'Address: ';
+                adWrap.appendChild(adLbl);
+                adWrap.appendChild(makeCopyBtn(shortAddr(inp.address), inp.address, false));
+                kvRow.appendChild(adWrap);
+            }
+            var seqW = document.createElement('div');
+            var seqL = document.createElement('span');
+            seqL.textContent = 'nSequence: ';
+            var seqV = document.createElement('strong');
+            seqV.textContent = inp.sequence_hex + ' (' + inp.sequence_label + ')';
+            seqW.appendChild(seqL);
+            seqW.appendChild(seqV);
+            kvRow.appendChild(seqW);
+
+            var shW = document.createElement('div');
+            var shL = document.createElement('span');
+            shL.textContent = 'SigHash: ';
+            var shV = document.createElement('strong');
+            shV.textContent = inp.sighash_label;
+            shW.appendChild(shL);
+            shW.appendChild(shV);
+            kvRow.appendChild(shW);
+            bodyEl.appendChild(kvRow);
+
+            if (inp.pq_note) {
+                var pqWrap = document.createElement('div');
+                var pqP = document.createElement('span');
+                pqP.className = 'txa-pill ' + (inp.pq_status || 'info');
+                pqP.textContent = inp.pq_note;
+                pqWrap.appendChild(pqP);
+                bodyEl.appendChild(pqWrap);
+            }
+
+            if (Array.isArray(inp.stack) && inp.stack.length > 0) {
+                var isSegwitIn = inp.badge.indexOf('P2W') === 0 || inp.badge.indexOf('P2TR') === 0 || inp.badge.indexOf('P2SH-P2W') === 0;
+                var totalStackCount = (typeof inp.stack_total === 'number' && inp.stack_total > 0) ? inp.stack_total : inp.stack.length;
+                var stLabel = document.createElement('div');
+                stLabel.className = 'txa-sub-label';
+                var stLabelL = document.createElement('span');
+                stLabelL.textContent = isSegwitIn ? 'Witness Stack' : 'Unlocking Stack';
+                var stLabelR = document.createElement('span');
+                stLabelR.textContent = totalStackCount === 1 ? '1 item' : (Number(totalStackCount).toLocaleString() + ' items');
+                stLabel.appendChild(stLabelL);
+                stLabel.appendChild(stLabelR);
+                bodyEl.appendChild(stLabel);
+
+                var renderStackItemNode = function(entry, inputIndex) {
+                    var item = document.createElement('div');
+                    item.className = 'txa-stack-item';
+                    var sh = document.createElement('div');
+                    sh.className = 'txa-stack-head';
+                    var sl = document.createElement('span');
+                    sl.className = 'txa-stack-label';
+                    var idxTag = (entry.index_end != null && entry.index_end > entry.index)
+                        ? ('[' + entry.index + '..' + entry.index_end + '] ')
+                        : ('[' + entry.index + '] ');
+                    sl.textContent = idxTag + entry.label;
+                    var shRight = document.createElement('span');
+                    shRight.className = 'txa-stack-head-right';
+                    var ss = document.createElement('span');
+                    ss.className = 'txa-stack-size';
+                    ss.textContent = entry.size_label;
+                    shRight.appendChild(ss);
+
+                    var expandedWrap = null;
+                    var expandBtn = null;
+                    if (entry.expandable_count && entry.expandable_count > 0 && inputIndex != null) {
+                        expandBtn = document.createElement('button');
+                        expandBtn.type = 'button';
+                        expandBtn.className = 'txa-btn accent';
+                        expandBtn.textContent = 'Expand ' + Number(entry.expandable_count).toLocaleString() + ' items \u25be';
+                        shRight.appendChild(expandBtn);
+                    }
+                    sh.appendChild(sl);
+                    sh.appendChild(shRight);
+                    var se = document.createElement('div');
+                    se.className = 'txa-stack-explain';
+                    se.textContent = entry.explain;
+                    item.appendChild(sh);
+                    item.appendChild(se);
+
+                    if (entry.display_hex) {
+                        var hexLine = document.createElement('div');
+                        hexLine.className = 'txa-stack-hex';
+                        var hexText = document.createElement('span');
+                        hexText.textContent = entry.display_hex;
+                        hexLine.appendChild(hexText);
+                        if (entry.copy_hex) {
+                            hexLine.appendChild(makeCopyBtn('Copy', entry.copy_hex, true));
+                        }
+                        item.appendChild(hexLine);
+                    }
+
+                    if (expandBtn) {
+                        var stackLoaded = 0;
+                        var stackTotal = entry.expandable_count;
+                        var stackExpanded = false;
+                        var stackLoading = false;
+                        var loadMoreStackBtn = null;
+
+                        var syncMoreStackBtn = function() {
+                            if (!expandedWrap) return;
+                            var rem = Math.max(0, stackTotal - stackLoaded);
+                            if (rem <= 0) {
+                                if (loadMoreStackBtn && loadMoreStackBtn.parentNode) {
+                                    loadMoreStackBtn.parentNode.removeChild(loadMoreStackBtn);
+                                }
+                                loadMoreStackBtn = null;
+                                return;
+                            }
+                            if (!loadMoreStackBtn) {
+                                loadMoreStackBtn = document.createElement('button');
+                                loadMoreStackBtn.type = 'button';
+                                loadMoreStackBtn.className = 'txa-fold-btn';
+                                loadMoreStackBtn.addEventListener('click', function() { fetchStackSlice(); });
+                                expandedWrap.appendChild(loadMoreStackBtn);
+                            }
+                            var step = Math.min(64, rem);
+                            loadMoreStackBtn.textContent = rem <= 64
+                                ? ('Load remaining ' + rem + ' stack items \u25be')
+                                : ('Load next ' + step + ' stack items (' + rem.toLocaleString() + ' remaining) \u25be');
+                        };
+
+                        var fetchStackSlice = function() {
+                            if (stackLoading) return;
+                            stackLoading = true;
+                            if (stackLoaded === 0) {
+                                expandBtn.textContent = 'Loading stack\u2026';
+                            } else if (loadMoreStackBtn) {
+                                loadMoreStackBtn.textContent = 'Loading stack items\u2026';
+                            }
+                            var url = '/api/stats/tx/' + encodeURIComponent(txid)
+                                + '/stack?index=' + encodeURIComponent(inputIndex)
+                                + '&offset=' + encodeURIComponent(stackLoaded)
+                                + '&limit=64';
+                            fetch(url)
+                                .then(function(r) { return r.ok ? r.json() : null; })
+                                .then(function(pageData) {
+                                    stackLoading = false;
+                                    if (!pageData || !Array.isArray(pageData.items) || pageData.items.length === 0) {
+                                        expandBtn.textContent = stackExpanded ? 'Collapse \u25b4' : ('Expand ' + Number(entry.expandable_count).toLocaleString() + ' items \u25be');
+                                        syncMoreStackBtn();
+                                        return;
+                                    }
+                                    if (!expandedWrap) {
+                                        expandedWrap = document.createElement('div');
+                                        expandedWrap.className = 'txa-stack-expanded';
+                                        item.appendChild(expandedWrap);
+                                    }
+                                    for (var k = 0; k < pageData.items.length; k++) {
+                                        var childNode = renderStackItemNode(pageData.items[k], null);
+                                        if (loadMoreStackBtn && loadMoreStackBtn.parentNode === expandedWrap) {
+                                            expandedWrap.insertBefore(childNode, loadMoreStackBtn);
+                                        } else {
+                                            expandedWrap.appendChild(childNode);
+                                        }
+                                    }
+                                    stackLoaded += pageData.items.length;
+                                    if (typeof pageData.total === 'number' && pageData.total > 0) stackTotal = pageData.total;
+                                    stackExpanded = true;
+                                    expandedWrap.style.display = '';
+                                    expandBtn.textContent = 'Collapse \u25b4';
+                                    syncMoreStackBtn();
+                                })
+                                .catch(function() {
+                                    stackLoading = false;
+                                    expandBtn.textContent = stackExpanded ? 'Collapse \u25b4' : ('Expand ' + Number(entry.expandable_count).toLocaleString() + ' items \u25be');
+                                    syncMoreStackBtn();
+                                });
+                        };
+
+                        expandBtn.addEventListener('click', function() {
+                            if (stackLoaded === 0) {
+                                fetchStackSlice();
+                                return;
+                            }
+                            stackExpanded = !stackExpanded;
+                            if (expandedWrap) expandedWrap.style.display = stackExpanded ? '' : 'none';
+                            expandBtn.textContent = stackExpanded
+                                ? 'Collapse \u25b4'
+                                : ('Expand ' + Number(entry.expandable_count).toLocaleString() + ' items \u25be');
+                        });
+                    }
+                    return item;
+                };
+
+                var stList = document.createElement('div');
+                stList.className = 'txa-stack-list';
+                for (var si = 0; si < inp.stack.length; si++) {
+                    stList.appendChild(renderStackItemNode(inp.stack[si], inp.index));
+                }
+                bodyEl.appendChild(stList);
+            }
+
+            buildAsmSection(bodyEl, inp.asm, {
+                side: 'in',
+                index: inp.index,
+                totalOps: inp.total_ops,
+                scriptBytes: inp.script_bytes,
+                scriptLabel: inp.script_label || null,
+                scriptExplain: inp.script_explain || null
             });
+            card.appendChild(bodyEl);
 
-            card.appendChild(panel);
+            var setOpen = function(open) {
+                card.classList.toggle('open', open);
+                caret.textContent = open ? 'Hide \u25b4' : 'Inspect \u25be';
+                if (open) openKeys.add(openKey);
+                else openKeys.delete(openKey);
+            };
+            if (openKeys.has(openKey)) setOpen(true);
+            btn.addEventListener('click', function() {
+                setOpen(!card.classList.contains('open'));
+                if (syncExpandAllBtn) syncExpandAllBtn();
+            });
+            allIoCards.push({ card: card, setOpen: setOpen });
             return card;
         };
 
-        var loadingRow = null;
-        var renderFullTx = function(tx) {
-                // Rebuild cleanly into unified, logically grouped sections (no duplicates)
-                body.textContent = '';
-                appendBanners(body, tx.landmarks, tx);
-                body.appendChild(bdCopyRow('TXID', shortTxid, txid));
+        var buildOutputCard = function(out, startFolded) {
+            var card = document.createElement('div');
+            card.className = 'txa-io-card' + (startFolded ? ' folded' : '');
+            var openKey = 'out:' + out.index;
 
-                // -- Confirmation --
-                body.appendChild(bdDivider());
-                body.appendChild(bdSection('Confirmation'));
-                var statusRow = document.createElement('div');
-                statusRow.className = 'bd-row';
-                var statusLbl = document.createElement('span');
-                statusLbl.className = 'bd-label';
-                statusLbl.textContent = 'Status';
-                var statusRight = document.createElement('span');
-                statusRight.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;';
-                var statusVal = document.createElement('span');
-                statusVal.className = 'bd-val';
-                if (tx.replaced) {
-                    statusVal.textContent = 'Replaced via RBF';
-                    statusVal.style.color = '#f7931a';
-                } else if (tx.confirmed) {
-                    statusVal.textContent = 'Confirmed';
-                    statusVal.style.color = '#22c55e';
-                } else {
-                    statusVal.textContent = 'Unconfirmed (Mempool)';
-                    statusVal.style.color = '#f7931a';
-                }
-                statusRight.appendChild(statusVal);
-                var onHeartbeat = typeof window !== 'undefined'
-                    && window.location
-                    && window.location.pathname.indexOf('/observatory/heartbeat') === 0;
-                if (!onHeartbeat) {
-                    var hbLink = document.createElement('a');
-                    hbLink.href = '/observatory/heartbeat?tx=' + encodeURIComponent(txid);
-                    hbLink.setAttribute('data-tip', 'Locate and pin this transaction on the Heartbeat canvas');
-                    hbLink.style.cssText = 'display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:9999px;font-family:var(--font-inter),sans-serif;font-size:11px;font-weight:500;color:#f7931a;background:rgba(247,147,26,0.10);border:1px solid rgba(247,147,26,0.35);text-decoration:none;transition:background 0.15s,border-color 0.15s;white-space:nowrap;';
-                    hbLink.textContent = 'See on Heartbeat \u2192';
-                    hbLink.addEventListener('mouseenter', function() {
-                        hbLink.style.background = 'rgba(247,147,26,0.20)';
-                        hbLink.style.borderColor = 'rgba(247,147,26,0.65)';
-                    });
-                    hbLink.addEventListener('mouseleave', function() {
-                        hbLink.style.background = 'rgba(247,147,26,0.10)';
-                        hbLink.style.borderColor = 'rgba(247,147,26,0.35)';
-                    });
-                    hbLink.addEventListener('click', function(e) {
-                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                            window.closeTxDetail();
-                        }
-                    });
-                    statusRight.appendChild(hbLink);
-                }
-                statusRow.appendChild(statusLbl);
-                statusRow.appendChild(statusRight);
-                body.appendChild(statusRow);
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'txa-io-head';
+            var left = document.createElement('div');
+            left.className = 'txa-io-left';
+            var idxEl = document.createElement('span');
+            idxEl.className = 'txa-io-idx';
+            idxEl.textContent = '#' + out.index;
+            var bdg = document.createElement('span');
+            bdg.className = 'txa-io-badge';
+            if (out.is_reused) bdg.style.color = '#f87171';
+            bdg.textContent = out.badge;
+            left.appendChild(idxEl);
+            left.appendChild(bdg);
+            if (out.address) {
+                var addr = document.createElement('span');
+                addr.className = 'txa-io-addr' + (out.badge.indexOf('OP_RETURN') === 0 ? ' muted' : '');
+                addr.textContent = shortAddr(out.address);
+                left.appendChild(addr);
+            }
 
-                if (tx.replaced && tx.rbf && tx.rbf.final_txid) {
-                    var repRow = document.createElement('div');
-                    repRow.className = 'bd-row';
-                    var repLbl = document.createElement('span');
-                    repLbl.className = 'bd-label';
-                    repLbl.textContent = 'Replaced By';
-                    var repBtn = document.createElement('button');
-                    repBtn.type = 'button';
-                    repBtn.style.cssText = 'color:#f7931a;font-family:monospace;font-size:12px;background:rgba(247,147,26,0.12);border:1px solid rgba(247,147,26,0.4);border-radius:6px;padding:2px 8px;cursor:pointer;';
-                    var finId = String(tx.rbf.final_txid);
-                    repBtn.setAttribute('data-tip', 'Inspect replacement ' + finId);
-                    repBtn.textContent = finId.substring(0, 10) + '\u2026' + finId.slice(-6) + ' \u2192';
-                    (function(nextId) {
-                        repBtn.addEventListener('click', function() {
-                            window.showTxDetail(nextId);
-                        });
-                    })(finId);
-                    repRow.appendChild(repLbl);
-                    repRow.appendChild(repBtn);
-                    body.appendChild(repRow);
-                    if (tx.rbf.final_status === 'confirmed' && tx.rbf.final_block_height) {
-                        var fbRow = document.createElement('div');
-                        fbRow.className = 'bd-row';
-                        var fbLbl = document.createElement('span');
-                        fbLbl.className = 'bd-label';
-                        fbLbl.textContent = 'Replacement Block';
-                        var fbBtn = document.createElement('button');
-                        fbBtn.type = 'button';
-                        fbBtn.style.cssText = 'color:#22c55e;font-family:monospace;font-size:12px;background:none;border:none;padding:0;cursor:pointer;text-decoration:underline;';
-                        fbBtn.textContent = '#' + Number(tx.rbf.final_block_height).toLocaleString();
-                        (function(heightNum) {
-                            fbBtn.addEventListener('click', function() {
-                                if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
-                                if (typeof window.showBlockDetail === 'function') window.showBlockDetail(heightNum);
-                            });
-                        })(Number(tx.rbf.final_block_height));
-                        fbRow.appendChild(fbLbl);
-                        fbRow.appendChild(fbBtn);
-                        body.appendChild(fbRow);
-                    }
-                    if (tx.rbf.replaced_at) {
-                        var rt = fmtTimestamp(tx.rbf.replaced_at);
-                        if (rt) body.appendChild(bdRow('Replaced At', rt));
-                    }
-                }
+            var right = document.createElement('div');
+            right.className = 'txa-io-right';
+            var valS = document.createElement('span');
+            if (out.value_sats === 0 && out.badge.indexOf('OP_RETURN') === 0) {
+                valS.className = 'txa-io-val-muted';
+                valS.textContent = '0 BTC \u00b7 unspendable';
+            } else {
+                valS.textContent = fmtBtc(out.value_sats);
+            }
+            var caret = document.createElement('span');
+            caret.className = 'txa-caret';
+            caret.textContent = 'Inspect \u25be';
+            right.appendChild(valS);
+            right.appendChild(caret);
+            btn.appendChild(left);
+            btn.appendChild(right);
+            card.appendChild(btn);
 
-                if (tx.confirmed) {
-                    if (tx.confirmations) {
-                        body.appendChild(bdRow('Confirmations', tx.confirmations.toLocaleString()));
-                    }
-                    var bh = tx.block_height != null ? tx.block_height : (localData && localData.confirmedHeight != null ? localData.confirmedHeight : null);
-                    if (bh != null) {
-                        var bRow = document.createElement('div');
-                        bRow.className = 'bd-row';
-                        var bLbl = document.createElement('span');
-                        bLbl.className = 'bd-label';
-                        bLbl.textContent = 'Block';
-                        var bBtn = document.createElement('button');
-                        bBtn.type = 'button';
-                        bBtn.style.cssText = 'color:#f7931a;font-family:monospace;font-size:12px;background:none;border:none;padding:0;cursor:pointer;text-decoration:underline;';
-                        bBtn.textContent = '#' + Number(bh).toLocaleString();
-                        (function(heightNum) {
-                            bBtn.addEventListener('click', function() {
-                                if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
-                                if (typeof window.showBlockDetail === 'function') window.showBlockDetail(heightNum);
-                            });
-                        })(Number(bh));
-                        bRow.appendChild(bLbl);
-                        bRow.appendChild(bBtn);
-                        body.appendChild(bRow);
-                    }
-                    if (tx.block_time) {
-                        var bt = fmtTimestamp(tx.block_time);
-                        if (bt) body.appendChild(bdRow('Block Time', bt));
-                    }
-                }
-                var fsTs = localFirstSeen || tx.first_seen;
-                if (fsTs) {
-                    var fsStr = fmtTimestamp(fsTs);
-                    if (fsStr) body.appendChild(bdRow('First Seen', fsStr));
-                }
+            var bodyEl = document.createElement('div');
+            bodyEl.className = 'txa-io-body';
 
-                // -- Value & Fees --
-                body.appendChild(bdDivider());
-                body.appendChild(bdSection('Value & Fees'));
-                var effSats = (localData && localData.effectiveValue > 0) ? localData.effectiveValue : null;
-                var rawSats = (localData && localData.value > 0) ? localData.value : tx.total_output;
-                var effUsd = localData
-                    ? ((localData.effectiveValueUsd > 0) ? localData.effectiveValueUsd : localData.valueUsd)
-                    : null;
-                if (effSats != null && rawSats != null && effSats < rawSats) {
-                    var uSuf = fmtUsd(effUsd);
-                    body.appendChild(bdRow('Effective Value', (effSats / 1e8).toFixed(8) + ' BTC' + (uSuf ? ' (' + uSuf + ')' : '')));
-                    body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC'));
-                } else if (rawSats != null) {
-                    var uSuf2 = fmtUsd(effUsd);
-                    body.appendChild(bdRow('Total Output', (rawSats / 1e8).toFixed(8) + ' BTC' + (uSuf2 ? ' (' + uSuf2 + ')' : '')));
-                }
-                if (localData && localData.matchedOutputValue > 0) {
-                    body.appendChild(bdRow('Round Target', (localData.matchedOutputValue / 1e8).toFixed(8) + ' BTC'));
-                }
-                if (tx.total_input && tx.total_input > 0) {
-                    body.appendChild(bdRow('Total Input', (tx.total_input / 1e8).toFixed(8) + ' BTC'));
-                }
-                if (!tx.is_coinbase) {
-                    var feeVal = tx.fee_known ? tx.fee : (localData && localData.fee != null ? localData.fee : null);
-                    if (feeVal != null) {
-                        body.appendChild(bdRow('Fee', fmtFee(feeVal)));
-                    }
-                    var rateVal = tx.fee_known ? tx.fee_rate : (localData && localData.feeRate != null ? localData.feeRate : null);
-                    if (rateVal != null) {
-                        body.appendChild(bdRow('Fee Rate', Number(rateVal).toFixed(1) + ' sat/vB'));
-                    }
-                }
+            if (out.address && out.address.charAt(0) !== '"' && out.badge.indexOf('OP_RETURN') !== 0) {
+                var adRow = document.createElement('div');
+                adRow.className = 'txa-kv-row';
+                var adLbl = document.createElement('span');
+                adLbl.textContent = 'Address: ';
+                adRow.appendChild(adLbl);
+                adRow.appendChild(makeCopyBtn(out.address, out.address, false));
+                bodyEl.appendChild(adRow);
+            }
+            if (out.pq_note) {
+                var pqW = document.createElement('div');
+                var pqP = document.createElement('span');
+                pqP.className = 'txa-pill ' + (out.pq_status || 'info');
+                pqP.textContent = out.pq_note;
+                pqW.appendChild(pqP);
+                bodyEl.appendChild(pqW);
+            }
+            buildAsmSection(bodyEl, out.asm, {
+                side: 'out',
+                index: out.index,
+                totalOps: out.total_ops,
+                scriptBytes: out.script_bytes,
+                scriptLabel: null,
+                scriptExplain: out.script_explain || null
+            });
+            card.appendChild(bodyEl);
 
-                // -- Technical --
-                body.appendChild(bdDivider());
-                body.appendChild(bdSection('Technical'));
-                var vsizeVal = tx.vsize || (localData && localData.vsize) || null;
-                if (vsizeVal) body.appendChild(bdRow('Virtual Size', vsizeVal.toLocaleString() + ' vB'));
-                if (tx.size) body.appendChild(bdRow('Size', fmtSize(tx.size)));
-                if (tx.weight) body.appendChild(bdRow('Weight', tx.weight.toLocaleString() + ' WU'));
-                if (tx.inputs != null && tx.outputs != null) {
-                    body.appendChild(bdRow('Inputs & Outputs', tx.inputs.toLocaleString() + ' in / ' + tx.outputs.toLocaleString() + ' out'));
-                }
-                if (tx.version != null) {
-                    var verStr = tx.version === 3 ? 'v3 (TRUC)' : ('v' + tx.version);
-                    body.appendChild(bdRow('Version', verStr));
-                }
-                if (tx.locktime && tx.locktime > 0) {
-                    var ltStr = tx.locktime < 500000000
-                        ? ('Block #' + tx.locktime.toLocaleString())
-                        : new Date(tx.locktime * 1000).toLocaleString();
-                    body.appendChild(bdRow('Locktime', ltStr));
-                }
-                if (tx.features && tx.features.length > 0) {
-                    body.appendChild(bdRow('Features', tx.features.join(' \u00b7 ')));
-                }
-                if (localData && localData.inscriptionBytes > 0) {
-                    var mimeTxt = localData.inscriptionMime ? ' \u00b7 ' + localData.inscriptionMime : '';
-                    body.appendChild(bdRow('Inscription', fmtSize(localData.inscriptionBytes) + mimeTxt));
-                }
-                if (localData && localData.witnessBytes > 0) {
-                    body.appendChild(bdRow('Witness Data', fmtSize(localData.witnessBytes)));
-                }
-
-                // -- RBF Replacement Timeline (shown for replaced txs & winning replacements) --
-                if (tx.rbf && Array.isArray(tx.rbf.timeline) && tx.rbf.timeline.length > 1) {
-                    var rbf = tx.rbf;
-                    body.appendChild(bdDivider());
-                    body.appendChild(bdSection('RBF Replacement Timeline (' + rbf.timeline.length + ' versions)'));
-                    var listWrap = document.createElement('div');
-                    listWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;margin-top:4px;';
-                    for (var hi = 0; hi < rbf.timeline.length; hi++) {
-                        var hop = rbf.timeline[hi];
-                        var hopId = String(hop.txid || '');
-                        var isCur = hopId.toLowerCase() === String(txid).toLowerCase();
-                        var isLast = hi === rbf.timeline.length - 1;
-                        var hRate = (hop.fee != null && hop.vsize > 0) ? (hop.fee / hop.vsize) : null;
-                        var hRateStr = hRate != null
-                            ? ((hRate < 1 ? hRate.toFixed(2) : hRate.toFixed(1)) + ' sat/vB')
-                            : '--';
-                        var hStatus = !isLast
-                            ? 'Replaced'
-                            : (rbf.final_status === 'confirmed'
-                                ? (rbf.final_block_height ? ('#' + Number(rbf.final_block_height).toLocaleString()) : 'Confirmed')
-                                : (rbf.final_status === 'unconfirmed' ? 'Active' : 'Latest'));
-                        var hopBtn = document.createElement('button');
-                        hopBtn.type = 'button';
-                        hopBtn.style.cssText = isCur
-                            ? 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 8px;border-radius:6px;background:rgba(247,147,26,0.16);border:1px solid rgba(247,147,26,0.48);color:#ffffff;font-family:monospace;font-size:11px;text-align:left;cursor:default;'
-                            : 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);color:rgba(255,255,255,0.82);font-family:monospace;font-size:11px;text-align:left;cursor:pointer;';
-                        hopBtn.title = 'Inspect v' + (hi + 1) + ' (' + hopId + ')';
-                        var leftSpan = document.createElement('span');
-                        leftSpan.textContent = 'v' + (hi + 1) + ' \u00b7 ' + hopId.substring(0, 8) + '\u2026' + hopId.slice(-6);
-                        var rightSpan = document.createElement('span');
-                        var rColor = !isLast
-                            ? 'rgba(255,255,255,0.65)'
-                            : ((rbf.final_status === 'confirmed' || rbf.final_status === 'unconfirmed') ? '#22c55e' : '#f7931a');
-                        rightSpan.style.cssText = 'color:' + rColor + ';';
-                        rightSpan.textContent = hRateStr + ' \u00b7 ' + hStatus;
-                        hopBtn.appendChild(leftSpan);
-                        hopBtn.appendChild(rightSpan);
-                        if (!isCur) {
-                            (function(targetTxid) {
-                                hopBtn.addEventListener('click', function() {
-                                    window.showTxDetail(targetTxid);
-                                });
-                            })(hopId);
-                        }
-                        listWrap.appendChild(hopBtn);
-                    }
-                    body.appendChild(listWrap);
-                }
-
-                // -- Mempool Package & Lineage (unconfirmed parent/child chains) --
-                if (tx.lineage) {
-                    var lin = tx.lineage;
-                    var pkgVsize = Math.max(lin.ancestor_vsize || 0, lin.descendant_vsize || 0);
-                    body.appendChild(bdDivider());
-                    body.appendChild(bdSection('Mempool Package & Lineage'));
-                    body.appendChild(bdRow('Package Size', (lin.ancestor_count || 1) + ' anc \u00b7 ' + (lin.descendant_count || 1) + ' desc (' + pkgVsize.toLocaleString() + ' vB)'));
-                    if (lin.effective_fee_rate != null) {
-                        var effNum = Number(lin.effective_fee_rate);
-                        var effFmt = effNum < 1 ? effNum.toFixed(2) : effNum.toFixed(1);
-                        var tagNote = lin.cpfp_boosted
-                            ? ' (CPFP boosted)'
-                            : (lin.paying_for_parent ? ' (paying for parent)' : '');
-                        body.appendChild(bdRow('Effective Mining Rate', effFmt + ' sat/vB' + tagNote));
-                    }
-                    var appendRelPills = function(labelText, list, accentBg, accentBorder, accentColor, arrowPrefix) {
-                        if (!Array.isArray(list) || list.length === 0) return;
-                        var wrap = document.createElement('div');
-                        wrap.style.cssText = 'margin-top:6px;';
-                        var lbl = document.createElement('div');
-                        lbl.style.cssText = 'font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:' + accentColor + ';margin-bottom:4px;';
-                        lbl.textContent = labelText + ' (' + list.length + ')';
-                        wrap.appendChild(lbl);
-                        var pills = document.createElement('div');
-                        pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
-                        for (var ri = 0; ri < list.length; ri++) {
-                            var relTx = String(list[ri]);
-                            var rBtn = document.createElement('button');
-                            rBtn.type = 'button';
-                            rBtn.style.cssText = 'padding:2px 7px;border-radius:6px;background:' + accentBg + ';border:1px solid ' + accentBorder + ';color:' + accentColor + ';font-family:monospace;font-size:11px;cursor:pointer;';
-                            rBtn.title = 'Inspect ' + relTx;
-                            rBtn.textContent = arrowPrefix + ' ' + relTx.substring(0, 8) + '\u2026' + relTx.slice(-6);
-                            (function(nextTxid) {
-                                rBtn.addEventListener('click', function() {
-                                    window.showTxDetail(nextTxid);
-                                });
-                            })(relTx);
-                            pills.appendChild(rBtn);
-                        }
-                        wrap.appendChild(pills);
-                        body.appendChild(wrap);
-                    };
-                    appendRelPills('Unconfirmed Parents', lin.parents, 'rgba(56,189,248,0.14)', 'rgba(56,189,248,0.38)', '#7dd3fc', '\u2191');
-                    appendRelPills('Unconfirmed Children', lin.children, 'rgba(52,211,153,0.14)', 'rgba(52,211,153,0.38)', '#6ee7b7', '\u2193');
-                }
-
-                // -- Inputs & Outputs (unified bordered disclosure card) --
-                var ioCard = buildIoCard(tx.input_items, tx.inputs, tx.output_items, tx.outputs);
-                if (ioCard) {
-                    body.appendChild(bdDivider());
-                    body.appendChild(ioCard);
-                }
-
-                // -- Footer --
-                body.appendChild(bdDivider());
-                body.appendChild(buildFooterLink());
+            var setOpen = function(open) {
+                card.classList.toggle('open', open);
+                caret.textContent = open ? 'Hide \u25b4' : 'Inspect \u25be';
+                if (open) openKeys.add(openKey);
+                else openKeys.delete(openKey);
+            };
+            if (openKeys.has(openKey)) setOpen(true);
+            btn.addEventListener('click', function() {
+                setOpen(!card.classList.contains('open'));
+                if (syncExpandAllBtn) syncExpandAllBtn();
+            });
+            allIoCards.push({ card: card, setOpen: setOpen });
+            return card;
         };
+
+        if (an && Array.isArray(an.inputs) && an.inputs.length > 0) {
+            var inHdr = document.createElement('div');
+            inHdr.className = 'txa-sec-row';
+            var inLeft = document.createElement('div');
+            inLeft.className = 'txa-sec-left';
+            var inTitle = document.createElement('span');
+            inTitle.className = 'txa-sec-title';
+            inTitle.textContent = 'Inputs (' + Number(an.total_inputs || an.inputs.length).toLocaleString() + ')';
+            inLeft.appendChild(inTitle);
+            if ((an.total_inputs || an.inputs.length) > 1) {
+                var inSumStr = formatTypeSummary(an.input_type_counts);
+                if (inSumStr) {
+                    var inSumPill = document.createElement('span');
+                    inSumPill.className = 'txa-type-summary';
+                    inSumPill.textContent = inSumStr;
+                    inLeft.appendChild(inSumPill);
+                }
+            }
+            inHdr.appendChild(inLeft);
+
+            var toggleAllBtn = document.createElement('button');
+            toggleAllBtn.type = 'button';
+            toggleAllBtn.className = 'txa-btn accent';
+            toggleAllBtn.textContent = 'Expand all scripts';
+            syncExpandAllBtn = function() {
+                var visibleCards = allIoCards.filter(function(c) { return !c.card.classList.contains('folded'); });
+                var anyClosed = visibleCards.some(function(c) { return !c.card.classList.contains('open'); });
+                toggleAllBtn.textContent = anyClosed ? 'Expand all scripts' : 'Collapse all scripts';
+            };
+            toggleAllBtn.addEventListener('click', function() {
+                var visibleCards = allIoCards.filter(function(c) { return !c.card.classList.contains('folded'); });
+                var anyClosed = visibleCards.some(function(c) { return !c.card.classList.contains('open'); });
+                for (var ci = 0; ci < visibleCards.length; ci++) {
+                    visibleCards[ci].setOpen(anyClosed);
+                }
+                syncExpandAllBtn();
+            });
+            inHdr.appendChild(toggleAllBtn);
+            root.appendChild(inHdr);
+
+            var inList = document.createElement('div');
+            inList.className = 'txa-io-list';
+            var inUnfolded = Boolean(viewState && viewState.inUnfolded);
+            var foldIn = an.inputs.length > IO_FOLD_THRESHOLD && !inUnfolded;
+            var foldedInCards = [];
+            for (var ii = 0; ii < an.inputs.length; ii++) {
+                var inCard = buildInputCard(an.inputs[ii], foldIn && ii >= IO_FOLD_KEEP);
+                if (ii >= IO_FOLD_KEEP && an.inputs.length > IO_FOLD_THRESHOLD) foldedInCards.push(inCard);
+                inList.appendChild(inCard);
+            }
+
+            var loadedInputs = an.inputs.length;
+            var totalInputs = an.total_inputs || loadedInputs;
+            var inFoldBtn = null;
+            var loadMoreInBtn = null;
+            var syncInFoldLabel = function() {
+                if (!inFoldBtn) return;
+                var totalSuffix = totalInputs > loadedInputs ? (' (' + Number(totalInputs).toLocaleString() + ' total)') : '';
+                inFoldBtn.textContent = inUnfolded
+                    ? 'Show fewer inputs \u25b4'
+                    : ('Show ' + foldedInCards.length + ' more inputs' + totalSuffix + ' \u25be');
+            };
+            var syncLoadMoreInLabel = function() {
+                if (!loadMoreInBtn) return;
+                var rem = Math.max(0, totalInputs - loadedInputs);
+                if (rem <= 0) {
+                    if (loadMoreInBtn.parentNode) loadMoreInBtn.parentNode.removeChild(loadMoreInBtn);
+                    return;
+                }
+                var nextEnd = Math.min(totalInputs, loadedInputs + 25);
+                var count = nextEnd - loadedInputs;
+                loadMoreInBtn.textContent = 'Load next ' + count + ' inputs (#' + loadedInputs + '\u2013#' + (nextEnd - 1) + ' of ' + Number(totalInputs).toLocaleString() + ') \u25be';
+                loadMoreInBtn.style.display = (foldedInCards.length > 0 && !inUnfolded) ? 'none' : '';
+            };
+
+            if (foldedInCards.length > 0) {
+                inFoldBtn = document.createElement('button');
+                inFoldBtn.type = 'button';
+                inFoldBtn.className = 'txa-fold-btn';
+                syncInFoldLabel();
+                inFoldBtn.addEventListener('click', function() {
+                    inUnfolded = !inUnfolded;
+                    if (viewState) viewState.inUnfolded = inUnfolded;
+                    for (var fi2 = 0; fi2 < foldedInCards.length; fi2++) {
+                        foldedInCards[fi2].classList.toggle('folded', !inUnfolded);
+                    }
+                    syncInFoldLabel();
+                    syncLoadMoreInLabel();
+                    if (syncExpandAllBtn) syncExpandAllBtn();
+                });
+                inList.appendChild(inFoldBtn);
+            }
+            if (totalInputs > loadedInputs) {
+                loadMoreInBtn = document.createElement('button');
+                loadMoreInBtn.type = 'button';
+                loadMoreInBtn.className = 'txa-fold-btn';
+                var loadingIn = false;
+                syncLoadMoreInLabel();
+                loadMoreInBtn.addEventListener('click', function() {
+                    if (loadingIn) return;
+                    loadingIn = true;
+                    loadMoreInBtn.textContent = 'Loading inputs from node\u2026';
+                    var url = '/api/stats/tx/' + encodeURIComponent(txid) + '/io?side=in&offset=' + encodeURIComponent(loadedInputs) + '&limit=25';
+                    fetch(url)
+                        .then(function(r) { return r.ok ? r.json() : null; })
+                        .then(function(pageData) {
+                            loadingIn = false;
+                            if (!pageData || !Array.isArray(pageData.inputs) || pageData.inputs.length === 0) {
+                                syncLoadMoreInLabel();
+                                return;
+                            }
+                            var anchor = inFoldBtn || loadMoreInBtn;
+                            for (var pi = 0; pi < pageData.inputs.length; pi++) {
+                                var newCard = buildInputCard(pageData.inputs[pi], !inUnfolded);
+                                foldedInCards.push(newCard);
+                                inList.insertBefore(newCard, anchor);
+                            }
+                            loadedInputs += pageData.inputs.length;
+                            syncInFoldLabel();
+                            syncLoadMoreInLabel();
+                            if (syncExpandAllBtn) syncExpandAllBtn();
+                        })
+                        .catch(function() {
+                            loadingIn = false;
+                            syncLoadMoreInLabel();
+                        });
+                });
+                inList.appendChild(loadMoreInBtn);
+            }
+            root.appendChild(inList);
+        }
+
+        if (an && Array.isArray(an.outputs) && an.outputs.length > 0) {
+            var outHdr = document.createElement('div');
+            outHdr.className = 'txa-sec-row';
+            var outLeft = document.createElement('div');
+            outLeft.className = 'txa-sec-left';
+            var outTitle = document.createElement('span');
+            outTitle.className = 'txa-sec-title';
+            outTitle.textContent = 'Outputs (' + Number(an.total_outputs || an.outputs.length).toLocaleString() + ')';
+            outLeft.appendChild(outTitle);
+            if ((an.total_outputs || an.outputs.length) > 1) {
+                var outSumStr = formatTypeSummary(an.output_type_counts);
+                if (outSumStr) {
+                    var outSumPill = document.createElement('span');
+                    outSumPill.className = 'txa-type-summary';
+                    outSumPill.textContent = outSumStr;
+                    outLeft.appendChild(outSumPill);
+                }
+            }
+            outHdr.appendChild(outLeft);
+            root.appendChild(outHdr);
+
+            var outList = document.createElement('div');
+            outList.className = 'txa-io-list';
+            var outUnfolded = Boolean(viewState && viewState.outUnfolded);
+            var foldOut = an.outputs.length > IO_FOLD_THRESHOLD && !outUnfolded;
+            var foldedOutCards = [];
+            for (var oi = 0; oi < an.outputs.length; oi++) {
+                var outCard = buildOutputCard(an.outputs[oi], foldOut && oi >= IO_FOLD_KEEP);
+                if (oi >= IO_FOLD_KEEP && an.outputs.length > IO_FOLD_THRESHOLD) foldedOutCards.push(outCard);
+                outList.appendChild(outCard);
+            }
+
+            var loadedOutputs = an.outputs.length;
+            var totalOutputs = an.total_outputs || loadedOutputs;
+            var outFoldBtn = null;
+            var loadMoreOutBtn = null;
+            var syncOutFoldLabel = function() {
+                if (!outFoldBtn) return;
+                var totalSuffix = totalOutputs > loadedOutputs ? (' (' + Number(totalOutputs).toLocaleString() + ' total)') : '';
+                outFoldBtn.textContent = outUnfolded
+                    ? 'Show fewer outputs \u25b4'
+                    : ('Show ' + foldedOutCards.length + ' more outputs' + totalSuffix + ' \u25be');
+            };
+            var syncLoadMoreOutLabel = function() {
+                if (!loadMoreOutBtn) return;
+                var rem = Math.max(0, totalOutputs - loadedOutputs);
+                if (rem <= 0) {
+                    if (loadMoreOutBtn.parentNode) loadMoreOutBtn.parentNode.removeChild(loadMoreOutBtn);
+                    return;
+                }
+                var nextEnd = Math.min(totalOutputs, loadedOutputs + 25);
+                var count = nextEnd - loadedOutputs;
+                loadMoreOutBtn.textContent = 'Load next ' + count + ' outputs (#' + loadedOutputs + '\u2013#' + (nextEnd - 1) + ' of ' + Number(totalOutputs).toLocaleString() + ') \u25be';
+                loadMoreOutBtn.style.display = (foldedOutCards.length > 0 && !outUnfolded) ? 'none' : '';
+            };
+
+            if (foldedOutCards.length > 0) {
+                outFoldBtn = document.createElement('button');
+                outFoldBtn.type = 'button';
+                outFoldBtn.className = 'txa-fold-btn';
+                syncOutFoldLabel();
+                outFoldBtn.addEventListener('click', function() {
+                    outUnfolded = !outUnfolded;
+                    if (viewState) viewState.outUnfolded = outUnfolded;
+                    for (var fo2 = 0; fo2 < foldedOutCards.length; fo2++) {
+                        foldedOutCards[fo2].classList.toggle('folded', !outUnfolded);
+                    }
+                    syncOutFoldLabel();
+                    syncLoadMoreOutLabel();
+                    if (syncExpandAllBtn) syncExpandAllBtn();
+                });
+                outList.appendChild(outFoldBtn);
+            }
+            if (totalOutputs > loadedOutputs) {
+                loadMoreOutBtn = document.createElement('button');
+                loadMoreOutBtn.type = 'button';
+                loadMoreOutBtn.className = 'txa-fold-btn';
+                var loadingOut = false;
+                syncLoadMoreOutLabel();
+                loadMoreOutBtn.addEventListener('click', function() {
+                    if (loadingOut) return;
+                    loadingOut = true;
+                    loadMoreOutBtn.textContent = 'Loading outputs from node\u2026';
+                    var url = '/api/stats/tx/' + encodeURIComponent(txid) + '/io?side=out&offset=' + encodeURIComponent(loadedOutputs) + '&limit=25';
+                    fetch(url)
+                        .then(function(r) { return r.ok ? r.json() : null; })
+                        .then(function(pageData) {
+                            loadingOut = false;
+                            if (!pageData || !Array.isArray(pageData.outputs) || pageData.outputs.length === 0) {
+                                syncLoadMoreOutLabel();
+                                return;
+                            }
+                            var anchor = outFoldBtn || loadMoreOutBtn;
+                            for (var po = 0; po < pageData.outputs.length; po++) {
+                                var newCard = buildOutputCard(pageData.outputs[po], !outUnfolded);
+                                foldedOutCards.push(newCard);
+                                outList.insertBefore(newCard, anchor);
+                            }
+                            loadedOutputs += pageData.outputs.length;
+                            syncOutFoldLabel();
+                            syncLoadMoreOutLabel();
+                            if (syncExpandAllBtn) syncExpandAllBtn();
+                        })
+                        .catch(function() {
+                            loadingOut = false;
+                            syncLoadMoreOutLabel();
+                        });
+                });
+                outList.appendChild(loadMoreOutBtn);
+            }
+            root.appendChild(outList);
+        }
+        if (syncExpandAllBtn) syncExpandAllBtn();
+
+        // 9. Raw Hex collapsible drawer (fixed-height inspector + click-to-pin + debounced hover)
+        if (an && an.wire_hex && Array.isArray(an.wire_hex.slices) && an.wire_hex.slices.length > 0) {
+            var wh = an.wire_hex;
+            var hexCard = document.createElement('div');
+            hexCard.className = 'txa-io-card';
+
+            var hexBtn = document.createElement('button');
+            hexBtn.type = 'button';
+            hexBtn.className = 'txa-io-head';
+            var hLeft = document.createElement('div');
+            hLeft.className = 'txa-io-left';
+            var hTitle = document.createElement('span');
+            hTitle.className = 'txa-sec-title';
+            hTitle.textContent = 'Raw Hex';
+            var hSize = document.createElement('span');
+            hSize.className = 'txa-chip';
+            hSize.textContent = Number(wh.total_bytes).toLocaleString() + ' B';
+            hLeft.appendChild(hTitle);
+            hLeft.appendChild(hSize);
+            var hRight = document.createElement('div');
+            hRight.className = 'txa-io-right';
+            var hCaret = document.createElement('span');
+            hCaret.className = 'txa-caret';
+            hCaret.textContent = 'Inspect bytes \u25be';
+            hRight.appendChild(hCaret);
+            hexBtn.appendChild(hLeft);
+            hexBtn.appendChild(hRight);
+            hexCard.appendChild(hexBtn);
+
+            var hexBody = document.createElement('div');
+            hexBody.className = 'txa-io-body';
+
+            var inspector = document.createElement('div');
+            inspector.className = 'txa-hex-inspector';
+            var inspLeft = document.createElement('div');
+            inspLeft.className = 'txa-hex-left';
+            var inspTitle = document.createElement('div');
+            inspTitle.className = 'txa-hex-title';
+            var inspDesc = document.createElement('div');
+            inspDesc.className = 'txa-hex-desc';
+            inspLeft.appendChild(inspTitle);
+            inspLeft.appendChild(inspDesc);
+            var inspMeta = document.createElement('div');
+            inspMeta.className = 'txa-hex-meta';
+            var inspMetaRow = document.createElement('div');
+            inspMetaRow.className = 'txa-hex-meta-row';
+            var inspPin = document.createElement('span');
+            inspPin.className = 'txa-hex-pin';
+            inspPin.textContent = 'Pinned';
+            inspPin.style.display = 'none';
+            var inspRange = document.createElement('span');
+            inspRange.className = 'txa-chip';
+            inspMetaRow.appendChild(inspPin);
+            inspMetaRow.appendChild(inspRange);
+            var inspWu = document.createElement('span');
+            inspMeta.appendChild(inspMetaRow);
+            inspMeta.appendChild(inspWu);
+            inspector.appendChild(inspLeft);
+            inspector.appendChild(inspMeta);
+            hexBody.appendChild(inspector);
+
+            var stream = document.createElement('div');
+            stream.className = 'txa-hex-stream';
+            var hexNodes = [];
+            var activeHxIdx = -1;
+            var pinnedHxIdx = -1;
+            var hoverHxTimer = null;
+
+            var selectSlice = function(idx) {
+                if (activeHxIdx === idx) return;
+                if (activeHxIdx >= 0 && hexNodes[activeHxIdx]) hexNodes[activeHxIdx].classList.remove('active');
+                activeHxIdx = idx;
+                var sl = wh.slices[idx];
+                if (!sl) return;
+                if (hexNodes[idx]) hexNodes[idx].classList.add('active');
+                inspTitle.textContent = sl.title;
+                inspTitle.title = sl.title;
+                inspDesc.textContent = sl.desc;
+                inspDesc.title = sl.desc;
+                var endByte = sl.byte_start + Math.max(0, sl.byte_len - 1);
+                inspRange.textContent = sl.byte_len === 1
+                    ? ('byte ' + sl.byte_start + ' \u00b7 1 B')
+                    : ('bytes ' + sl.byte_start + '\u2013' + endByte + ' \u00b7 ' + Number(sl.byte_len).toLocaleString() + ' B');
+                inspWu.className = 'txa-wu ' + (sl.is_witness ? 'wit' : 'base');
+                inspWu.textContent = sl.is_witness ? 'Witness \u00b7 1 WU/B' : 'Base \u00b7 4 WU/B';
+            };
+            var kindToHexCls = {
+                meta: 'txa-hx-meta', marker: 'txa-hx-marker', 'in': 'txa-hx-in',
+                out: 'txa-hx-out', wit: 'txa-hx-wit', lock: 'txa-hx-lock'
+            };
+            for (var si2 = 0; si2 < wh.slices.length; si2++) {
+                var sl = wh.slices[si2];
+                var hSp = document.createElement('span');
+                hSp.className = 'txa-hx ' + (kindToHexCls[sl.kind] || 'txa-hx-in');
+                hSp.setAttribute('data-hx-idx', String(si2));
+                hSp.textContent = sl.display_hex;
+                hexNodes.push(hSp);
+                stream.appendChild(hSp);
+            }
+            stream.addEventListener('mouseover', function(e) {
+                if (pinnedHxIdx >= 0) return;
+                var target = e.target;
+                if (!target || !target.getAttribute) return;
+                var rawIdx = target.getAttribute('data-hx-idx');
+                if (rawIdx == null) return;
+                var idx = Number(rawIdx);
+                if (!isFinite(idx) || idx === activeHxIdx) return;
+                if (hoverHxTimer) clearTimeout(hoverHxTimer);
+                hoverHxTimer = setTimeout(function() {
+                    hoverHxTimer = null;
+                    if (pinnedHxIdx < 0) selectSlice(idx);
+                }, 40);
+            });
+            stream.addEventListener('mouseleave', function() {
+                if (hoverHxTimer) {
+                    clearTimeout(hoverHxTimer);
+                    hoverHxTimer = null;
+                }
+            });
+            stream.addEventListener('click', function(e) {
+                var target = e.target;
+                if (!target || !target.getAttribute) return;
+                var rawIdx = target.getAttribute('data-hx-idx');
+                if (rawIdx == null) return;
+                var idx = Number(rawIdx);
+                if (!isFinite(idx)) return;
+                if (hoverHxTimer) {
+                    clearTimeout(hoverHxTimer);
+                    hoverHxTimer = null;
+                }
+                if (pinnedHxIdx === idx) {
+                    pinnedHxIdx = -1;
+                    inspPin.style.display = 'none';
+                } else {
+                    pinnedHxIdx = idx;
+                    inspPin.style.display = '';
+                    selectSlice(idx);
+                }
+            });
+            selectSlice(0);
+            hexBody.appendChild(stream);
+
+            var legRow = document.createElement('div');
+            legRow.className = 'txa-hex-legend';
+            var legItems = document.createElement('div');
+            legItems.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;align-items:center;';
+            var legendDefs = [
+                ['#fbbf24', 'Version'], ['#38bdf8', 'SegWit'], ['#7dd3fc', 'Inputs'],
+                ['#4ade80', 'Outputs'], ['#c4b5fd', 'Witness'], ['#fb923c', 'LockTime']
+            ];
+            for (var ldi = 0; ldi < legendDefs.length; ldi++) {
+                if (legendDefs[ldi][1] === 'SegWit' && !wh.is_segwit) continue;
+                if (legendDefs[ldi][1] === 'Witness' && !wh.is_segwit) continue;
+                var lItem = document.createElement('span');
+                var lDot = document.createElement('span');
+                lDot.className = 'txa-dot';
+                lDot.style.background = legendDefs[ldi][0];
+                lItem.appendChild(lDot);
+                lItem.appendChild(document.createTextNode(legendDefs[ldi][1]));
+                legItems.appendChild(lItem);
+            }
+            var pinHint = document.createElement('span');
+            pinHint.className = 'txa-hint';
+            pinHint.textContent = 'Hover to inspect \u00b7 click to pin';
+            legItems.appendChild(pinHint);
+            legRow.appendChild(legItems);
+            if (wh.copy_hex) {
+                legRow.appendChild(makeCopyBtn('Copy raw hex', wh.copy_hex, false));
+            }
+            hexBody.appendChild(legRow);
+
+            hexCard.appendChild(hexBody);
+            var setHexOpen = function(open) {
+                hexCard.classList.toggle('open', open);
+                hCaret.textContent = open ? 'Hide bytes \u25b4' : 'Inspect bytes \u25be';
+                if (open) openKeys.add('rawhex');
+                else openKeys.delete('rawhex');
+            };
+            if (openKeys.has('rawhex')) setHexOpen(true);
+            hexBtn.addEventListener('click', function() {
+                setHexOpen(!hexCard.classList.contains('open'));
+            });
+            root.appendChild(hexCard);
+        }
+
+        // 10. Compact interactive Self-Custody & Privacy Check chips (horizontal scroll rail)
+        if (an && Array.isArray(an.audit) && an.audit.length > 0) {
+            var audSec = document.createElement('div');
+            audSec.className = 'txa-sec-row';
+            var audT = document.createElement('span');
+            audT.className = 'txa-sec-title';
+            audT.textContent = 'Self-Custody & Privacy Check';
+            var audHint = document.createElement('span');
+            audHint.className = 'txa-hint';
+            audHint.textContent = 'Click or hover a tag to inspect';
+            audSec.appendChild(audT);
+            audSec.appendChild(audHint);
+            root.appendChild(audSec);
+
+            var audGrid = document.createElement('div');
+            audGrid.className = 'txa-audit-grid';
+            var audDetailSlot = document.createElement('div');
+            var audBtns = [];
+            var activeAudIdx = -1;
+
+            var setActiveAudit = function(idx) {
+                if (activeAudIdx >= 0 && audBtns[activeAudIdx]) audBtns[activeAudIdx].classList.remove('active');
+                activeAudIdx = idx;
+                audDetailSlot.textContent = '';
+                if (idx < 0 || !an.audit[idx]) return;
+                var item = an.audit[idx];
+                if (audBtns[idx]) audBtns[idx].classList.add('active');
+                var box = document.createElement('div');
+                box.className = 'txa-audit-detail ' + (item.level || 'info');
+                var strong = document.createElement('strong');
+                strong.textContent = item.tag + ':';
+                box.appendChild(strong);
+                box.appendChild(document.createTextNode(' ' + item.text));
+                audDetailSlot.appendChild(box);
+            };
+
+            var iconMap = { pass: '\u2713', warn: '!', info: 'i' };
+            for (var aui = 0; aui < an.audit.length; aui++) {
+                (function(idx, item) {
+                    var chip = document.createElement('button');
+                    chip.type = 'button';
+                    chip.className = 'txa-audit-chip ' + (item.level || 'info');
+                    var ic = document.createElement('span');
+                    ic.textContent = iconMap[item.level] || 'i';
+                    var lblEl = document.createElement('span');
+                    lblEl.textContent = item.tag;
+                    chip.appendChild(ic);
+                    chip.appendChild(lblEl);
+                    chip.addEventListener('mouseenter', function() { setActiveAudit(idx); });
+                    chip.addEventListener('click', function() { setActiveAudit(activeAudIdx === idx ? -1 : idx); });
+                    audBtns.push(chip);
+                    audGrid.appendChild(chip);
+                })(aui, an.audit[aui]);
+            }
+            root.appendChild(audGrid);
+            root.appendChild(audDetailSlot);
+        }
+
+        container.appendChild(root);
+    }
+
+    // ── Live confirmation / RBF auto-refresh while TX modal is open ────────
+    var _activeModalTxid = null;
+    var _activeModalLocalData = null;
+    var _activeModalLastTx = null;
+    var _activeModalViewState = null;
+    var _modalPollTimer = null;
+    var _modalRefreshInFlight = false;
+
+    function stopTxModalLiveWatch() {
+        if (_modalPollTimer) {
+            clearInterval(_modalPollTimer);
+            _modalPollTimer = null;
+        }
+        _activeModalTxid = null;
+        _activeModalLocalData = null;
+        _activeModalLastTx = null;
+        _activeModalViewState = null;
+        _modalRefreshInFlight = false;
+    }
+
+    function txLiveSignature(txObj) {
+        if (!txObj) return '';
+        return String(Boolean(txObj.confirmed)) + '|'
+            + String(txObj.block_height || '') + '|'
+            + String(txObj.confirmations || 0) + '|'
+            + String(Boolean(txObj.replaced)) + '|'
+            + String((txObj.rbf && txObj.rbf.final_txid) || '');
+    }
+
+    function refreshActiveModalTx(retryOnUnchanged) {
+        var txid = _activeModalTxid;
+        if (!txid || _modalRefreshInFlight) return;
+        var modal = document.getElementById('tx-detail-modal');
+        var body = document.getElementById('tx-detail-body');
+        if (!modal || !body || modal.classList.contains('hidden')) {
+            stopTxModalLiveWatch();
+            return;
+        }
+        _modalRefreshInFlight = true;
+        _txDetailCache.delete(txid);
+        _txDetailInFlight.delete(txid);
+        fetchTxDetailCached(txid)
+            .then(function(freshTx) {
+                _modalRefreshInFlight = false;
+                if (_activeModalTxid !== txid) return;
+                var changed = freshTx && txLiveSignature(freshTx) !== txLiveSignature(_activeModalLastTx);
+                if (changed) {
+                    var scroller = body.parentElement || body;
+                    var prevScroll = scroller.scrollTop;
+                    _activeModalLastTx = freshTx;
+                    renderTxAnatomySurface(body, txid, freshTx, _activeModalLocalData, _activeModalViewState);
+                    scroller.scrollTop = prevScroll;
+                } else if (retryOnUnchanged) {
+                    setTimeout(function() {
+                        if (_activeModalTxid === txid) refreshActiveModalTx(false);
+                    }, 1500);
+                }
+                if (freshTx && (freshTx.confirmed || freshTx.replaced)) {
+                    if (_modalPollTimer) {
+                        clearInterval(_modalPollTimer);
+                        _modalPollTimer = null;
+                    }
+                }
+            })
+            .catch(function() {
+                _modalRefreshInFlight = false;
+            });
+    }
+
+    function startTxModalLiveWatch(txid, txObj) {
+        if (_modalPollTimer) {
+            clearInterval(_modalPollTimer);
+            _modalPollTimer = null;
+        }
+        _activeModalLastTx = txObj;
+        if (!txObj || txObj.confirmed || txObj.replaced) return;
+        _modalPollTimer = setInterval(function() {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            refreshActiveModalTx(false);
+        }, 15000);
+    }
+
+    window.addEventListener('wehodl:tx-update', function(ev) {
+        if (!_activeModalTxid) return;
+        var evDetail = ev && ev.detail;
+        if (!evDetail || !Array.isArray(evDetail.txids)) return;
+        var target = _activeModalTxid.toLowerCase();
+        for (var ui = 0; ui < evDetail.txids.length; ui++) {
+            if (String(evDetail.txids[ui]).toLowerCase() === target) {
+                refreshActiveModalTx(evDetail.kind === 'removed');
+                return;
+            }
+        }
+    });
+
+    document.addEventListener('visibilitychange', function() {
+        if (!document.hidden && _activeModalTxid && _activeModalLastTx && !_activeModalLastTx.confirmed && !_activeModalLastTx.replaced) {
+            refreshActiveModalTx(false);
+        }
+    });
+
+    // ── Transaction detail modal ────────────────────────────
+    window.showTxDetail = function(txid, localData) {
+        window.cancelTxPrefetch();
+        stopTxModalLiveWatch();
+        if (!txid) return;
+        txid = String(txid).trim().toLowerCase();
+        var modal = document.getElementById('tx-detail-modal');
+        if (!modal) return;
+        var reqId = ++_txDetailReqId;
+
+        var body = document.getElementById('tx-detail-body');
+        body.textContent = '';
+        if (body.parentElement) body.parentElement.scrollTop = 0;
+
+        var titleEl = document.getElementById('tx-detail-title');
+        if (titleEl) {
+            titleEl.textContent = 'Transaction Anatomy';
+            titleEl.className = 'text-white font-semibold tracking-tight text-sm sm:text-base';
+        }
+
+        _activeModalTxid = txid;
+        _activeModalLocalData = localData || null;
+        _activeModalViewState = { openKeys: new Set(), inUnfolded: false, outUnfolded: false };
 
         var cachedTx = getCachedTxDetail(txid);
         if (cachedTx) {
-            renderFullTx(cachedTx);
+            renderTxAnatomySurface(body, txid, cachedTx, localData, _activeModalViewState);
+            startTxModalLiveWatch(txid, cachedTx);
             modal.classList.remove('hidden');
+            syncDetailModalScrollLock();
             return;
         }
 
-        // Immediate preview while /api/stats/tx/{txid} loads (reuses in-flight hover prefetch if any)
-        appendBanners(body, null);
+        // Instant skeleton preview while /api/stats/tx/{txid} loads
+        var shortTxid = txid.length === 64 ? (txid.substring(0, 14) + '\u2026' + txid.slice(-12)) : txid;
         body.appendChild(bdCopyRow('TXID', shortTxid, txid));
         if (localData) {
-            if (localData.fee != null)
-                body.appendChild(bdRow('Fee', fmtFee(localData.fee)));
-            if (localData.feeRate != null)
-                body.appendChild(bdRow('Fee Rate', localData.feeRate.toFixed(1) + ' sat/vB'));
-            if (localData.vsize != null)
-                body.appendChild(bdRow('Virtual Size', localData.vsize.toLocaleString() + ' vB'));
-            var initEffSats = localData.effectiveValue && localData.effectiveValue > 0 ? localData.effectiveValue : localData.value;
-            var initEffUsd = localData.effectiveValueUsd && localData.effectiveValueUsd > 0 ? localData.effectiveValueUsd : localData.valueUsd;
-            if (initEffSats != null && initEffSats > 0) {
-                var initUsd = fmtUsd(initEffUsd);
-                body.appendChild(bdRow('Value', (initEffSats / 1e8).toFixed(8) + ' BTC' + (initUsd ? ' (' + initUsd + ')' : '')));
-            }
-            if (localFirstSeen) {
-                var lfs = fmtTimestamp(localFirstSeen);
-                if (lfs) body.appendChild(bdRow('First Seen', lfs));
-            }
+            if (localData.fee != null) body.appendChild(bdRow('Fee', Number(localData.fee).toLocaleString() + ' sats'));
+            if (localData.feeRate != null) body.appendChild(bdRow('Fee Rate', Number(localData.feeRate).toFixed(1) + ' sat/vB'));
+            if (localData.vsize != null) body.appendChild(bdRow('Virtual Size', Number(localData.vsize).toLocaleString() + ' vB'));
         }
-        loadingRow = bdRow('', 'Loading transaction details...');
+        var loadingRow = bdRow('', 'Inspecting transaction from node\u2026');
         body.appendChild(bdDivider());
         body.appendChild(loadingRow);
-        body.appendChild(bdDivider());
-        body.appendChild(buildFooterLink());
-
         modal.classList.remove('hidden');
+        syncDetailModalScrollLock();
 
         fetchTxDetailCached(txid)
             .then(function(tx) {
@@ -2209,7 +3308,8 @@
                     if (loadingRow && loadingRow.parentNode) loadingRow.lastChild.textContent = 'Transaction details unavailable';
                     return;
                 }
-                renderFullTx(tx);
+                renderTxAnatomySurface(body, txid, tx, localData, _activeModalViewState);
+                startTxModalLiveWatch(txid, tx);
             })
             .catch(function() {
                 if (reqId !== _txDetailReqId) return;
@@ -2219,8 +3319,10 @@
 
     window.closeTxDetail = function() {
         _txDetailReqId++;
+        stopTxModalLiveWatch();
         var modal = document.getElementById('tx-detail-modal');
         if (modal) modal.classList.add('hidden');
+        syncDetailModalScrollLock();
         var tip = document.getElementById('btc-tooltip');
         if (tip) tip.classList.remove('visible');
     };

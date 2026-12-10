@@ -1036,21 +1036,21 @@ pub fn BlockDetailModal() -> impl IntoView {
                 </div>
             </div>
 
-            // Transaction detail modal
-            <div id="tx-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-3 sm:p-5" style="z-index: 10001">
-                <div class="absolute inset-0 bg-black/65 backdrop-blur-[2px]" onclick="closeTxDetail()"></div>
-                <div class="bd-modal-scroll relative bg-[#0e2a47] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] w-full max-w-[600px] max-h-[85vh] overflow-y-auto overflow-x-hidden">
-                    <div class="sticky top-0 z-10 flex items-center justify-between px-6 py-3.5 bg-[#0e2a47]/95 backdrop-blur-sm border-b border-white/10">
-                        <span id="tx-detail-title" class="text-white font-semibold tracking-tight">"Transaction"</span>
+            // Transaction detail modal (Transaction Anatomy Inspector)
+            <div id="tx-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-2.5 sm:p-5" style="z-index: 10001">
+                <div class="absolute inset-0 bg-black/70 backdrop-blur-[2px]" onclick="closeTxDetail()"></div>
+                <div class="bd-modal-scroll relative bg-[#0d2137] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.68)] w-full max-w-[780px] max-h-[88vh] overflow-y-auto overflow-x-hidden">
+                    <div class="sticky top-0 z-10 flex items-center justify-between px-4 sm:px-6 py-3 bg-[#0d2137]/95 backdrop-blur-sm border-b border-white/10">
+                        <span id="tx-detail-title" class="text-white font-semibold tracking-tight text-sm sm:text-base">"Transaction Anatomy"</span>
                         <button
                             type="button"
                             aria-label="Close transaction details"
-                            class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-white/50 hover:text-white hover:bg-white/10 text-sm cursor-pointer transition-colors"
+                            class="w-7 h-7 inline-flex items-center justify-center rounded-lg text-white/70 hover:text-white hover:bg-white/10 text-sm cursor-pointer transition-colors"
                             onclick="closeTxDetail()"
                         >"\u{2715}"</button>
                     </div>
-                    <div id="tx-detail-body" class="px-6 py-4 text-sm text-white/85 space-y-1"
-                        style="--bd-label: rgba(255,255,255,0.5)"
+                    <div id="tx-detail-body" class="px-4 sm:px-6 py-4 text-sm text-white/90"
+                        style="--bd-label: rgba(255,255,255,0.65)"
                     ></div>
                 </div>
             </div>

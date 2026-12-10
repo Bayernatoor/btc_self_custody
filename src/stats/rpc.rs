@@ -812,6 +812,8 @@ pub(crate) struct GetTxOutScriptPubKey {
     pub address: Option<String>,
     #[serde(default)]
     pub asm: Option<String>,
+    #[serde(default)]
+    pub hex: Option<String>,
 }
 
 /// Typed confirmed UTXO entry returned by `BitcoinRpc::get_tx_outs_batch`.

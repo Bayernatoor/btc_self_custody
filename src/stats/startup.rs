@@ -360,6 +360,9 @@ pub(crate) fn build_api_router(state: Arc<StatsState>) -> Router {
         )
         .route("/heartbeat/blocks", get(api::get_heartbeat_block_range))
         .route("/tx/{txid}", get(api::get_tx_detail))
+        .route("/tx/{txid}/script", get(api::get_tx_script_page))
+        .route("/tx/{txid}/io", get(api::get_tx_io_page))
+        .route("/tx/{txid}/stack", get(api::get_tx_stack_page))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .with_state(state)
 }

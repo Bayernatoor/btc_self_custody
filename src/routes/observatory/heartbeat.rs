@@ -1379,7 +1379,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
                                 let txid_share = txid_full.clone();
                                 let txid_locate = txid_full.clone();
-                                let mempool_url = format!("https://mempool.space/tx/{txid_full}");
 
                                 let fee_rate = tx.fee_rate_sat_per_vb();
                                 let (band_label, band_color) = fee_band_for_rate(fee_rate);
@@ -1505,8 +1504,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                                                 {match status_for_badge {
                                                     PinnedTxStatus::Unconfirmed => view! {
-                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#00e676]/12 border border-[#00e676]/35 text-[#00e676] shrink-0">
-                                                            <span class="w-1.5 h-1.5 rounded-full bg-[#00e676]"></span>
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#fbbf24]/12 border border-[#fbbf24]/45 text-[#fbbf24] shrink-0">
+                                                            <span class="w-1.5 h-1.5 rounded-full bg-[#fbbf24]"></span>
                                                             "IN MEMPOOL"
                                                         </span>
                                                     }.into_any(),
@@ -1520,8 +1519,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             "CONFIRMED".to_string()
                                                         };
                                                         view! {
-                                                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#f7931a]/12 border border-[#f7931a]/35 text-[#f7931a] shrink-0">
-                                                                <span class="w-1.5 h-1.5 rounded-full bg-[#00e676]"></span>
+                                                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#4ade80]/12 border border-[#4ade80]/45 text-[#4ade80] shrink-0">
+                                                                <span class="w-1.5 h-1.5 rounded-full bg-[#4ade80]"></span>
                                                                 {badge_text}
                                                             </span>
                                                         }.into_any()
@@ -1705,6 +1704,28 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     }
                                                     _ => view! { <span></span> }.into_any(),
                                                 }}
+                                                {
+                                                    let txid_inspect = txid_share.clone();
+                                                    let txid_prefetch = txid_share.clone();
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            title="Open full Transaction Anatomy inspector (scripts, witness, Raw Hex, audit)"
+                                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[10px] sm:text-[11px] font-medium text-[#f7931a] hover:text-[#ffb74d] cursor-pointer transition-colors"
+                                                            on:mouseenter=move |_| {
+                                                                super::components::schedule_tx_prefetch(&txid_prefetch);
+                                                            }
+                                                            on:mouseleave=move |_| {
+                                                                super::components::cancel_tx_prefetch();
+                                                            }
+                                                            on:click=move |_| {
+                                                                super::components::show_tx_detail(&txid_inspect);
+                                                            }
+                                                        >
+                                                            <span>"Inspect"</span>
+                                                        </button>
+                                                    }
+                                                }
                                                 <button
                                                     type="button"
                                                     class="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[10px] sm:text-[11px] text-white/85 hover:text-white cursor-pointer transition-colors"
@@ -1732,17 +1753,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 >
                                                     {move || if copied_tx_link.get() { "Copied" } else { "Link" }}
                                                 </button>
-                                                <a
-                                                    href=mempool_url
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    class="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[10px] sm:text-[11px] text-white/85 hover:text-[#f7931a] transition-colors"
-                                                >
-                                                    <span>"mempool.space"</span>
-                                                    <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                        <path d="M7 17 17 7M9 7h8v8"/>
-                                                    </svg>
-                                                </a>
                                                 <button
                                                     type="button"
                                                     aria-label=move || if tx_panel_collapsed.get() { "Expand transaction drawer" } else { "Collapse transaction drawer" }
@@ -1791,7 +1801,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         </div>
 
                                         // Scrollable Drawer Body (hidden when collapsed to ticker)
-                                        <div class=move || if tx_panel_collapsed.get() { "hidden" } else { "flex-1 min-h-0 overflow-y-auto" }>
+                                        <div class=move || if tx_panel_collapsed.get() { "hidden" } else { "bd-modal-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain" }>
                                             // Calm 3-column hairline grid (wider Col 3 for Package/RBF breathing room)
                                             <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
                                                 // Column 1: Queue Position / Status + Fee
@@ -2384,7 +2394,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 Some(view! {
                                                     <div
                                                         class=move || if io_expanded.get() {
-                                                            "border-t border-white/[0.08] bg-[#040c16]/85 px-3.5 py-2.5 max-h-48 overflow-y-auto"
+                                                            "bd-modal-scroll border-t border-white/[0.08] bg-[#040c16]/85 px-3.5 py-2.5 max-h-48 overflow-y-auto overscroll-contain"
                                                         } else {
                                                             "hidden"
                                                         }
@@ -2474,10 +2484,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         </div>
                                                                     }
                                                                 }).collect_view()}
-                                                                {(extra_in > 0).then(|| view! {
-                                                                    <div class="text-[10px] text-white/70 pt-0.5">
-                                                                        {format!("+ {} more inputs (see mempool.space)", super::helpers::format_number(extra_in))}
-                                                                    </div>
+                                                                {(extra_in > 0).then(|| {
+                                                                    let tid = txid_full.clone();
+                                                                    view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="text-[10px] text-[#f7931a] hover:text-[#ffb74d] pt-0.5 cursor-pointer text-left transition-colors"
+                                                                            on:click=move |_| super::components::show_tx_detail(&tid)
+                                                                        >
+                                                                            {format!("+ {} more inputs (Inspect \u{2192})", super::helpers::format_number(extra_in))}
+                                                                        </button>
+                                                                    }
                                                                 })}
                                                             </div>
 
@@ -2565,10 +2582,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         </div>
                                                                     }
                                                                 }).collect_view()}
-                                                                {(extra_out > 0).then(|| view! {
-                                                                    <div class="text-[10px] text-white/70 pt-0.5">
-                                                                        {format!("+ {} more outputs (see mempool.space)", super::helpers::format_number(extra_out))}
-                                                                    </div>
+                                                                {(extra_out > 0).then(|| {
+                                                                    let tid = txid_full.clone();
+                                                                    view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            class="text-[10px] text-[#f7931a] hover:text-[#ffb74d] pt-0.5 cursor-pointer text-left transition-colors"
+                                                                            on:click=move |_| super::components::show_tx_detail(&tid)
+                                                                        >
+                                                                            {format!("+ {} more outputs (Inspect \u{2192})", super::helpers::format_number(extra_out))}
+                                                                        </button>
+                                                                    }
                                                                 })}
                                                             </div>
                                                         </div>

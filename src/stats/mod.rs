@@ -52,6 +52,8 @@ pub mod script_parse;
 #[cfg(feature = "ssr")]
 pub mod startup;
 #[cfg(feature = "ssr")]
+pub mod tx_anatomy;
+#[cfg(feature = "ssr")]
 pub mod typed_block_v3;
 #[cfg(feature = "ssr")]
 pub mod utxo_snapshot;
