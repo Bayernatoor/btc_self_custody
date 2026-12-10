@@ -319,6 +319,7 @@ pub async fn init() -> Option<(
         rbf_tracker: Arc::new(std::sync::Mutex::new(
             super::notable::RbfTracker::default(),
         )),
+        block_ingest_notify: Arc::new(tokio::sync::Notify::new()),
         sse_connections: std::sync::atomic::AtomicUsize::new(0),
         shutdown_tx: tokio::sync::watch::channel(false).0,
     });
@@ -651,7 +652,10 @@ pub fn spawn_background_tasks(
             };
             let mut poll_chain = ingest::PollChain::default();
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
+                    _ = state.block_ingest_notify.notified() => {}
+                }
                 ingest::poll_new_blocks(&state, &mut poll_chain).await;
 
                 // Verify the last blocks against the canonical chain (detect reorgs).

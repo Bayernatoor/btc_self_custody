@@ -210,6 +210,11 @@ pub struct StatsState {
     /// Bounded in-memory outpoint tracker for general mempool RBF replacement
     /// detection across all live ZMQ transactions.
     pub rbf_tracker: Arc<std::sync::Mutex<super::notable::RbfTracker>>,
+    /// Wake handle for the background SQLite block-ingest loop in `startup.rs`.
+    /// Signaled immediately when ZMQ `hashblock` publishes or retires a block
+    /// so `blocks` + `readings_snapshot_cache` catch up right away instead of
+    /// sleeping up to 15 seconds behind `/api/stats/live`.
+    pub block_ingest_notify: Arc<tokio::sync::Notify>,
     /// Active SSE connection count (guard against connection exhaustion).
     pub sse_connections: AtomicUsize,
     /// Process shutdown signal (`false` -> `true` on SIGTERM/SIGINT) so

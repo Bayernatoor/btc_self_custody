@@ -241,6 +241,65 @@ fn hero_tip_age_text(tip_ts: u64, now_secs: u64, resyncing: bool) -> String {
     }
 }
 
+/// Catch-up poll cadence (seconds) when `cached_live` reports a higher tip
+/// height than the latest SQLite-backed `ReadingsSnapshot` (e.g. for 1-3s
+/// while a newly mined block finishes ingesting on the server).
+const SNAP_CATCHUP_INTERVAL_SECS: u32 = 3;
+
+/// Maximum consecutive catch-up retries per block height before falling back
+/// to the normal 30-second snapshot interval.
+const SNAP_CATCHUP_MAX_RETRIES: u32 = 10;
+
+/// Advance the snapshot catch-up counter by one 1-second visible tick.
+/// Returns `(should_refetch_now, next_elapsed_secs, next_retries)`.
+fn step_snap_catchup(
+    live_height: u64,
+    snap_height: u64,
+    elapsed_secs: u32,
+    retries: u32,
+) -> (bool, u32, u32) {
+    if live_height == 0 || snap_height >= live_height {
+        return (false, 0, 0);
+    }
+    if retries >= SNAP_CATCHUP_MAX_RETRIES {
+        return (false, elapsed_secs, retries);
+    }
+    let next_elapsed = elapsed_secs.saturating_add(1);
+    if next_elapsed >= SNAP_CATCHUP_INTERVAL_SECS {
+        (true, 0, retries.saturating_add(1))
+    } else {
+        (false, next_elapsed, retries)
+    }
+}
+
+/// Sub-line under the Hero Block Height card. Avoids attributing the previous
+/// block's miner and tx count to a newly mined tip height during the brief
+/// window while SQLite finishes ingesting the new block.
+fn hero_tip_sub_text(
+    live_height: u64,
+    latest_block: Option<&ReadingsBlock>,
+) -> String {
+    match latest_block {
+        Some(blk) if live_height > 0 && blk.height < live_height => {
+            "Indexing latest block...".to_string()
+        }
+        Some(blk) => {
+            let miner = if blk.miner.is_empty() {
+                "Unknown"
+            } else {
+                blk.miner.as_str()
+            };
+            let wt_pct =
+                (blk.weight as f64 / 4_000_000.0 * 100.0).clamp(0.0, 100.0);
+            format!(
+                "{miner} \u{00b7} {} txs \u{00b7} {wt_pct:.1}% full",
+                format_number(blk.tx_count)
+            )
+        }
+        None => "Click to inspect latest block".to_string(),
+    }
+}
+
 /// Map a `notable_type` slug to its concise uppercase wire label.
 fn wire_kind_label(slug: &str) -> &'static str {
     match slug {
@@ -437,6 +496,18 @@ pub fn ObservatoryOverview() -> impl IntoView {
     let live_ctx = expect_context::<LiveContext>();
     let cached_live = state.cached_live;
 
+    // Trigger counter for unified snapshot refreshes: bumps on initial load,
+    // manual Refresh, post-wake resync, every 30s (for fresh Lookout activity),
+    // whenever `cached_live` observes a new chain tip height, or every 3s while
+    // `cached_snap` is briefly behind `cached_live` during block ingestion.
+    let (snap_trigger, set_snap_trigger) = signal(0u64);
+    let (last_seen_height, set_last_seen_height) = signal(0u64);
+    let (cached_snap, set_cached_snap) =
+        signal(Option::<ReadingsSnapshot>::None);
+    let was_resyncing = StoredValue::new(false);
+    let wake_snap_pending = StoredValue::new(false);
+    let snap_catchup_state = StoredValue::new((0u32, 0u32));
+
     // 1-second wall-clock tick so the Next Block card's live elapsed timer and
     // relative block ages tick smoothly in real time without extra fetches.
     // Freezes while a post-wake resync is in flight so returning to a tab that
@@ -463,17 +534,28 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 return;
             }
             set_now_secs.set(wall_now);
+
+            // If `cached_live` already reports a newly mined block whose row
+            // had not yet committed to SQLite when the first snapshot fired,
+            // retry every 3s until the confirmed block strip catches up.
+            let live_h = cached_live
+                .get_untracked()
+                .map(|s| s.blockchain.blocks)
+                .unwrap_or(0);
+            let snap_h = cached_snap
+                .get_untracked()
+                .map(|s| s.tip_height)
+                .unwrap_or(0);
+            let (elapsed, retries) = snap_catchup_state.get_value();
+            let (should_refetch, next_elapsed, next_retries) =
+                step_snap_catchup(live_h, snap_h, elapsed, retries);
+            snap_catchup_state.set_value((next_elapsed, next_retries));
+            if should_refetch {
+                set_snap_trigger.update(|n| *n += 1);
+            }
         },
         1_000,
     );
-
-    // Trigger counter for unified snapshot refreshes: bumps on initial load,
-    // manual Refresh, post-wake resync, every 30s (for fresh Lookout activity),
-    // or whenever `cached_live` observes a new chain tip height.
-    let (snap_trigger, set_snap_trigger) = signal(0u64);
-    let (last_seen_height, set_last_seen_height) = signal(0u64);
-    let was_resyncing = StoredValue::new(false);
-    let wake_snap_pending = StoredValue::new(false);
 
     Effect::new(move || {
         let resyncing = live_ctx.live_resyncing.get();
@@ -483,6 +565,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
             // Pull fresh confirmed blocks + Lookout wire in parallel with the
             // live stats resync instead of waiting up to 30s.
             wake_snap_pending.set_value(true);
+            snap_catchup_state.set_value((0, 0));
             set_snap_trigger.update(|n| *n += 1);
         } else if !resyncing && prev {
             // Snap wall-clock immediately when fresh live data lands so the
@@ -498,6 +581,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
             let prev = last_seen_height.get_untracked();
             if h > 0 && h != prev {
                 set_last_seen_height.set(h);
+                snap_catchup_state.set_value((0, 0));
                 if prev > 0 && !wake_snap_pending.get_value() {
                     set_snap_trigger.update(|n| *n += 1);
                 }
@@ -525,8 +609,6 @@ pub fn ObservatoryOverview() -> impl IntoView {
     // page updates smoothly in place with zero loading flicker. Also track
     // newly arrived blocks and newly arrived / newly confirmed notable txs
     // after initial paint so they flash subtly in warm orange once.
-    let (cached_snap, set_cached_snap) =
-        signal(Option::<ReadingsSnapshot>::None);
     let seen_blocks = StoredValue::new(std::collections::HashSet::<u64>::new());
     let seen_notables = StoredValue::new(std::collections::HashMap::<
         String,
@@ -638,24 +720,10 @@ pub fn ObservatoryOverview() -> impl IntoView {
     });
 
     let hero_tip_sub = Signal::derive(move || {
-        if let Some(blk) = cached_snap
-            .get()
-            .and_then(|s| s.recent_blocks.into_iter().next())
-        {
-            let miner = if blk.miner.is_empty() {
-                "Unknown".to_string()
-            } else {
-                blk.miner
-            };
-            let wt_pct =
-                (blk.weight as f64 / 4_000_000.0 * 100.0).clamp(0.0, 100.0);
-            format!(
-                "{miner} \u{00b7} {} txs \u{00b7} {wt_pct:.1}% full",
-                format_number(blk.tx_count)
-            )
-        } else {
-            "Click to inspect latest block".to_string()
-        }
+        let live_h = tip_height_num.get();
+        let snap = cached_snap.get();
+        let latest = snap.as_ref().and_then(|s| s.recent_blocks.first());
+        hero_tip_sub_text(live_h, latest)
     });
 
     let hero_next_fee = Signal::derive(move || {
@@ -2654,5 +2722,48 @@ mod tests {
 
         // Initial cold load before any tip arrives -> still shows "Mempool".
         assert_eq!(next_block_elapsed_text(0, 0, false), "Mempool");
+    }
+
+    #[test]
+    fn snap_catchup_retries_every_3s_until_snapshot_matches_live_tip() {
+        // Already caught up -> resets counters and never refetches.
+        assert_eq!(step_snap_catchup(979_500, 979_500, 2, 4), (false, 0, 0));
+        assert_eq!(step_snap_catchup(0, 979_500, 2, 4), (false, 0, 0));
+
+        // Behind by 1 block -> fires on tick 3, then again on tick 6.
+        let (fire1, e1, r1) = step_snap_catchup(979_500, 979_499, 0, 0);
+        assert_eq!((fire1, e1, r1), (false, 1, 0));
+        let (fire2, e2, r2) = step_snap_catchup(979_500, 979_499, e1, r1);
+        assert_eq!((fire2, e2, r2), (false, 2, 0));
+        let (fire3, e3, r3) = step_snap_catchup(979_500, 979_499, e2, r2);
+        assert_eq!((fire3, e3, r3), (true, 0, 1));
+
+        // Capped at SNAP_CATCHUP_MAX_RETRIES so a stalled ingester never hammers the server.
+        assert_eq!(
+            step_snap_catchup(979_500, 979_499, 2, SNAP_CATCHUP_MAX_RETRIES),
+            (false, 2, SNAP_CATCHUP_MAX_RETRIES)
+        );
+
+        // Hero sub-line never misattributes previous block metadata to a newer tip height.
+        let prev_blk = ReadingsBlock {
+            height: 979_499,
+            timestamp: 1_700_000_000,
+            tx_count: 3_210,
+            weight: 3_996_000,
+            total_fees: 25_000_000,
+            miner: "Foundry USA".to_string(),
+        };
+        assert_eq!(
+            hero_tip_sub_text(979_500, Some(&prev_blk)),
+            "Indexing latest block..."
+        );
+        assert_eq!(
+            hero_tip_sub_text(979_499, Some(&prev_blk)),
+            "Foundry USA \u{00b7} 3,210 txs \u{00b7} 99.9% full"
+        );
+        assert_eq!(
+            hero_tip_sub_text(979_500, None),
+            "Click to inspect latest block"
+        );
     }
 }
