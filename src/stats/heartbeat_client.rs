@@ -60,6 +60,7 @@ pub struct TxDeepDetails {
     pub size: Option<u64>,
     pub weight: Option<u64>,
     pub confirmations: Option<u64>,
+    pub block_time: Option<u64>,
     pub input_items: Vec<TxIoEntry>,
     pub output_items: Vec<TxIoEntry>,
     pub features: Vec<String>,
@@ -200,6 +201,8 @@ pub struct RawTxDetailResponse {
     pub block_hash: Option<String>,
     #[serde(default)]
     pub block_height: Option<u64>,
+    #[serde(default)]
+    pub block_time: Option<u64>,
     #[serde(default)]
     pub input_items: Vec<TxIoEntry>,
     #[serde(default)]
@@ -456,6 +459,7 @@ pub fn pinned_from_replaced(
             size: None,
             weight: None,
             confirmations: Some(0),
+            block_time: None,
             input_items: Vec::new(),
             output_items: Vec::new(),
             features: Vec::new(),
@@ -627,6 +631,7 @@ pub fn apply_deep_details(
                 size: raw.size,
                 weight: raw.weight,
                 confirmations: Some(0),
+                block_time: raw.block_time,
                 input_items: raw.input_items.clone(),
                 output_items: raw.output_items.clone(),
                 features: raw.features.clone(),
@@ -653,6 +658,7 @@ pub fn apply_deep_details(
             size: raw.size,
             weight: raw.weight,
             confirmations: raw.confirmations,
+            block_time: raw.block_time,
             input_items: raw.input_items.clone(),
             output_items: raw.output_items.clone(),
             features: raw.features.clone(),
@@ -4490,6 +4496,7 @@ mod tests {
             size: Some(280),
             weight: Some(896),
             confirmations: Some(0),
+            block_time: None,
             input_items: vec![],
             output_items: vec![],
             features: vec!["SegWit".to_string(), "RBF".to_string()],
@@ -4666,6 +4673,7 @@ mod tests {
             confirmations: Some(0),
             block_hash: None,
             block_height: None,
+            block_time: None,
             input_items: vec![TxIoEntry {
                 script_type: Some("P2WPKH".to_string()),
                 label: "bc1qtestin".to_string(),
@@ -4906,6 +4914,7 @@ mod tests {
                 size: Some(240),
                 weight: Some(800),
                 confirmations: Some(0),
+                block_time: None,
                 input_items: Vec::new(),
                 output_items: Vec::new(),
                 features: vec!["SegWit".to_string(), "RBF".to_string()],

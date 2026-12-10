@@ -1443,7 +1443,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             "Pending...".to_string()
                                         }
                                     });
-                                let first_seen_text = format_first_seen(tx.first_seen);
+                                let (time_label, time_value, time_title) =
+                                    pinned_timestamp_display(
+                                        &tx.status,
+                                        tx.first_seen,
+                                        tx.deep.as_ref().and_then(|d| d.block_time),
+                                        tx.deep_loading,
+                                    );
                                 let current_txid_for_rbf = tx.txid.clone();
                                 let notable = primary_notable_label(tx.flags);
                                 let header_features: Vec<String> = tx
@@ -1918,8 +1924,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             </div>
                                                         </div>
                                                         <div>
-                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"First Observed"</div>
-                                                            <div class="font-mono text-white/95 tabular-nums mt-0.5 truncate">{first_seen_text}</div>
+                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">{time_label}</div>
+                                                            <div
+                                                                class="font-mono text-white/95 tabular-nums mt-0.5 truncate"
+                                                                title=time_title
+                                                            >
+                                                                {time_value}
+                                                            </div>
                                                         </div>
                                                         <div>
                                                             <div class="inline-flex items-center gap-1 text-[10px] text-white/80 font-semibold uppercase tracking-wider">
@@ -4706,9 +4717,54 @@ fn short_io_label(label: &str) -> String {
     label.to_string()
 }
 
+fn pinned_timestamp_display(
+    status: &PinnedTxStatus,
+    first_seen: u64,
+    block_time: Option<u64>,
+    deep_loading: bool,
+) -> (&'static str, String, &'static str) {
+    if first_seen > 0 {
+        return (
+            "First Observed",
+            format_first_seen(first_seen),
+            "Time this node first saw the transaction enter the mempool",
+        );
+    }
+    match status {
+        PinnedTxStatus::Confirmed { .. } => {
+            let value = match block_time.filter(|&ts| ts > 0) {
+                Some(ts) => format_first_seen(ts),
+                None if deep_loading => "Loading...".to_string(),
+                None => "--".to_string(),
+            };
+            (
+                "Confirmed At",
+                value,
+                "Block timestamp of the confirming block",
+            )
+        }
+        PinnedTxStatus::Replaced { replaced_at, .. } => {
+            let value = match replaced_at.filter(|&ts| ts > 0) {
+                Some(ts) => format_first_seen(ts),
+                None => "--".to_string(),
+            };
+            (
+                "Replaced At",
+                value,
+                "Time this transaction was replaced by a higher-fee RBF spend",
+            )
+        }
+        PinnedTxStatus::Unconfirmed | PinnedTxStatus::Removed => (
+            "First Observed",
+            "Pre-session".to_string(),
+            "Already in mempool before this session (arrival time unknown)",
+        ),
+    }
+}
+
 fn format_first_seen(ts: u64) -> String {
     if ts == 0 {
-        return "Already waiting (time unknown)".to_string();
+        return "Pre-session".to_string();
     }
     #[cfg(feature = "hydrate")]
     {
@@ -4721,15 +4777,18 @@ fn format_first_seen(ts: u64) -> String {
         let date = leptos::web_sys::js_sys::Date::new(&JsValue::from_f64(
             (ts as f64) * 1000.0,
         ));
-        let same_local_day = date.get_full_year() == now.get_full_year()
+        let same_local_year = date.get_full_year() == now.get_full_year();
+        let same_local_day = same_local_year
             && date.get_month() == now.get_month()
             && date.get_date() == now.get_date();
         let older_than_18h = now_secs.saturating_sub(ts) > 18 * 3600;
-        if !same_local_day || older_than_18h {
-            let month = MONTHS
-                .get(date.get_month() as usize)
-                .copied()
-                .unwrap_or("???");
+        let month = MONTHS
+            .get(date.get_month() as usize)
+            .copied()
+            .unwrap_or("???");
+        if !same_local_year {
+            format!("{month} {}, {}", date.get_date(), date.get_full_year())
+        } else if !same_local_day || older_than_18h {
             format!(
                 "{month} {}, {:02}:{:02}:{:02}",
                 date.get_date(),
@@ -4756,15 +4815,20 @@ fn format_first_seen(ts: u64) -> String {
 #[cfg(not(feature = "hydrate"))]
 fn format_first_seen_utc(ts: u64, now_ts: u64) -> String {
     if ts == 0 {
-        return "Already waiting (time unknown)".to_string();
+        return "Pre-session".to_string();
     }
     let Some(dt) = chrono::DateTime::from_timestamp(ts as i64, 0) else {
-        return "Already waiting (time unknown)".to_string();
+        return "Pre-session".to_string();
     };
-    let same_day = chrono::DateTime::from_timestamp(now_ts as i64, 0)
-        .is_some_and(|now_dt| dt.date_naive() == now_dt.date_naive());
+    let now_dt = chrono::DateTime::from_timestamp(now_ts as i64, 0);
+    let same_year = now_dt.is_some_and(|n| {
+        chrono::Datelike::year(&dt) == chrono::Datelike::year(&n)
+    });
+    let same_day = now_dt.is_some_and(|n| dt.date_naive() == n.date_naive());
     let older_than_18h = now_ts.saturating_sub(ts) > 18 * 3600;
-    if !same_day || older_than_18h {
+    if !same_year {
+        dt.format("%b %-d, %Y").to_string()
+    } else if !same_day || older_than_18h {
         dt.format("%b %-d, %H:%M:%S UTC").to_string()
     } else {
         dt.format("%H:%M:%S UTC").to_string()
@@ -5021,7 +5085,8 @@ mod tests {
     #[cfg(not(feature = "hydrate"))]
     #[test]
     fn format_first_seen_includes_short_date_when_older_than_today_or_18h() {
-        use super::format_first_seen_utc;
+        use super::{format_first_seen_utc, pinned_timestamp_display};
+        use crate::stats::heartbeat_client::PinnedTxStatus;
         // 2026-11-20 20:00:00 UTC
         let now = chrono::NaiveDate::from_ymd_opt(2026, 11, 20)
             .unwrap()
@@ -5029,10 +5094,7 @@ mod tests {
             .unwrap()
             .and_utc()
             .timestamp() as u64;
-        assert_eq!(
-            format_first_seen_utc(0, now),
-            "Already waiting (time unknown)"
-        );
+        assert_eq!(format_first_seen_utc(0, now), "Pre-session");
         // Same day, 2 hours earlier -> bare time.
         let recent = now - 2 * 3600;
         assert_eq!(format_first_seen_utc(recent, now), "18:00:00 UTC");
@@ -5053,6 +5115,34 @@ mod tests {
             format_first_seen_utc(prev_day, now),
             "Nov 19, 16:04:12 UTC"
         );
+        // Different year -> includes 4-digit year.
+        let genesis = 1_231_006_505;
+        assert_eq!(format_first_seen_utc(genesis, now), "Jan 3, 2009");
+
+        // Confirmed tx without mempool first_seen displays "Confirmed At"
+        // with the block timestamp instead of "Already waiting (time unknown)".
+        let confirmed = PinnedTxStatus::Confirmed {
+            block_hash: "00".repeat(32),
+            block_height: 979_426,
+        };
+        let (lbl, val, _) =
+            pinned_timestamp_display(&confirmed, 0, Some(genesis), false);
+        assert_eq!(lbl, "Confirmed At");
+        assert_eq!(val, "Jan 3, 2009");
+
+        let (lbl_loading, val_loading, _) =
+            pinned_timestamp_display(&confirmed, 0, None, true);
+        assert_eq!(lbl_loading, "Confirmed At");
+        assert_eq!(val_loading, "Loading...");
+
+        let (lbl_unconf, val_unconf, _) = pinned_timestamp_display(
+            &PinnedTxStatus::Unconfirmed,
+            0,
+            None,
+            false,
+        );
+        assert_eq!(lbl_unconf, "First Observed");
+        assert_eq!(val_unconf, "Pre-session");
     }
 
     #[test]
