@@ -17,7 +17,10 @@ use leptos_meta::*;
 
 use super::components::{show_block_detail, show_tx_detail};
 use super::helpers::{format_compact, format_number, format_number_f64};
-use super::shared::{use_value_pulse, LiveContext, ObservatoryState};
+use super::shared::{
+    classify_wake_gap, should_detect_sleep_jump, use_value_pulse, LiveContext,
+    ObservatoryState, WakeAction,
+};
 use crate::extras::schema::{static_docs, StaticJsonLd};
 #[cfg(feature = "hydrate")]
 use crate::stats::server_fns::fetch_readings_blocks_before;
@@ -183,12 +186,58 @@ fn next_block_pulse(wait_secs: u64, next_fee_sat_vb: f64) -> NextBlockPulse {
     }
 }
 
+/// Neutral calm pulse shown on the Next Block card while resyncing after a
+/// long hidden tab or system sleep so stale timestamps never flash a red
+/// drought pulse before fresh chain data lands.
+const NEXT_BLOCK_SYNCING_PULSE: NextBlockPulse = NextBlockPulse {
+    hex: "#94a3b8",
+    rgb: "148, 163, 184",
+    duration_secs: 2.2,
+    wait_progress_pct: 15.0,
+};
+
+fn next_block_pulse_or_syncing(
+    wait_secs: u64,
+    next_fee_sat_vb: f64,
+    resyncing: bool,
+) -> NextBlockPulse {
+    if resyncing {
+        NEXT_BLOCK_SYNCING_PULSE
+    } else {
+        next_block_pulse(wait_secs, next_fee_sat_vb)
+    }
+}
+
 /// Compact live elapsed timer for the Next Block card (`0m 42s`, `6m 14s`, `1h 04m`).
 fn fmt_elapsed_live(wait_secs: u64) -> String {
     if wait_secs < 3_600 {
         format!("{}m {:02}s", wait_secs / 60, wait_secs % 60)
     } else {
         format!("{}h {:02}m", wait_secs / 3_600, (wait_secs % 3_600) / 60)
+    }
+}
+
+fn next_block_elapsed_text(
+    tip_ts: u64,
+    wait_secs: u64,
+    resyncing: bool,
+) -> String {
+    if resyncing {
+        "Syncing...".to_string()
+    } else if tip_ts == 0 {
+        "Mempool".to_string()
+    } else {
+        fmt_elapsed_live(wait_secs)
+    }
+}
+
+fn hero_tip_age_text(tip_ts: u64, now_secs: u64, resyncing: bool) -> String {
+    if resyncing {
+        "Syncing...".to_string()
+    } else if now_secs == 0 {
+        "\u{2014}".to_string()
+    } else {
+        fmt_age_secs(now_secs.max(tip_ts), tip_ts)
     }
 }
 
@@ -390,31 +439,66 @@ pub fn ObservatoryOverview() -> impl IntoView {
 
     // 1-second wall-clock tick so the Next Block card's live elapsed timer and
     // relative block ages tick smoothly in real time without extra fetches.
-    let (now_secs, set_now_secs) =
-        signal(chrono::Utc::now().timestamp().max(0) as u64);
+    // Freezes while a post-wake resync is in flight so returning to a tab that
+    // was hidden for hours never flashes multi-hour stale elapsed times.
+    let initial_now = chrono::Utc::now().timestamp().max(0) as u64;
+    let (now_secs, set_now_secs) = signal(initial_now);
+    let (last_tick_secs, set_last_tick_secs) = signal(initial_now);
     leptos_use::use_interval_fn(
         move || {
             #[cfg(feature = "hydrate")]
             if leptos::prelude::document().hidden() {
                 return;
             }
-            set_now_secs.set(chrono::Utc::now().timestamp().max(0) as u64);
+            let wall_now = chrono::Utc::now().timestamp().max(0) as u64;
+            let prev_tick = last_tick_secs.get_untracked();
+            set_last_tick_secs.set(wall_now);
+            if live_ctx.live_resyncing.get_untracked()
+                || (should_detect_sleep_jump(prev_tick, wall_now)
+                    && classify_wake_gap(
+                        live_ctx.last_live_sync_secs.get_untracked(),
+                        wall_now,
+                    ) == WakeAction::ResyncGated)
+            {
+                return;
+            }
+            set_now_secs.set(wall_now);
         },
         1_000,
     );
 
     // Trigger counter for unified snapshot refreshes: bumps on initial load,
-    // manual Refresh, every 30s (for fresh Lookout activity), or whenever
-    // `cached_live` observes a new chain tip height.
+    // manual Refresh, post-wake resync, every 30s (for fresh Lookout activity),
+    // or whenever `cached_live` observes a new chain tip height.
     let (snap_trigger, set_snap_trigger) = signal(0u64);
     let (last_seen_height, set_last_seen_height) = signal(0u64);
+    let was_resyncing = StoredValue::new(false);
+    let wake_snap_pending = StoredValue::new(false);
+
+    Effect::new(move || {
+        let resyncing = live_ctx.live_resyncing.get();
+        let prev = was_resyncing.get_value();
+        was_resyncing.set_value(resyncing);
+        if resyncing && !prev {
+            // Pull fresh confirmed blocks + Lookout wire in parallel with the
+            // live stats resync instead of waiting up to 30s.
+            wake_snap_pending.set_value(true);
+            set_snap_trigger.update(|n| *n += 1);
+        } else if !resyncing && prev {
+            // Snap wall-clock immediately when fresh live data lands so the
+            // Next Block timer updates cleanly on the exact same frame.
+            let wall_now = chrono::Utc::now().timestamp().max(0) as u64;
+            set_last_tick_secs.set(wall_now);
+            set_now_secs.set(wall_now);
+        }
+    });
 
     Effect::new(move || {
         if let Some(h) = cached_live.get().map(|s| s.blockchain.blocks) {
             let prev = last_seen_height.get_untracked();
             if h > 0 && h != prev {
                 set_last_seen_height.set(h);
-                if prev > 0 {
+                if prev > 0 && !wake_snap_pending.get_value() {
                     set_snap_trigger.update(|n| *n += 1);
                 }
             }
@@ -453,8 +537,10 @@ pub fn ObservatoryOverview() -> impl IntoView {
     let (fresh_notables, set_fresh_notables) =
         signal(std::collections::HashSet::<String>::new());
 
-    Effect::new(move || {
-        if let Some(Some(s)) = snap_res.get() {
+    Effect::new(move || match snap_res.get() {
+        Some(Some(s)) => {
+            let was_wake_pending = wake_snap_pending.get_value();
+            wake_snap_pending.set_value(false);
             let mut new_blocks = std::collections::HashSet::new();
             seen_blocks.update_value(|seen| {
                 let had_any = !seen.is_empty();
@@ -485,10 +571,23 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 }
             });
 
+            let snap_height = s.tip_height;
             set_fresh_blocks.set(new_blocks);
             set_fresh_notables.set(new_notables);
             set_cached_snap.set(Some(s));
+            if was_wake_pending
+                && snap_height > 0
+                && snap_height < last_seen_height.get_untracked()
+            {
+                // A block confirmed right between wake start and live sync;
+                // refresh once more so the confirmed strip catches up.
+                set_snap_trigger.update(|n| *n += 1);
+            }
         }
+        Some(None) => {
+            wake_snap_pending.set_value(false);
+        }
+        None => {}
     });
 
     // Helper for formatting LiveStats fields with em-dash fallback.
@@ -531,12 +630,11 @@ pub fn ObservatoryOverview() -> impl IntoView {
     });
 
     let hero_tip_age = Signal::derive(move || {
-        let ts = tip_timestamp.get();
-        let now = now_secs.get();
-        if now == 0 {
-            return "\u{2014}".to_string();
-        }
-        fmt_age_secs(now.max(ts), ts)
+        hero_tip_age_text(
+            tip_timestamp.get(),
+            now_secs.get(),
+            live_ctx.live_resyncing.get(),
+        )
     });
 
     let hero_tip_sub = Signal::derive(move || {
@@ -681,16 +779,20 @@ pub fn ObservatoryOverview() -> impl IntoView {
     let next_block_state = Signal::derive(move || {
         let wait = next_block_wait_secs.get();
         let fee = cached_live.get().map(|s| s.next_block_fee).unwrap_or(0.0);
-        next_block_pulse(wait, fee)
+        next_block_pulse_or_syncing(wait, fee, live_ctx.live_resyncing.get())
     });
     let next_block_elapsed_label = Signal::derive(move || {
-        if tip_timestamp.get() == 0 {
-            "Mempool".to_string()
-        } else {
-            fmt_elapsed_live(next_block_wait_secs.get())
-        }
+        next_block_elapsed_text(
+            tip_timestamp.get(),
+            next_block_wait_secs.get(),
+            live_ctx.live_resyncing.get(),
+        )
     });
     let next_block_tip = Signal::derive(move || {
+        if live_ctx.live_resyncing.get() {
+            return "Syncing latest block height and mempool from node..."
+                .to_string();
+        }
         let wait = next_block_elapsed_label.get();
         let fee = pending_fee_line.get();
         let h = tip_height_num.get();
@@ -1527,7 +1629,15 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 </div>
                 <div class="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto text-xs text-white/65">
                     <div class="flex items-center gap-2">
-                        <span>{move || live_ctx.last_updated.get()}</span>
+                        <span>
+                            {move || {
+                                if live_ctx.live_resyncing.get() {
+                                    "syncing...".to_string()
+                                } else {
+                                    live_ctx.last_updated.get()
+                                }
+                            }}
+                        </span>
                         <span class="font-mono tabular-nums text-white/60">
                             {move || format!("{}s", live_ctx.countdown.get())}
                         </span>
@@ -2504,5 +2614,45 @@ mod tests {
         assert_eq!(block_subsidy_sats(420_000), 1_250_000_000);
         assert_eq!(block_subsidy_sats(630_000), 625_000_000);
         assert_eq!(block_subsidy_sats(840_000), 312_500_000);
+    }
+
+    #[test]
+    fn post_wake_resync_gate_suppresses_stale_hours_without_hiding_real_droughts(
+    ) {
+        let tip_ts = 1_700_000_000;
+        let real_drought_wait = 4_200; // 1h 10m real block drought
+
+        // Active tab during a real 70-minute drought -> shows real time + red pulse.
+        assert_eq!(
+            next_block_elapsed_text(tip_ts, real_drought_wait, false),
+            "1h 10m"
+        );
+        assert_eq!(
+            next_block_pulse_or_syncing(real_drought_wait, 1.0, false).hex,
+            "#ef4444"
+        );
+        assert_eq!(
+            hero_tip_age_text(tip_ts, tip_ts + real_drought_wait, false),
+            "1h 10m"
+        );
+
+        // Waking from a multi-hour hidden tab -> holds calm neutral pulse + "Syncing..."
+        // until the fresh live payload resolves (never flashes bogus hours).
+        let stale_wake_wait = 4 * 3_600 + 600;
+        assert_eq!(
+            next_block_elapsed_text(tip_ts, stale_wake_wait, true),
+            "Syncing..."
+        );
+        assert_eq!(
+            next_block_pulse_or_syncing(stale_wake_wait, 1.0, true),
+            NEXT_BLOCK_SYNCING_PULSE
+        );
+        assert_eq!(
+            hero_tip_age_text(tip_ts, tip_ts + stale_wake_wait, true),
+            "Syncing..."
+        );
+
+        // Initial cold load before any tip arrives -> still shows "Mempool".
+        assert_eq!(next_block_elapsed_text(0, 0, false), "Mempool");
     }
 }

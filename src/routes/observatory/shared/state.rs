@@ -500,6 +500,95 @@ pub fn provide_observatory_state() -> ObservatoryState {
     // Capped at 15 ticks so a dropped fetch can never stall polling forever.
     let (live_in_flight, set_live_in_flight) = signal(true);
     let (live_in_flight_secs, set_live_in_flight_secs) = signal(0u32);
+    // Track the wall-clock time of the last completed live sync and the last
+    // visible 1s tick so waking from a hidden tab, bfcache restore, or OS sleep
+    // triggers an immediate refetch and holds Readings timers on "Syncing..."
+    // instead of flashing multi-hour stale elapsed times.
+    let (last_live_sync_secs, set_last_live_sync_secs) = signal(0u64);
+    let (live_resyncing, set_live_resyncing) = signal(false);
+    let (live_resync_secs, set_live_resync_secs) = signal(0u32);
+    let (last_visible_tick_secs, set_last_visible_tick_secs) =
+        signal(utc_now_secs());
+
+    let handle_wake = move |wall_now: u64| match classify_wake_gap(
+        last_live_sync_secs.get_untracked(),
+        wall_now,
+    ) {
+        WakeAction::None => {}
+        WakeAction::RefetchQuietly => {
+            if !live_in_flight.get_untracked() {
+                set_countdown.set(5);
+                set_live_in_flight.set(true);
+                set_live_in_flight_secs.set(0);
+                live.refetch();
+            }
+        }
+        WakeAction::ResyncGated => {
+            if !live_resyncing.get_untracked() {
+                set_live_resyncing.set(true);
+                set_live_resync_secs.set(0);
+                set_countdown.set(5);
+                set_live_in_flight.set(true);
+                set_live_in_flight_secs.set(0);
+                live.refetch();
+            }
+        }
+    };
+
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::JsCast;
+
+        let on_visibility = Closure::<dyn FnMut()>::new(move || {
+            if !leptos::prelude::document().hidden() {
+                let wall_now = utc_now_secs();
+                set_last_visible_tick_secs.set(wall_now);
+                handle_wake(wall_now);
+            }
+        });
+        let on_pageshow = Closure::<dyn FnMut()>::new(move || {
+            if !leptos::prelude::document().hidden() {
+                let wall_now = utc_now_secs();
+                set_last_visible_tick_secs.set(wall_now);
+                handle_wake(wall_now);
+            }
+        });
+
+        let doc = leptos::prelude::document();
+        let _ = doc.add_event_listener_with_callback(
+            "visibilitychange",
+            on_visibility.as_ref().unchecked_ref(),
+        );
+        if let Some(win) = leptos::web_sys::window() {
+            let _ = win.add_event_listener_with_callback(
+                "pageshow",
+                on_pageshow.as_ref().unchecked_ref(),
+            );
+        }
+
+        let stored_vis = StoredValue::new_local(Some(on_visibility));
+        let stored_pageshow = StoredValue::new_local(Some(on_pageshow));
+        on_cleanup(move || {
+            if let Some(Some(cb)) = stored_vis.try_update_value(|v| v.take()) {
+                let _ = leptos::prelude::document()
+                    .remove_event_listener_with_callback(
+                        "visibilitychange",
+                        cb.as_ref().unchecked_ref(),
+                    );
+            }
+            if let Some(win) = leptos::web_sys::window() {
+                if let Some(Some(cb)) =
+                    stored_pageshow.try_update_value(|v| v.take())
+                {
+                    let _ = win.remove_event_listener_with_callback(
+                        "pageshow",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+        });
+    }
 
     leptos_use::use_interval_fn(
         move || {
@@ -511,6 +600,31 @@ pub fn provide_observatory_state() -> ObservatoryState {
                     return;
                 }
             }
+            let wall_now = utc_now_secs();
+            let prev_tick = last_visible_tick_secs.get_untracked();
+            set_last_visible_tick_secs.set(wall_now);
+
+            // Catch OS sleep / suspended timers even when the browser kept the
+            // tab foregrounded and did not dispatch `visibilitychange`.
+            if should_detect_sleep_jump(prev_tick, wall_now) {
+                handle_wake(wall_now);
+                if live_resyncing.get_untracked() {
+                    return;
+                }
+            }
+
+            // Safety valve so a dropped post-wake fetch can never leave the
+            // Readings timer stuck on "Syncing...".
+            if live_resyncing.get_untracked() {
+                let waited = live_resync_secs.get_untracked().saturating_add(1);
+                if waited >= LIVE_RESYNC_TIMEOUT_SECS {
+                    set_live_resyncing.set(false);
+                    set_live_resync_secs.set(0);
+                } else {
+                    set_live_resync_secs.set(waited);
+                }
+            }
+
             if live_in_flight.get_untracked() {
                 let waited = live_in_flight_secs.get_untracked() + 1;
                 if waited < 15 {
@@ -543,6 +657,9 @@ pub fn provide_observatory_state() -> ObservatoryState {
         Some(Ok(stats)) => {
             set_live_in_flight.set(false);
             set_live_in_flight_secs.set(0);
+            set_live_resyncing.set(false);
+            set_live_resync_secs.set(0);
+            set_last_live_sync_secs.set(utc_now_secs());
             let healthy = !stats.stale;
             let (next_streak, unhealthy) = next_node_health_streak(
                 unhealthy_streak.get_untracked(),
@@ -562,6 +679,8 @@ pub fn provide_observatory_state() -> ObservatoryState {
         Some(Err(_)) => {
             set_live_in_flight.set(false);
             set_live_in_flight_secs.set(0);
+            set_live_resyncing.set(false);
+            set_live_resync_secs.set(0);
             let (next_streak, unhealthy) = next_node_health_streak(
                 unhealthy_streak.get_untracked(),
                 false,
@@ -584,6 +703,8 @@ pub fn provide_observatory_state() -> ObservatoryState {
         set_last_updated,
         connected,
         node_unhealthy,
+        last_live_sync_secs,
+        live_resyncing,
     });
 
     // Lives in the parent (ObservatoryPage) and stays alive across Outlet
@@ -1051,6 +1172,65 @@ pub fn next_node_health_streak(prev_streak: u32, healthy: bool) -> (u32, bool) {
     }
 }
 
+/// Age threshold (seconds) past the last completed `fetch_live_stats()` poll
+/// at which a returning hidden/sleeping tab is treated as stale. While the
+/// immediate post-wake refetch is in flight, Readings freezes wall-clock
+/// elapsed deltas and displays `"Syncing..."` instead of flashing a bogus
+/// multi-hour Next Block timer.
+pub const LIVE_WAKE_STALE_SECS: u64 = 45;
+
+/// Age threshold (seconds) past the last completed poll at which returning to
+/// a hidden tab triggers an immediate silent refetch without entering the
+/// `"Syncing..."` gate.
+pub const LIVE_WAKE_REFETCH_SECS: u64 = 6;
+
+/// Maximum visible seconds to remain in the post-wake `"Syncing..."` gate
+/// before releasing it as a safety valve (e.g. if a browser dropped the fetch).
+pub const LIVE_RESYNC_TIMEOUT_SECS: u32 = 10;
+
+/// What action `LiveContext` should take when a tab becomes visible again or
+/// recovers from OS timer suspension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeAction {
+    /// Last sync is still fresh; let normal 6s polling continue untouched.
+    None,
+    /// Brief absence (`6..45s`): refetch immediately in the background without
+    /// hiding elapsed timers behind a syncing state.
+    RefetchQuietly,
+    /// Long absence (`>= 45s`): freeze elapsed deltas behind a syncing state
+    /// until the immediate refetch resolves.
+    ResyncGated,
+}
+
+/// Decide how to handle a tab wake or timer-gap event given the wall-clock
+/// time of the last completed live sync (`last_sync_secs`) and current UTC
+/// wall-clock seconds (`now_secs`).
+pub fn classify_wake_gap(last_sync_secs: u64, now_secs: u64) -> WakeAction {
+    if last_sync_secs == 0 {
+        return WakeAction::None;
+    }
+    let gap = now_secs.saturating_sub(last_sync_secs);
+    if gap >= LIVE_WAKE_STALE_SECS {
+        WakeAction::ResyncGated
+    } else if gap >= LIVE_WAKE_REFETCH_SECS {
+        WakeAction::RefetchQuietly
+    } else {
+        WakeAction::None
+    }
+}
+
+/// True when the gap between consecutive visible 1-second timer ticks exceeds
+/// [`LIVE_WAKE_STALE_SECS`], indicating the browser or OS suspended timers
+/// (e.g. laptop sleep while the tab stayed foregrounded).
+pub fn should_detect_sleep_jump(prev_tick_secs: u64, now_secs: u64) -> bool {
+    prev_tick_secs > 0
+        && now_secs.saturating_sub(prev_tick_secs) >= LIVE_WAKE_STALE_SECS
+}
+
+fn utc_now_secs() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
+}
+
 /// Live stats context (for overview page auto-refresh UI)
 #[derive(Clone)]
 pub struct LiveContext {
@@ -1064,11 +1244,57 @@ pub struct LiveContext {
     /// `NODE STALE` badge, and Readings' live indicator so none of them flash
     /// on single transient hiccups and all stay synchronized.
     pub node_unhealthy: ReadSignal<bool>,
+    /// Wall-clock UTC seconds of the last completed `fetch_live_stats()`
+    /// response (`0` until the first response arrives).
+    pub last_live_sync_secs: ReadSignal<u64>,
+    /// True while an immediate post-wake/post-sleep refetch is in flight after
+    /// a long hidden gap (`>= LIVE_WAKE_STALE_SECS`). Readings freezes
+    /// wall-clock elapsed deltas and shows `"Syncing..."` until cleared.
+    pub live_resyncing: ReadSignal<bool>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_gap_classification_handles_initial_short_and_long_absences() {
+        // Before any live sync has landed, never enter the wake gate.
+        assert_eq!(classify_wake_gap(0, 1_700_000_000), WakeAction::None);
+
+        let t0 = 1_700_000_000;
+        // Clock skew backwards or fresh (< 6s) -> no extra action.
+        assert_eq!(classify_wake_gap(t0, t0 - 5), WakeAction::None);
+        assert_eq!(classify_wake_gap(t0, t0 + 5), WakeAction::None);
+
+        // Brief tab switch (6s..44s) -> silent immediate refetch, no syncing flash.
+        assert_eq!(
+            classify_wake_gap(t0, t0 + LIVE_WAKE_REFETCH_SECS),
+            WakeAction::RefetchQuietly
+        );
+        assert_eq!(
+            classify_wake_gap(t0, t0 + LIVE_WAKE_STALE_SECS - 1),
+            WakeAction::RefetchQuietly
+        );
+
+        // Long hidden tab or sleep (>= 45s, e.g. hours) -> gate timers on resync.
+        assert_eq!(
+            classify_wake_gap(t0, t0 + LIVE_WAKE_STALE_SECS),
+            WakeAction::ResyncGated
+        );
+        assert_eq!(
+            classify_wake_gap(t0, t0 + 3 * 3600),
+            WakeAction::ResyncGated
+        );
+
+        // Sleep-jump detector ignores normal 1s ticks (even during outages)
+        // and only triggers when wall-clock jumps past the stale threshold.
+        assert!(!should_detect_sleep_jump(0, t0));
+        assert!(!should_detect_sleep_jump(t0, t0 + 1));
+        assert!(!should_detect_sleep_jump(t0, t0 + LIVE_WAKE_STALE_SECS - 1));
+        assert!(should_detect_sleep_jump(t0, t0 + LIVE_WAKE_STALE_SECS));
+        assert!(should_detect_sleep_jump(t0, t0 + 7200));
+    }
 
     #[test]
     fn node_health_debounce_ignores_transient_blips_and_surfaces_sustained_outage(
