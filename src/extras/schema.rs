@@ -62,26 +62,38 @@ pub fn strip_md(s: &str) -> String {
     out
 }
 
+/// Default 1200x630 Open Graph / Twitter Card image for routes that do not pass
+/// a route-specific preview image to [`SocialMeta`].
+pub const DEFAULT_OG_IMAGE: &str =
+    "https://www.wehodlbtc.com/img/og_site_v2.jpg";
+
 /// Renders per-route OpenGraph and Twitter Card `<meta>` tags so every page
-/// unfurls with its own title, description, and canonical URL rather than the
-/// homepage's static defaults.
+/// unfurls with its own title, description, canonical URL, and preview image
+/// rather than the homepage's static defaults.
 #[component]
 pub fn SocialMeta(
     #[prop(into)] title: String,
     #[prop(into)] description: String,
     #[prop(into)] url: String,
+    #[prop(optional, into)] image: Option<String>,
 ) -> impl IntoView {
     use leptos_meta::Meta;
     let og_title = title.clone();
     let og_desc = description.clone();
     let og_url = url.clone();
+    let og_image = image.unwrap_or_else(|| DEFAULT_OG_IMAGE.to_string());
+    let tw_image = og_image.clone();
     view! {
         <Meta property="og:title" content=og_title/>
         <Meta property="og:description" content=og_desc/>
         <Meta property="og:url" content=og_url/>
+        <Meta property="og:image" content=og_image/>
+        <Meta property="og:image:width" content="1200"/>
+        <Meta property="og:image:height" content="630"/>
         <Meta name="twitter:title" content=title/>
         <Meta name="twitter:description" content=description/>
         <Meta name="twitter:url" content=url/>
+        <Meta name="twitter:image" content=tw_image/>
     }
 }
 
@@ -182,7 +194,7 @@ fn publisher() -> Value {
         "@type": "Organization",
         "name": BRAND,
         "url": SITE,
-        "logo": format!("{SITE}/img/metadata_unfurl_image.png"),
+        "logo": DEFAULT_OG_IMAGE,
         "sameAs": ["https://x.com/bayernatoor"],
     })
 }

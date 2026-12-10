@@ -72,15 +72,13 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 
-                // description, keywords, and per-route og:title/description/url +
-                // twitter:title/description/url are set via leptos_meta per page so
-                // every route unfurls cleanly without duplicate homepage tags.
+                // description, keywords, and per-route og:title/description/url/image +
+                // twitter:title/description/url/image are set via leptos_meta per page
+                // (SocialMeta) so every route unfurls cleanly without duplicate tags.
                 // Site-constant Open Graph & Twitter Card metadata:
                 <meta property="og:type" content="website"/>
-                <meta property="og:image" content="https://www.wehodlbtc.com/img/metadata_unfurl_image.png"/>
                 <meta property="og:site_name" content="We Hodl BTC"/>
                 <meta name="twitter:card" content="summary_large_image"/>
-                <meta name="twitter:image" content="https://www.wehodlbtc.com/img/metadata_unfurl_image.png"/>
                 <meta name="twitter:site" content="@bayernatoor"/>
                 <meta name="twitter:creator" content="@bayernatoor"/>
 

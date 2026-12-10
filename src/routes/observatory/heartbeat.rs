@@ -965,6 +965,7 @@ pub fn HeartbeatPage() -> impl IntoView {
             title="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"
             description="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."
             url="https://www.wehodlbtc.com/observatory/heartbeat"
+            image="https://www.wehodlbtc.com/img/og_heartbeat_v1.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
 
