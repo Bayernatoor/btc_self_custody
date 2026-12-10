@@ -38,9 +38,9 @@ use crate::stats::heartbeat_client::{
     HeartbeatClientSignals, InitialSearchParam,
 };
 use crate::stats::heartbeat_sync::{
-    FeeBandStat, FeeBandSummary, QueuePosition, XRaySummary, FEE_BAND_COUNT,
-    XRAY_PILL_COUNT, XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL, XRAY_PKG_BIT_CHAIN,
-    XRAY_PKG_BIT_CPFP, XRAY_PKG_SUB_BITS,
+    FeeBandStat, FeeBandSummary, QueuePosition, TxFlags, XRaySummary,
+    FEE_BAND_COUNT, XRAY_PILL_COUNT, XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL,
+    XRAY_PKG_BIT_CHAIN, XRAY_PKG_BIT_CPFP, XRAY_PKG_SUB_BITS,
 };
 use crate::stats::types::HofCategory;
 
@@ -1453,6 +1453,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     );
                                 let current_txid_for_rbf = tx.txid.clone();
                                 let notable = primary_notable_label(tx.flags);
+                                let is_novel_script = TxFlags::contains(tx.flags, TxFlags::NOVEL_SCRIPT);
+                                let script_tpl_badge = tx
+                                    .deep
+                                    .as_ref()
+                                    .and_then(|d| d.script_template.clone());
                                 let header_features: Vec<String> = tx
                                     .deep
                                     .as_ref()
@@ -1627,6 +1632,67 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         </a>
                                                     }
                                                 })}
+
+                                                // Structural script template badge + Lookout filter link
+                                                {match script_tpl_badge {
+                                                    Some(tpl) => {
+                                                        let short = format!(
+                                                            "#{}",
+                                                            &tpl.template_hash[..8.min(tpl.template_hash.len())]
+                                                        );
+                                                        let href = format!(
+                                                            "/observatory/lookout?template={}",
+                                                            tpl.template_hash
+                                                        );
+                                                        let (badge_txt, badge_cls) = if tpl.seen_count <= 1 {
+                                                            (
+                                                                format!("{short} \u{00b7} 1\u{00d7} NEW"),
+                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 hover:brightness-125 transition-all",
+                                                            )
+                                                        } else if tpl.seen_count <= 5 {
+                                                            (
+                                                                format!("{short} \u{00b7} {}\u{00d7} RARE", super::helpers::format_number(tpl.seen_count)),
+                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/45 hover:brightness-125 transition-all",
+                                                            )
+                                                        } else {
+                                                            (
+                                                                format!("{short} \u{00b7} {}\u{00d7}", super::helpers::format_number(tpl.seen_count)),
+                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-white/[0.06] text-white/80 border border-white/15 hover:border-cyan-400/45 hover:text-cyan-200 transition-all",
+                                                            )
+                                                        };
+                                                        let tip = match tpl.first_seen_height {
+                                                            Some(h) => format!(
+                                                                "{} ({}) template, {} sighting{}, first seen in block #{}. Click to view all in The Lookout.",
+                                                                tpl.family_label,
+                                                                tpl.context_label,
+                                                                super::helpers::format_number(tpl.seen_count),
+                                                                if tpl.seen_count == 1 { "" } else { "s" },
+                                                                super::helpers::format_number(h),
+                                                            ),
+                                                            None => format!(
+                                                                "{} ({}) template, {} sighting{}. Click to view all in The Lookout.",
+                                                                tpl.family_label,
+                                                                tpl.context_label,
+                                                                super::helpers::format_number(tpl.seen_count),
+                                                                if tpl.seen_count == 1 { "" } else { "s" },
+                                                            ),
+                                                        };
+                                                        Some(view! {
+                                                            <a href=href data-tip=tip class=badge_cls>
+                                                                {badge_txt}
+                                                            </a>
+                                                        }.into_any())
+                                                    }
+                                                    None if is_novel_script => Some(view! {
+                                                        <span
+                                                            data-tip="Rare or first-seen structural script template"
+                                                            class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide bg-emerald-500/20 text-emerald-200 border border-emerald-400/45"
+                                                        >
+                                                            "NEW SCRIPT"
+                                                        </span>
+                                                    }.into_any()),
+                                                    None => None,
+                                                }}
 
                                                 // Inline fee rate when collapsed to 1-line ticker
                                                 {move || tx_panel_collapsed.get().then(|| view! {

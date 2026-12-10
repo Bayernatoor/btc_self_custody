@@ -1838,17 +1838,55 @@
             ey.className = 'txa-eyebrow';
             ey.textContent = 'Transaction Anatomy';
             sumTop.appendChild(ey);
-            if (resolvedNotableTags && resolvedNotableTags.length > 0) {
+            if ((resolvedNotableTags && resolvedNotableTags.length > 0) || tx.script_template) {
                 var tagSlot = document.createElement('div');
-                tagSlot.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
-                for (var nti = 0; nti < resolvedNotableTags.length; nti++) {
-                    var ntg = resolvedNotableTags[nti];
-                    if (!ntg || !ntg.label) continue;
-                    var ntc = ntg.color || '#f7931a';
-                    var npill = document.createElement('span');
-                    npill.style.cssText = 'padding:1px 7px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:700;background:' + ntc + '22;color:' + ntc + ';border:1px solid ' + ntc + '55;';
-                    npill.textContent = ntg.label;
-                    tagSlot.appendChild(npill);
+                tagSlot.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;';
+                if (resolvedNotableTags) {
+                    for (var nti = 0; nti < resolvedNotableTags.length; nti++) {
+                        var ntg = resolvedNotableTags[nti];
+                        if (!ntg || !ntg.label) continue;
+                        var ntc = ntg.color || '#f7931a';
+                        var npill = document.createElement('span');
+                        npill.style.cssText = 'padding:1px 7px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:700;background:' + ntc + '22;color:' + ntc + ';border:1px solid ' + ntc + '55;';
+                        npill.textContent = ntg.label;
+                        tagSlot.appendChild(npill);
+                    }
+                }
+                if (tx.script_template && tx.script_template.template_hash) {
+                    var stpl = tx.script_template;
+                    var tplHash = String(stpl.template_hash);
+                    var tplShort = '#' + tplHash.substring(0, 8);
+                    var tplSeen = Number(stpl.seen_count || 1);
+                    var tplColor = tplSeen <= 1 ? '#34d399' : (tplSeen <= 5 ? '#fbbf24' : '#67e8f9');
+                    var tplLink = document.createElement('a');
+                    tplLink.href = '/observatory/lookout?template=' + encodeURIComponent(tplHash);
+                    tplLink.style.cssText = 'padding:1px 8px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:700;text-decoration:none;background:' + tplColor + '22;color:' + tplColor + ';border:1px solid ' + tplColor + '66;';
+                    var seenSuffix = tplSeen <= 1
+                        ? ' \u00b7 1\u00d7 NEW TEMPLATE'
+                        : (tplSeen <= 5
+                            ? (' \u00b7 ' + tplSeen.toLocaleString() + '\u00d7 RARE')
+                            : (' \u00b7 ' + tplSeen.toLocaleString() + '\u00d7'));
+                    if (stpl.is_origin && tplSeen > 1) seenSuffix += ' (1st)';
+                    tplLink.textContent = 'Template ' + tplShort + seenSuffix;
+                    var tplTip = (stpl.family_label || 'Script') + ' (' + (stpl.context_label || 'Script') + '), '
+                        + tplSeen.toLocaleString() + ' sighting' + (tplSeen === 1 ? '' : 's')
+                        + (stpl.first_seen_height ? (', first seen in block #' + Number(stpl.first_seen_height).toLocaleString()) : '')
+                        + '. Click to browse all sightings in The Lookout.';
+                    tplLink.title = tplTip;
+                    (function(hash) {
+                        tplLink.addEventListener('click', function(e) {
+                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                if (typeof window.closeTxDetail === 'function') {
+                                    window.closeTxDetail();
+                                }
+                                if (window.location && window.location.pathname === '/observatory/lookout') {
+                                    e.preventDefault();
+                                    window.dispatchEvent(new CustomEvent('wehodl-lookout-template', { detail: hash }));
+                                }
+                            }
+                        });
+                    })(tplHash);
+                    tagSlot.appendChild(tplLink);
                 }
                 sumTop.appendChild(tagSlot);
             }
@@ -2098,6 +2136,12 @@
 
             var totalOps = (scriptMeta && scriptMeta.totalOps > 0) ? scriptMeta.totalOps : asmTokens.length;
             var scriptBytes = (scriptMeta && scriptMeta.scriptBytes > 0) ? scriptMeta.scriptBytes : 0;
+            var foldedAsm = (scriptMeta && Array.isArray(scriptMeta.foldedAsm) && scriptMeta.foldedAsm.length > 0)
+                ? scriptMeta.foldedAsm
+                : null;
+            var isFoldedView = !!foldedAsm;
+            var foldToggleBtn = null;
+            var moreOpsBtn = null;
             var hasRealScriptHeader = scriptMeta && (scriptMeta.scriptLabel || scriptMeta.side === 'out') && scriptBytes > 0;
             if (hasRealScriptHeader) {
                 var scLabel = document.createElement('div');
@@ -2107,7 +2151,17 @@
                     ? 'Locking Script (scriptPubKey)'
                     : ('Executed Script \u00b7 ' + scriptMeta.scriptLabel);
                 var scRight = document.createElement('span');
-                scRight.textContent = Number(scriptBytes).toLocaleString() + ' B \u00b7 ' + Number(totalOps).toLocaleString() + ' ops';
+                scRight.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;';
+                var scStats = document.createElement('span');
+                scStats.textContent = Number(scriptBytes).toLocaleString() + ' B \u00b7 ' + Number(totalOps).toLocaleString() + ' ops';
+                scRight.appendChild(scStats);
+                if (foldedAsm) {
+                    foldToggleBtn = document.createElement('button');
+                    foldToggleBtn.type = 'button';
+                    foldToggleBtn.style.cssText = 'padding:1px 8px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:600;background:rgba(34,211,238,0.14);color:#a5f3fc;border:1px solid rgba(34,211,238,0.4);cursor:pointer;';
+                    foldToggleBtn.title = 'Toggle between folded run-length script view and raw opcode view';
+                    scRight.appendChild(foldToggleBtn);
+                }
                 scLabel.appendChild(scLeft);
                 scLabel.appendChild(scRight);
                 parentEl.appendChild(scLabel);
@@ -2124,7 +2178,8 @@
             var noteSlot = document.createElement('div');
             var activeTokEl = null;
             var hasInteractiveTok = false;
-            var loadedOps = 0;
+            var rawTokensCache = asmTokens.slice();
+            var loadedOps = asmTokens.length;
 
             var kindClass = {
                 'op': 'txa-tok-op',
@@ -2151,9 +2206,9 @@
                 noteSlot.appendChild(note);
             };
 
-            var appendTokens = function(tokens) {
+            var appendTokens = function(tokens, prependSpace) {
                 for (var ai = 0; ai < tokens.length; ai++) {
-                    if (loadedOps > 0 || ai > 0) asmBox.appendChild(document.createTextNode(' '));
+                    if (prependSpace || ai > 0) asmBox.appendChild(document.createTextNode(' '));
                     var tok = tokens[ai];
                     var sp = document.createElement('span');
                     var cls = kindClass[tok.kind] || 'txa-tok-push';
@@ -2182,12 +2237,14 @@
                     } else if (tok.push_explain) {
                         hasInteractiveTok = true;
                         sp.className = cls + ' txa-push-btn';
-                        sp.title = 'Click to inspect data push';
+                        sp.title = (tok.push_bytes != null) ? 'Click to inspect data push' : 'Click to inspect folded pattern';
                         (function(el, pushBytes, pushExplain, pushHex) {
                             el.addEventListener('click', function() {
                                 showTokenNote(el, function(note) {
                                     var c = document.createElement('code');
-                                    c.textContent = 'DATA PUSH (' + Number(pushBytes != null ? pushBytes : 0).toLocaleString() + ' B)';
+                                    c.textContent = (pushBytes != null)
+                                        ? ('DATA PUSH (' + Number(pushBytes).toLocaleString() + ' B)')
+                                        : 'FOLDED PATTERN';
                                     note.appendChild(c);
                                     note.appendChild(document.createTextNode(pushExplain));
                                     if (pushHex && pushHex.length > 0) {
@@ -2210,15 +2267,44 @@
                     sp.textContent = tok.text;
                     asmBox.appendChild(sp);
                 }
-                loadedOps += tokens.length;
             };
 
-            appendTokens(asmTokens);
+            var renderAsmView = function() {
+                asmBox.textContent = '';
+                activeTokEl = null;
+                noteSlot.textContent = '';
+                if (isFoldedView && foldedAsm) {
+                    appendTokens(foldedAsm, false);
+                } else {
+                    appendTokens(rawTokensCache, false);
+                }
+                if (foldToggleBtn && foldedAsm) {
+                    var foldedCount = 0;
+                    for (var fi = 0; fi < foldedAsm.length; fi++) {
+                        if (foldedAsm[fi].kind !== 'op-trunc') foldedCount++;
+                    }
+                    foldToggleBtn.textContent = isFoldedView
+                        ? ('Folded (' + foldedCount + ') \u00b7 Show Raw')
+                        : ('Raw (' + Number(totalOps).toLocaleString() + ') \u00b7 Fold');
+                }
+                if (moreOpsBtn) {
+                    moreOpsBtn.style.display = (isFoldedView || totalOps <= loadedOps) ? 'none' : '';
+                }
+            };
+
+            if (foldToggleBtn) {
+                foldToggleBtn.addEventListener('click', function() {
+                    isFoldedView = !isFoldedView;
+                    renderAsmView();
+                });
+            }
+
+            renderAsmView();
             parentEl.appendChild(asmBox);
 
             // On-demand opcode paging button when script exceeds initial 128-op preview
             if (scriptMeta && totalOps > loadedOps) {
-                var moreOpsBtn = document.createElement('button');
+                moreOpsBtn = document.createElement('button');
                 moreOpsBtn.type = 'button';
                 moreOpsBtn.className = 'txa-fold-btn';
                 var loadingOps = false;
@@ -2232,6 +2318,7 @@
                     moreOpsBtn.textContent = rem <= 256
                         ? ('Show all ' + rem.toLocaleString() + ' remaining opcodes \u25be')
                         : ('Show next ' + step + ' opcodes (' + rem.toLocaleString() + ' remaining) \u25be');
+                    moreOpsBtn.style.display = isFoldedView ? 'none' : '';
                 };
                 syncMoreOpsLabel();
                 moreOpsBtn.addEventListener('click', function() {
@@ -2251,7 +2338,14 @@
                                 syncMoreOpsLabel();
                                 return;
                             }
-                            appendTokens(pageData.tokens);
+                            for (var ti = 0; ti < pageData.tokens.length; ti++) {
+                                rawTokensCache.push(pageData.tokens[ti]);
+                            }
+                            var hadPrev = loadedOps > 0;
+                            loadedOps += pageData.tokens.length;
+                            if (!isFoldedView) {
+                                appendTokens(pageData.tokens, hadPrev);
+                            }
                             if (typeof pageData.total_ops === 'number' && pageData.total_ops > totalOps) {
                                 totalOps = pageData.total_ops;
                             }
@@ -2553,7 +2647,8 @@
                 totalOps: inp.total_ops,
                 scriptBytes: inp.script_bytes,
                 scriptLabel: inp.script_label || null,
-                scriptExplain: inp.script_explain || null
+                scriptExplain: inp.script_explain || null,
+                foldedAsm: inp.folded_asm || null
             });
             card.appendChild(bodyEl);
 
@@ -2673,7 +2768,8 @@
                 totalOps: out.total_ops,
                 scriptBytes: out.script_bytes,
                 scriptLabel: null,
-                scriptExplain: out.script_explain || null
+                scriptExplain: out.script_explain || null,
+                foldedAsm: out.folded_asm || null
             });
             card.appendChild(bodyEl);
 

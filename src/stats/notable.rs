@@ -677,6 +677,9 @@ pub struct TxView {
     pub is_confirmed: bool,
     /// Script-level post-quantum construction match (Grind-PQ P2WSH, Hash-Sig PQ).
     pub pq_match: Option<script_parse::PqScriptMatch>,
+    /// Deduplicated structural script fingerprints extracted from this tx's
+    /// PQ / Tapscript-VM inputs and bare outputs (capped at 8).
+    pub script_fingerprints: Vec<script_parse::ScriptFingerprint>,
     /// Script/witness policy violations collected during confirmed block parsing.
     pub nonstandard_reasons: Vec<&'static str>,
 }
@@ -756,6 +759,8 @@ pub struct ParsedTx {
     pub outputs: Vec<TxOutputView>,
     /// Script-level post-quantum construction match detected locally from rawtx.
     pub pq_match: Option<script_parse::PqScriptMatch>,
+    /// Deduplicated structural script fingerprints detected locally from rawtx.
+    pub script_fingerprints: Vec<script_parse::ScriptFingerprint>,
 }
 
 impl ParsedTx {
@@ -827,6 +832,7 @@ impl ParsedTx {
             stripped_size: 0,
             is_confirmed: false,
             pq_match: self.pq_match,
+            script_fingerprints: self.script_fingerprints.clone(),
             nonstandard_reasons: Vec::new(),
         }
     }
@@ -1082,10 +1088,25 @@ pub fn classify_tx(
     let quantum_safe = tx.pq_match.is_some_and(|m| m.family.is_quantum_safe());
     let tapscript_vm = tx.pq_match.is_some_and(|m| m.family.is_tapscript_vm());
 
+    let default_template_hash = tx
+        .script_fingerprints
+        .iter()
+        .max_by(|a, b| {
+            a.pq_match
+                .family
+                .is_quantum_safe()
+                .cmp(&b.pq_match.family.is_quantum_safe())
+                .then_with(|| {
+                    a.pq_match.script_bytes.cmp(&b.pq_match.script_bytes)
+                })
+        })
+        .map(|fp| fp.template_hash.as_str());
+
     let detail_meta = build_detail_meta(
         dormant_match.as_ref(),
         ns_match.as_ref().map(|(_, all)| all.as_slice()),
         tx.pq_match.as_ref(),
+        default_template_hash,
     );
 
     let flags = NotableFlags {
@@ -1329,8 +1350,13 @@ fn build_detail_meta(
     dormant: Option<&DormantCoinMatch>,
     ns_reasons: Option<&[&'static str]>,
     pq_match: Option<&script_parse::PqScriptMatch>,
+    template_hash: Option<&str>,
 ) -> Option<String> {
-    if dormant.is_none() && ns_reasons.is_none() && pq_match.is_none() {
+    if dormant.is_none()
+        && ns_reasons.is_none()
+        && pq_match.is_none()
+        && template_hash.is_none()
+    {
         return None;
     }
 
@@ -1361,6 +1387,9 @@ fn build_detail_meta(
             "pq_checksig_ops".into(),
             serde_json::json!(pq.checksig_ops),
         );
+    }
+    if let Some(th) = template_hash {
+        obj.insert("template_hash".into(), serde_json::json!(th));
     }
     Some(serde_json::Value::Object(obj).to_string())
 }

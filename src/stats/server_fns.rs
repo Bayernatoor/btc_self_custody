@@ -1495,6 +1495,15 @@ pub async fn fetch_notable_txs(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
         .map(str::to_string);
 
+    let norm_template_hash = filter
+        .template_hash
+        .as_deref()
+        .map(|s| s.trim().trim_start_matches('#').to_ascii_lowercase())
+        .filter(|s| {
+            (8..=32).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+
     let db_filter = super::db::NotableFilter {
         notable_type: norm_notable_type,
         since: filter.since.filter(|&s| s > 0),
@@ -1504,6 +1513,7 @@ pub async fn fetch_notable_txs(
         unconfirmed_only: filter.unconfirmed_only,
         txid_prefix: norm_txid_prefix,
         block_height: filter.block_height,
+        template_hash: norm_template_hash,
     };
 
     let (rows, total) = tokio::task::spawn_blocking(move || {
@@ -1518,8 +1528,13 @@ pub async fn fetch_notable_txs(
     .await
     .map_err(|e| internal_err("Task join", e))??;
 
-    let items: Vec<NotableTxInfo> =
+    let mut items: Vec<NotableTxInfo> =
         rows.into_iter().map(NotableTxInfo::from).collect();
+    if let Ok(reg) = state.template_registry.read() {
+        for item in &mut items {
+            reg.hydrate_notable_info(item);
+        }
+    }
 
     Ok(NotableTxPage {
         items,
@@ -1615,7 +1630,93 @@ pub async fn fetch_notable_top(
     })
     .await
     .map_err(|e| internal_err("Task join", e))??;
-    Ok(rows.into_iter().map(NotableTxInfo::from).collect())
+    let mut items: Vec<NotableTxInfo> =
+        rows.into_iter().map(NotableTxInfo::from).collect();
+    if let Ok(reg) = state.template_registry.read() {
+        for item in &mut items {
+            reg.hydrate_notable_info(item);
+        }
+    }
+    Ok(items)
+}
+
+/// Paginated distinct structural script templates for The Lookout Unique Templates view.
+#[server(prefix = "/api", endpoint = "script_templates")]
+pub async fn fetch_script_templates(
+    notable_type: Option<String>,
+    sort: Option<String>,
+    limit: u64,
+    offset: u64,
+) -> Result<ScriptTemplatePage, ServerFnError> {
+    let limit = limit.clamp(1, 200);
+    let norm_type = notable_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| *s == "quantum_safe" || *s == "tapscript_vm")
+        .map(str::to_string);
+    let norm_sort = match sort.as_deref().map(str::trim) {
+        Some("rarest") => "rarest".to_string(),
+        Some("most_seen") => "most_seen".to_string(),
+        Some("recent") => "recent".to_string(),
+        _ => "newest".to_string(),
+    };
+    let state = state().await?;
+    let ready = state
+        .template_registry
+        .read()
+        .map(|r| r.is_ready())
+        .unwrap_or(false);
+    let db = state.db.clone();
+    let (items, total, total_sightings) =
+        tokio::task::spawn_blocking(move || {
+            let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+            super::db::query_script_templates(
+                &conn,
+                norm_type.as_deref(),
+                &norm_sort,
+                limit,
+                offset,
+            )
+            .map_err(|e| internal_err("DB query", e))
+        })
+        .await
+        .map_err(|e| internal_err("Task join", e))??;
+
+    Ok(ScriptTemplatePage {
+        items,
+        total,
+        total_sightings,
+        ready,
+    })
+}
+
+/// Fetch one structural script template summary by exact 32-char hash or 8..=31-char prefix.
+#[server(prefix = "/api", endpoint = "script_template_detail")]
+pub async fn fetch_script_template_detail(
+    template_hash: String,
+) -> Result<Option<ScriptTemplateInfo>, ServerFnError> {
+    let state = state().await?;
+    if let Ok(reg) = state.template_registry.read() {
+        if let Some(full) = reg.resolve_prefix(&template_hash) {
+            if let Some(info) = reg.get(&full) {
+                return Ok(Some(info));
+            }
+        }
+    }
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+        let Some(full) =
+            super::db::resolve_script_template_prefix(&conn, &template_hash)
+                .map_err(|e| internal_err("DB query", e))?
+        else {
+            return Ok::<_, ServerFnError>(None);
+        };
+        super::db::query_script_template_by_hash(&conn, &full)
+            .map_err(|e| internal_err("DB query", e))
+    })
+    .await
+    .map_err(|e| internal_err("Task join", e))?
 }
 
 /// Fast count of observed script-level post-quantum spends (`TxFlags::QUANTUM_SAFE`)

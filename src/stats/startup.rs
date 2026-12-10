@@ -275,6 +275,16 @@ pub async fn init() -> Option<(
         Some(2),
     );
 
+    let template_registry = Arc::new(std::sync::RwLock::new(
+        pool.get()
+            .map(|conn| {
+                super::script_templates::TemplateRegistry::load_from_conn(&conn)
+            })
+            .unwrap_or_default(),
+    ));
+    let novel_script_notifier =
+        Arc::new(super::script_templates::NovelScriptNotifier::from_env());
+
     let state = Arc::new(StatsState {
         db: pool,
         rpc,
@@ -319,6 +329,8 @@ pub async fn init() -> Option<(
         rbf_tracker: Arc::new(std::sync::Mutex::new(
             super::notable::RbfTracker::default(),
         )),
+        template_registry,
+        novel_script_notifier,
         block_ingest_notify: Arc::new(tokio::sync::Notify::new()),
         sse_connections: std::sync::atomic::AtomicUsize::new(0),
         shutdown_tx: tokio::sync::watch::channel(false).0,
@@ -689,6 +701,7 @@ pub fn spawn_background_tasks(
                             &hash,
                             live_price,
                             &state.peel_tracker,
+                            Some(&state.template_registry),
                         )
                         .await;
                     }
@@ -770,6 +783,7 @@ pub fn spawn_background_tasks(
                         &state.rpc,
                         &state.db,
                         &state.peel_tracker,
+                        Some(&state.template_registry),
                         live_price,
                         super::notable_ingest::BACKFILL_WARMUP_BLOCKS,
                     )
@@ -781,10 +795,79 @@ pub fn spawn_background_tasks(
         });
     }
 
+    // One-shot structural script template backfill over historical PQ & Tapscript VM
+    // rows (~5k rows, ~3-5s). Gated by `schema_migrations` so restart #2 is a no-op;
+    // live novelty badges and webhooks remain muted until this completes.
+    {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let already_ready = state
+                .template_registry
+                .read()
+                .map(|r| r.is_ready())
+                .unwrap_or(false);
+            if already_ready {
+                let count = state
+                    .template_registry
+                    .read()
+                    .map(|r| r.len())
+                    .unwrap_or(0);
+                tracing::info!(
+                    templates = count,
+                    webhook_enabled = state.novel_script_notifier.is_enabled(),
+                    "Script template registry ready"
+                );
+                return;
+            }
+            // Brief settle delay + bounded retry backoff so a transient boot RPC
+            // outage doesn't leave novelty badges and webhooks muted until restart.
+            const RETRY_DELAYS_SECS: &[u64] = &[10, 30, 60, 120, 300];
+            for (attempt, &delay) in RETRY_DELAYS_SECS.iter().enumerate() {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                match super::script_templates::run_template_backfill(
+                    &state.rpc,
+                    &state.db,
+                    Some(&state.template_registry),
+                    false,
+                )
+                .await
+                {
+                    Ok(rep) if rep.confirmed_rpc_errors == 0 => {
+                        tracing::info!(
+                            candidates = rep.candidates_found,
+                            fingerprinted = rep.fingerprinted_txs,
+                            distinct_templates = rep.distinct_templates,
+                            rpc_errors = rep.rpc_errors,
+                            elapsed_ms = rep.elapsed_ms,
+                            "Script template historical backfill finished"
+                        );
+                        break;
+                    }
+                    Ok(rep) => {
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            confirmed_rpc_errors = rep.confirmed_rpc_errors,
+                            distinct_templates = rep.distinct_templates,
+                            "Script template historical backfill had confirmed RPC errors; retrying"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            error = %e,
+                            "Script template historical backfill failed; retrying"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     // Periodic SQLite maintenance: hourly PASSIVE WAL checkpoint and daily
     // `PRAGMA optimize` + `PRAGMA quick_check(1)` integrity watchdog (Batch 2 / D5).
     {
         let pool = state.db.clone();
+        let tpl_reg = Arc::clone(&state.template_registry);
         tokio::spawn(async move {
             let mut hour_tick: u64 = 0;
             loop {
@@ -792,8 +875,9 @@ pub fn spawn_background_tasks(
                 hour_tick = hour_tick.wrapping_add(1);
                 let run_daily = hour_tick.is_multiple_of(24);
                 let pool = pool.clone();
+                let tpl_reg = Arc::clone(&tpl_reg);
                 let _ = tokio::task::spawn_blocking(move || {
-                    let Ok(conn) = pool.get() else {
+                    let Ok(mut conn) = pool.get() else {
                         return;
                     };
                     if let Err(e) =
@@ -824,6 +908,31 @@ pub fn spawn_background_tasks(
                                     tip.saturating_sub(
                                         db::NOTABLE_CONFIRMED_HASH_RETENTION_BLOCKS
                                     )
+                                );
+                            }
+                        }
+                        let cutoff_3d = chrono::Utc::now()
+                            .timestamp()
+                            .max(0)
+                            .saturating_sub(3 * 86_400)
+                            as u64;
+                        match db::prune_stale_unconfirmed_script_templates(
+                            &mut conn, cutoff_3d,
+                        ) {
+                            Ok(pruned) if pruned > 0 => {
+                                tracing::info!(
+                                    pruned,
+                                    "Pruned stale unconfirmed script template sightings (>3d / cap)"
+                                );
+                                let (ready, rows) = super::script_templates::TemplateRegistry::load_snapshot_from_conn(&conn);
+                                if let Ok(mut guard) = tpl_reg.write() {
+                                    guard.apply_snapshot(ready, rows);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Script template daily prune failed: {e}"
                                 );
                             }
                         }
@@ -1297,6 +1406,26 @@ pub fn spawn_background_tasks(
                                     flags |= super::heartbeat_sync::TxFlags::QUANTUM_SAFE;
                                 } else if m.family.is_tapscript_vm() {
                                     flags |= super::heartbeat_sync::TxFlags::TAPSCRIPT_VM;
+                                }
+                            }
+                            if !parsed.script_fingerprints.is_empty() {
+                                if let Ok(reg) =
+                                    xray_state.template_registry.read()
+                                {
+                                    if reg.is_ready() {
+                                        if let Some(hl) = reg.select_headline(
+                                            &parsed.script_fingerprints,
+                                        ) {
+                                            let seen = reg
+                                                .get(&hl.template_hash)
+                                                .map_or(0, |t| t.seen_count);
+                                            if seen
+                                                <= super::script_templates::NOVEL_SCRIPT_SEEN_THRESHOLD
+                                            {
+                                                flags |= super::heartbeat_sync::TxFlags::NOVEL_SCRIPT;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             let hb_op_return =

@@ -1029,6 +1029,16 @@ pub struct NotableTxInfo {
     /// (origin height / coinbase / PQ family / triggered policy reasons).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_meta: Option<String>,
+    /// Structural script template hash (32-char lowercase hex) when this tx
+    /// carries a fingerprinted PQ or Tapscript-VM script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_hash: Option<String>,
+    /// Live total sightings of `template_hash` across chain history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_seen_count: Option<u64>,
+    /// True iff this transaction is the earliest recorded sighting of `template_hash`.
+    #[serde(default)]
+    pub template_is_origin: bool,
 }
 
 /// Filter parameters for notable tx queries (crosses the wire).
@@ -1044,6 +1054,43 @@ pub struct NotableTxFilter {
     pub txid_prefix: Option<String>,
     #[serde(default)]
     pub block_height: Option<u64>,
+    /// Exact 32-char template hash (or 8..=31-char lowercase hex prefix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_hash: Option<String>,
+}
+
+/// Summary of one distinct structural script template (`script_templates` row).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptTemplateInfo {
+    pub template_hash: String,
+    pub context: String,
+    pub family: String,
+    pub script_bytes: u64,
+    pub max_script_bytes: u64,
+    pub op_count: u32,
+    pub hash_ops: u32,
+    pub checksig_ops: u32,
+    pub commitments: u32,
+    pub skeleton_summary: String,
+    pub first_seen_txid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_height: Option<u64>,
+    pub first_seen_at: u64,
+    pub last_seen_txid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_height: Option<u64>,
+    pub last_seen_at: u64,
+    pub seen_count: u64,
+    pub confirmed_count: u64,
+}
+
+/// Paginated list of distinct structural script templates for The Lookout.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptTemplatePage {
+    pub items: Vec<ScriptTemplateInfo>,
+    pub total: u64,
+    pub total_sightings: u64,
+    pub ready: bool,
 }
 
 /// Page of notable txs with total count for pagination.

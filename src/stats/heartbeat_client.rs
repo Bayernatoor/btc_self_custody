@@ -52,6 +52,23 @@ pub struct TxIoEntry {
 
 pub use super::lineage::{LineageNode, PackageShape, TxLineage};
 
+/// Structural script template badge metadata returned by `/api/stats/tx/{txid}`
+/// when a transaction carries a fingerprinted PQ or Tapscript-VM script.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TxScriptTemplateBadge {
+    pub template_hash: String,
+    #[serde(default)]
+    pub context_label: String,
+    #[serde(default)]
+    pub family_label: String,
+    #[serde(default)]
+    pub seen_count: u64,
+    #[serde(default)]
+    pub first_seen_height: Option<u64>,
+    #[serde(default)]
+    pub is_origin: bool,
+}
+
 /// Deep node details fetched asynchronously from `/api/stats/tx/{txid}`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TxDeepDetails {
@@ -66,6 +83,7 @@ pub struct TxDeepDetails {
     pub features: Vec<String>,
     pub lineage: Option<TxLineage>,
     pub rbf: Option<RbfTimelineInfo>,
+    pub script_template: Option<TxScriptTemplateBadge>,
 }
 
 /// Reactive view model for the in-place pinned transaction panel.
@@ -215,6 +233,8 @@ pub struct RawTxDetailResponse {
     pub replaced: Option<bool>,
     #[serde(default)]
     pub rbf: Option<RbfTimelineInfo>,
+    #[serde(default)]
+    pub script_template: Option<TxScriptTemplateBadge>,
 }
 
 /// Rolling 60-second mempool arrival rate tracker (`tx/s`), fed by live
@@ -465,6 +485,7 @@ pub fn pinned_from_replaced(
             features: Vec::new(),
             lineage: None,
             rbf: Some(rbf),
+            script_template: None,
         }),
         deep_loading: false,
     }
@@ -624,6 +645,9 @@ pub fn apply_deep_details(
             }
             existing.lineage = None;
             existing.rbf = raw.rbf.clone();
+            if raw.script_template.is_some() {
+                existing.script_template = raw.script_template.clone();
+            }
         } else {
             pinned.deep = Some(TxDeepDetails {
                 inputs: raw.inputs,
@@ -637,6 +661,7 @@ pub fn apply_deep_details(
                 features: raw.features.clone(),
                 lineage: None,
                 rbf: raw.rbf.clone(),
+                script_template: raw.script_template.clone(),
             });
         }
         if let Some(rbf) = raw.rbf.as_ref() {
@@ -664,6 +689,7 @@ pub fn apply_deep_details(
             features: raw.features.clone(),
             lineage: raw.lineage.clone(),
             rbf: raw.rbf.clone(),
+            script_template: raw.script_template.clone(),
         });
     }
     if pinned.fee.is_none()
@@ -4502,6 +4528,7 @@ mod tests {
             features: vec!["SegWit".to_string(), "RBF".to_string()],
             lineage: None,
             rbf: None,
+            script_template: None,
         });
         assert_eq!(pinned.status, PinnedTxStatus::Unconfirmed);
         assert_eq!(pinned.fee, None);
@@ -4690,6 +4717,7 @@ mod tests {
             lineage: None,
             replaced: None,
             rbf: None,
+            script_template: None,
         };
         apply_deep_details(&mut pinned, &raw);
         assert!(!pinned.deep_loading);
@@ -4923,6 +4951,7 @@ mod tests {
                     ..Default::default()
                 }),
                 rbf: None,
+                script_template: None,
             }),
             deep_loading: true,
         };

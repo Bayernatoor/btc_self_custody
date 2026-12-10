@@ -210,6 +210,12 @@ pub struct StatsState {
     /// Bounded in-memory outpoint tracker for general mempool RBF replacement
     /// detection across all live ZMQ transactions.
     pub rbf_tracker: Arc<std::sync::Mutex<super::notable::RbfTracker>>,
+    /// In-memory O(1) structural script template registry ("Mempool Goggles").
+    pub template_registry:
+        Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
+    /// Optional rate-limited webhook dispatcher for first-ever script templates.
+    pub novel_script_notifier:
+        Arc<super::script_templates::NovelScriptNotifier>,
     /// Wake handle for the background SQLite block-ingest loop in `startup.rs`.
     /// Signaled immediately when ZMQ `hashblock` publishes or retires a block
     /// so `blocks` + `readings_snapshot_cache` catch up right away instead of
@@ -2727,6 +2733,13 @@ pub async fn get_tx_detail(
                 &output_unspent_map,
             );
 
+            let script_template = resolve_tx_script_template_json(
+                &state_for_fetch,
+                &tx,
+                &txid_for_fetch,
+                block_height,
+            );
+
             Ok::<_, (axum::http::StatusCode, &'static str)>(serde_json::json!({
                 "txid": txid_for_fetch,
                 "replaced": false,
@@ -2757,6 +2770,7 @@ pub async fn get_tx_detail(
                 "rbf": rbf,
                 "op_return_text": decoded_op_return,
                 "lookout": lookout_meta,
+                "script_template": script_template,
                 "anatomy": anatomy,
             }))
         })
@@ -2764,6 +2778,142 @@ pub async fn get_tx_detail(
         .map_err(|(status, msg)| tx_detail_err_response(status, msg))?;
 
     Ok(Json(payload))
+}
+
+/// Extract the headline structural script template from an already-fetched
+/// verbose `getrawtransaction` JSON object and enrich it with live sighting
+/// counts from `state.template_registry` (0 extra RPCs).
+fn resolve_tx_script_template_json(
+    state: &StatsState,
+    tx: &serde_json::Value,
+    txid: &str,
+    block_height: Option<u64>,
+) -> Option<serde_json::Value> {
+    use super::script_parse::{
+        classify_and_fingerprint_pq_script, decode_hex, extract_tapscript,
+        push_unique_fingerprint, ScriptContext, ScriptFingerprint,
+    };
+
+    let mut fps: Vec<ScriptFingerprint> = Vec::new();
+
+    if let Some(vouts) = tx["vout"].as_array() {
+        for vout in vouts {
+            if let Some(hex) = vout["scriptPubKey"]["hex"].as_str() {
+                if hex.len() >= 600 {
+                    if let Some(spk) = decode_hex(hex) {
+                        if spk.first() != Some(&0x6a) && spk.len() >= 300 {
+                            if let Some(fp) = classify_and_fingerprint_pq_script(
+                                &spk,
+                                ScriptContext::Bare,
+                            ) {
+                                push_unique_fingerprint(&mut fps, fp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(vins) = tx["vin"].as_array() {
+        for vin in vins {
+            if let Some(wit) =
+                vin["txinwitness"].as_array().filter(|w| !w.is_empty())
+            {
+                let decoded: Vec<Vec<u8>> = wit
+                    .iter()
+                    .filter_map(|w| w.as_str().and_then(decode_hex))
+                    .collect();
+                let refs: Vec<&[u8]> =
+                    decoded.iter().map(Vec::as_slice).collect();
+                if refs.len() >= 2 {
+                    if let Some(leaf) = extract_tapscript(&refs) {
+                        if leaf.len() >= 300 {
+                            if let Some(fp) = classify_and_fingerprint_pq_script(
+                                leaf,
+                                ScriptContext::Tapscript,
+                            ) {
+                                push_unique_fingerprint(&mut fps, fp);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if let Some(last) = refs.last() {
+                    if last.len() >= 300 {
+                        if let Some(fp) = classify_and_fingerprint_pq_script(
+                            last,
+                            ScriptContext::P2wsh,
+                        ) {
+                            push_unique_fingerprint(&mut fps, fp);
+                        }
+                    }
+                }
+            } else if let Some(sig_hex) = vin["scriptSig"]["hex"].as_str() {
+                if sig_hex.len() >= 600 {
+                    if let Some(sig_bytes) = decode_hex(sig_hex) {
+                        if let Some(redeem) =
+                            super::script_templates::last_push_slice(&sig_bytes)
+                        {
+                            if redeem.len() >= 300 {
+                                if let Some(fp) =
+                                    classify_and_fingerprint_pq_script(
+                                        redeem,
+                                        ScriptContext::P2sh,
+                                    )
+                                {
+                                    push_unique_fingerprint(&mut fps, fp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if fps.is_empty() {
+        return None;
+    }
+
+    let reg = state.template_registry.read().ok();
+    let headline = reg
+        .as_deref()
+        .and_then(|r| r.select_headline(&fps))
+        .unwrap_or(&fps[0]);
+    let stored = reg.as_deref().and_then(|r| r.get(&headline.template_hash));
+
+    let seen_count = stored.as_ref().map_or(1, |t| t.seen_count.max(1));
+    let confirmed_count = stored
+        .as_ref()
+        .map_or(u64::from(block_height.is_some()), |t| t.confirmed_count);
+    let first_seen_txid = stored
+        .as_ref()
+        .map(|t| t.first_seen_txid.clone())
+        .unwrap_or_else(|| txid.to_string());
+    let first_seen_height = stored
+        .as_ref()
+        .and_then(|t| t.first_seen_height)
+        .or(block_height);
+    let is_origin = first_seen_txid == txid;
+
+    Some(serde_json::json!({
+        "template_hash": headline.template_hash,
+        "context": headline.context.slug(),
+        "context_label": headline.context.label(),
+        "family": headline.pq_match.family.slug(),
+        "family_label": headline.pq_match.family.label(),
+        "script_bytes": headline.pq_match.script_bytes,
+        "op_count": headline.pq_match.opcodes,
+        "hash_ops": headline.pq_match.hash_ops,
+        "commitments": headline.pq_match.commitments,
+        "seen_count": seen_count,
+        "confirmed_count": confirmed_count,
+        "first_seen_txid": first_seen_txid,
+        "first_seen_height": first_seen_height,
+        "is_origin": is_origin,
+        "skeleton_summary": headline.skeleton_summary,
+    }))
 }
 
 /// Shared validation, negative-cache check, semaphore-bounded Core RPC fetch,

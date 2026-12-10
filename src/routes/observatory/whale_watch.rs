@@ -17,8 +17,9 @@ use super::components::show_block_detail;
 use super::helpers::{format_compact, format_number};
 use crate::stats::server_fns::{
     fetch_notable_stats, fetch_notable_top, fetch_notable_txs,
+    fetch_script_template_detail, fetch_script_templates,
 };
-use crate::stats::types::{NotableTxFilter, NotableTxInfo};
+use crate::stats::types::{NotableTxFilter, NotableTxInfo, ScriptTemplateInfo};
 
 // JS interop: call window.showTxDetail defined in stats.js.
 // Second arg is a JSON object of local data (fee, vsize, value, feeRate, etc.).
@@ -389,6 +390,63 @@ fn parse_search(raw: &str) -> ParsedSearch {
     ParsedSearch::Invalid
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ViewMode {
+    Transactions,
+    Templates,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TemplateSort {
+    Newest,
+    Rarest,
+    MostSeen,
+    Recent,
+}
+
+impl TemplateSort {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Newest => "newest",
+            Self::Rarest => "rarest",
+            Self::MostSeen => "most_seen",
+            Self::Recent => "recent",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Newest => "Newest",
+            Self::Rarest => "Rarest",
+            Self::MostSeen => "Most Seen",
+            Self::Recent => "Last Active",
+        }
+    }
+}
+
+const TEMPLATE_SORTS: &[TemplateSort] = &[
+    TemplateSort::Newest,
+    TemplateSort::Rarest,
+    TemplateSort::MostSeen,
+    TemplateSort::Recent,
+];
+
+fn normalize_template_param(raw: &str) -> Option<String> {
+    let norm = raw.trim().trim_start_matches('#').to_ascii_lowercase();
+    ((8..=32).contains(&norm.len())
+        && norm.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(norm)
+}
+
+fn pretty_script_context(slug: &str) -> &'static str {
+    match slug {
+        "tapscript" => "Tapscript",
+        "bare" => "Bare",
+        "p2sh" => "P2SH",
+        _ => "P2WSH",
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
@@ -403,12 +461,31 @@ pub fn WhaleWatchPage() -> impl IntoView {
         .map(|s| TypeFilter::from_slug(&s))
         .unwrap_or(TypeFilter::All);
 
-    let default_window = if matches!(
-        initial_filter,
-        TypeFilter::QuantumSafe | TypeFilter::DormantCoin
-    ) {
-        // Ultra-rare historical categories default to All time when opened
-        // directly via deep link so readers never land on an empty 24H view.
+    let initial_template = query
+        .read_untracked()
+        .get("template")
+        .and_then(|s| normalize_template_param(&s));
+
+    let initial_view = if initial_template.is_none()
+        && query
+            .read_untracked()
+            .get("view")
+            .is_some_and(|v| v.eq_ignore_ascii_case("templates"))
+    {
+        ViewMode::Templates
+    } else {
+        ViewMode::Transactions
+    };
+
+    let default_window = if initial_template.is_some()
+        || matches!(
+            initial_filter,
+            TypeFilter::QuantumSafe
+                | TypeFilter::TapscriptVm
+                | TypeFilter::DormantCoin
+        ) {
+        // Ultra-rare historical categories and template deep links default to
+        // All time so readers never land on an empty 24H view.
         TimeWindow::AllTime
     } else {
         TimeWindow::Day
@@ -423,6 +500,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
     let (window, set_window) = signal(initial_window);
     let (status_filter, set_status_filter) = signal(StatusFilter::All);
     let (search_input, set_search_input) = signal(String::new());
+    let (template_filter, set_template_filter) = signal(initial_template);
+    let (view_mode, set_view_mode) = signal(initial_view);
+    let (template_sort, set_template_sort) = signal(TemplateSort::Newest);
     let (page, set_page) = signal(0u64);
     let (top_collapsed, set_top_collapsed) = signal(false);
     let (top_show_all, set_top_show_all) = signal(false);
@@ -446,17 +526,94 @@ pub fn WhaleWatchPage() -> impl IntoView {
     let on_select_category = Callback::new(move |f: TypeFilter| {
         set_page.set(0);
         set_active_filter.set(f);
+        set_template_filter.set(None);
+        if !matches!(
+            f,
+            TypeFilter::QuantumSafe | TypeFilter::TapscriptVm | TypeFilter::All
+        ) {
+            set_view_mode.set(ViewMode::Transactions);
+        }
         if active_search.get_untracked().is_some() {
             set_search_input.set(String::new());
         }
     });
 
-    // Reset page to 0 when filter, window, status, or active search changes
+    let on_select_template = Callback::new(move |hash: String| {
+        if let Some(norm) = normalize_template_param(&hash) {
+            set_page.set(0);
+            set_template_filter.set(Some(norm));
+            set_view_mode.set(ViewMode::Transactions);
+            set_window.set(TimeWindow::AllTime);
+            if active_search.get_untracked().is_some() {
+                set_search_input.set(String::new());
+            }
+        }
+    });
+
+    // Listen for in-page template selection dispatched from the TX Detail modal
+    // when the user is already on `/observatory/lookout`, and react to router
+    // query transitions (e.g. browser back/forward).
+    Effect::new(move |prev_tpl: Option<Option<String>>| {
+        let next_tpl = query
+            .get()
+            .get("template")
+            .and_then(|s| normalize_template_param(&s));
+        if let Some(prev) = prev_tpl {
+            if prev != next_tpl {
+                if let Some(ref h) = next_tpl {
+                    on_select_template.run(h.clone());
+                } else {
+                    set_template_filter.set(None);
+                }
+            }
+        }
+        next_tpl
+    });
+
+    #[cfg(feature = "hydrate")]
+    {
+        use leptos::web_sys::js_sys::Reflect;
+        use web_sys::wasm_bindgen::closure::Closure;
+        use web_sys::wasm_bindgen::{JsCast, JsValue};
+        if let Some(win) = web_sys::window() {
+            let cb = Closure::<dyn Fn(web_sys::Event)>::new(
+                move |ev: web_sys::Event| {
+                    if let Ok(detail) =
+                        Reflect::get(&ev, &JsValue::from_str("detail"))
+                    {
+                        if let Some(hash) = detail.as_string() {
+                            on_select_template.run(hash);
+                        }
+                    }
+                },
+            );
+            let _ = win.add_event_listener_with_callback(
+                "wehodl-lookout-template",
+                cb.as_ref().unchecked_ref(),
+            );
+            let stored_cb = StoredValue::new_local(Some(cb));
+            on_cleanup(move || {
+                if let Some(win_clean) = web_sys::window() {
+                    if let Some(Some(cb)) =
+                        stored_cb.try_update_value(|v| v.take())
+                    {
+                        let _ = win_clean.remove_event_listener_with_callback(
+                            "wehodl-lookout-template",
+                            cb.as_ref().unchecked_ref(),
+                        );
+                    }
+                }
+            });
+        }
+    }
+
+    // Reset page to 0 when filter, window, status, template, or active search changes
     Effect::new(move || {
         let _ = active_filter.get();
         let _ = window.get();
         let _ = status_filter.get();
         let _ = active_search.get();
+        let _ = template_filter.get();
         set_page.set(0);
     });
 
@@ -466,6 +623,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
         let filter = active_filter.get();
         let w = window.get();
         let st = status_filter.get();
+        let tpl = template_filter.get();
         let p = page.get();
         async move {
             let (f, offset) = match search {
@@ -492,16 +650,56 @@ pub fn WhaleWatchPage() -> impl IntoView {
                 ),
                 _ => (
                     NotableTxFilter {
-                        notable_type: filter.to_filter(),
+                        notable_type: if tpl.is_some() {
+                            None
+                        } else {
+                            filter.to_filter()
+                        },
                         since: w.since_opt(),
                         confirmed_only: st.confirmed_only(),
                         unconfirmed_only: st.unconfirmed_only(),
+                        template_hash: tpl,
                         ..Default::default()
                     },
                     p * PAGE_SIZE,
                 ),
             };
             fetch_notable_txs(f, PAGE_SIZE, offset).await
+        }
+    });
+
+    // Active template detail banner resource (only fetches when `?template=` is active)
+    let active_template_detail = LocalResource::new(move || {
+        let tpl = template_filter.get();
+        async move {
+            match tpl {
+                Some(hash) => fetch_script_template_detail(hash).await,
+                None => Ok(None),
+            }
+        }
+    });
+
+    // Unique structural script templates list (for `ViewMode::Templates`)
+    let templates_list = LocalResource::new(move || {
+        let vm = view_mode.get();
+        let filter = active_filter.get();
+        let sort = template_sort.get();
+        async move {
+            if vm != ViewMode::Templates {
+                return Ok(crate::stats::types::ScriptTemplatePage::default());
+            }
+            let type_arg = match filter {
+                TypeFilter::QuantumSafe => Some("quantum_safe".to_string()),
+                TypeFilter::TapscriptVm => Some("tapscript_vm".to_string()),
+                _ => None,
+            };
+            fetch_script_templates(
+                type_arg,
+                Some(sort.slug().to_string()),
+                150,
+                0,
+            )
+            .await
         }
     });
 
@@ -543,6 +741,8 @@ pub fn WhaleWatchPage() -> impl IntoView {
         Effect::new(move || {
             let f = active_filter.get();
             let w = window.get();
+            let tpl = template_filter.get();
+            let vm = view_mode.get();
             if let Some(win) = web_sys::window() {
                 if let Ok(history) = win.history() {
                     let slug = f.slug();
@@ -550,8 +750,24 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     if slug != "all" {
                         params.push(format!("type={slug}"));
                     }
-                    if w != TimeWindow::Day {
+                    let default_win = if tpl.is_some()
+                        || matches!(
+                            f,
+                            TypeFilter::QuantumSafe
+                                | TypeFilter::TapscriptVm
+                                | TypeFilter::DormantCoin
+                        ) {
+                        TimeWindow::AllTime
+                    } else {
+                        TimeWindow::Day
+                    };
+                    if w != default_win {
                         params.push(format!("window={}", w.slug()));
+                    }
+                    if let Some(ref h) = tpl {
+                        params.push(format!("template={h}"));
+                    } else if vm == ViewMode::Templates {
+                        params.push("view=templates".to_string());
                     }
                     let search = if params.is_empty() {
                         String::new()
@@ -685,8 +901,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
         // Aggregate summary stat cards
         <StatsCards
             stats=stats
-            set_active_filter=set_active_filter
-            set_page=set_page
+            on_select_category=on_select_category
         />
 
         // Category filter pills + indexed TXID / #block search
@@ -721,11 +936,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         }
                                     }
                                     on:click=move |_| {
-                                        set_page.set(0);
-                                        set_active_filter.set(f);
-                                        if active_search.get_untracked().is_some() {
-                                            set_search_input.set(String::new());
-                                        }
+                                        on_select_category.run(f);
                                     }
                                     data-tip=desc
                                     class=move || {
@@ -837,32 +1048,99 @@ pub fn WhaleWatchPage() -> impl IntoView {
             }}
         </div>
 
-        // Category-aware Top 10 leaderboard (hidden while a TXID / #block search is active)
-        {move || active_search.get().is_none().then(|| view! {
-            <TopLeaderboard
-                top=top
-                active_filter=active_filter
-                window=window
-                set_window=set_window
-                set_page=set_page
-                status_filter=status_filter
-                collapsed=top_collapsed
-                set_collapsed=set_top_collapsed
-                show_all=top_show_all
-                set_show_all=set_top_show_all
-                copied_txid=copied_txid
-                set_copied_txid=set_copied_txid
-                on_select_category=on_select_category
-            />
-        })}
+        // Category-aware Top 10 leaderboard (hidden during search, template filter, or Unique Templates view)
+        {move || (active_search.get().is_none()
+            && template_filter.get().is_none()
+            && view_mode.get() == ViewMode::Transactions)
+            .then(|| view! {
+                <TopLeaderboard
+                    top=top
+                    active_filter=active_filter
+                    window=window
+                    set_window=set_window
+                    set_page=set_page
+                    status_filter=status_filter
+                    collapsed=top_collapsed
+                    set_collapsed=set_top_collapsed
+                    show_all=top_show_all
+                    set_show_all=set_top_show_all
+                    copied_txid=copied_txid
+                    set_copied_txid=set_copied_txid
+                    on_select_category=on_select_category
+                    on_select_template=on_select_template
+                />
+            })}
 
-        // Main transactions table
+        // Main transactions / unique templates container
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
             <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 flex-wrap">
                 <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
                     <h2 class="text-xs font-semibold text-white/90 uppercase tracking-wider">
-                        "Transactions"
+                        {move || if view_mode.get() == ViewMode::Templates {
+                            "Unique Script Templates"
+                        } else {
+                            "Transactions"
+                        }}
                     </h2>
+                    // Segmented switch shown on script-fingerprinted categories (`PQ Scripts` / `BitVM / Tapscript`) or when already in Templates view
+                    {move || {
+                        let show_switch = matches!(
+                            active_filter.get(),
+                            TypeFilter::QuantumSafe | TypeFilter::TapscriptVm
+                        ) || view_mode.get() == ViewMode::Templates;
+                        show_switch.then(|| view! {
+                            <div class="inline-flex items-center rounded-full bg-white/[0.04] border border-white/10 p-0.5 text-[11px]" role="group" aria-label="View mode">
+                                <button
+                                    type="button"
+                                    on:click=move |_| set_view_mode.set(ViewMode::Transactions)
+                                    class=move || if view_mode.get() == ViewMode::Transactions {
+                                        "px-2.5 py-0.5 rounded-full font-semibold bg-[#f7931a] text-black transition-colors cursor-pointer"
+                                    } else {
+                                        "px-2.5 py-0.5 rounded-full font-medium text-white/70 hover:text-white transition-colors cursor-pointer"
+                                    }
+                                >
+                                    "Transactions"
+                                </button>
+                                <button
+                                    type="button"
+                                    on:click=move |_| {
+                                        set_template_filter.set(None);
+                                        set_view_mode.set(ViewMode::Templates);
+                                    }
+                                    data-tip="Collapse identical PQ and Tapscript constructions into distinct opcode templates"
+                                    class=move || if view_mode.get() == ViewMode::Templates {
+                                        "px-2.5 py-0.5 rounded-full font-semibold bg-cyan-400 text-black transition-colors cursor-pointer"
+                                    } else {
+                                        "px-2.5 py-0.5 rounded-full font-medium text-cyan-200/80 hover:text-cyan-100 transition-colors cursor-pointer"
+                                    }
+                                >
+                                    "Unique Templates"
+                                </button>
+                            </div>
+                        })
+                    }}
+                    {move || template_filter.get().map(|h| {
+                        let short = format!("#{}", &h[..8.min(h.len())]);
+                        view! {
+                            <span class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-0.5 rounded-full text-xs font-mono bg-cyan-500/15 text-cyan-200 border border-cyan-400/40">
+                                <span>{format!("Template {short}")}</span>
+                                <button
+                                    type="button"
+                                    aria-label="Clear template filter"
+                                    on:click=move |_| {
+                                        set_page.set(0);
+                                        set_template_filter.set(None);
+                                    }
+                                    class="p-0.5 rounded-full hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 transition-colors cursor-pointer"
+                                    data-tip="Clear template filter"
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M18 6 6 18M6 6l12 12"/>
+                                    </svg>
+                                </button>
+                            </span>
+                        }
+                    })}
                     {move || active_search.get().map(|s| {
                         let badge = match s {
                             ParsedSearch::ExactTxid(ref t) => format!("All-time TXID {}", shorten_txid(t)),
@@ -892,65 +1170,161 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     })}
                 </div>
                 <div class="flex items-center gap-2 flex-wrap">
-                    <span class="text-xs font-mono tabular-nums text-white/70" aria-live="polite">
-                        {move || match tx_list.get() {
-                            Some(Ok(p)) => {
-                                if p.total == 0 {
-                                    "0 total".to_string()
-                                } else {
-                                    let start = p.offset + 1;
-                                    let end = (p.offset + p.items.len() as u64).min(p.total);
-                                    format!(
-                                        "{}-{} of {}",
-                                        format_number(start),
-                                        format_number(end),
-                                        format_number(p.total)
-                                    )
-                                }
-                            }
-                            _ => "Loading...".to_string(),
-                        }}
-                    </span>
-                    {move || tx_list.get().and_then(|r| r.ok()).filter(|p| !p.items.is_empty()).map(|p| {
-                        let items_csv = p.items.clone();
-                        let items_json = p.items;
-                        let slug = active_filter.get_untracked().slug();
-                        let win_slug = window.get_untracked().slug();
-                        let csv_name = format!("wehodlbtc-lookout-{slug}-{win_slug}.csv");
-                        let json_name = format!("wehodlbtc-lookout-{slug}-{win_slug}.json");
+                    {move || if view_mode.get() == ViewMode::Templates {
                         view! {
-                            <div class="inline-flex items-center gap-1" role="group" aria-label="Export current view">
-                                <button
-                                    type="button"
-                                    data-tip="Download current table page as CSV"
-                                    on:click=move |_| {
-                                        let body = notable_txs_to_csv(&items_csv);
-                                        trigger_text_download(&csv_name, "text/csv;charset=utf-8", &body);
-                                    }
-                                    class="px-2 py-0.5 rounded-md text-[11px] font-mono text-white/75 hover:text-[#f7931a] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
-                                >
-                                    "CSV"
-                                </button>
-                                <button
-                                    type="button"
-                                    data-tip="Download current table page as JSON"
-                                    on:click=move |_| {
-                                        let body = notable_txs_to_json(&items_json);
-                                        trigger_text_download(&json_name, "application/json;charset=utf-8", &body);
-                                    }
-                                    class="px-2 py-0.5 rounded-md text-[11px] font-mono text-white/75 hover:text-[#f7931a] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
-                                >
-                                    "JSON"
-                                </button>
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="text-xs font-mono tabular-nums text-white/70" aria-live="polite">
+                                    {move || match templates_list.get() {
+                                        Some(Ok(p)) => format!(
+                                            "{} unique \u{00b7} {} sightings",
+                                            format_number(p.total),
+                                            format_number(p.total_sightings)
+                                        ),
+                                        _ => "Loading...".to_string(),
+                                    }}
+                                </span>
+                                <div class="inline-flex items-center rounded-full bg-white/[0.04] border border-white/10 p-0.5 text-[11px]" role="group" aria-label="Sort templates">
+                                    {TEMPLATE_SORTS.iter().map(|&s| view! {
+                                        <button
+                                            type="button"
+                                            on:click=move |_| set_template_sort.set(s)
+                                            class=move || if template_sort.get() == s {
+                                                "px-2 py-0.5 rounded-full font-semibold bg-white/15 text-white transition-colors cursor-pointer"
+                                            } else {
+                                                "px-2 py-0.5 rounded-full font-medium text-white/65 hover:text-white transition-colors cursor-pointer"
+                                            }
+                                        >
+                                            {s.label()}
+                                        </button>
+                                    }).collect::<Vec<_>>()}
+                                </div>
                             </div>
-                        }
-                    })}
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="text-xs font-mono tabular-nums text-white/70" aria-live="polite">
+                                    {move || match tx_list.get() {
+                                        Some(Ok(p)) => {
+                                            if p.total == 0 {
+                                                "0 total".to_string()
+                                            } else {
+                                                let start = p.offset + 1;
+                                                let end = (p.offset + p.items.len() as u64).min(p.total);
+                                                format!(
+                                                    "{}-{} of {}",
+                                                    format_number(start),
+                                                    format_number(end),
+                                                    format_number(p.total)
+                                                )
+                                            }
+                                        }
+                                        _ => "Loading...".to_string(),
+                                    }}
+                                </span>
+                                {move || tx_list.get().and_then(|r| r.ok()).filter(|p| !p.items.is_empty()).map(|p| {
+                                    let items_csv = p.items.clone();
+                                    let items_json = p.items;
+                                    let slug = active_filter.get_untracked().slug();
+                                    let win_slug = window.get_untracked().slug();
+                                    let csv_name = format!("wehodlbtc-lookout-{slug}-{win_slug}.csv");
+                                    let json_name = format!("wehodlbtc-lookout-{slug}-{win_slug}.json");
+                                    view! {
+                                        <div class="inline-flex items-center gap-1" role="group" aria-label="Export current view">
+                                            <button
+                                                type="button"
+                                                data-tip="Download current table page as CSV"
+                                                on:click=move |_| {
+                                                    let body = notable_txs_to_csv(&items_csv);
+                                                    trigger_text_download(&csv_name, "text/csv;charset=utf-8", &body);
+                                                }
+                                                class="px-2 py-0.5 rounded-md text-[11px] font-mono text-white/75 hover:text-[#f7931a] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                            >
+                                                "CSV"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                data-tip="Download current table page as JSON"
+                                                on:click=move |_| {
+                                                    let body = notable_txs_to_json(&items_json);
+                                                    trigger_text_download(&json_name, "application/json;charset=utf-8", &body);
+                                                }
+                                                class="px-2 py-0.5 rounded-md text-[11px] font-mono text-white/75 hover:text-[#f7931a] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                            >
+                                                "JSON"
+                                            </button>
+                                        </div>
+                                    }
+                                })}
+                            </div>
+                        }.into_any()
+                    }}
                 </div>
             </div>
 
-            <Suspense fallback=|| view! {
-                <div class="px-4 py-8 text-center text-white/70 text-sm">"Loading transactions..."</div>
-            }>
+            // Active template DNA summary bar when filtering by `?template=<hash>`
+            {move || (view_mode.get() == ViewMode::Transactions && template_filter.get().is_some()).then(|| {
+                active_template_detail.get().and_then(|r| r.ok()).flatten().map(|tpl| {
+                    let short = format!("#{}", &tpl.template_hash[..8.min(tpl.template_hash.len())]);
+                    let fam = pretty_pq_family(&tpl.family);
+                    let ctx = pretty_script_context(&tpl.context);
+                    let bytes_lbl = if tpl.max_script_bytes > tpl.script_bytes {
+                        format!("{}-{} B", format_number(tpl.script_bytes), format_number(tpl.max_script_bytes))
+                    } else {
+                        format!("{} B", format_number(tpl.script_bytes))
+                    };
+                    let first_h = tpl.first_seen_height;
+                    let skel = tpl.skeleton_summary.clone();
+                    view! {
+                        <div class="px-4 py-3 bg-cyan-950/25 border-b border-cyan-400/20 text-xs space-y-1.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="font-mono font-semibold text-cyan-200">{short}</span>
+                                    <span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/30">{fam}</span>
+                                    <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.06] text-white/80 border border-white/10">{ctx}</span>
+                                    <span class="font-mono tabular-nums text-white/75">
+                                        {format!("{bytes_lbl} \u{00b7} {} ops \u{00b7} {} hashes \u{00b7} {} commitments",
+                                            format_number(tpl.op_count as u64),
+                                            format_number(tpl.hash_ops as u64),
+                                            format_number(tpl.commitments as u64),
+                                        )}
+                                    </span>
+                                </div>
+                                <div class="flex items-center gap-3 font-mono tabular-nums text-white/75">
+                                    <span>{format!("{} sightings ({} confirmed)", format_number(tpl.seen_count), format_number(tpl.confirmed_count))}</span>
+                                    {first_h.map(|h| view! {
+                                        <button
+                                            type="button"
+                                            on:click=move |_| show_block_detail(h)
+                                            class="text-cyan-300 hover:text-[#f7931a] underline decoration-dotted cursor-pointer"
+                                        >
+                                            {format!("First #{}", format_number(h))}
+                                        </button>
+                                    })}
+                                </div>
+                            </div>
+                            <div class="font-mono text-[11px] text-white/65 truncate" title=skel.clone()>
+                                <span class="text-white/45 mr-1.5">"Skeleton:"</span>
+                                {skel.clone()}
+                            </div>
+                        </div>
+                    }
+                })
+            })}
+
+            {move || if view_mode.get() == ViewMode::Templates {
+                view! {
+                    <ScriptTemplatesPanel
+                        templates_list=templates_list
+                        on_select_template=on_select_template
+                    />
+                }.into_any()
+            } else {
+                view! {
+                    <div>
+                        <Suspense fallback=|| view! {
+                            <div class="px-4 py-8 text-center text-white/70 text-sm">"Loading transactions..."</div>
+                        }>
                 {move || tx_list.get().map(|result| match result {
                     Ok(page_data) => {
                         if page_data.items.is_empty() {
@@ -1039,6 +1413,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                                         copied_txid=copied_txid
                                                         set_copied_txid=set_copied_txid
                                                         on_select_category=on_select_category
+                                                        on_select_template=on_select_template
                                                     />
                                                 }).collect::<Vec<_>>()}
                                             </tbody>
@@ -1053,6 +1428,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                                 rank=None
                                                 highlight_metric=None
                                                 on_select_category=on_select_category
+                                                on_select_template=on_select_template
                                             />
                                         }).collect::<Vec<_>>()}
                                     </div>
@@ -1107,7 +1483,221 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     }.into_any()
                 }
             }}
+                    </div>
+                }.into_any()
+            }}
         </div>
+    }
+}
+
+/// Unique structural script templates panel (collapses boilerplate repeats into
+/// distinct opcode constructions ordered newest/rarest/most-seen first).
+#[component]
+fn ScriptTemplatesPanel(
+    templates_list: LocalResource<
+        Result<crate::stats::types::ScriptTemplatePage, ServerFnError>,
+    >,
+    on_select_template: Callback<String>,
+) -> impl IntoView {
+    view! {
+        <Suspense fallback=|| view! {
+            <div class="px-4 py-8 text-center text-white/70 text-sm">"Loading unique script templates..."</div>
+        }>
+            {move || templates_list.get().map(|result| match result {
+                Ok(page_data) => {
+                    if page_data.items.is_empty() {
+                        let msg = if !page_data.ready {
+                            "Indexing historical PQ and Tapscript templates (~5,000 transactions). Refresh in a few seconds."
+                        } else {
+                            "No distinct script templates recorded for this category yet."
+                        };
+                        view! {
+                            <div class="px-4 py-12 text-center text-white/70 text-sm italic">
+                                {msg}
+                            </div>
+                        }.into_any()
+                    } else {
+                        let items_desktop = page_data.items.clone();
+                        let items_mobile = page_data.items;
+                        view! {
+                            <div>
+                                <div class="hidden md:block overflow-x-auto">
+                                    <table class="w-full text-left border-collapse text-[13px]">
+                                        <thead>
+                                            <tr class="border-b border-white/[0.08] text-[11px] font-semibold uppercase tracking-wider text-[#a3b5c7] bg-white/[0.015]">
+                                                <th scope="col" class="px-4 py-2.5 font-semibold">"Template"</th>
+                                                <th scope="col" class="px-3 py-2.5 font-semibold">"Family / Context"</th>
+                                                <th scope="col" class="px-3 py-2.5 font-semibold">"Opcode Skeleton"</th>
+                                                <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Size / Ops"</th>
+                                                <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Sightings"</th>
+                                                <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"First Seen"</th>
+                                                <th scope="col" class="px-4 py-2.5 font-semibold text-right whitespace-nowrap">"Inspect"</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {items_desktop.into_iter().map(|t| {
+                                                let hash_btn = t.template_hash.clone();
+                                                let short = format!("#{}", &t.template_hash[..8.min(t.template_hash.len())]);
+                                                let fam = pretty_pq_family(&t.family);
+                                                let ctx = pretty_script_context(&t.context);
+                                                let is_tap = t.family == "tapscript_hash_ladder";
+                                                let fam_cls = if is_tap {
+                                                    "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-indigo-500/15 text-indigo-200 border border-indigo-400/35"
+                                                } else {
+                                                    "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35"
+                                                };
+                                                let bytes_str = if t.max_script_bytes > t.script_bytes {
+                                                    format!("{}-{} B", format_number(t.script_bytes), format_number(t.max_script_bytes))
+                                                } else {
+                                                    format!("{} B", format_number(t.script_bytes))
+                                                };
+                                                let novelty_pill = if t.seen_count <= 1 {
+                                                    Some(("NEW", "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-emerald-500/20 text-emerald-200 border border-emerald-400/45"))
+                                                } else if t.seen_count <= 5 {
+                                                    Some(("RARE", "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-amber-500/20 text-amber-200 border border-amber-400/45"))
+                                                } else {
+                                                    None
+                                                };
+                                                let first_txid = t.first_seen_txid.clone();
+                                                let first_h = t.first_seen_height;
+                                                let first_age = fmt_time_ago(t.first_seen_at);
+                                                let skel = t.skeleton_summary.clone();
+                                                let skel_tip = skel.clone();
+                                                let seen = t.seen_count;
+                                                let conf = t.confirmed_count;
+                                                view! {
+                                                    <tr class="border-b border-white/[0.06] last:border-b-0 hover:bg-white/[0.04] transition-colors">
+                                                        <td class="px-4 py-2.5 whitespace-nowrap">
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class="font-mono font-semibold text-xs text-cyan-200">{short}</span>
+                                                                {novelty_pill.map(|(lbl, cls)| view! {
+                                                                    <span class=cls>{lbl}</span>
+                                                                })}
+                                                            </div>
+                                                        </td>
+                                                        <td class="px-3 py-2.5 whitespace-nowrap">
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class=fam_cls>{fam}</span>
+                                                                <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.05] text-white/75 border border-white/10">{ctx}</span>
+                                                            </div>
+                                                        </td>
+                                                        <td class="px-3 py-2.5 max-w-xs lg:max-w-md">
+                                                            <div class="font-mono text-[11px] text-white/70 truncate" title=skel_tip>
+                                                                {skel}
+                                                            </div>
+                                                        </td>
+                                                        <td class="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-xs text-white/85">
+                                                            <div>{bytes_str}</div>
+                                                            <div class="text-[11px] text-white/55">
+                                                                {format!("{} ops \u{00b7} {} hash", format_number(t.op_count as u64), format_number(t.hash_ops as u64))}
+                                                            </div>
+                                                        </td>
+                                                        <td class="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                                                            <div class="font-semibold text-white">{format!("{}\u{00d7}", format_number(seen))}</div>
+                                                            {(conf < seen).then(|| view! {
+                                                                <div class="text-[11px] text-amber-300/85">
+                                                                    {format!("{} mempool", format_number(seen - conf))}
+                                                                </div>
+                                                            })}
+                                                        </td>
+                                                        <td class="px-3 py-2.5 whitespace-nowrap font-mono tabular-nums text-xs">
+                                                            <div class="flex items-center gap-1.5">
+                                                                {match first_h {
+                                                                    Some(h) => view! {
+                                                                        <button
+                                                                            type="button"
+                                                                            on:click=move |_| show_block_detail(h)
+                                                                            class="text-emerald-300 hover:text-[#f7931a] underline decoration-dotted cursor-pointer"
+                                                                        >
+                                                                            {format!("#{}", format_number(h))}
+                                                                        </button>
+                                                                    }.into_any(),
+                                                                    None => view! {
+                                                                        <span class="text-amber-300">"mempool"</span>
+                                                                    }.into_any(),
+                                                                }}
+                                                                <span class="text-white/45">"\u{00b7}"</span>
+                                                                <button
+                                                                    type="button"
+                                                                    on:click=move |_| show_tx_detail(&first_txid)
+                                                                    class="text-white/70 hover:text-[#f7931a] cursor-pointer"
+                                                                    data-tip="Inspect first-seen transaction"
+                                                                >
+                                                                    {shorten_txid(&t.first_seen_txid)}
+                                                                </button>
+                                                            </div>
+                                                            <div class="text-[11px] text-white/55">{first_age}</div>
+                                                        </td>
+                                                        <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                                                            <button
+                                                                type="button"
+                                                                on:click=move |_| on_select_template.run(hash_btn.clone())
+                                                                class="px-2.5 py-1 rounded-full text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35 hover:bg-cyan-500/25 hover:border-cyan-300/60 transition-colors cursor-pointer"
+                                                            >
+                                                                {format!("View {} tx{}", format_number(seen), if seen == 1 { "" } else { "s" })}
+                                                                " \u{2192}"
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                }
+                                            }).collect::<Vec<_>>()}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                // Mobile cards
+                                <div class="md:hidden divide-y divide-white/[0.08]">
+                                    {items_mobile.into_iter().map(|t: ScriptTemplateInfo| {
+                                        let hash_btn = t.template_hash.clone();
+                                        let short = format!("#{}", &t.template_hash[..8.min(t.template_hash.len())]);
+                                        let fam = pretty_pq_family(&t.family);
+                                        let ctx = pretty_script_context(&t.context);
+                                        let seen = t.seen_count;
+                                        let skel = t.skeleton_summary.clone();
+                                        let first_h = t.first_seen_height;
+                                        view! {
+                                            <div class="px-4 py-3 text-xs space-y-2">
+                                                <div class="flex items-center justify-between gap-2">
+                                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                                        <span class="font-mono font-semibold text-cyan-200">{short}</span>
+                                                        {(seen <= 1).then(|| view! {
+                                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45">"NEW"</span>
+                                                        })}
+                                                        {(seen > 1 && seen <= 5).then(|| view! {
+                                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/45">"RARE"</span>
+                                                        })}
+                                                        <span class="text-white/85 font-medium">{fam}</span>
+                                                        <span class="text-white/55 font-mono">{ctx}</span>
+                                                    </div>
+                                                    <span class="font-mono font-semibold text-white shrink-0">{format!("{}\u{00d7}", format_number(seen))}</span>
+                                                </div>
+                                                <div class="font-mono text-[11px] text-white/65 truncate">{skel}</div>
+                                                <div class="flex items-center justify-between gap-2 text-[11px] text-white/65 font-mono">
+                                                    <span>
+                                                        {format!("{} B \u{00b7} {} ops", format_number(t.script_bytes), format_number(t.op_count as u64))}
+                                                        {first_h.map(|h| format!(" \u{00b7} #{}", format_number(h))).unwrap_or_default()}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| on_select_template.run(hash_btn.clone())
+                                                        class="px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/35 cursor-pointer"
+                                                    >
+                                                        {format!("View {} \u{2192}", format_number(seen))}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect::<Vec<_>>()}
+                                </div>
+                            </div>
+                        }.into_any()
+                    }
+                }
+                Err(_) => view! {
+                    <div class="px-4 py-8 text-center text-red-300 text-sm">"Failed to load unique script templates."</div>
+                }.into_any(),
+            })}
+        </Suspense>
     }
 }
 
@@ -1120,8 +1710,7 @@ fn StatsCards(
     stats: LocalResource<
         Result<crate::stats::types::NotableStatsInfo, ServerFnError>,
     >,
-    set_active_filter: WriteSignal<TypeFilter>,
-    set_page: WriteSignal<u64>,
+    on_select_category: Callback<TypeFilter>,
 ) -> impl IntoView {
     view! {
         <Suspense fallback=|| view! {
@@ -1214,8 +1803,7 @@ fn StatsCards(
                                 disabled=top_filter.is_none()
                                 on:click=move |_| {
                                     if let Some(tf) = top_filter {
-                                        set_page.set(0);
-                                        set_active_filter.set(tf);
+                                        on_select_category.run(tf);
                                     }
                                 }
                                 data-tip=if top_filter.is_some() { "Filter by top category" } else { "" }
@@ -1265,6 +1853,7 @@ fn TopLeaderboard(
     copied_txid: ReadSignal<Option<String>>,
     set_copied_txid: WriteSignal<Option<String>>,
     on_select_category: Callback<TypeFilter>,
+    on_select_template: Callback<String>,
 ) -> impl IntoView {
     view! {
         {move || {
@@ -1397,6 +1986,7 @@ fn TopLeaderboard(
                                                                 copied_txid=copied_txid
                                                                 set_copied_txid=set_copied_txid
                                                                 on_select_category=on_select_category
+                                                                on_select_template=on_select_template
                                                             />
                                                         }).collect::<Vec<_>>()}
                                                     </tbody>
@@ -1409,6 +1999,7 @@ fn TopLeaderboard(
                                                         rank=Some(i + 1)
                                                         highlight_metric=Some(metric)
                                                         on_select_category=on_select_category
+                                                        on_select_template=on_select_template
                                                     />
                                                 }).collect::<Vec<_>>()}
                                             </div>
@@ -1445,6 +2036,7 @@ fn TxTableRows(
     copied_txid: ReadSignal<Option<String>>,
     set_copied_txid: WriteSignal<Option<String>>,
     on_select_category: Callback<TypeFilter>,
+    on_select_template: Callback<String>,
 ) -> impl IntoView {
     let tx_for_click = tx.clone();
     let txid_for_click = tx.txid.clone();
@@ -1592,6 +2184,59 @@ fn TxTableRows(
                         {m}
                     </span>
                 })}
+                {tx.template_hash.clone().map(|tpl_hash| {
+                    let short = format!("#{}", &tpl_hash[..8.min(tpl_hash.len())]);
+                    let seen = tx.template_seen_count;
+                    let is_origin = tx.template_is_origin;
+                    let (chip_text, chip_cls, tip) = match seen {
+                        Some(1) => (
+                            format!("{short} \u{00b7} 1\u{00d7} NEW"),
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 hover:bg-emerald-500/30 transition-colors cursor-pointer",
+                            "Unique script template (1 sighting). Click to filter.".to_string(),
+                        ),
+                        Some(c) if c <= 5 => (
+                            format!(
+                                "{short} \u{00b7} {}\u{00d7}{}",
+                                format_number(c),
+                                if is_origin { " 1ST" } else { " RARE" }
+                            ),
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/40 hover:bg-amber-500/25 transition-colors cursor-pointer",
+                            format!("Rare script template ({} sightings). Click to view all.", format_number(c)),
+                        ),
+                        Some(c) => (
+                            format!(
+                                "{short} \u{00b7} {}\u{00d7}{}",
+                                format_number(c),
+                                if is_origin { " 1ST" } else { "" }
+                            ),
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.04] text-white/65 border border-white/10 hover:bg-cyan-500/15 hover:text-cyan-200 hover:border-cyan-400/35 transition-colors cursor-pointer",
+                            format!("Recurring script template ({} sightings). Click to view all.", format_number(c)),
+                        ),
+                        None => (
+                            short,
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.04] text-white/65 border border-white/10 hover:bg-cyan-500/15 hover:text-cyan-200 hover:border-cyan-400/35 transition-colors cursor-pointer",
+                            "Click to filter by this script template".to_string(),
+                        ),
+                    };
+                    view! {
+                        <button
+                            type="button"
+                            data-tip=tip
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                on_select_template.run(tpl_hash.clone());
+                            }
+                            on:keydown=move |ev| {
+                                if ev.key() == "Enter" || ev.key() == " " {
+                                    ev.stop_propagation();
+                                }
+                            }
+                            class=chip_cls
+                        >
+                            {chip_text}
+                        </button>
+                    }
+                })}
             </td>
             <td class="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                 <span class=in_cls>{io_in}</span>
@@ -1702,6 +2347,7 @@ fn TxMobileCard(
     rank: Option<usize>,
     highlight_metric: Option<TopMetric>,
     on_select_category: Callback<TypeFilter>,
+    on_select_template: Callback<String>,
 ) -> impl IntoView {
     let tx_for_click = tx.clone();
     let txid_for_click = tx.txid.clone();
@@ -1807,6 +2453,40 @@ fn TxMobileCard(
                             </button>
                         }
                     }).collect::<Vec<_>>()}
+                    {tx.template_hash.clone().map(|tpl_hash| {
+                        let short = format!("#{}", &tpl_hash[..8.min(tpl_hash.len())]);
+                        let seen = tx.template_seen_count;
+                        let (lbl, cls) = match seen {
+                            Some(1) => (
+                                format!("{short} \u{00b7} 1\u{00d7} NEW"),
+                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 cursor-pointer",
+                            ),
+                            Some(c) if c <= 5 => (
+                                format!("{short} \u{00b7} {}\u{00d7} RARE", format_number(c)),
+                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/40 cursor-pointer",
+                            ),
+                            Some(c) => (
+                                format!("{short} \u{00b7} {}\u{00d7}", format_number(c)),
+                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/[0.04] text-white/65 border border-white/10 cursor-pointer",
+                            ),
+                            None => (
+                                short,
+                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/[0.04] text-white/65 border border-white/10 cursor-pointer",
+                            ),
+                        };
+                        view! {
+                            <button
+                                type="button"
+                                on:click=move |ev| {
+                                    ev.stop_propagation();
+                                    on_select_template.run(tpl_hash.clone());
+                                }
+                                class=cls
+                            >
+                                {lbl}
+                            </button>
+                        }
+                    })}
                 </div>
                 <span class=usd_cls>{usd_str}</span>
             </div>
@@ -2327,6 +3007,7 @@ mod tests {
             coin_age_blocks: 0,
             nonstandard_reason: None,
             detail_meta: None,
+            ..Default::default()
         };
         let csv = notable_txs_to_csv(std::slice::from_ref(&tx));
         assert!(csv.starts_with("txid,primary_category,secondary_categories,"));

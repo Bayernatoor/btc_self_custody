@@ -7,10 +7,15 @@
 //!    historical backfill (`getblock(..., 3)` with 144-block PeelTracker warmup)
 //!    (resumable via `notable_backfill_state`; pass `--dry-run` to preview)
 //!
+//! 4. `--backfill-templates` — targeted historical structural script
+//!    fingerprinting across all `quantum_safe` + `tapscript_vm` rows (~5k txs,
+//!    ~3-5s; pass `--dry-run` to preview distinct template count without writes)
+//!
 //! Usage:
 //!   cargo run --bin backfill_notable --features ssr -- --calibrate
 //!   cargo run --bin backfill_notable --features ssr -- --seed-prices
 //!   cargo run --bin backfill_notable --features ssr -- --backfill [--dry-run] [--concurrency 6]
+//!   cargo run --bin backfill_notable --features ssr -- --backfill-templates [--dry-run]
 
 use we_hodl_btc::stats::config::StatsConfig;
 use we_hodl_btc::stats::daily_prices::{self, PriceTable};
@@ -21,6 +26,7 @@ use we_hodl_btc::stats::notable_ingest::{
     BackfillReport, BACKFILL_CHUNK_SIZE, FEE_BASELINE_WINDOW_BLOCKS,
 };
 use we_hodl_btc::stats::rpc::BitcoinRpc;
+use we_hodl_btc::stats::script_templates;
 
 /// Stratified 48-block calibration heights spanning every Bitcoin era
 /// (2009 genesis/early, 2010 Pizza, 2011-2013 Mt. Gox / 0.01 BTC fees,
@@ -59,6 +65,8 @@ async fn main() {
     let do_seed_prices = args.iter().any(|a| a == "--seed-prices");
     let do_calibrate = args.iter().any(|a| a == "--calibrate");
     let do_backfill = args.iter().any(|a| a == "--backfill");
+    let do_backfill_templates =
+        args.iter().any(|a| a == "--backfill-templates");
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let concurrency = args
         .windows(2)
@@ -66,9 +74,13 @@ async fn main() {
         .and_then(|w| w[1].parse::<usize>().ok())
         .unwrap_or(6);
 
-    if !do_seed_prices && !do_calibrate && !do_backfill {
+    if !do_seed_prices
+        && !do_calibrate
+        && !do_backfill
+        && !do_backfill_templates
+    {
         eprintln!(
-            "Usage: backfill_notable [--seed-prices] [--calibrate] [--backfill [--dry-run] [--concurrency N]]"
+            "Usage: backfill_notable [--seed-prices] [--calibrate] [--backfill [--dry-run] [--concurrency N]] [--backfill-templates [--dry-run]]"
         );
         std::process::exit(1);
     }
@@ -216,5 +228,46 @@ async fn main() {
             report.notable_total,
             report.op_return_dups_suppressed
         );
+    }
+
+    if do_backfill_templates {
+        let pool =
+            db::open_pool(&config.db_path, 4).expect("failed to open DB pool");
+        let report =
+            script_templates::run_template_backfill(&rpc, &pool, None, dry_run)
+                .await
+                .expect("template backfill failed");
+        println!(
+            "TEMPLATE BACKFILL COMPLETE (dry_run={dry_run}): candidates={} fetched={} fingerprinted={} distinct_templates={} rpc_errors={} elapsed={}ms",
+            report.candidates_found,
+            report.fetched_ok,
+            report.fingerprinted_txs,
+            report.distinct_templates,
+            report.rpc_errors,
+            report.elapsed_ms,
+        );
+        if !dry_run {
+            let conn = pool.get().expect("DB pool");
+            let templates =
+                db::load_all_script_templates(&conn).unwrap_or_default();
+            for t in templates.iter().take(40) {
+                let skel_preview: String =
+                    t.skeleton_summary.chars().take(72).collect();
+                println!(
+                    "  #{} {:<21} {:<9} {:>6}B {:>5}ops seen={:<5} conf={:<5} first=#{} {}",
+                    &t.template_hash[..t.template_hash.len().min(8)],
+                    t.family,
+                    t.context,
+                    t.script_bytes,
+                    t.op_count,
+                    t.seen_count,
+                    t.confirmed_count,
+                    t.first_seen_height
+                        .map(|h| h.to_string())
+                        .unwrap_or_else(|| "mempool".into()),
+                    skel_preview,
+                );
+            }
+        }
     }
 }

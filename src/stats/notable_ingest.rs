@@ -192,6 +192,8 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
     let mut max_inscription_bytes = 0u64;
     let mut inscription_mime: Option<String> = None;
     let mut pq_match: Option<script_parse::PqScriptMatch> = None;
+    let mut script_fingerprints: Vec<script_parse::ScriptFingerprint> =
+        Vec::new();
     let mut nonstandard_reasons: Vec<&'static str> = Vec::new();
 
     if let Some(vins) = vins {
@@ -334,15 +336,19 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                                                 );
                                             }
                                             if leaf_script.len() >= 300 {
-                                                if let Some(m) =
-                                                    script_parse::classify_pq_script(
+                                                if let Some(fp) =
+                                                    script_parse::classify_and_fingerprint_pq_script(
                                                         &leaf_script,
-                                                        true,
+                                                        script_parse::ScriptContext::Tapscript,
                                                     )
                                                 {
                                                     script_parse::update_pq_match(
                                                         &mut pq_match,
-                                                        m,
+                                                        fp.pq_match,
+                                                    );
+                                                    script_parse::push_unique_fingerprint(
+                                                        &mut script_fingerprints,
+                                                        fp,
                                                     );
                                                 }
                                             }
@@ -385,11 +391,45 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
                     if ws_len >= 300 {
                         if let Some(ws_bytes) = script_parse::decode_hex(ws_hex)
                         {
-                            if let Some(m) = script_parse::classify_pq_script(
-                                &ws_bytes, false,
-                            ) {
-                                script_parse::update_pq_match(&mut pq_match, m);
+                            if let Some(fp) =
+                                script_parse::classify_and_fingerprint_pq_script(
+                                    &ws_bytes,
+                                    script_parse::ScriptContext::P2wsh,
+                                )
+                            {
+                                script_parse::update_pq_match(
+                                    &mut pq_match,
+                                    fp.pq_match,
+                                );
+                                script_parse::push_unique_fingerprint(
+                                    &mut script_fingerprints,
+                                    fp,
+                                );
                             }
+                        }
+                    }
+                }
+            } else if prevout_script_type == Some(PrevoutScriptType::P2sh)
+                && scriptsig_bytes.len() >= 300
+            {
+                if let Some(redeem) =
+                    super::script_templates::last_push_slice(&scriptsig_bytes)
+                {
+                    if redeem.len() >= 300 {
+                        if let Some(fp) =
+                            script_parse::classify_and_fingerprint_pq_script(
+                                redeem,
+                                script_parse::ScriptContext::P2sh,
+                            )
+                        {
+                            script_parse::update_pq_match(
+                                &mut pq_match,
+                                fp.pq_match,
+                            );
+                            script_parse::push_unique_fingerprint(
+                                &mut script_fingerprints,
+                                fp,
+                            );
                         }
                     }
                 }
@@ -453,10 +493,17 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
 
             // Bare output PQ script check (e.g. direct hash-sig output >= 300 B).
             if !is_op_return && spk_bytes.len() >= 300 {
-                if let Some(m) =
-                    script_parse::classify_pq_script(&spk_bytes, false)
+                if let Some(fp) =
+                    script_parse::classify_and_fingerprint_pq_script(
+                        &spk_bytes,
+                        script_parse::ScriptContext::Bare,
+                    )
                 {
-                    script_parse::update_pq_match(&mut pq_match, m);
+                    script_parse::update_pq_match(&mut pq_match, fp.pq_match);
+                    script_parse::push_unique_fingerprint(
+                        &mut script_fingerprints,
+                        fp,
+                    );
                 }
             }
 
@@ -492,6 +539,7 @@ pub fn parse_tx_v3(tx: &Value, height: u64) -> Option<TxView> {
         stripped_size,
         is_confirmed: true,
         pq_match,
+        script_fingerprints,
         nonstandard_reasons,
     })
 }
@@ -673,6 +721,18 @@ pub fn reconcile_confirmed_block_v3(
         }
     }
 
+    for v in &views {
+        for fp in &v.script_fingerprints {
+            db::record_script_template_observation(
+                &tx,
+                fp,
+                &v.txid,
+                Some(height),
+                timestamp,
+            )?;
+        }
+    }
+
     tx.commit()?;
 
     Ok(BlockReconcileStats {
@@ -788,6 +848,106 @@ fn build_notable_inserts<'a>(
         .collect()
 }
 
+/// Persist all confirmed structural script template observations from a parsed
+/// block inside one `BEGIN IMMEDIATE` transaction (never racing with ZMQ or
+/// backfill writers), stamp the rarest headline template hash onto
+/// `notable_txs.detail_meta`, and sync outcomes into the live in-memory
+/// [`TemplateRegistry`] *after* commit (never holding `RwLock` across SQLite).
+fn persist_confirmed_script_templates(
+    conn: &Connection,
+    height: u64,
+    timestamp: u64,
+    views: &[TxView],
+    template_registry: Option<
+        &Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
+    >,
+) {
+    let has_any = views.iter().any(|v| !v.script_fingerprints.is_empty());
+    if !has_any {
+        return;
+    }
+
+    let mut recorded: Vec<(
+        &super::script_parse::ScriptFingerprint,
+        &str,
+        db::TemplateObservationOutcome,
+    )> = Vec::new();
+
+    let tx_res: rusqlite::Result<()> = (|| {
+        let tx = rusqlite::Transaction::new_unchecked(
+            conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        for v in views {
+            if v.script_fingerprints.is_empty() {
+                continue;
+            }
+            let mut best_headline: Option<(
+                &super::script_parse::ScriptFingerprint,
+                u64,
+            )> = None;
+            for fp in &v.script_fingerprints {
+                let outcome = db::record_script_template_observation(
+                    &tx,
+                    fp,
+                    &v.txid,
+                    Some(height),
+                    timestamp,
+                )?;
+                let is_better = match best_headline {
+                    None => true,
+                    Some((cur_fp, cur_seen)) => {
+                        (
+                            outcome.seen_count,
+                            !fp.pq_match.family.is_quantum_safe(),
+                            std::cmp::Reverse(fp.pq_match.script_bytes),
+                        ) < (
+                            cur_seen,
+                            !cur_fp.pq_match.family.is_quantum_safe(),
+                            std::cmp::Reverse(cur_fp.pq_match.script_bytes),
+                        )
+                    }
+                };
+                if is_better {
+                    best_headline = Some((fp, outcome.seen_count));
+                }
+                recorded.push((fp, v.txid.as_str(), outcome));
+            }
+            if let Some((headline, _)) = best_headline {
+                db::stamp_notable_template_hash(
+                    &tx,
+                    &v.txid,
+                    &headline.template_hash,
+                )?;
+            }
+        }
+        tx.commit()
+    })();
+
+    if let Err(e) = tx_res {
+        tracing::warn!(
+            height,
+            error = %e,
+            "Failed to record confirmed script template observations"
+        );
+        return;
+    }
+
+    if let Some(reg) = template_registry {
+        if let Ok(mut guard) = reg.write() {
+            for (fp, txid, outcome) in &recorded {
+                guard.sync_observation(
+                    fp,
+                    txid,
+                    Some(height),
+                    timestamp,
+                    outcome,
+                );
+            }
+        }
+    }
+}
+
 /// Atomically persist a newly polled live block (`blocks` +
 /// `block_extended_stats` + `notable_txs` + `daily_blocks` +
 /// `daily_extended_stats`) in ONE single `BEGIN IMMEDIATE` transaction.
@@ -796,6 +956,9 @@ pub fn commit_parsed_live_block_atomic(
     parsed: &super::typed_block_v3::ParsedLiveBlockV3,
     live_price_usd: f64,
     peel_tracker: &Arc<Mutex<PeelTracker>>,
+    template_registry: Option<
+        &Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
+    >,
 ) -> Result<BlockReconcileStats, StatsError> {
     if parsed.extended.is_none() {
         tracing::error!(
@@ -829,6 +992,14 @@ pub fn commit_parsed_live_block_atomic(
         &non_flagged_txids,
     )?;
 
+    persist_confirmed_script_templates(
+        conn,
+        parsed.block.height,
+        parsed.block.time,
+        &parsed.tx_views,
+        template_registry,
+    );
+
     Ok(BlockReconcileStats {
         height: parsed.block.height,
         non_coinbase_txs: parsed.tx_views.len() as u64,
@@ -846,6 +1017,9 @@ pub fn commit_parsed_reconciled_block_atomic(
     parsed: &super::typed_block_v3::ParsedLiveBlockV3,
     price_usd: f64,
     peel_tracker: &Arc<Mutex<PeelTracker>>,
+    template_registry: Option<
+        &Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
+    >,
 ) -> Result<BlockReconcileStats, StatsError> {
     if parsed.extended.is_none() {
         tracing::error!(
@@ -878,6 +1052,14 @@ pub fn commit_parsed_reconciled_block_atomic(
             &non_flagged_txids,
         )?;
 
+    persist_confirmed_script_templates(
+        conn,
+        parsed.block.height,
+        parsed.block.time,
+        &parsed.tx_views,
+        template_registry,
+    );
+
     Ok(BlockReconcileStats {
         height: parsed.block.height,
         non_coinbase_txs: parsed.tx_views.len() as u64,
@@ -899,6 +1081,9 @@ pub async fn reconcile_live_block(
     hash: &str,
     live_price_usd: f64,
     peel_tracker: &Arc<Mutex<PeelTracker>>,
+    template_registry: Option<
+        &Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
+    >,
 ) {
     // Retry transient RPC hiccups so live tip blocks don't leave permanent
     // holes in `block_extended_stats` or `notable_txs`.
@@ -928,6 +1113,7 @@ pub async fn reconcile_live_block(
 
     let pool = pool.clone();
     let peel_tracker = Arc::clone(peel_tracker);
+    let template_registry = template_registry.cloned();
     let _ = tokio::task::spawn_blocking(move || {
         let conn = match pool.get() {
             Ok(c) => c,
@@ -945,6 +1131,7 @@ pub async fn reconcile_live_block(
             &parsed,
             price_usd,
             &peel_tracker,
+            template_registry.as_ref(),
         ) {
             Ok(stats) => {
                 if stats.notable_upserted > 0 || stats.tentative_removed > 0 {
@@ -1032,6 +1219,7 @@ pub async fn warmup_live_peel_tracker(
                             &parsed,
                             price,
                             &peel_tracker,
+                            None,
                         ) {
                             Ok(_) => true,
                             Err(e) => {
@@ -1077,6 +1265,9 @@ pub async fn heal_recent_missing_extended_stats(
     rpc: &BitcoinRpc,
     pool: &DbPool,
     peel_tracker: &Arc<Mutex<PeelTracker>>,
+    template_registry: Option<
+        &Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
+    >,
     live_price_usd: f64,
     lookback_blocks: u64,
 ) {
@@ -1129,6 +1320,7 @@ pub async fn heal_recent_missing_extended_stats(
             &hash,
             live_price_usd,
             peel_tracker,
+            template_registry,
         )
         .await;
     }

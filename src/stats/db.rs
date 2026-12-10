@@ -508,7 +508,42 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              CREATE TABLE IF NOT EXISTS schema_migrations (
                  name       TEXT PRIMARY KEY,
                  applied_at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS script_templates (
+                 template_hash       TEXT    PRIMARY KEY,
+                 fingerprint_version INTEGER NOT NULL DEFAULT 1,
+                 context             TEXT    NOT NULL,
+                 family              TEXT    NOT NULL,
+                 script_bytes        INTEGER NOT NULL,
+                 max_script_bytes    INTEGER NOT NULL,
+                 op_count            INTEGER NOT NULL,
+                 hash_ops            INTEGER NOT NULL,
+                 checksig_ops        INTEGER NOT NULL,
+                 commitments         INTEGER NOT NULL,
+                 skeleton_summary    TEXT    NOT NULL,
+                 first_seen_txid     TEXT    NOT NULL,
+                 first_seen_height   INTEGER,
+                 first_seen_at       INTEGER NOT NULL,
+                 last_seen_txid      TEXT    NOT NULL,
+                 last_seen_height    INTEGER,
+                 last_seen_at        INTEGER NOT NULL,
+                 seen_count          INTEGER NOT NULL DEFAULT 0,
+                 confirmed_count     INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_script_templates_family_first_seen
+                 ON script_templates(family, first_seen_at DESC);
+             CREATE TABLE IF NOT EXISTS script_template_txs (
+                 template_hash    TEXT    NOT NULL,
+                 txid             TEXT    NOT NULL,
+                 confirmed_height INTEGER,
+                 seen_at          INTEGER NOT NULL,
+                 script_bytes     INTEGER NOT NULL,
+                 PRIMARY KEY (template_hash, txid)
+             );
+             CREATE INDEX IF NOT EXISTS idx_script_template_txs_txid
+                 ON script_template_txs(txid);
+             CREATE INDEX IF NOT EXISTS idx_script_template_txs_tpl_recent
+                 ON script_template_txs(template_hash, seen_at DESC);",
         )?;
 
         // One-shot migration: reclassify pre-split Tapscript BitVM2 / Winternitz
@@ -4979,6 +5014,8 @@ pub struct NotableFilter {
     pub txid_prefix: Option<String>,
     /// Exact confirmed block height lookup via `idx_notable_confirmed_height`.
     pub block_height: Option<u64>,
+    /// Exact 32-char structural script template hash (`script_template_txs`).
+    pub template_hash: Option<String>,
 }
 
 /// Normalize a TXID search input (4..=64 ASCII hex chars) into an exact match
@@ -5063,6 +5100,18 @@ pub fn query_notable_txs(
         conditions.push(format!("confirmed_height = ?{idx}"));
         idx += 1;
     }
+    let resolved_template = filter.template_hash.as_deref().and_then(|raw| {
+        resolve_script_template_prefix(conn, raw).ok().flatten()
+    });
+    if filter.template_hash.is_some() && resolved_template.is_none() {
+        return Ok(Vec::new());
+    }
+    if resolved_template.is_some() {
+        conditions.push(format!(
+            "txid IN (SELECT txid FROM script_template_txs WHERE template_hash = ?{idx})"
+        ));
+        idx += 1;
+    }
 
     let where_clause = if conditions.is_empty() {
         String::new()
@@ -5103,6 +5152,10 @@ pub fn query_notable_txs(
     }
     if let Some(h) = filter.block_height {
         stmt.raw_bind_parameter(param_idx, h as i64)?;
+        param_idx += 1;
+    }
+    if let Some(ref tpl) = resolved_template {
+        stmt.raw_bind_parameter(param_idx, tpl.as_str())?;
         param_idx += 1;
     }
     stmt.raw_bind_parameter(param_idx, limit as i64)?;
@@ -5165,6 +5218,18 @@ pub fn count_notable_txs(
     }
     if filter.block_height.is_some() {
         conditions.push(format!("confirmed_height = ?{idx}"));
+        idx += 1;
+    }
+    let resolved_template = filter.template_hash.as_deref().and_then(|raw| {
+        resolve_script_template_prefix(conn, raw).ok().flatten()
+    });
+    if filter.template_hash.is_some() && resolved_template.is_none() {
+        return Ok(0);
+    }
+    if resolved_template.is_some() {
+        conditions.push(format!(
+            "txid IN (SELECT txid FROM script_template_txs WHERE template_hash = ?{idx})"
+        ));
         #[allow(unused_assignments)]
         {
             idx += 1;
@@ -5202,6 +5267,10 @@ pub fn count_notable_txs(
     }
     if let Some(h) = filter.block_height {
         stmt.raw_bind_parameter(param_idx, h as i64)?;
+        param_idx += 1;
+    }
+    if let Some(ref tpl) = resolved_template {
+        stmt.raw_bind_parameter(param_idx, tpl.as_str())?;
     }
 
     let mut rows = stmt.raw_query();
@@ -5252,6 +5321,9 @@ impl From<NotableTx> for super::types::NotableTxInfo {
             coin_age_blocks: r.coin_age_blocks,
             nonstandard_reason: r.nonstandard_reason,
             detail_meta: r.detail_meta,
+            template_hash: None,
+            template_seen_count: None,
+            template_is_origin: false,
         }
     }
 }
@@ -5526,6 +5598,618 @@ pub fn count_quantum_safe_notables(conn: &Connection) -> rusqlite::Result<u64> {
         |r| r.get(0),
     )?;
     Ok(count.max(0) as u64)
+}
+
+// ---------------------------------------------------------------------------
+// Structural Script Fingerprinting (`script_templates` + `script_template_txs`)
+// ---------------------------------------------------------------------------
+
+/// `schema_migrations.name` sentinel written once the targeted historical
+/// backfill over existing `quantum_safe` + `tapscript_vm` rows completes.
+/// Live novelty badges and webhooks remain muted until this row exists so
+/// deploy #1 never fires false alarms against boilerplate historical templates.
+pub const SCRIPT_TEMPLATES_BACKFILL_MIGRATION: &str =
+    "script_templates_backfill_v1";
+
+pub fn is_schema_migration_applied(
+    conn: &Connection,
+    name: &str,
+) -> rusqlite::Result<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = ?1)",
+        params![name],
+        |r| r.get(0),
+    )?;
+    Ok(exists != 0)
+}
+
+pub fn mark_schema_migration_applied(
+    conn: &Connection,
+    name: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (name, applied_at)
+         VALUES (?1, strftime('%s','now'))",
+        params![name],
+    )?;
+    Ok(())
+}
+
+/// Result of recording one `(template_hash, txid)` observation into SQLite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateObservationOutcome {
+    /// True iff `(template_hash, txid)` was newly inserted into `script_template_txs`.
+    pub inserted_new_tx: bool,
+    /// True iff this observation transitioned an existing mempool-only row to confirmed
+    /// (or inserted a brand-new already-confirmed row).
+    pub newly_confirmed: bool,
+    /// Updated exact `seen_count` for `template_hash`.
+    pub seen_count: u64,
+    /// Updated exact `confirmed_count` for `template_hash`.
+    pub confirmed_count: u64,
+    /// True iff this was the very first transaction ever recorded for `template_hash`.
+    pub is_first_sighting: bool,
+}
+
+fn script_template_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<super::types::ScriptTemplateInfo> {
+    Ok(super::types::ScriptTemplateInfo {
+        template_hash: row.get(0)?,
+        context: row.get(1)?,
+        family: row.get(2)?,
+        script_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+        max_script_bytes: row.get::<_, i64>(4)?.max(0) as u64,
+        op_count: row.get::<_, i64>(5)?.max(0) as u32,
+        hash_ops: row.get::<_, i64>(6)?.max(0) as u32,
+        checksig_ops: row.get::<_, i64>(7)?.max(0) as u32,
+        commitments: row.get::<_, i64>(8)?.max(0) as u32,
+        skeleton_summary: row.get(9)?,
+        first_seen_txid: row.get(10)?,
+        first_seen_height: row
+            .get::<_, Option<i64>>(11)?
+            .map(|h| h.max(0) as u64),
+        first_seen_at: row.get::<_, i64>(12)?.max(0) as u64,
+        last_seen_txid: row.get(13)?,
+        last_seen_height: row
+            .get::<_, Option<i64>>(14)?
+            .map(|h| h.max(0) as u64),
+        last_seen_at: row.get::<_, i64>(15)?.max(0) as u64,
+        seen_count: row.get::<_, i64>(16)?.max(0) as u64,
+        confirmed_count: row.get::<_, i64>(17)?.max(0) as u64,
+    })
+}
+
+const SCRIPT_TEMPLATE_SELECT_COLS: &str = "template_hash, context, family, \
+    script_bytes, max_script_bytes, op_count, hash_ops, checksig_ops, \
+    commitments, skeleton_summary, first_seen_txid, first_seen_height, \
+    first_seen_at, last_seen_txid, last_seen_height, last_seen_at, \
+    seen_count, confirmed_count";
+
+/// True if `(new_height, new_at)` is strictly earlier than `(cur_height, cur_at)`.
+/// Confirmed sightings always supersede mempool-only sightings for `first_seen_height`,
+/// and lower block heights always win so out-of-order/descending backfill converges
+/// to the true chronological first appearance.
+fn is_earlier_sighting(
+    new_height: Option<u64>,
+    new_at: u64,
+    cur_height: Option<u64>,
+    cur_at: u64,
+) -> bool {
+    match (new_height, cur_height) {
+        (Some(nh), Some(ch)) => nh < ch || (nh == ch && new_at < cur_at),
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => new_at < cur_at,
+    }
+}
+
+/// True if `(new_height, new_at)` is strictly later than `(cur_height, cur_at)`.
+fn is_later_sighting(
+    new_height: Option<u64>,
+    new_at: u64,
+    cur_height: Option<u64>,
+    cur_at: u64,
+) -> bool {
+    match (new_height, cur_height) {
+        (Some(nh), Some(ch)) => nh > ch || (nh == ch && new_at > cur_at),
+        (Some(_), None) => new_at >= cur_at,
+        (None, Some(_)) => new_at > cur_at,
+        (None, None) => new_at > cur_at,
+    }
+}
+
+/// Idempotently record one `(template_hash, txid)` observation in SQLite.
+///
+/// Guarantees:
+/// - Re-recording the same mempool tx is a strict no-op.
+/// - Transitioning a previously mempool-seen tx to confirmed increments
+///   `confirmed_count` by 1 without double-incrementing `seen_count`.
+/// - Re-reconciling an already confirmed block is a strict no-op.
+/// - Out-of-order/descending backfill converges `first_seen_*` to the true
+///   earliest confirmed block height and `last_seen_*` to the newest sighting.
+pub fn record_script_template_observation(
+    conn: &Connection,
+    fp: &super::script_parse::ScriptFingerprint,
+    txid: &str,
+    confirmed_height: Option<u64>,
+    seen_at: u64,
+) -> rusqlite::Result<TemplateObservationOutcome> {
+    let ch_i64 = confirmed_height.map(|h| h as i64);
+    let sb_i64 = fp.pq_match.script_bytes as i64;
+    let seen_at_i64 = seen_at as i64;
+
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO script_template_txs
+             (template_hash, txid, confirmed_height, seen_at, script_bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![fp.template_hash, txid, ch_i64, seen_at_i64, sb_i64],
+    )?;
+
+    let newly_confirmed = if inserted > 0 {
+        confirmed_height.is_some()
+    } else if let Some(h) = ch_i64 {
+        let updated = conn.execute(
+            "UPDATE script_template_txs
+             SET confirmed_height = ?3, seen_at = ?4
+             WHERE template_hash = ?1 AND txid = ?2 AND confirmed_height IS NULL",
+            params![fp.template_hash, txid, h, seen_at_i64],
+        )?;
+        updated > 0
+    } else {
+        false
+    };
+
+    let existing = query_script_template_by_hash(conn, &fp.template_hash)?;
+
+    if inserted == 0 && !newly_confirmed {
+        if let Some(cur) = existing {
+            return Ok(TemplateObservationOutcome {
+                inserted_new_tx: false,
+                newly_confirmed: false,
+                seen_count: cur.seen_count,
+                confirmed_count: cur.confirmed_count,
+                is_first_sighting: false,
+            });
+        }
+    }
+
+    match existing {
+        None => {
+            let conf_cnt = if confirmed_height.is_some() {
+                1i64
+            } else {
+                0i64
+            };
+            conn.execute(
+                "INSERT INTO script_templates (
+                     template_hash, fingerprint_version, context, family,
+                     script_bytes, max_script_bytes, op_count, hash_ops,
+                     checksig_ops, commitments, skeleton_summary,
+                     first_seen_txid, first_seen_height, first_seen_at,
+                     last_seen_txid, last_seen_height, last_seen_at,
+                     seen_count, confirmed_count
+                 ) VALUES (
+                     ?1, ?2, ?3, ?4,
+                     ?5, ?5, ?6, ?7,
+                     ?8, ?9, ?10,
+                     ?11, ?12, ?13,
+                     ?11, ?12, ?13,
+                     1, ?14
+                 )",
+                params![
+                    fp.template_hash,
+                    super::script_parse::SCRIPT_FINGERPRINT_VERSION as i64,
+                    fp.context.slug(),
+                    fp.pq_match.family.slug(),
+                    sb_i64,
+                    fp.pq_match.opcodes as i64,
+                    fp.pq_match.hash_ops as i64,
+                    fp.pq_match.checksig_ops as i64,
+                    fp.pq_match.commitments as i64,
+                    fp.skeleton_summary,
+                    txid,
+                    ch_i64,
+                    seen_at_i64,
+                    conf_cnt,
+                ],
+            )?;
+            Ok(TemplateObservationOutcome {
+                inserted_new_tx: true,
+                newly_confirmed: confirmed_height.is_some(),
+                seen_count: 1,
+                confirmed_count: conf_cnt as u64,
+                is_first_sighting: true,
+            })
+        }
+        Some(mut cur) => {
+            if inserted > 0 {
+                cur.seen_count = cur.seen_count.saturating_add(1);
+            }
+            if newly_confirmed {
+                cur.confirmed_count = cur.confirmed_count.saturating_add(1);
+            }
+            let sb = fp.pq_match.script_bytes as u64;
+            if sb < cur.script_bytes {
+                cur.script_bytes = sb;
+            }
+            if sb > cur.max_script_bytes {
+                cur.max_script_bytes = sb;
+            }
+            if is_earlier_sighting(
+                confirmed_height,
+                seen_at,
+                cur.first_seen_height,
+                cur.first_seen_at,
+            ) {
+                cur.first_seen_txid = txid.to_string();
+                cur.first_seen_height = confirmed_height;
+                cur.first_seen_at = seen_at;
+            }
+            if is_later_sighting(
+                confirmed_height,
+                seen_at,
+                cur.last_seen_height,
+                cur.last_seen_at,
+            ) || (cur.last_seen_txid == txid
+                && cur.last_seen_height.is_none()
+                && confirmed_height.is_some())
+            {
+                cur.last_seen_txid = txid.to_string();
+                cur.last_seen_height = confirmed_height;
+                cur.last_seen_at = seen_at;
+            }
+            conn.execute(
+                "UPDATE script_templates
+                 SET script_bytes = ?2,
+                     max_script_bytes = ?3,
+                     first_seen_txid = ?4,
+                     first_seen_height = ?5,
+                     first_seen_at = ?6,
+                     last_seen_txid = ?7,
+                     last_seen_height = ?8,
+                     last_seen_at = ?9,
+                     seen_count = ?10,
+                     confirmed_count = ?11
+                 WHERE template_hash = ?1",
+                params![
+                    fp.template_hash,
+                    cur.script_bytes as i64,
+                    cur.max_script_bytes as i64,
+                    cur.first_seen_txid,
+                    cur.first_seen_height.map(|h| h as i64),
+                    cur.first_seen_at as i64,
+                    cur.last_seen_txid,
+                    cur.last_seen_height.map(|h| h as i64),
+                    cur.last_seen_at as i64,
+                    cur.seen_count as i64,
+                    cur.confirmed_count as i64,
+                ],
+            )?;
+            Ok(TemplateObservationOutcome {
+                inserted_new_tx: inserted > 0,
+                newly_confirmed,
+                seen_count: cur.seen_count,
+                confirmed_count: cur.confirmed_count,
+                is_first_sighting: false,
+            })
+        }
+    }
+}
+
+/// Stamp `$.template_hash` into `notable_txs.detail_meta` without rewriting the row.
+pub fn stamp_notable_template_hash(
+    conn: &Connection,
+    txid: &str,
+    template_hash: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE notable_txs
+         SET detail_meta = json_set(
+             CASE
+                 WHEN detail_meta IS NOT NULL AND json_valid(detail_meta) THEN detail_meta
+                 ELSE '{}'
+             END,
+             '$.template_hash',
+             ?2
+         )
+         WHERE txid = ?1",
+        params![txid, template_hash],
+    )?;
+    Ok(())
+}
+
+/// Fetch one structural script template by exact 32-char lowercase hex hash.
+pub fn query_script_template_by_hash(
+    conn: &Connection,
+    template_hash: &str,
+) -> rusqlite::Result<Option<super::types::ScriptTemplateInfo>> {
+    let sql = format!(
+        "SELECT {SCRIPT_TEMPLATE_SELECT_COLS}
+         FROM script_templates
+         WHERE template_hash = ?1"
+    );
+    match conn.query_row(&sql, params![template_hash], script_template_from_row)
+    {
+        Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolve an exact 32-char template hash or an 8..=31-char lowercase hex
+/// prefix to a canonical 32-char `template_hash` in `script_templates`.
+pub fn resolve_script_template_prefix(
+    conn: &Connection,
+    raw: &str,
+) -> rusqlite::Result<Option<String>> {
+    let norm = raw.trim().trim_start_matches('#').to_ascii_lowercase();
+    if !(8..=32).contains(&norm.len())
+        || !norm.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(None);
+    }
+    if norm.len() == 32 {
+        return Ok(Some(norm));
+    }
+    let mut upper = norm.as_bytes().to_vec();
+    if let Some(last) = upper.last_mut() {
+        *last = last.saturating_add(1);
+    }
+    let Ok(upper_str) = String::from_utf8(upper) else {
+        return Ok(None);
+    };
+    match conn.query_row(
+        "SELECT template_hash FROM script_templates
+         WHERE template_hash >= ?1 AND template_hash < ?2
+         ORDER BY seen_count DESC
+         LIMIT 1",
+        params![norm, upper_str],
+        |r| r.get::<_, String>(0),
+    ) {
+        Ok(h) => Ok(Some(h)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Load all structural script templates into memory at startup.
+pub fn load_all_script_templates(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<super::types::ScriptTemplateInfo>> {
+    let sql = format!(
+        "SELECT {SCRIPT_TEMPLATE_SELECT_COLS}
+         FROM script_templates
+         ORDER BY first_seen_at DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], script_template_from_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// Query distinct structural script templates for The Lookout Unique Templates view.
+/// Returns `(page_items, total_distinct_templates, total_sightings)`.
+pub fn query_script_templates(
+    conn: &Connection,
+    notable_type: Option<&str>,
+    sort: &str,
+    limit: u64,
+    offset: u64,
+) -> rusqlite::Result<(Vec<super::types::ScriptTemplateInfo>, u64, u64)> {
+    let where_clause = match notable_type {
+        Some("quantum_safe") => "WHERE family != 'tapscript_hash_ladder'",
+        Some("tapscript_vm") => "WHERE family = 'tapscript_hash_ladder'",
+        _ => "",
+    };
+    let order_clause = match sort {
+        "rarest" => "ORDER BY seen_count ASC, first_seen_at DESC",
+        "most_seen" => "ORDER BY seen_count DESC, first_seen_at DESC",
+        "recent" => "ORDER BY last_seen_at DESC, template_hash ASC",
+        _ => "ORDER BY first_seen_at DESC, template_hash ASC",
+    };
+
+    let (total, total_sightings): (i64, i64) = conn.query_row(
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(seen_count), 0)
+             FROM script_templates {where_clause}"
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
+    let sql = format!(
+        "SELECT {SCRIPT_TEMPLATE_SELECT_COLS}
+         FROM script_templates {where_clause}
+         {order_clause}
+         LIMIT ?1 OFFSET ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        params![limit as i64, offset as i64],
+        script_template_from_row,
+    )?;
+    let mut items = Vec::new();
+    for r in rows {
+        items.push(r?);
+    }
+    Ok((items, total.max(0) as u64, total_sightings.max(0) as u64))
+}
+
+/// Fetch `(txid, confirmed_height, effective_timestamp)` for all `quantum_safe`
+/// and `tapscript_vm` rows in `notable_txs` not yet recorded in `script_template_txs`.
+///
+/// Runs two separate partial-index queries (`idx_notable_flag_quantum_safe` and
+/// `idx_notable_flag_tapscript_vm`) and deduplicates + sorts in Rust so SQLite
+/// never falls back to a full-table scan via `UNION` merge sorting.
+pub fn query_pq_notable_txs_for_template_backfill(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<(String, Option<u64>, u64)>> {
+    let mut seen_txids = std::collections::HashSet::new();
+    let mut out: Vec<(String, Option<u64>, u64, u64)> = Vec::new();
+
+    for sql in [
+        "SELECT n.txid, n.confirmed_height, COALESCE(n.confirmed_at, n.first_seen) AS eff_ts, n.first_seen
+         FROM notable_txs n
+         WHERE (n.flags & 4194304) != 0
+           AND NOT EXISTS (
+               SELECT 1 FROM script_template_txs st WHERE st.txid = n.txid
+           )",
+        "SELECT n.txid, n.confirmed_height, COALESCE(n.confirmed_at, n.first_seen) AS eff_ts, n.first_seen
+         FROM notable_txs n
+         WHERE (n.flags & 67108864) != 0
+           AND NOT EXISTS (
+               SELECT 1 FROM script_template_txs st WHERE st.txid = n.txid
+           )",
+    ] {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?.map(|h| h.max(0) as u64),
+                r.get::<_, i64>(2)?.max(0) as u64,
+                r.get::<_, i64>(3)?.max(0) as u64,
+            ))
+        })?;
+        for r in rows {
+            let row = r?;
+            if seen_txids.insert(row.0.clone()) {
+                out.push(row);
+            }
+        }
+    }
+
+    out.sort_by_key(|(_, h, _, first_seen)| {
+        (h.unwrap_or(u64::MAX), *first_seen)
+    });
+    Ok(out
+        .into_iter()
+        .map(|(txid, h, eff_ts, _)| (txid, h, eff_ts))
+        .collect())
+}
+
+/// Maximum unconfirmed-only (`confirmed_count == 0`) script templates retained
+/// in SQLite. Confirmed templates are never evicted.
+pub const MAX_UNCONFIRMED_SCRIPT_TEMPLATES_DB: usize = 4_000;
+
+/// Remove unconfirmed (mempool-only) `script_template_txs` rows older than
+/// `cutoff_ts`, enforce the unconfirmed-only template ceiling, recompute
+/// `seen_count`, `confirmed_count`, and `first_seen_*` / `last_seen_*` pointers
+/// for affected templates, and delete orphaned templates — all inside a single
+/// `BEGIN IMMEDIATE` transaction so concurrent writers cannot interleave.
+pub fn prune_stale_unconfirmed_script_templates(
+    conn: &mut Connection,
+    cutoff_ts: u64,
+) -> rusqlite::Result<usize> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+    let mut affected: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT template_hash FROM script_template_txs
+             WHERE confirmed_height IS NULL AND seen_at < ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![cutoff_ts as i64], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+
+    let mut removed = if affected.is_empty() {
+        0usize
+    } else {
+        tx.execute(
+            "DELETE FROM script_template_txs
+             WHERE confirmed_height IS NULL AND seen_at < ?1",
+            params![cutoff_ts as i64],
+        )?
+    };
+
+    // Enforce hard ceiling on unconfirmed-only templates so adversarial mempool
+    // churn cannot grow `script_templates` or RAM unboundedly on the 4 GB host.
+    let overflow_hashes: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT template_hash FROM script_templates
+             WHERE confirmed_count = 0
+             ORDER BY last_seen_at DESC
+             LIMIT -1 OFFSET ?1",
+        )?;
+        let rows = stmt.query_map(
+            params![MAX_UNCONFIRMED_SCRIPT_TEMPLATES_DB as i64],
+            |r| r.get::<_, String>(0),
+        )?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for h in overflow_hashes {
+        removed += tx.execute(
+            "DELETE FROM script_template_txs
+             WHERE template_hash = ?1 AND confirmed_height IS NULL",
+            params![h],
+        )?;
+        affected.push(h);
+    }
+
+    affected.sort();
+    affected.dedup();
+
+    for tpl in affected {
+        let (seen, conf): (i64, i64) = tx.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN confirmed_height IS NOT NULL THEN 1 ELSE 0 END), 0)
+             FROM script_template_txs WHERE template_hash = ?1",
+            params![tpl],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if seen <= 0 && conf <= 0 {
+            tx.execute(
+                "DELETE FROM script_templates WHERE template_hash = ?1",
+                params![tpl],
+            )?;
+        } else {
+            // Recompute first_seen_* and last_seen_* from surviving sightings so
+            // pruning an expired mempool tx never leaves a dangling txid pointer.
+            let (first_txid, first_h, first_at): (String, Option<i64>, i64) = tx
+                .query_row(
+                    "SELECT txid, confirmed_height, seen_at
+                     FROM script_template_txs
+                     WHERE template_hash = ?1
+                     ORDER BY COALESCE(confirmed_height, 999999999) ASC, seen_at ASC
+                     LIMIT 1",
+                    params![tpl],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let (last_txid, last_h, last_at): (String, Option<i64>, i64) = tx
+                .query_row(
+                "SELECT txid, confirmed_height, seen_at
+                     FROM script_template_txs
+                     WHERE template_hash = ?1
+                     ORDER BY seen_at DESC, COALESCE(confirmed_height, 0) DESC
+                     LIMIT 1",
+                params![tpl],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            tx.execute(
+                "UPDATE script_templates
+                 SET seen_count = ?2,
+                     confirmed_count = ?3,
+                     first_seen_txid = ?4,
+                     first_seen_height = ?5,
+                     first_seen_at = ?6,
+                     last_seen_txid = ?7,
+                     last_seen_height = ?8,
+                     last_seen_at = ?9
+                 WHERE template_hash = ?1",
+                params![
+                    tpl, seen, conf, first_txid, first_h, first_at, last_txid,
+                    last_h, last_at,
+                ],
+            )?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(removed)
 }
 
 /// Query txids that are still unconfirmed (survived block confirmation).
@@ -11529,5 +12213,228 @@ mod tests {
             )
             .unwrap();
         assert_eq!(daily_cj, 1);
+    }
+
+    #[test]
+    fn script_template_lifecycle_is_idempotent_and_chronological() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("tpl_test.db");
+        let mut conn = open(&db_path).unwrap();
+
+        let fp = crate::stats::script_parse::ScriptFingerprint {
+            template_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90".to_string(),
+            context: crate::stats::script_parse::ScriptContext::P2wsh,
+            pq_match: crate::stats::script_parse::PqScriptMatch {
+                family:
+                    crate::stats::script_parse::PqScriptFamily::GrindPqP2wsh,
+                script_bytes: 1985,
+                opcodes: 337,
+                commitments: 60,
+                checksig_ops: 20,
+                hash_ops: 40,
+            },
+            skeleton_summary: "<20B>\u{00d7}60 CODESEP SIZE <0x3a>".to_string(),
+        };
+
+        // 1. Live ZMQ mempool arrival: seen_count=1, confirmed_count=0.
+        let out1 = record_script_template_observation(
+            &conn,
+            &fp,
+            "tx_live_1",
+            None,
+            1_700_000_100,
+        )
+        .unwrap();
+        assert!(out1.inserted_new_tx);
+        assert!(!out1.newly_confirmed);
+        assert!(out1.is_first_sighting);
+        assert_eq!(out1.seen_count, 1);
+        assert_eq!(out1.confirmed_count, 0);
+
+        // 2. Duplicate ZMQ delivery for same txid is a strict no-op.
+        let dup = record_script_template_observation(
+            &conn,
+            &fp,
+            "tx_live_1",
+            None,
+            1_700_000_105,
+        )
+        .unwrap();
+        assert!(!dup.inserted_new_tx);
+        assert!(!dup.newly_confirmed);
+        assert_eq!(dup.seen_count, 1);
+        assert_eq!(dup.confirmed_count, 0);
+
+        // 3. Same tx confirms in block #979,500 even with block_time earlier than
+        //    ZMQ first_seen: confirmed_count -> 1, seen_count STAYS 1, and
+        //    last_seen_height upgrades from None!
+        let conf = record_script_template_observation(
+            &conn,
+            &fp,
+            "tx_live_1",
+            Some(979_500),
+            1_700_000_050,
+        )
+        .unwrap();
+        assert!(!conf.inserted_new_tx);
+        assert!(conf.newly_confirmed);
+        assert_eq!(conf.seen_count, 1);
+        assert_eq!(conf.confirmed_count, 1);
+        let after_conf =
+            query_script_template_by_hash(&conn, &fp.template_hash)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            after_conf.last_seen_height,
+            Some(979_500),
+            "confirming latest tx must upgrade last_seen_height even if block_time < mempool first_seen"
+        );
+
+        // 4. Re-reconciling the same confirmed block is a strict no-op.
+        let reconf = record_script_template_observation(
+            &conn,
+            &fp,
+            "tx_live_1",
+            Some(979_500),
+            1_700_000_600,
+        )
+        .unwrap();
+        assert!(!reconf.inserted_new_tx);
+        assert!(!reconf.newly_confirmed);
+        assert_eq!(reconf.seen_count, 1);
+        assert_eq!(reconf.confirmed_count, 1);
+
+        // 5. Out-of-order historical backfill from an EARLIER block #978,542
+        //    updates first_seen_* while preserving last_seen_* at #979,500.
+        let hist = record_script_template_observation(
+            &conn,
+            &fp,
+            "tx_hist_0",
+            Some(978_542),
+            1_699_000_000,
+        )
+        .unwrap();
+        assert!(hist.inserted_new_tx);
+        assert!(hist.newly_confirmed);
+        assert_eq!(hist.seen_count, 2);
+        assert_eq!(hist.confirmed_count, 2);
+
+        let tpl = query_script_template_by_hash(&conn, &fp.template_hash)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tpl.first_seen_txid, "tx_hist_0");
+        assert_eq!(tpl.first_seen_height, Some(978_542));
+        assert_eq!(tpl.last_seen_txid, "tx_live_1");
+        assert_eq!(tpl.last_seen_height, Some(979_500));
+        assert_eq!(tpl.seen_count, 2);
+        assert_eq!(tpl.confirmed_count, 2);
+
+        // Prefix resolution works for 8-char short hashes.
+        assert_eq!(
+            resolve_script_template_prefix(&conn, "#A1B2C3D4").unwrap(),
+            Some(fp.template_hash.clone())
+        );
+
+        // 6. Stale unconfirmed tx pruning removes mempool-only sightings and orphaned templates.
+        let mut fp_orphan = fp.clone();
+        fp_orphan.template_hash =
+            "deadbeefdeadbeefdeadbeefdeadbeef".to_string();
+        record_script_template_observation(
+            &conn,
+            &fp_orphan,
+            "tx_stale_orphan",
+            None,
+            1_000_000,
+        )
+        .unwrap();
+        let pruned =
+            prune_stale_unconfirmed_script_templates(&mut conn, 1_500_000)
+                .unwrap();
+        assert_eq!(pruned, 1);
+        assert!(
+            query_script_template_by_hash(&conn, &fp_orphan.template_hash)
+                .unwrap()
+                .is_none(),
+            "orphaned unconfirmed template must be deleted on prune"
+        );
+        // Confirmed template remains untouched.
+        assert_eq!(
+            query_script_template_by_hash(&conn, &fp.template_hash)
+                .unwrap()
+                .unwrap()
+                .seen_count,
+            2
+        );
+
+        // 7. Re-opening DB (restart #2) is idempotent and preserves migration sentinel.
+        assert!(!is_schema_migration_applied(
+            &conn,
+            SCRIPT_TEMPLATES_BACKFILL_MIGRATION
+        )
+        .unwrap());
+        mark_schema_migration_applied(
+            &conn,
+            SCRIPT_TEMPLATES_BACKFILL_MIGRATION,
+        )
+        .unwrap();
+        drop(conn);
+        let conn2 = open(&db_path).unwrap();
+        assert!(is_schema_migration_applied(
+            &conn2,
+            SCRIPT_TEMPLATES_BACKFILL_MIGRATION
+        )
+        .unwrap());
+        assert_eq!(load_all_script_templates(&conn2).unwrap().len(), 1);
+
+        // 8. Backfill candidate queries MUST use partial indexes, never a full scan on notable_txs.
+        for (bit, expected_idx) in [
+            (4_194_304u32, "idx_notable_flag_quantum_safe"),
+            (67_108_864u32, "idx_notable_flag_tapscript_vm"),
+        ] {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN
+                 SELECT n.txid, n.confirmed_height, COALESCE(n.confirmed_at, n.first_seen) AS eff_ts, n.first_seen
+                 FROM notable_txs n
+                 WHERE (n.flags & {bit}) != 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM script_template_txs st WHERE st.txid = n.txid
+                   )"
+            );
+            let mut plan_stmt = conn2.prepare(&sql).unwrap();
+            let plan_lines: Vec<String> = plan_stmt
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let joined = plan_lines.join("\n");
+            assert!(
+                joined.contains(expected_idx),
+                "expected {expected_idx} in plan:\n{joined}"
+            );
+        }
+
+        // 9. Lookout ?template=<hash> list & count queries MUST drive from
+        // `script_template_txs` via IN subquery, never a full scan on `notable_txs`.
+        for sql in [
+            "EXPLAIN QUERY PLAN
+             SELECT txid FROM notable_txs
+             WHERE txid IN (SELECT txid FROM script_template_txs WHERE template_hash = 'a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4')
+             ORDER BY first_seen DESC LIMIT 50 OFFSET 0",
+            "EXPLAIN QUERY PLAN
+             SELECT COUNT(*) FROM notable_txs
+             WHERE txid IN (SELECT txid FROM script_template_txs WHERE template_hash = 'a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4')",
+        ] {
+            let mut stmt = conn2.prepare(sql).unwrap();
+            let lines: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let joined = lines.join("\n");
+            assert!(
+                !joined.contains("SCAN notable_txs"),
+                "template filter must not full-scan notable_txs:\n{joined}"
+            );
+        }
     }
 }

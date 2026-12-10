@@ -665,6 +665,7 @@ struct PersistTxJob {
     tx_flags: u32,
     detected_rbf_replacements: Vec<super::notable::DetectedRbfReplacement>,
     superseded_fee_txids: Vec<String>,
+    script_fingerprints: Vec<script_parse::ScriptFingerprint>,
 }
 
 fn spawn_sqlite_persist_worker(
@@ -872,6 +873,14 @@ fn flush_persist_batch<V: Clone + Send + Sync + 'static>(
                     detail_meta: job.detail_meta.as_deref(),
                 },
             );
+        }
+
+        if still_unconfirmed && !job.script_fingerprints.is_empty() {
+            for fp in &job.script_fingerprints {
+                let _ = db::record_script_template_observation(
+                    &db_tx, fp, &job.txid, None, job.now,
+                );
+            }
         }
     }
 
@@ -1158,7 +1167,7 @@ async fn finalize_rawtx(
         }
     }
 
-    let enriched = enrich_tx_with_context(
+    let mut enriched = enrich_tx_with_context(
         &parsed,
         fee_opt,
         vsize,
@@ -1167,6 +1176,56 @@ async fn finalize_rawtx(
         approx_height,
         now,
     );
+
+    // Live Structural Script Fingerprinting ("Mempool Goggles"):
+    // O(1) RAM lookup against `TemplateRegistry`. Sets `TxFlags::NOVEL_SCRIPT`
+    // on sightings #1..=#5 (only after historical backfill readiness) and fires
+    // an optional rate-limited webhook on strictly first-ever sightings (`0 -> 1`).
+    if !parsed.script_fingerprints.is_empty() {
+        let novelty = state
+            .template_registry
+            .write()
+            .map(|mut reg| {
+                reg.evaluate_and_track_live(
+                    &parsed.txid,
+                    &parsed.script_fingerprints,
+                    now,
+                )
+            })
+            .unwrap_or_default();
+        if novelty.is_novel {
+            enriched.flags_bits |= TxFlags::NOVEL_SCRIPT;
+            tracing::info!(
+                txid = %parsed.txid,
+                template_hash = ?novelty.headline_hash,
+                seen_count = novelty.seen_count_after,
+                first_ever = novelty.is_first_ever,
+                "ZMQ: novel structural script template detected in live mempool"
+            );
+        }
+        if novelty.is_first_ever {
+            if let Some(fp) = novelty.headline_fp {
+                state
+                    .novel_script_notifier
+                    .notify_novel_first_sighting(parsed.txid.clone(), fp);
+            }
+        }
+        if let Some(headline_hash) = novelty.headline_hash {
+            if let Some(ref existing_meta) = enriched.detail_meta {
+                if let Ok(mut v) =
+                    serde_json::from_str::<serde_json::Value>(existing_meta)
+                {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert(
+                            "template_hash".into(),
+                            serde_json::json!(headline_hash),
+                        );
+                        enriched.detail_meta = Some(v.to_string());
+                    }
+                }
+            }
+        }
+    }
 
     if let Some(nt) = enriched.notable_type {
         tracing::info!(
@@ -1347,6 +1406,7 @@ async fn finalize_rawtx(
         tx_flags: enriched.flags_bits,
         detected_rbf_replacements,
         superseded_fee_txids,
+        script_fingerprints: parsed.script_fingerprints,
     };
     if let Err(err) = persist_tx.try_send(job) {
         let dropped_job = err.into_inner();
@@ -1475,11 +1535,15 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     let input_count = read_varint(data, &mut cursor)?;
 
     // Walk inputs: capture outpoints, inspect sequence for BIP-125 RBF, and
-    // scriptSig for revealed P2SH multisig redeemScript.
+    // scriptSig for revealed P2SH multisig or PQ redeemScripts.
     let mut is_rbf = false;
     let mut has_multisig = false;
+    let mut pq_match: Option<script_parse::PqScriptMatch> = None;
+    let mut script_fingerprints: Vec<script_parse::ScriptFingerprint> =
+        Vec::new();
+    let mut p2sh_pq_candidates: Vec<(usize, &[u8])> = Vec::new();
     let mut inputs = Vec::with_capacity((input_count as usize).min(4096));
-    for _ in 0..input_count {
+    for in_idx in 0..(input_count as usize) {
         if cursor + 36 > data.len() {
             return None;
         }
@@ -1512,12 +1576,33 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
             prevout_script_type: None,
             is_p2pk_scriptsig,
         });
-        if !has_multisig && script_len >= 37 {
+        if script_len >= 37 {
             if let Some(redeem) = last_push_slice(scriptsig) {
-                if redeem.len() >= 37
+                if !has_multisig
+                    && redeem.len() >= 37
                     && script_has_opcode(redeem, &[0xae, 0xaf])
                 {
                     has_multisig = true;
+                }
+                if redeem.len() >= 300 {
+                    if is_segwit {
+                        // Defer until witness loop confirms wit_count == 0 for this input.
+                        p2sh_pq_candidates.push((in_idx, redeem));
+                    } else if let Some(fp) =
+                        script_parse::classify_and_fingerprint_pq_script(
+                            redeem,
+                            script_parse::ScriptContext::P2sh,
+                        )
+                    {
+                        script_parse::update_pq_match(
+                            &mut pq_match,
+                            fp.pq_match,
+                        );
+                        script_parse::push_unique_fingerprint(
+                            &mut script_fingerprints,
+                            fp,
+                        );
+                    }
                 }
             }
         }
@@ -1540,7 +1625,6 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
     let mut value_output_count = 0u64;
     let mut non_dust_output_count = 0u64;
     let mut op_return_text: Option<String> = None;
-    let mut pq_match: Option<script_parse::PqScriptMatch> = None;
     let mut outputs = Vec::with_capacity((output_count as usize).min(4096));
     for vout_idx in 0..output_count {
         let value = read_u64_le(data, &mut cursor)?;
@@ -1582,8 +1666,17 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 has_multisig = true;
             }
             if spk.len() >= 300 {
-                if let Some(m) = script_parse::classify_pq_script(spk, false) {
-                    script_parse::update_pq_match(&mut pq_match, m);
+                if let Some(fp) =
+                    script_parse::classify_and_fingerprint_pq_script(
+                        spk,
+                        script_parse::ScriptContext::Bare,
+                    )
+                {
+                    script_parse::update_pq_match(&mut pq_match, fp.pq_match);
+                    script_parse::push_unique_fingerprint(
+                        &mut script_fingerprints,
+                        fp,
+                    );
                 }
             }
         }
@@ -1624,6 +1717,26 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 if let Some(inp) = inputs.get_mut(in_idx) {
                     inp.is_p2pk_scriptsig = false;
                 }
+            } else if !p2sh_pq_candidates.is_empty() {
+                for &(_, redeem) in
+                    p2sh_pq_candidates.iter().filter(|(idx, _)| *idx == in_idx)
+                {
+                    if let Some(fp) =
+                        script_parse::classify_and_fingerprint_pq_script(
+                            redeem,
+                            script_parse::ScriptContext::P2sh,
+                        )
+                    {
+                        script_parse::update_pq_match(
+                            &mut pq_match,
+                            fp.pq_match,
+                        );
+                        script_parse::push_unique_fingerprint(
+                            &mut script_fingerprints,
+                            fp,
+                        );
+                    }
+                }
             }
             let mut wit_items: Vec<&[u8]> =
                 Vec::with_capacity((wit_count as usize).min(64));
@@ -1639,10 +1752,17 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                 wit_cursor = item_end;
             }
             if wit_items.len() == 1 && wit_items[0].len() >= 300 {
-                if let Some(m) =
-                    script_parse::classify_pq_script(wit_items[0], false)
+                if let Some(fp) =
+                    script_parse::classify_and_fingerprint_pq_script(
+                        wit_items[0],
+                        script_parse::ScriptContext::P2wsh,
+                    )
                 {
-                    script_parse::update_pq_match(&mut pq_match, m);
+                    script_parse::update_pq_match(&mut pq_match, fp.pq_match);
+                    script_parse::push_unique_fingerprint(
+                        &mut script_fingerprints,
+                        fp,
+                    );
                 }
             } else if wit_items.len() >= 2 {
                 for env in
@@ -1661,10 +1781,20 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                         has_multisig = true;
                     }
                     if leaf.len() >= 300 {
-                        if let Some(m) =
-                            script_parse::classify_pq_script(leaf, true)
+                        if let Some(fp) =
+                            script_parse::classify_and_fingerprint_pq_script(
+                                leaf,
+                                script_parse::ScriptContext::Tapscript,
+                            )
                         {
-                            script_parse::update_pq_match(&mut pq_match, m);
+                            script_parse::update_pq_match(
+                                &mut pq_match,
+                                fp.pq_match,
+                            );
+                            script_parse::push_unique_fingerprint(
+                                &mut script_fingerprints,
+                                fp,
+                            );
                         }
                     }
                 } else {
@@ -1677,10 +1807,20 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
                         has_multisig = true;
                     }
                     if last.len() >= 300 {
-                        if let Some(m) =
-                            script_parse::classify_pq_script(last, false)
+                        if let Some(fp) =
+                            script_parse::classify_and_fingerprint_pq_script(
+                                last,
+                                script_parse::ScriptContext::P2wsh,
+                            )
                         {
-                            script_parse::update_pq_match(&mut pq_match, m);
+                            script_parse::update_pq_match(
+                                &mut pq_match,
+                                fp.pq_match,
+                            );
+                            script_parse::push_unique_fingerprint(
+                                &mut script_fingerprints,
+                                fp,
+                            );
                         }
                     }
                 }
@@ -1755,6 +1895,7 @@ pub(crate) fn parse_raw_tx(data: &[u8]) -> Option<ParsedTx> {
         inputs,
         outputs,
         pq_match,
+        script_fingerprints,
     })
 }
 
@@ -2741,6 +2882,7 @@ mod tests {
                 tx_flags: 0x03,
                 detected_rbf_replacements: Vec::new(),
                 superseded_fee_txids: Vec::new(),
+                script_fingerprints: Vec::new(),
             },
             PersistTxJob {
                 txid: tx_b.clone(),
@@ -2776,6 +2918,7 @@ mod tests {
                     },
                 ],
                 superseded_fee_txids: Vec::new(),
+                script_fingerprints: Vec::new(),
             },
         ];
 
@@ -2849,6 +2992,7 @@ mod tests {
             tx_flags: 0,
             detected_rbf_replacements: Vec::new(),
             superseded_fee_txids: Vec::new(),
+            script_fingerprints: Vec::new(),
         };
 
         let batch = vec![make_job(&tx_confirmed), make_job(&tx_live)];

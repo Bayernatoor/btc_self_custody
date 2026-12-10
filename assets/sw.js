@@ -7,7 +7,7 @@
 // and activate() purges the old cache. Without a bump, a deploy that changes /js but
 // not sw.js is invisible to the update flow (files are network-first so they still
 // refresh on a manual reload, but returning users get no prompt).
-var CACHE_NAME = 'wehodlbtc-v10';
+var CACHE_NAME = 'wehodlbtc-v11';
 // Small assets to pre-cache on install (large files like WASM cache on first use)
 // Only precache truly static assets. JS files that change on deploy
 // (stats.js, lightbox.js) are cached on first use instead.

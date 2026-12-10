@@ -254,6 +254,10 @@ pub struct DissectedInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script_explain: Option<String>,
     pub asm: Vec<AsmToken>,
+    /// Mononaut-style run-length-folded script view (e.g. `<20B> × 120`,
+    /// `OP_2DROP × 29`), present when folding meaningfully compresses the script.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folded_asm: Option<Vec<AsmToken>>,
     pub total_ops: usize,
     pub script_bytes: usize,
     pub truncated_ops: usize,
@@ -276,6 +280,9 @@ pub struct DissectedOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script_explain: Option<String>,
     pub asm: Vec<AsmToken>,
+    /// Mononaut-style run-length-folded script view when compression applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folded_asm: Option<Vec<AsmToken>>,
     pub total_ops: usize,
     pub script_bytes: usize,
     pub truncated_ops: usize,
@@ -2230,6 +2237,322 @@ pub fn disassemble_script_range(
     }
 }
 
+/// Produce a Mononaut-style run-length-folded view of a Bitcoin Script:
+/// collapses consecutive identical opcodes (`OP_2DROP × 29`, `OP_SHA256 × 15`),
+/// consecutive same-length data pushes (`<20B> × 120`), and repeating
+/// multi-token motifs of period 2..=12 (`(<9B> <20B>) × 206`,
+/// `(OP_HASH160 <20B> OP_EQUALVERIFY) × 5`), while keeping interactive opcode
+/// and pattern explanations clickable.
+///
+/// Returns `None` for small or non-repetitive scripts (requiring `total_ops >= 24`
+/// and at least 25% token reduction) so ordinary scripts stay uncluttered.
+pub fn fold_script_tokens(
+    script: &[u8],
+    is_tapscript: bool,
+) -> Option<Vec<AsmToken>> {
+    const MAX_FOLDED_TOKENS: usize = 192;
+    const MAX_PASS1_RUNS: usize = 8_192;
+    const MAX_MOTIF_PERIOD: usize = 12;
+
+    if script.len() < 48 {
+        return None;
+    }
+
+    #[derive(Clone, PartialEq, Eq)]
+    enum BaseKey {
+        Op(u8),
+        Push1B(u8),
+        PushLen(usize),
+        Trunc,
+    }
+
+    #[derive(Clone, PartialEq, Eq)]
+    enum MotifKey {
+        Op(u8, usize),
+        Push1B(u8, usize),
+        PushLen(usize, usize),
+        Trunc,
+    }
+
+    struct PendingRun {
+        key: BaseKey,
+        count: usize,
+        sample_tok: AsmToken,
+    }
+
+    struct RunEntry {
+        motif_key: MotifKey,
+        tok: AsmToken,
+        motif_label: String,
+        raw_ops: usize,
+    }
+
+    let flush_run = |run: PendingRun, out: &mut Vec<RunEntry>| {
+        if out.len() >= MAX_PASS1_RUNS {
+            return;
+        }
+        let count = run.count;
+        let (motif_key, tok, motif_label) = match run.key {
+            BaseKey::Op(op) => {
+                let mut tok = run.sample_tok;
+                if count > 1 {
+                    tok.text = format!("{} \u{00d7} {}", tok.text, count);
+                }
+                let motif_label = tok.text.clone();
+                (MotifKey::Op(op, count), tok, motif_label)
+            }
+            BaseKey::Push1B(b) => {
+                let label = format!("<0x{b:02x}>");
+                if count <= 1 {
+                    (MotifKey::Push1B(b, 1), run.sample_tok, label)
+                } else {
+                    let text = format!("{label} \u{00d7} {count}");
+                    let tok = AsmToken {
+                        kind: "op-push",
+                        text: text.clone(),
+                        op: None,
+                        push_hex: None,
+                        push_bytes: Some(1),
+                        push_explain: Some(format!(
+                            "{} consecutive 1-byte pushes ({label}) folded together (switch to Raw to inspect individual bytes).",
+                            fmt_u64(count as u64),
+                        )),
+                    };
+                    (MotifKey::Push1B(b, count), tok, text)
+                }
+            }
+            BaseKey::PushLen(len) => {
+                if count <= 1 {
+                    (
+                        MotifKey::PushLen(len, 1),
+                        run.sample_tok,
+                        format!("<{len}B>"),
+                    )
+                } else {
+                    let text = format!("<{len}B> \u{00d7} {count}");
+                    let tok = AsmToken {
+                        kind: "op-push",
+                        text: text.clone(),
+                        op: None,
+                        push_hex: None,
+                        push_bytes: Some(len),
+                        push_explain: Some(format!(
+                            "{} consecutive {}-byte data pushes folded together (switch to Raw to inspect individual bytes).",
+                            fmt_u64(count as u64),
+                            fmt_u64(len as u64)
+                        )),
+                    };
+                    (MotifKey::PushLen(len, count), tok, text)
+                }
+            }
+            BaseKey::Trunc => {
+                let label = run.sample_tok.text.clone();
+                (MotifKey::Trunc, run.sample_tok, label)
+            }
+        };
+        out.push(RunEntry {
+            motif_key,
+            tok,
+            motif_label,
+            raw_ops: count,
+        });
+    };
+
+    let mut runs: Vec<RunEntry> = Vec::new();
+    let mut pending: Option<PendingRun> = None;
+    let mut total_ops = 0usize;
+    let mut pos = 0usize;
+    let mut pass1_capped = false;
+
+    while pos < script.len() {
+        let op = script[pos];
+        pos += 1;
+        total_ops += 1;
+
+        let push_len: Option<usize> = match op {
+            0x01..=0x4b => Some(op as usize),
+            0x4c => script.get(pos).map(|&b| {
+                pos += 1;
+                b as usize
+            }),
+            0x4d => script.get(pos..pos + 2).map(|b| {
+                pos += 2;
+                u16::from_le_bytes([b[0], b[1]]) as usize
+            }),
+            0x4e => script.get(pos..pos + 4).map(|b| {
+                pos += 4;
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+            }),
+            _ => None,
+        };
+
+        let (key, tok) = if let Some(n) = push_len {
+            let avail = script.len().saturating_sub(pos);
+            let take = n.min(avail);
+            let data = &script[pos..pos + take];
+            pos += take;
+            if pass1_capped {
+                continue;
+            }
+            let trunc = n != take;
+            let label = format_push_data(data, trunc);
+            let k = if trunc {
+                BaseKey::Trunc
+            } else if data.len() == 1 {
+                BaseKey::Push1B(data[0])
+            } else {
+                BaseKey::PushLen(data.len())
+            };
+            (
+                k,
+                AsmToken {
+                    kind: "op-push",
+                    text: label,
+                    op: None,
+                    // Omit raw hex from folded summary to keep JSON compact
+                    // (the Raw tab still carries full push hex + inspector).
+                    push_hex: None,
+                    push_bytes: Some(data.len()),
+                    push_explain: Some(explain_push_data(data, trunc)),
+                },
+            )
+        } else {
+            if pass1_capped {
+                continue;
+            }
+            let (name, kind) = opcode_name_and_kind(op, is_tapscript);
+            (
+                BaseKey::Op(op),
+                AsmToken {
+                    kind,
+                    text: name.clone(),
+                    op: Some(name),
+                    push_hex: None,
+                    push_bytes: None,
+                    push_explain: None,
+                },
+            )
+        };
+
+        if let Some(ref mut cur) = pending {
+            if cur.key == key {
+                cur.count += 1;
+                continue;
+            }
+        }
+        if let Some(prev) = pending.take() {
+            flush_run(prev, &mut runs);
+            if runs.len() >= MAX_PASS1_RUNS {
+                pass1_capped = true;
+                continue;
+            }
+        }
+        pending = Some(PendingRun {
+            key,
+            count: 1,
+            sample_tok: tok,
+        });
+    }
+
+    if let Some(prev) = pending.take() {
+        flush_run(prev, &mut runs);
+    }
+
+    // Pass 2: collapse repeating multi-token motifs (periods 2..=6) such as
+    // `(<9B> <20B>) × 250` or `(OP_HASH160 <20B> OP_EQUALVERIFY) × 5`.
+    let mut out: Vec<AsmToken> =
+        Vec::with_capacity(runs.len().min(MAX_FOLDED_TOKENS + 1));
+    let mut i = 0usize;
+    let mut capped = pass1_capped;
+
+    while i < runs.len() {
+        if out.len() >= MAX_FOLDED_TOKENS {
+            capped = true;
+            break;
+        }
+
+        let mut best_period = 0usize;
+        let mut best_reps = 0usize;
+        let mut best_span = 0usize;
+
+        for p in 2..=MAX_MOTIF_PERIOD {
+            if i + p * 2 > runs.len() {
+                break;
+            }
+            if runs[i..i + p]
+                .iter()
+                .any(|r| matches!(r.motif_key, MotifKey::Trunc))
+            {
+                continue;
+            }
+            let mut reps = 1usize;
+            while i + (reps + 1) * p <= runs.len()
+                && (0..p).all(|j| {
+                    runs[i + reps * p + j].motif_key == runs[i + j].motif_key
+                })
+            {
+                reps += 1;
+            }
+            let span = p * reps;
+            if reps >= 2 && span >= 6 && span > best_span {
+                best_period = p;
+                best_reps = reps;
+                best_span = span;
+            }
+        }
+
+        if best_period > 0 {
+            let motif_slice = &runs[i..i + best_period];
+            let inner = motif_slice
+                .iter()
+                .map(|r| r.motif_label.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let total_motif_ops: usize =
+                runs[i..i + best_span].iter().map(|r| r.raw_ops).sum();
+            let kind = if motif_slice.iter().any(|r| r.tok.kind == "op-sig") {
+                "op-sig"
+            } else if motif_slice.iter().any(|r| r.tok.kind == "op-hash") {
+                "op-hash"
+            } else if motif_slice.iter().all(|r| r.tok.kind == "op-push") {
+                "op-push"
+            } else {
+                "op"
+            };
+            out.push(AsmToken {
+                kind,
+                text: format!("({inner}) \u{00d7} {best_reps}"),
+                op: None,
+                push_hex: None,
+                push_bytes: None,
+                push_explain: Some(format!(
+                    "Repeating {best_period}-step pattern ({inner}) folded {} times ({} ops total; switch to Raw to inspect individual bytes and opcodes).",
+                    fmt_u64(best_reps as u64),
+                    fmt_u64(total_motif_ops as u64),
+                )),
+            });
+            i += best_span;
+        } else {
+            out.push(runs[i].tok.clone());
+            i += 1;
+        }
+    }
+
+    let real_folded_len = out.len();
+    if capped {
+        out.push(AsmToken::note(
+            "op-trunc",
+            format!("... (capped at {MAX_FOLDED_TOKENS} folded groups)"),
+        ));
+    }
+
+    if total_ops >= 24 && real_folded_len * 100 <= total_ops * 75 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 /// Plain-English explanation for a raw Bitcoin Script data push.
 fn explain_push_data(data: &[u8], truncated_raw: bool) -> String {
     if truncated_raw {
@@ -2479,6 +2802,7 @@ fn dissect_input(
                 "op-push",
                 format!("<{} B coinbase payload>", cb_bytes.len()),
             )],
+            folded_asm: None,
             total_ops: 0,
             script_bytes: cb_bytes.len(),
             truncated_ops: 0,
@@ -2543,6 +2867,7 @@ fn dissect_input(
     let mut script_label: Option<String> = None;
     let mut script_explain: Option<String> = None;
     let mut asm = Vec::new();
+    let mut folded_asm: Option<Vec<AsmToken>> = None;
     let mut total_ops = 0usize;
     let mut script_bytes = 0usize;
     let mut truncated_ops = 0usize;
@@ -2660,6 +2985,7 @@ fn dissect_input(
             let (leaf_asm, leaf_ops, leaf_trunc) =
                 disassemble_script(leaf, true);
             asm = leaf_asm;
+            folded_asm = fold_script_tokens(leaf, true);
             total_ops = leaf_ops;
             script_bytes = leaf.len();
             truncated_ops = leaf_trunc;
@@ -2918,6 +3244,7 @@ fn dissect_input(
 
             let (ws_asm, ws_ops, ws_trunc) = disassemble_script(ws, false);
             asm = ws_asm;
+            folded_asm = fold_script_tokens(ws, false);
             total_ops = ws_ops;
             script_bytes = ws.len();
             truncated_ops = ws_trunc;
@@ -3070,6 +3397,7 @@ fn dissect_input(
             }
             let (rs_asm, rs_ops, rs_trunc) = disassemble_script(rs, false);
             asm = rs_asm;
+            folded_asm = fold_script_tokens(rs, false);
             total_ops = rs_ops;
             script_bytes = rs.len();
             truncated_ops = rs_trunc;
@@ -3276,6 +3604,7 @@ fn dissect_input(
         script_label,
         script_explain,
         asm,
+        folded_asm,
         total_ops,
         script_bytes,
         truncated_ops,
@@ -3430,6 +3759,7 @@ fn dissect_output(
     };
 
     let (asm, total_ops, truncated_ops) = disassemble_script(&spk_bytes, false);
+    let folded_asm = fold_script_tokens(&spk_bytes, false);
 
     DissectedOutput {
         index,
@@ -3442,6 +3772,7 @@ fn dissect_output(
         spent: None,
         script_explain,
         asm,
+        folded_asm,
         total_ops,
         script_bytes: spk_bytes.len(),
         truncated_ops,
@@ -5142,5 +5473,76 @@ mod tests {
             max_json_bytes < 120_000,
             "serialized anatomy JSON exceeded 120 KB cap: {max_json_bytes}"
         );
+    }
+
+    #[test]
+    fn fold_script_tokens_compresses_repetitive_pq_scripts_and_skips_short_ones(
+    ) {
+        // Standard P2WPKH (22 bytes) must return None (uncluttered).
+        let p2wpkh = [
+            0x00, 0x14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+            17, 18, 19, 20,
+        ];
+        assert!(fold_script_tokens(&p2wpkh, false).is_none());
+
+        // Synthetic PQ script: 40 x <20B> pushes + OP_CODESEPARATOR + 20 x OP_2DROP + OP_1.
+        let mut s = Vec::new();
+        for i in 0u8..40 {
+            s.push(0x14);
+            s.extend_from_slice(&[i; 20]);
+        }
+        s.push(0xab); // OP_CODESEPARATOR
+        s.extend(std::iter::repeat_n(0x6d, 20)); // OP_2DROP x 20
+        s.push(0x51); // OP_1
+
+        let folded =
+            fold_script_tokens(&s, false).expect("repetitive script folds");
+        assert_eq!(folded.len(), 4);
+        assert_eq!(folded[0].text, "<20B> \u{00d7} 40");
+        assert_eq!(folded[0].kind, "op-push");
+        assert_eq!(folded[1].text, "OP_CODESEPARATOR");
+        assert_eq!(folded[2].text, "OP_2DROP \u{00d7} 20");
+        assert_eq!(folded[2].op.as_deref(), Some("OP_2DROP"));
+        assert_eq!(folded[3].text, "OP_1");
+    }
+
+    #[test]
+    fn fold_script_tokens_collapses_alternating_and_multi_step_motifs() {
+        // Real PQB / Grind-PQ pattern: alternating <9B> <20B> pairs + repeating
+        // (OP_HASH160 <20B> OP_EQUALVERIFY) verification rungs.
+        let mut s = Vec::new();
+        s.push(0x74); // OP_DEPTH
+        for i in 0u8..40 {
+            s.push(0x09);
+            s.extend_from_slice(&[0x30; 9]);
+            s.push(0x14);
+            s.extend_from_slice(&[i; 20]);
+        }
+        for i in 0u8..5 {
+            s.push(0xa9); // OP_HASH160
+            s.push(0x14);
+            s.extend_from_slice(&[i.wrapping_add(0x80); 20]);
+            s.push(0x88); // OP_EQUALVERIFY
+        }
+        s.push(0x51); // OP_1
+
+        let folded =
+            fold_script_tokens(&s, false).expect("motif script should fold");
+        assert_eq!(folded.len(), 4);
+        assert_eq!(folded[0].text, "OP_DEPTH");
+        assert_eq!(folded[1].text, "(<9B> <20B>) \u{00d7} 40");
+        assert_eq!(folded[1].kind, "op-push");
+        assert_eq!(folded[1].push_bytes, None);
+        assert!(folded[1]
+            .push_explain
+            .as_deref()
+            .unwrap_or("")
+            .contains("80 ops total"));
+        assert_eq!(
+            folded[2].text,
+            "(OP_HASH160 <20B> OP_EQUALVERIFY) \u{00d7} 5"
+        );
+        assert_eq!(folded[2].kind, "op-hash");
+        assert_eq!(folded[3].text, "OP_1");
     }
 }

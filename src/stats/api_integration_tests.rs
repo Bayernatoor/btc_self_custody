@@ -279,6 +279,12 @@ impl TestApp {
             rbf_tracker: Arc::new(std::sync::Mutex::new(
                 crate::stats::notable::RbfTracker::default(),
             )),
+            template_registry: Arc::new(std::sync::RwLock::new(
+                crate::stats::script_templates::TemplateRegistry::default(),
+            )),
+            novel_script_notifier: Arc::new(
+                crate::stats::script_templates::NovelScriptNotifier::from_env(),
+            ),
             block_ingest_notify: Arc::new(tokio::sync::Notify::new()),
             sse_connections: AtomicUsize::new(0),
             shutdown_tx: tokio::sync::watch::channel(false).0,

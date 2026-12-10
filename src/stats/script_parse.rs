@@ -6,8 +6,11 @@
 //!
 //! - BIP-341 Taproot script-path Ordinals inscription envelopes
 //! - `OP_RETURN` pushdata extraction (including non-minimal `OP_PUSHDATA*`)
+//! - Structural script fingerprinting (normalized opcode-skeleton SHA-256)
 //!
 //! Zero I/O, zero RPC, zero database dependencies.
+
+use sha2::{Digest, Sha256};
 
 /// Parsed Ordinals inscription envelope inside a Taproot script-path witness item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -721,6 +724,464 @@ pub fn classify_pq_script(
     }
 
     None
+}
+
+/// Structural script fingerprinting version. Bump only if canonical
+/// normalization changes so old template hashes never collide silently.
+pub const SCRIPT_FINGERPRINT_VERSION: u32 = 1;
+
+/// Hard cap on distinct fingerprinted script templates collected per transaction.
+/// Real transactions carry 0 or 1; capping at 8 bounds memory and SQLite writes
+/// even on adversarial multi-input transactions.
+pub const MAX_FINGERPRINTS_PER_TX: usize = 8;
+
+/// Maximum length (in bytes) of the folded opcode skeleton preview stored on
+/// `script_templates.skeleton_summary`.
+pub const MAX_SKELETON_SUMMARY_CHARS: usize = 512;
+
+/// Execution context of a fingerprinted Bitcoin script.
+///
+/// Domain-separated in the template hash so identical bytecode executed under
+/// P2WSH (ECDSA, quantum-safe custody) vs Tapscript (`0xc0`, Schnorr, exposed
+/// P2TR key-path) vs bare `scriptPubKey` never collides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScriptContext {
+    P2wsh,
+    Tapscript,
+    Bare,
+    P2sh,
+}
+
+impl ScriptContext {
+    pub const fn domain_byte(self) -> u8 {
+        match self {
+            Self::P2wsh => 0x01,
+            Self::Tapscript => 0x02,
+            Self::Bare => 0x03,
+            Self::P2sh => 0x04,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::P2wsh => "p2wsh",
+            Self::Tapscript => "tapscript",
+            Self::Bare => "bare",
+            Self::P2sh => "p2sh",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::P2wsh => "P2WSH",
+            Self::Tapscript => "Tapscript",
+            Self::Bare => "Bare",
+            Self::P2sh => "P2SH",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Self {
+        match s {
+            "tapscript" => Self::Tapscript,
+            "bare" => Self::Bare,
+            "p2sh" => Self::P2sh,
+            _ => Self::P2wsh,
+        }
+    }
+}
+
+/// Complete structural fingerprint of a matched PQ / Tapscript-VM script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFingerprint {
+    /// 32-char lowercase hex (128-bit prefix of domain-separated SHA-256).
+    pub template_hash: String,
+    pub context: ScriptContext,
+    pub pq_match: PqScriptMatch,
+    /// Compact run-length-folded human-readable opcode skeleton preview
+    /// (capped at [`MAX_SKELETON_SUMMARY_CHARS`] bytes).
+    pub skeleton_summary: String,
+}
+
+/// Deduplicated push into a per-transaction fingerprint vector, capped at
+/// [`MAX_FINGERPRINTS_PER_TX`]. If the same `template_hash` already appears on
+/// an earlier input of the same transaction, keeps the larger `script_bytes`.
+pub fn push_unique_fingerprint(
+    slot: &mut Vec<ScriptFingerprint>,
+    fp: ScriptFingerprint,
+) {
+    if let Some(existing) = slot
+        .iter_mut()
+        .find(|e| e.template_hash == fp.template_hash)
+    {
+        if fp.pq_match.script_bytes > existing.pq_match.script_bytes {
+            *existing = fp;
+        }
+        return;
+    }
+    if slot.len() < MAX_FINGERPRINTS_PER_TX {
+        slot.push(fp);
+    }
+}
+
+/// Compute `(template_hash, skeleton_summary)` for any raw Bitcoin Script in a
+/// single pass using [`next_script_op`].
+///
+/// Canonicalization (`v1`):
+/// - Domain prefix: `b"wehodlbtc:script-tpl:v1\0"` + `context.domain_byte()`.
+/// - Unexecuted Ordinals envelopes (`OP_FALSE OP_IF "ord" ... OP_ENDIF`) collapse
+///   to a single sentinel (`0xF0`) so varying inscription payloads never split a
+///   script template.
+/// - All opcodes (`OP_0`, `OP_1NEGATE`, `OP_1..=OP_16`, and `>= 0x61`) are hashed
+///   verbatim (`0x01 <op>`).
+/// - Data pushes (`0x01..=0x4b`, `OP_PUSHDATA1/2/4`) normalize encoding:
+///   - `1`-byte pushes (e.g. `OP_SIZE <58>` security targets or `OP_PICK <24>`
+///     indices) keep their literal byte (`0x03 <val>`) so parameter changes
+///     produce a distinct template.
+///   - `>= 2`-byte pushes (keys, hashes, timelocks) keep only byte length
+///     (`0x02 <len: u32 LE>`) so per-spend commitments collapse cleanly.
+/// - Malformed/truncated trailing push emits `0xFF <remaining_len: u32 LE>`.
+pub fn fingerprint_script_bytes(
+    script: &[u8],
+    context: ScriptContext,
+) -> (String, String) {
+    const DOMAIN_PREFIX: &[u8] = b"wehodlbtc:script-tpl:v1\0";
+    const TAG_OPCODE: u8 = 0x01;
+    const TAG_PUSH_LEN: u8 = 0x02;
+    const TAG_PUSH_1B: u8 = 0x03;
+    const TAG_ORD_ENVELOPE: u8 = 0xF0;
+    const TAG_TRUNCATED: u8 = 0xFF;
+
+    let is_tapscript = context == ScriptContext::Tapscript;
+    let mut hasher = Sha256::new();
+    hasher.update(DOMAIN_PREFIX);
+    hasher.update([context.domain_byte()]);
+
+    let mut summary = SkeletonSummaryBuilder::new(MAX_SKELETON_SUMMARY_CHARS);
+    let mut pos = 0usize;
+
+    while pos < script.len() {
+        let Some((op, push, next_pos)) = next_script_op(script, pos) else {
+            let rem = (script.len() - pos) as u32;
+            hasher.update([TAG_TRUNCATED]);
+            hasher.update(rem.to_le_bytes());
+            summary.push_token("<TRUNC>");
+            break;
+        };
+
+        // Collapse unexecuted Ordinals envelopes (`OP_FALSE OP_IF "ord" ... OP_ENDIF`).
+        if op == OP_0 {
+            if let Some((op2, _, p2)) = next_script_op(script, next_pos) {
+                if op2 == OP_IF {
+                    if let Some((_, Some(marker), p3)) =
+                        next_script_op(script, p2)
+                    {
+                        if marker == b"ord" {
+                            if let Some((_, after_endif)) =
+                                parse_single_envelope(
+                                    script,
+                                    pos,
+                                    p3,
+                                    script.len(),
+                                )
+                            {
+                                hasher.update([TAG_ORD_ENVELOPE]);
+                                summary.push_token("<ORD>");
+                                pos = after_endif;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if op == OP_0 {
+            hasher.update([TAG_OPCODE, OP_0]);
+            summary.push_token("0");
+        } else if let Some(data) = push {
+            if data.len() == 1 {
+                hasher.update([TAG_PUSH_1B, data[0]]);
+                let mut buf = [0u8; 8];
+                let tok = fmt_1b_push_token(data[0], &mut buf);
+                summary.push_token(tok);
+            } else {
+                let len_u32 = data.len() as u32;
+                hasher.update([TAG_PUSH_LEN]);
+                hasher.update(len_u32.to_le_bytes());
+                let mut buf = [0u8; 16];
+                let tok = fmt_len_push_token(data.len(), &mut buf);
+                summary.push_token(tok);
+            }
+        } else {
+            hasher.update([TAG_OPCODE, op]);
+            let mut buf = [0u8; 8];
+            let tok = short_opcode_token(op, is_tapscript, &mut buf);
+            summary.push_token(tok);
+        }
+
+        pos = next_pos;
+    }
+
+    let digest = hasher.finalize();
+    // 128-bit prefix (16 bytes -> 32 lowercase hex chars): collision-safe and compact.
+    let mut hash_hex = String::with_capacity(32);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &b in &digest[..16] {
+        hash_hex.push(HEX[(b >> 4) as usize] as char);
+        hash_hex.push(HEX[(b & 0x0f) as usize] as char);
+    }
+
+    (hash_hex, summary.finish())
+}
+
+/// Classify a script with [`classify_pq_script`] and, when matched, compute its
+/// canonical [`ScriptFingerprint`] in the same execution context.
+///
+/// Costs zero hashing work on scripts that do not match [`classify_pq_script`].
+pub fn classify_and_fingerprint_pq_script(
+    script: &[u8],
+    context: ScriptContext,
+) -> Option<ScriptFingerprint> {
+    let pq_match =
+        classify_pq_script(script, context == ScriptContext::Tapscript)?;
+    let (template_hash, skeleton_summary) =
+        fingerprint_script_bytes(script, context);
+    Some(ScriptFingerprint {
+        template_hash,
+        context,
+        pq_match,
+        skeleton_summary,
+    })
+}
+
+/// Compact run-length and multi-token motif folding builder for
+/// `script_templates.skeleton_summary`.
+struct SkeletonSummaryBuilder {
+    cap: usize,
+    pass1_truncated: bool,
+    pieces: Vec<String>,
+    cur_tok: String,
+    cur_run: u32,
+}
+
+impl SkeletonSummaryBuilder {
+    const MAX_PASS1_PIECES: usize = 2_048;
+    const MAX_MOTIF_PERIOD: usize = 12;
+
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            pass1_truncated: false,
+            pieces: Vec::with_capacity(64),
+            cur_tok: String::new(),
+            cur_run: 0,
+        }
+    }
+
+    fn push_token(&mut self, tok: &str) {
+        if self.pass1_truncated {
+            return;
+        }
+        if self.cur_run > 0 && self.cur_tok == tok {
+            self.cur_run = self.cur_run.saturating_add(1);
+            return;
+        }
+        self.flush_run();
+        if !self.pass1_truncated {
+            self.cur_tok.clear();
+            self.cur_tok.push_str(tok);
+            self.cur_run = 1;
+        }
+    }
+
+    fn flush_run(&mut self) {
+        if self.cur_run == 0 || self.pass1_truncated {
+            return;
+        }
+        if self.pieces.len() >= Self::MAX_PASS1_PIECES {
+            self.pass1_truncated = true;
+            self.cur_run = 0;
+            return;
+        }
+        let piece = if self.cur_run > 1 {
+            format!("{}\u{00d7}{}", self.cur_tok, self.cur_run)
+        } else {
+            self.cur_tok.clone()
+        };
+        self.pieces.push(piece);
+        self.cur_run = 0;
+    }
+
+    fn finish(mut self) -> String {
+        self.flush_run();
+        let mut out = String::with_capacity(self.cap.min(512));
+        let mut truncated = self.pass1_truncated;
+        let mut i = 0usize;
+
+        while i < self.pieces.len() {
+            let mut best_period = 0usize;
+            let mut best_reps = 0usize;
+            let mut best_span = 0usize;
+
+            for p in 2..=Self::MAX_MOTIF_PERIOD {
+                if i + p * 2 > self.pieces.len() {
+                    break;
+                }
+                let mut reps = 1usize;
+                while i + (reps + 1) * p <= self.pieces.len()
+                    && (0..p).all(|j| {
+                        self.pieces[i + reps * p + j] == self.pieces[i + j]
+                    })
+                {
+                    reps += 1;
+                }
+                let span = p * reps;
+                if reps >= 2 && span >= 6 && span > best_span {
+                    best_period = p;
+                    best_reps = reps;
+                    best_span = span;
+                }
+            }
+
+            let emitted = if best_period > 0 {
+                let inner = self.pieces[i..i + best_period].join(" ");
+                i += best_span;
+                format!("({inner})\u{00d7}{best_reps}")
+            } else {
+                let piece = self.pieces[i].clone();
+                i += 1;
+                piece
+            };
+
+            let sep = if out.is_empty() { 0 } else { 1 };
+            // Reserve 4 bytes for " ..." if we need to truncate cleanly.
+            if out.len() + sep + emitted.len() + 4 > self.cap {
+                truncated = true;
+                break;
+            }
+            if sep == 1 {
+                out.push(' ');
+            }
+            out.push_str(&emitted);
+        }
+
+        if truncated {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str("...");
+        }
+        out
+    }
+}
+
+fn fmt_1b_push_token(b: u8, buf: &mut [u8; 8]) -> &str {
+    use std::io::Write;
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    let _ = write!(cur, "<0x{b:02x}>");
+    let n = cur.position() as usize;
+    std::str::from_utf8(&buf[..n]).unwrap_or("<1B>")
+}
+
+fn fmt_len_push_token(len: usize, buf: &mut [u8; 16]) -> &str {
+    use std::io::Write;
+    let mut cur = std::io::Cursor::new(&mut buf[..]);
+    let _ = write!(cur, "<{len}B>");
+    let n = cur.position() as usize;
+    std::str::from_utf8(&buf[..n]).unwrap_or("<NB>")
+}
+
+fn short_opcode_token(op: u8, is_tapscript: bool, buf: &mut [u8; 8]) -> &str {
+    match op {
+        0x00 => "0",
+        0x4f => "-1",
+        0x50 => "RESERVED",
+        0x51 => "1",
+        0x52 => "2",
+        0x53 => "3",
+        0x54 => "4",
+        0x55 => "5",
+        0x56 => "6",
+        0x57 => "7",
+        0x58 => "8",
+        0x59 => "9",
+        0x5a => "10",
+        0x5b => "11",
+        0x5c => "12",
+        0x5d => "13",
+        0x5e => "14",
+        0x5f => "15",
+        0x60 => "16",
+        0x61 => "NOP",
+        0x63 => "IF",
+        0x64 => "NOTIF",
+        0x67 => "ELSE",
+        0x68 => "ENDIF",
+        0x69 => "VERIFY",
+        0x6a => "RETURN",
+        0x6b => "TOALT",
+        0x6c => "FROMALT",
+        0x6d => "2DROP",
+        0x6e => "2DUP",
+        0x6f => "3DUP",
+        0x70 => "2OVER",
+        0x71 => "2ROT",
+        0x72 => "2SWAP",
+        0x73 => "IFDUP",
+        0x74 => "DEPTH",
+        0x75 => "DROP",
+        0x76 => "DUP",
+        0x77 => "NIP",
+        0x78 => "OVER",
+        0x79 => "PICK",
+        0x7a => "ROLL",
+        0x7b => "ROT",
+        0x7c => "SWAP",
+        0x7d => "TUCK",
+        0x82 => "SIZE",
+        0x87 => "EQUAL",
+        0x88 => "EQUALVERIFY",
+        0x8b => "1ADD",
+        0x8c => "1SUB",
+        0x8f => "NEGATE",
+        0x90 => "ABS",
+        0x91 => "NOT",
+        0x92 => "0NOTEQUAL",
+        0x93 => "ADD",
+        0x94 => "SUB",
+        0x9a => "BOOLAND",
+        0x9b => "BOOLOR",
+        0x9c => "NUMEQUAL",
+        0x9d => "NUMEQUALVERIFY",
+        0x9e => "NUMNOTEQUAL",
+        0x9f => "LESSTHAN",
+        0xa0 => "GREATERTHAN",
+        0xa1 => "LESSTHANOREQUAL",
+        0xa2 => "GREATERTHANOREQUAL",
+        0xa3 => "MIN",
+        0xa4 => "MAX",
+        0xa5 => "WITHIN",
+        0xa6 => "RIPEMD160",
+        0xa7 => "SHA1",
+        0xa8 => "SHA256",
+        0xa9 => "HASH160",
+        0xaa => "HASH256",
+        0xab => "CODESEP",
+        0xac => "CHECKSIG",
+        0xad => "CHECKSIGVERIFY",
+        0xae => "CHECKMULTISIG",
+        0xaf => "CHECKMULTISIGVERIFY",
+        0xb1 => "CLTV",
+        0xb2 => "CSV",
+        0xba if is_tapscript => "CHECKSIGADD",
+        _ => {
+            use std::io::Write;
+            let mut cur = std::io::Cursor::new(&mut buf[..]);
+            let _ = write!(cur, "OP_{op:02x}");
+            let n = cur.position() as usize;
+            std::str::from_utf8(&buf[..n]).unwrap_or("OP")
+        }
+    }
 }
 
 /// True iff `script_sig` consists solely of a single DER-encoded ECDSA
@@ -1535,5 +1996,156 @@ mod tests {
         assert!(!has_taproot_annex(&[&[0x50; 64]])); // 1-item keypath sig is NOT an annex!
         assert!(tapscript_has_op_success(&[0x51, 0xbb, 0x51]));
         assert!(!tapscript_has_op_success(&[0x01, 0xbb, 0x51])); // 0xbb inside pushdata!
+    }
+
+    fn build_synthetic_grind_pq(seed: u8, sig_len_target: u8) -> Vec<u8> {
+        let mut s = Vec::new();
+        for i in 0u8..16 {
+            push_bytes(&mut s, &[seed.wrapping_add(i); 20]);
+        }
+        s.push(OP_CODESEPARATOR);
+        for _ in 0..5 {
+            s.push(OP_SIZE);
+            s.push(0x01);
+            s.push(sig_len_target);
+            s.push(0x9f); // OP_LESSTHAN
+            s.push(0x69); // OP_VERIFY
+            push_bytes(&mut s, &[0x02; 33]);
+            s.push(OP_CHECKSIGVERIFY);
+            s.push(OP_HASH160);
+            s.push(OP_EQUALVERIFY);
+        }
+        s.push(OP_1);
+        s
+    }
+
+    #[test]
+    fn fingerprint_collapses_keys_and_hashes_but_separates_context_and_params()
+    {
+        let s1 = build_synthetic_grind_pq(0x11, 58);
+        let s2 = build_synthetic_grind_pq(0xaa, 58);
+        let fp1 = classify_and_fingerprint_pq_script(&s1, ScriptContext::P2wsh)
+            .expect("s1 should match GrindPqP2wsh");
+        let fp2 = classify_and_fingerprint_pq_script(&s2, ScriptContext::P2wsh)
+            .expect("s2 should match GrindPqP2wsh");
+
+        assert_eq!(fp1.template_hash.len(), 32);
+        assert_eq!(
+            fp1.template_hash, fp2.template_hash,
+            "identical structure with different 20B/33B keys must collapse"
+        );
+        assert_eq!(fp1.skeleton_summary, fp2.skeleton_summary);
+        assert!(
+            fp1.skeleton_summary.contains("<20B>\u{00d7}16"),
+            "folded summary should collapse repeated 20B commitments: {}",
+            fp1.skeleton_summary
+        );
+
+        // Changing 1-byte security parameter (58 -> 56) produces distinct hash.
+        let s3 = build_synthetic_grind_pq(0x11, 56);
+        let fp3 = classify_and_fingerprint_pq_script(&s3, ScriptContext::P2wsh)
+            .expect("s3 should match");
+        assert_ne!(
+            fp1.template_hash, fp3.template_hash,
+            "1-byte parameter change must yield a distinct template hash"
+        );
+
+        // Same bytecode executed as Tapscript vs P2WSH must NOT collide.
+        let fp_tap =
+            classify_and_fingerprint_pq_script(&s1, ScriptContext::Tapscript)
+                .expect("tapscript should match TapscriptHashLadder");
+        assert_ne!(fp1.template_hash, fp_tap.template_hash);
+        assert_eq!(fp_tap.pq_match.family, PqScriptFamily::TapscriptHashLadder);
+    }
+
+    #[test]
+    fn fingerprint_normalizes_non_minimal_pushdata_and_ord_envelopes() {
+        // Direct 20B push vs non-minimal OP_PUSHDATA1 20B push must match.
+        let mut a = vec![0x14];
+        a.extend_from_slice(&[0xab; 20]);
+        a.push(OP_HASH160);
+        let mut b = vec![OP_PUSHDATA1, 0x14];
+        b.extend_from_slice(&[0xcd; 20]);
+        b.push(OP_HASH160);
+        let (ha, sa) = fingerprint_script_bytes(&a, ScriptContext::P2wsh);
+        let (hb, sb) = fingerprint_script_bytes(&b, ScriptContext::P2wsh);
+        assert_eq!(ha, hb);
+        assert_eq!(sa, sb);
+
+        // Two Tapscripts with identical logic and different Ordinals payloads collapse.
+        let mut ord1 = vec![OP_0, OP_IF, 0x03, b'o', b'r', b'd', OP_0];
+        push_bytes(&mut ord1, b"hello world");
+        ord1.extend_from_slice(&[OP_ENDIF, OP_1]);
+
+        let mut ord2 = vec![OP_0, OP_IF, 0x03, b'o', b'r', b'd', OP_0];
+        push_bytes(
+            &mut ord2,
+            b"completely different payload of different len!!",
+        );
+        ord2.extend_from_slice(&[OP_ENDIF, OP_1]);
+
+        let (h1, sum1) =
+            fingerprint_script_bytes(&ord1, ScriptContext::Tapscript);
+        let (h2, sum2) =
+            fingerprint_script_bytes(&ord2, ScriptContext::Tapscript);
+        assert_eq!(h1, h2);
+        assert_eq!(sum1, "<ORD> 1");
+        assert_eq!(sum2, "<ORD> 1");
+
+        // Malformed/truncated script must never panic.
+        let truncated = vec![0x20, 0x01, 0x02];
+        let (ht, st) =
+            fingerprint_script_bytes(&truncated, ScriptContext::Bare);
+        assert_eq!(ht.len(), 32);
+        assert_eq!(st, "<TRUNC>");
+    }
+
+    #[test]
+    fn push_unique_fingerprint_dedups_and_caps() {
+        let s1 = build_synthetic_grind_pq(0x01, 58);
+        let fp1 = classify_and_fingerprint_pq_script(&s1, ScriptContext::P2wsh)
+            .unwrap();
+        let mut list = Vec::new();
+        push_unique_fingerprint(&mut list, fp1.clone());
+        push_unique_fingerprint(&mut list, fp1);
+        assert_eq!(
+            list.len(),
+            1,
+            "duplicate template_hash in same tx must dedup"
+        );
+
+        for param in 1u8..20 {
+            let s = build_synthetic_grind_pq(0x02, param);
+            let fp =
+                classify_and_fingerprint_pq_script(&s, ScriptContext::P2wsh)
+                    .unwrap();
+            push_unique_fingerprint(&mut list, fp);
+        }
+        assert_eq!(list.len(), MAX_FINGERPRINTS_PER_TX);
+    }
+
+    #[test]
+    fn skeleton_summary_folds_repeating_multi_token_motifs() {
+        // Alternating <9B> <20B> pairs (PQB v1 / Grind-PQ) and 3-token
+        // <9B> 1 <20B> tuples should collapse cleanly without altering hashes.
+        let mut pair_script = Vec::new();
+        for i in 0u8..25 {
+            push_bytes(&mut pair_script, &[0x30; 9]);
+            push_bytes(&mut pair_script, &[i; 20]);
+        }
+        pair_script.push(OP_1);
+        let (_, summary_pair) =
+            fingerprint_script_bytes(&pair_script, ScriptContext::Bare);
+        assert_eq!(summary_pair, "(<9B> <20B>)\u{00d7}25 1");
+
+        let mut triple_script = Vec::new();
+        for i in 0u8..12 {
+            push_bytes(&mut triple_script, &[0x30; 9]);
+            triple_script.push(OP_1);
+            push_bytes(&mut triple_script, &[i; 20]);
+        }
+        let (_, summary_triple) =
+            fingerprint_script_bytes(&triple_script, ScriptContext::Bare);
+        assert_eq!(summary_triple, "(<9B> 1 <20B>)\u{00d7}12");
     }
 }

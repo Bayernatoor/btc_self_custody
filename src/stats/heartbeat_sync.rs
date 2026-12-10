@@ -248,6 +248,11 @@ impl TxFlags {
     /// Separated from `QUANTUM_SAFE` because `P2TR` exposes a secp256k1 key-path
     /// and BitVM2 uses Winternitz OTS for state passing, not PQ custody.
     pub const TAPSCRIPT_VM: u32 = 1 << 26;
+    /// Novel structural script template modifier: set when a transaction's
+    /// fingerprinted witness/script template had `< 5` prior sightings across
+    /// chain history (after historical backfill readiness). Modifier only —
+    /// preserves the underlying `QUANTUM_SAFE` / `TAPSCRIPT_VM` primary type.
+    pub const NOVEL_SCRIPT: u32 = 1 << 27;
 
     pub const fn new(bits: u32) -> Self {
         Self(bits)

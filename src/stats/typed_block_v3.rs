@@ -539,6 +539,8 @@ pub fn parse_typed_block_v3(
         let mut view_max_inscription_bytes = 0u64;
         let mut view_inscription_mime: Option<String> = None;
         let mut view_pq_match: Option<script_parse::PqScriptMatch> = None;
+        let mut view_script_fingerprints: Vec<script_parse::ScriptFingerprint> =
+            Vec::new();
         let mut view_nonstandard_reasons: Vec<&'static str> = Vec::new();
 
         if let Some(vins) = vins_opt {
@@ -801,15 +803,19 @@ pub fn parse_typed_block_v3(
                                                     );
                                                 }
                                                 if leaf_script.len() >= 300 {
-                                                    if let Some(m) =
-                                                        script_parse::classify_pq_script(
+                                                    if let Some(fp) =
+                                                        script_parse::classify_and_fingerprint_pq_script(
                                                             leaf_script,
-                                                            true,
+                                                            script_parse::ScriptContext::Tapscript,
                                                         )
                                                     {
                                                         script_parse::update_pq_match(
                                                             &mut view_pq_match,
-                                                            m,
+                                                            fp.pq_match,
+                                                        );
+                                                        script_parse::push_unique_fingerprint(
+                                                            &mut view_script_fingerprints,
+                                                            fp,
                                                         );
                                                     }
                                                 }
@@ -852,17 +858,48 @@ pub fn parse_typed_block_v3(
                             if ws_len >= 300 {
                                 let ws_bytes = &decoded_items[stack_items];
                                 if !ws_bytes.is_empty() {
-                                    if let Some(m) =
-                                        script_parse::classify_pq_script(
-                                            ws_bytes, false,
+                                    if let Some(fp) =
+                                        script_parse::classify_and_fingerprint_pq_script(
+                                            ws_bytes,
+                                            script_parse::ScriptContext::P2wsh,
                                         )
                                     {
                                         script_parse::update_pq_match(
                                             &mut view_pq_match,
-                                            m,
+                                            fp.pq_match,
+                                        );
+                                        script_parse::push_unique_fingerprint(
+                                            &mut view_script_fingerprints,
+                                            fp,
                                         );
                                     }
                                 }
+                            }
+                        }
+                    }
+                } else if prevout_script_type == Some(PrevoutScriptType::P2sh)
+                    && scriptsig_bytes.len() >= 300
+                {
+                    if let Some(redeem) =
+                        super::script_templates::last_push_slice(
+                            &scriptsig_bytes,
+                        )
+                    {
+                        if redeem.len() >= 300 {
+                            if let Some(fp) =
+                                script_parse::classify_and_fingerprint_pq_script(
+                                    redeem,
+                                    script_parse::ScriptContext::P2sh,
+                                )
+                            {
+                                script_parse::update_pq_match(
+                                    &mut view_pq_match,
+                                    fp.pq_match,
+                                );
+                                script_parse::push_unique_fingerprint(
+                                    &mut view_script_fingerprints,
+                                    fp,
+                                );
                             }
                         }
                     }
@@ -1102,12 +1139,19 @@ pub fn parse_typed_block_v3(
                         }
                     }
                     if !is_op_return && raw_spk.len() >= 300 {
-                        if let Some(m) =
-                            script_parse::classify_pq_script(&raw_spk, false)
+                        if let Some(fp) =
+                            script_parse::classify_and_fingerprint_pq_script(
+                                &raw_spk,
+                                script_parse::ScriptContext::Bare,
+                            )
                         {
                             script_parse::update_pq_match(
                                 &mut view_pq_match,
-                                m,
+                                fp.pq_match,
+                            );
+                            script_parse::push_unique_fingerprint(
+                                &mut view_script_fingerprints,
+                                fp,
                             );
                         }
                     }
@@ -1191,6 +1235,7 @@ pub fn parse_typed_block_v3(
                 stripped_size,
                 is_confirmed: true,
                 pq_match: view_pq_match,
+                script_fingerprints: view_script_fingerprints,
                 nonstandard_reasons: view_nonstandard_reasons,
             });
         }

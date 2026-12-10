@@ -185,6 +185,7 @@ for (let i = 0; i < PAYLOADS.length; i++) {
 // this file would stay green while it happened.
 const BRANCHES = [
     ['quantum_safe',  { quantum_safe: true, value: 10000 },                 'PQ SCRIPT',         'text-[#2dd4bf] font-bold shrink-0'],
+    ['quantum_safe',  { quantum_safe: true, novel_script: true, value: 10000 }, 'NEW SCRIPT',    'px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 shrink-0'],
     ['tapscript_vm',  { tapscript_vm: true, value: 50000 },                 'BITVM / TAPSCRIPT', 'text-[#818cf8] font-bold shrink-0'],
     ['dormant_coin',  { dormant_coin: true, value: 5000000000 },            'DORMANT',           'text-[#fbbf24] font-bold shrink-0'],
     ['non_standard',  { non_standard: true, value: 25000 },                 'NON-STD',      'text-[#fb7185] font-bold shrink-0'],

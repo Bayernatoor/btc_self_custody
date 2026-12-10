@@ -2616,6 +2616,7 @@ mod tests {
             coin_age_blocks: 0,
             nonstandard_reason: None,
             detail_meta: None,
+            ..Default::default()
         };
         let (main, sub, quote) = format_wire_entry(&tx);
         assert_eq!(main, "\"Hello Bitcoin\"");

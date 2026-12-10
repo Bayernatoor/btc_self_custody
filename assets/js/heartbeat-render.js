@@ -289,6 +289,9 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
             'op_return_msg': 'OP_RETURN MESSAGE'
         };
         lines.push(typeLabels[blip.notableType] || blip.notableType.toUpperCase());
+        if (blip.novelScript) {
+            lines.push('NEW SCRIPT TEMPLATE (RARE)');
+        }
         // Show USD value for value-centric types (not op_return or fee_outlier where USD is noise)
         if (blip.valueUsd && blip.valueUsd > 100
             && blip.notableType !== 'op_return_msg'

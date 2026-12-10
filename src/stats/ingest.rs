@@ -291,6 +291,7 @@ pub(crate) async fn poll_new_blocks(
     if !atomic_parsed.is_empty() {
         let pool_bg = pool.clone();
         let peel_bg = Arc::clone(&state.peel_tracker);
+        let tpl_bg = Arc::clone(&state.template_registry);
         let _ = tokio::task::spawn_blocking(move || {
             let Ok(conn) = pool_bg.get() else {
                 tracing::error!("Poll: DB pool error during atomic block commit");
@@ -302,6 +303,7 @@ pub(crate) async fn poll_new_blocks(
                     parsed,
                     live_price,
                     &peel_bg,
+                    Some(&tpl_bg),
                 ) {
                     Ok(stats) => {
                         if stats.notable_upserted > 0
@@ -356,6 +358,7 @@ pub(crate) async fn poll_new_blocks(
                     &b.hash,
                     live_price,
                     &state.peel_tracker,
+                    Some(&state.template_registry),
                 )
                 .await;
             }
@@ -849,6 +852,7 @@ pub async fn backfill_gaps(state: &Arc<StatsState>) {
                 hash,
                 live_price,
                 &state.peel_tracker,
+                Some(&state.template_registry),
             )
             .await;
         }

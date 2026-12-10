@@ -47,7 +47,8 @@ export function decodeTxFlags(bits) {
         dormantCoin: (b & (1 << 20)) !== 0,
         nonStandard: (b & (1 << 21)) !== 0,
         quantumSafe: (b & (1 << 22)) !== 0,
-        tapscriptVm: (b & (1 << 26)) !== 0
+        tapscriptVm: (b & (1 << 26)) !== 0,
+        novelScript: (b & (1 << 27)) !== 0
     };
 }
 
@@ -65,7 +66,8 @@ function notableFlags(tx) {
         dormantCoin: !!tx.dormant_coin || nt === 'dormant_coin' || (b & (1 << 20)) !== 0,
         nonStandard: !!tx.non_standard || nt === 'non_standard' || (b & (1 << 21)) !== 0,
         quantumSafe: !!tx.quantum_safe || nt === 'quantum_safe' || (b & (1 << 22)) !== 0,
-        tapscriptVm: !!tx.tapscript_vm || nt === 'tapscript_vm' || (b & (1 << 26)) !== 0
+        tapscriptVm: !!tx.tapscript_vm || nt === 'tapscript_vm' || (b & (1 << 26)) !== 0,
+        novelScript: !!tx.novel_script || (b & (1 << 27)) !== 0
     };
 }
 
@@ -623,6 +625,7 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
         bobPhase: jitter * Math.PI * 2,
         whale: flags.whale,
         feeOutlier: flags.feeOutlier,
+        novelScript: flags.novelScript,
         notableType: notableType,
         valueUsd: tx.value_usd || 0,
         opReturnText: tx.op_return_text || '',
@@ -665,6 +668,7 @@ export function updateBlipMetadata(blip, tx) {
     blip.height = (blip.stackY || 0) + newH;
     blip.whale = flags.whale;
     blip.feeOutlier = flags.feeOutlier;
+    blip.novelScript = flags.novelScript || !!blip.novelScript;
     blip.notableType = notableType;
     if (tx.value_usd) blip.valueUsd = tx.value_usd;
     if (tx.op_return_text) blip.opReturnText = tx.op_return_text;
@@ -3554,19 +3558,32 @@ function _buildNotableRow(tx) {
         ? _feedSpan('text-white/40 text-[10px] shrink-0', '\u2713', 'Confirmed')
         : null;
 
+    var isNovelScript = flags.novelScript;
     var labelNodes, feedType;
     if (isQuantumSafe) {
         feedType = 'quantum_safe';
-        labelNodes = [
-            _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
-            _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
-        ];
+        labelNodes = isNovelScript
+            ? [
+                _feedSpan('px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 shrink-0', 'NEW SCRIPT', 'Rare or first-seen structural script template'),
+                _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
+                _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
+            ]
+            : [
+                _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
+                _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
+            ];
     } else if (isTapscriptVm) {
         feedType = 'tapscript_vm';
-        labelNodes = [
-            _feedSpan('text-[#818cf8] font-bold shrink-0', 'BITVM / TAPSCRIPT'),
-            _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
-        ];
+        labelNodes = isNovelScript
+            ? [
+                _feedSpan('px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 shrink-0', 'NEW SCRIPT', 'Rare or first-seen structural script template'),
+                _feedSpan('text-[#818cf8] font-bold shrink-0', 'BITVM / TAPSCRIPT'),
+                _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
+            ]
+            : [
+                _feedSpan('text-[#818cf8] font-bold shrink-0', 'BITVM / TAPSCRIPT'),
+                _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
+            ];
     } else if (isDormantCoin) {
         feedType = 'dormant_coin';
         labelNodes = [

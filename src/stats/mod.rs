@@ -50,6 +50,8 @@ pub mod rpc_cache;
 #[cfg(feature = "ssr")]
 pub mod script_parse;
 #[cfg(feature = "ssr")]
+pub mod script_templates;
+#[cfg(feature = "ssr")]
 pub mod startup;
 #[cfg(feature = "ssr")]
 pub mod tx_anatomy;
