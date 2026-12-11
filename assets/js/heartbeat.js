@@ -4,7 +4,7 @@
 
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
 import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
-import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, clampViewOffsetY } from './heartbeat-interaction.js';
+import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY } from './heartbeat-interaction.js';
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
@@ -316,6 +316,7 @@ window.initHeartbeat = function(canvasId) {
             _ctrlCache.zoomText = zoomText;
             var zl = document.getElementById('heartbeat-zoom-label');
             if (zl) zl.textContent = zoomText;
+            syncZoomPopover(s);
         }
         var isPaused = !!s.paused;
         if (isPaused !== _ctrlCache.paused) {
@@ -1447,6 +1448,8 @@ window.destroyHeartbeat = function() {
     _hb._histMaxReached = false;
     _hb._histTipHeight = 0;
     _hb._histFetchCooldownUntil = 0;
+    stopZoomAnim();
+    stopZoomHold();
     stopMomentum();
     if (_hb.rafId) cancelAnimationFrame(_hb.rafId);
     if (_hb._flashTimer) clearTimeout(_hb._flashTimer);
@@ -2280,6 +2283,8 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
 
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(false);
     _hb._intro = null;
+    stopZoomAnim();
+    stopZoomHold();
     stopMomentum();
 
     // Park live state when transitioning from 'live' -> 'history'
@@ -2376,6 +2381,8 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
 window.hbV2ExitHistoryMode = function() {
     var _hb = getState();
     if (!_hb || _hb._viewMode !== 'history') return false;
+    stopZoomAnim();
+    stopZoomHold();
     stopMomentum();
 
     _hb._fetchGen = (_hb._fetchGen || 0) + 1;

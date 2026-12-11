@@ -1420,3 +1420,62 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
     animation: none;
   }
 }
+
+/* Heartbeat zoom popover logarithmic slider */
+.hb-zoom-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+  outline: none;
+}
+.hb-zoom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f7931a;
+  border: 2px solid #071320;
+  box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.65);
+  cursor: pointer;
+}
+.hb-zoom-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f7931a;
+  border: 2px solid #071320;
+  box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.65);
+  cursor: pointer;
+}
+.hb-zoom-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(247, 147, 26, 0.45);
+}
+
+/* Scale up the Heartbeat Pinned TX overlay only on large, tall desktop displays
+   (>= 1280x920) so 13-14" laptops stay compact and preserve canvas breathing room. */
+@media (min-width: 1280px) and (min-height: 920px) {
+  #heartbeat-pinned-tx-panel {
+    max-width: 80rem;
+    font-size: 0.875rem;
+  }
+  #heartbeat-pinned-tx-panel .hb-pinned-header {
+    padding: 0.875rem 1.5rem;
+  }
+  #heartbeat-pinned-tx-panel .hb-pinned-grid {
+    min-height: 168px;
+  }
+  #heartbeat-pinned-tx-panel .hb-pinned-col {
+    padding: 1.375rem 1.5rem;
+    gap: 1.25rem;
+  }
+  #heartbeat-pinned-tx-panel .hb-pinned-vitals-grid {
+    row-gap: 1.125rem;
+    column-gap: 1.25rem;
+  }
+  #heartbeat-pinned-tx-panel .hb-pinned-extra-out {
+    display: flex;
+  }
+}

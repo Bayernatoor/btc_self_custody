@@ -3570,6 +3570,58 @@ runScenario('36. Notables X-Ray sub-filters (PQ Script / Tapscript VM / New Scri
     sLod._spotlightXray = 0;
 });
 
+runScenario('37. Trackpad pinch scaling, horizontal two-finger pan, log zoom slider, and 1.5x animated zoom steps', () => {
+    // 37a: Trackpad pinch (ctrlKey=true) scales ~5x stronger per deltaY unit than wheel scroll
+    const pinchIn = interaction.computeWheelAction({ ctrlKey: true, shiftKey: false, deltaMode: 0, deltaX: 0, deltaY: -10 });
+    const wheelIn = interaction.computeWheelAction({ ctrlKey: false, shiftKey: false, deltaMode: 0, deltaX: 0, deltaY: -10 });
+    assert(pinchIn.kind === 'zoom' && wheelIn.kind === 'zoom', '37a: both pinch and wheel should zoom');
+    assert(pinchIn.factor > 1.08 && wheelIn.factor > 1.01 && pinchIn.factor > wheelIn.factor * 1.05,
+        `37a: pinch factor (${pinchIn.factor.toFixed(4)}) must be noticeably stronger than wheel (${wheelIn.factor.toFixed(4)})`);
+
+    // 37b: Firefox line-mode wheel (deltaMode=1) scales up deltaY cleanly
+    const lineZoom = interaction.computeWheelAction({ ctrlKey: false, shiftKey: false, deltaMode: 1, deltaX: 0, deltaY: -3 });
+    assert(lineZoom.kind === 'zoom' && lineZoom.factor > 1.08,
+        `37b: line-mode wheel should scale deltaY by 16x, got ${lineZoom.factor.toFixed(4)}`);
+
+    // 37c: Two-finger horizontal swipe pans instead of zooming on accidental deltaY drift
+    const hSwipe = interaction.computeWheelAction({ ctrlKey: false, shiftKey: false, deltaMode: 0, deltaX: 28, deltaY: 4 });
+    assert(hSwipe.kind === 'pan' && hSwipe.dx === 28,
+        `37c: horizontal trackpad swipe must pan (got ${JSON.stringify(hSwipe)})`);
+
+    // 37d: Shift+wheel handles macOS deltaX swap as horizontal pan
+    const shiftPan = interaction.computeWheelAction({ ctrlKey: false, shiftKey: true, deltaMode: 0, deltaX: -50, deltaY: 0 });
+    assert(shiftPan.kind === 'pan' && shiftPan.dx === -40,
+        `37d: Shift+wheel with macOS deltaX must pan (got ${JSON.stringify(shiftPan)})`);
+
+    // 37e: Logarithmic zoom slider round-trip across [0.012, 50.0]
+    assert(interaction.zoomToSliderPos(0.012, 0.012, 50.0) === 0, '37e: minZoom maps to 0');
+    assert(interaction.zoomToSliderPos(50.0, 0.012, 50.0) === 1000, '37e: maxZoom maps to 1000');
+    const pos16 = interaction.zoomToSliderPos(1.6, 0.012, 50.0);
+    const rt16 = interaction.sliderPosToZoom(pos16, 0.012, 50.0);
+    assert(Math.abs(rt16 - 1.6) < 0.03, `37e: log slider round-trip for 1.6x got ${rt16}`);
+
+    // 37f: 1.5x zoomIn/zoomOut steps compound cleanly on rapid clicks and finish via rAF
+    const s = resetState({ virtualX: 500, viewOffset: 0, zoom: 1.6, width: 1200, height: 600 });
+    s.minZoom = 0.012;
+    s.maxZoom = 50.0;
+    interaction.handleControlClick('zoomIn');
+    assert(Math.abs((s._zoomAnimTarget || s.zoom) - 2.4) < 0.05,
+        `37f: first zoomIn from 1.6x should target 2.4x (got target=${s._zoomAnimTarget}, zoom=${s.zoom})`);
+    // Rapid second click compounds off _zoomAnimTarget (2.4 * 1.5 = 3.6)
+    interaction.handleControlClick('zoomIn');
+    assert(Math.abs((s._zoomAnimTarget || s.zoom) - 3.6) < 0.05,
+        `37f: rapid second zoomIn should compound to 3.6x (got target=${s._zoomAnimTarget}, zoom=${s.zoom})`);
+    // Step rAF past 110ms animation duration
+    const futureTs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) + 500;
+    while (rafQueue.length > 0) {
+        const [, cb] = rafQueue.shift();
+        cb(futureTs);
+    }
+    assert(Math.abs(s.zoom - 3.6) < 0.05, `37f: zoom should settle at 3.6x after animation, got ${s.zoom}`);
+    interaction.stopZoomAnim();
+    interaction.stopZoomHold();
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

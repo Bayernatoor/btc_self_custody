@@ -86,6 +86,322 @@ export function stopMomentum() {
     }
 }
 
+// Log-scale zoom slider mapping (0..1000 <-> minZoom..maxZoom)
+export function zoomToSliderPos(zoom, minZoom, maxZoom) {
+    var lo = Math.max(0.001, minZoom || 0.012);
+    var hi = Math.max(lo * 1.01, maxZoom || 50.0);
+    var clamped = Math.max(lo, Math.min(hi, zoom || lo));
+    var t = (Math.log(clamped) - Math.log(lo)) / (Math.log(hi) - Math.log(lo));
+    return Math.round(Math.max(0, Math.min(1, t)) * 1000);
+}
+
+export function sliderPosToZoom(pos, minZoom, maxZoom) {
+    var lo = Math.max(0.001, minZoom || 0.012);
+    var hi = Math.max(lo * 1.01, maxZoom || 50.0);
+    var t = Math.max(0, Math.min(1, (Number(pos) || 0) / 1000));
+    return Math.exp(Math.log(lo) + t * (Math.log(hi) - Math.log(lo)));
+}
+
+// Classify a wheel/trackpad event into either horizontal pan or cursor-anchored zoom.
+// Trackpad pinch emits synthetic wheel events with ctrlKey=true and ~8-10x smaller
+// deltaY values than a mouse wheel notch, so pinch uses a higher exponential gain.
+export function computeWheelAction(e) {
+    var scale = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+    var dx = (e.deltaX || 0) * scale;
+    var dy = (e.deltaY || 0) * scale;
+
+    if (e.ctrlKey) {
+        var pinchDelta = Math.exp(-dy * 0.009);
+        return { kind: 'zoom', factor: Math.max(0.45, Math.min(2.25, pinchDelta)) };
+    }
+    if (e.shiftKey) {
+        // macOS shifts vertical wheel into deltaX when Shift is held; handle both.
+        var panDelta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+        return { kind: 'pan', dx: panDelta * 0.8 };
+    }
+    if (Math.abs(dx) > Math.abs(dy) * 1.2 && Math.abs(dx) > 0.5) {
+        // Trackpad two-finger horizontal swipe pans naturally instead of triggering zoom.
+        return { kind: 'pan', dx: dx };
+    }
+    var wheelDelta = Math.exp(-dy * 0.0018);
+    return { kind: 'zoom', factor: Math.max(0.5, Math.min(2.0, wheelDelta)) };
+}
+
+export function stopZoomAnim() {
+    var _hb = getState();
+    if (!_hb) return;
+    if (_hb._zoomAnimRaf) {
+        cancelAnimationFrame(_hb._zoomAnimRaf);
+        _hb._zoomAnimRaf = null;
+    }
+    _hb._zoomAnimTarget = null;
+}
+
+export function stopZoomHold() {
+    var _hb = getState();
+    if (!_hb) return;
+    if (_hb._zoomHoldTimer) {
+        clearTimeout(_hb._zoomHoldTimer);
+        _hb._zoomHoldTimer = null;
+    }
+    if (_hb._zoomHoldRaf) {
+        cancelAnimationFrame(_hb._zoomHoldRaf);
+        _hb._zoomHoldRaf = null;
+    }
+}
+
+function applyZoomAt(_hb, nextZoom, anchorX) {
+    if (!_hb || !(_hb.zoom > 0)) return;
+    var ax = typeof anchorX === 'number' ? anchorX : ((_hb.width || 0) / 2);
+    var vx = canvasToVirtual(ax);
+    _hb.zoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, nextZoom));
+    _hb.viewOffset = vx - ax / _hb.zoom;
+    clampViewOffsetY(_hb);
+    if (_hb._focusedBlock) {
+        _hb._focusedBlock = null;
+        _hb.hoveredBlock = null;
+    }
+    checkAutoFollow();
+}
+
+export function animateZoomTo(targetZoom, anchorX, durationMs) {
+    var _hb = getState();
+    if (!_hb || !(_hb.zoom > 0)) return;
+    stopZoomAnim();
+    stopMomentum();
+    if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
+    _hb._intro = null;
+
+    var clamped = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, targetZoom));
+    var ax = typeof anchorX === 'number' ? anchorX : ((_hb.width || 0) / 2);
+    var reduced = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!(durationMs > 0) || reduced || typeof requestAnimationFrame !== 'function') {
+        applyZoomAt(_hb, clamped, ax);
+        return;
+    }
+
+    var startZoom = _hb.zoom;
+    if (Math.abs(clamped - startZoom) / Math.max(startZoom, 0.001) < 0.002) {
+        applyZoomAt(_hb, clamped, ax);
+        return;
+    }
+
+    var startLog = Math.log(startZoom);
+    var endLog = Math.log(clamped);
+    var anchorVx = canvasToVirtual(ax);
+    var startTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    _hb._zoomAnimTarget = clamped;
+
+    function tick(ts) {
+        var s = getState();
+        if (!s || !s._zoomAnimRaf) return;
+        var nowTs = typeof ts === 'number'
+            ? ts
+            : ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+        var rawT = (nowTs - startTs) / durationMs;
+        var t = Math.max(0, Math.min(1, rawT));
+        var eased = 1 - Math.pow(1 - t, 3);
+        var z = Math.exp(startLog + (endLog - startLog) * eased);
+        s.zoom = Math.max(s.minZoom, Math.min(s.maxZoom, z));
+        s.viewOffset = anchorVx - ax / s.zoom;
+        clampViewOffsetY(s);
+        if (s._focusedBlock) {
+            s._focusedBlock = null;
+            s.hoveredBlock = null;
+        }
+        checkAutoFollow();
+        if (t >= 1) {
+            s._zoomAnimRaf = null;
+            s._zoomAnimTarget = null;
+            return;
+        }
+        s._zoomAnimRaf = requestAnimationFrame(tick);
+    }
+
+    _hb._zoomAnimRaf = requestAnimationFrame(tick);
+}
+
+function setZoomPopoverOpen(open) {
+    if (typeof document === 'undefined') return;
+    var pop = document.getElementById('heartbeat-zoom-popover');
+    var trigger = document.getElementById('heartbeat-zoom-label');
+    if (!pop) return;
+    pop.classList.toggle('hidden', !open);
+    if (trigger) trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+        var s = getState();
+        if (s) syncZoomPopover(s);
+    }
+}
+
+export function syncZoomPopover(_hb) {
+    if (!_hb || typeof document === 'undefined') return;
+    var pop = document.getElementById('heartbeat-zoom-popover');
+    if (!pop || pop.classList.contains('hidden')) return;
+    var slider = document.getElementById('heartbeat-zoom-slider');
+    if (slider && !_hb._zoomSliderDragging) {
+        slider.value = String(zoomToSliderPos(_hb.zoom, _hb.minZoom, _hb.maxZoom));
+    }
+    var readout = document.getElementById('heartbeat-zoom-popover-val');
+    if (readout) {
+        readout.textContent = _hb.zoom.toFixed(_hb.zoom < 1 ? 2 : 1) + 'x';
+    }
+    var presets = pop.querySelectorAll('[data-hb-zoom-preset]');
+    for (var i = 0; i < presets.length; i++) {
+        var btn = presets[i];
+        var raw = btn.getAttribute('data-hb-zoom-preset');
+        var num = raw && raw !== 'fit' ? parseFloat(raw) : NaN;
+        var active = !isNaN(num) && Math.abs(_hb.zoom - num) / Math.max(num, 0.01) < 0.14;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.classList.toggle('bg-[#f7931a]/20', active);
+        btn.classList.toggle('text-[#fdba74]', active);
+        btn.classList.toggle('border-[#f7931a]/50', active);
+        btn.classList.toggle('bg-white/[0.05]', !active);
+        btn.classList.toggle('text-white/80', !active);
+        btn.classList.toggle('border-white/10', !active);
+    }
+}
+
+// Bind press-and-hold continuous zoom (mouse, trackpad, touch) + quick-click 1.5x step
+// + keyboard Enter/Space click on a zoom button.
+function bindHoldZoomButton(btn, dir) {
+    if (!btn) return;
+    var held = false;
+    var suppressClickUntil = 0;
+
+    function startHoldLoop() {
+        var s = getState();
+        if (!s) return;
+        held = true;
+        s._zoomHoldTimer = null;
+        if (s._reveal && window._hbEndReveal) window._hbEndReveal();
+        s._intro = null;
+        stopZoomAnim();
+        stopMomentum();
+
+        var lastTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        function step(ts) {
+            var cur = getState();
+            if (!cur || !cur._zoomHoldRaf) return;
+            var nowTs = typeof ts === 'number'
+                ? ts
+                : ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+            var dtSec = Math.max(0.004, Math.min(0.05, (nowTs - lastTs) / 1000));
+            lastTs = nowTs;
+            // ~3.15x per second continuous smooth zoom (~2.4s from 1.6x to 25x)
+            var next = cur.zoom * Math.exp(dir * 1.15 * dtSec);
+            applyZoomAt(cur, next, (cur.width || 0) / 2);
+            if ((dir > 0 && cur.zoom >= cur.maxZoom) || (dir < 0 && cur.zoom <= cur.minZoom)) {
+                cur._zoomHoldRaf = null;
+                return;
+            }
+            cur._zoomHoldRaf = requestAnimationFrame(step);
+        }
+        s._zoomHoldRaf = requestAnimationFrame(step);
+    }
+
+    function endHold() {
+        stopZoomHold();
+        if (held) {
+            held = false;
+            suppressClickUntil = Date.now() + 350;
+        }
+    }
+
+    listen(btn, 'pointerdown', function(e) {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        var s = getState();
+        if (!s) return;
+        held = false;
+        stopZoomHold();
+        s._zoomHoldTimer = setTimeout(startHoldLoop, 180);
+    });
+    listen(btn, 'pointerup', endHold);
+    listen(btn, 'pointercancel', endHold);
+    listen(btn, 'pointerleave', endHold);
+    listen(btn, 'contextmenu', function(e) { e.preventDefault(); });
+    listen(window, 'blur', endHold);
+
+    listen(btn, 'click', function(e) {
+        if (Date.now() < suppressClickUntil) {
+            suppressClickUntil = 0;
+            e.preventDefault();
+            return;
+        }
+        handleControlClick(dir > 0 ? 'zoomIn' : 'zoomOut');
+    });
+}
+
+function setupZoomControls() {
+    if (typeof document === 'undefined') return;
+    bindHoldZoomButton(document.getElementById('heartbeat-btn-zoom-out'), -1);
+    bindHoldZoomButton(document.getElementById('heartbeat-btn-zoom-in'), 1);
+
+    var trigger = document.getElementById('heartbeat-zoom-label');
+    var pop = document.getElementById('heartbeat-zoom-popover');
+    var cluster = document.getElementById('heartbeat-zoom-cluster');
+    if (trigger && pop) {
+        listen(trigger, 'click', function(e) {
+            e.stopPropagation();
+            var isOpen = !pop.classList.contains('hidden');
+            setZoomPopoverOpen(!isOpen);
+        });
+        listen(document, 'pointerdown', function(e) {
+            if (pop.classList.contains('hidden')) return;
+            if (cluster && typeof cluster.contains === 'function' && cluster.contains(e.target)) return;
+            setZoomPopoverOpen(false);
+        });
+    }
+
+    var slider = document.getElementById('heartbeat-zoom-slider');
+    if (slider) {
+        listen(slider, 'input', function() {
+            var s = getState();
+            if (!s) return;
+            s._zoomSliderDragging = true;
+            if (s._reveal && window._hbEndReveal) window._hbEndReveal();
+            s._intro = null;
+            stopZoomAnim();
+            stopZoomHold();
+            stopMomentum();
+            var z = sliderPosToZoom(slider.value, s.minZoom, s.maxZoom);
+            applyZoomAt(s, z, (s.width || 0) / 2);
+            syncZoomPopover(s);
+        });
+        var clearDrag = function() {
+            var s = getState();
+            if (s) s._zoomSliderDragging = false;
+        };
+        listen(slider, 'change', clearDrag);
+        listen(slider, 'pointerup', clearDrag);
+        listen(slider, 'blur', clearDrag);
+    }
+
+    if (pop) {
+        var presets = pop.querySelectorAll('[data-hb-zoom-preset]');
+        for (var i = 0; i < presets.length; i++) {
+            (function(btn) {
+                listen(btn, 'click', function() {
+                    var s = getState();
+                    if (!s) return;
+                    var raw = btn.getAttribute('data-hb-zoom-preset');
+                    if (raw === 'fit') {
+                        handleControlClick('fit');
+                    } else {
+                        var target = parseFloat(raw);
+                        if (isFinite(target) && target > 0) {
+                            animateZoomTo(target, (s.width || 0) / 2, 160);
+                        }
+                    }
+                    setZoomPopoverOpen(false);
+                });
+            })(presets[i]);
+        }
+    }
+}
+
 // Pinch-to-zoom helpers
 export function touchDistance(t1, t2) {
     var dx = t1.clientX - t2.clientX;
@@ -244,50 +560,94 @@ export function setupInputHandlers(canvas) {
     // Track listeners for cleanup in destroyHeartbeat
     _hb._listeners = [];
 
-    // Mouse wheel: zoom (centered on cursor). Shift+wheel: pan.
+    // Mouse wheel & trackpad: vertical scroll or ctrlKey pinch zooms on cursor;
+    // Shift+wheel or two-finger horizontal trackpad swipe pans horizontally.
     listen(canvas, 'wheel', function(e) {
         if (!_hb) return;
-        // End an in-progress block reveal or first-load intro so wheel zoom owns the camera.
+        // End an in-progress block reveal, intro, or button zoom animation so wheel owns the camera.
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
         if (_hb._intro) _hb._intro = null;
+        stopZoomAnim();
+        stopZoomHold();
+        stopMomentum();
         e.preventDefault();
 
-        if (e.shiftKey) {
-            // Shift+wheel: horizontal pan
-            _hb.viewOffset += e.deltaY * 0.8 / _hb.zoom;
+        var action = computeWheelAction(e);
+        if (action.kind === 'pan') {
+            _hb.viewOffset += action.dx / _hb.zoom;
             _hb.autoFollow = false;
             checkAutoFollow();
         } else {
-            // Wheel: zoom centered on cursor position
             var rect = canvas.getBoundingClientRect();
             var mx = e.clientX - rect.left;
-            // Virtual x under the cursor before zoom
-            var vxUnderCursor = canvasToVirtual(mx);
-
-            // Apply zoom. Scale the step by the wheel delta (exp) rather than a
-            // fixed factor per event, so it's consistent + fine across devices (a
-            // mouse notch ≈ deltaY 100 → ~12%; a trackpad's many small deltas each
-            // nudge a little instead of compounding to a big jump). Clamp so one
-            // large delta can't leap multiple increments.
-            var zoomDelta = Math.exp(-e.deltaY * 0.0012);
-            zoomDelta = Math.max(0.5, Math.min(2, zoomDelta));
-            _hb.zoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb.zoom * zoomDelta));
-
-            // Adjust viewOffset so the virtual point under cursor stays put
-            _hb.viewOffset = vxUnderCursor - mx / _hb.zoom;
-            // Re-clamp vertical pan: zooming out shrinks the reachable range, so a
-            // prior vertical pan could otherwise strand the timeline off-screen.
-            clampViewOffsetY(_hb);
-
-            // Keep LIVE engaged if the live tip remains visibly inside the canvas;
-            // disengage cleanly if zooming aimed off-screen into older history.
-            if (_hb._focusedBlock) {
-                _hb._focusedBlock = null;
-                _hb.hoveredBlock = null;
-            }
-            checkAutoFollow();
+            applyZoomAt(_hb, _hb.zoom * action.factor, mx);
         }
     }, { passive: false });
+
+    // Safari macOS native trackpad pinch (1:1 scale, prevents browser page zoom).
+    listen(canvas, 'gesturestart', function(e) {
+        if (!_hb) return;
+        e.preventDefault();
+        if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
+        if (_hb._intro) _hb._intro = null;
+        stopZoomAnim();
+        stopZoomHold();
+        stopMomentum();
+        var rect = canvas.getBoundingClientRect();
+        _hb._gestureActive = true;
+        _hb._gestureStartZoom = _hb.zoom;
+        _hb._gestureAnchorX = (typeof e.clientX === 'number' ? e.clientX - rect.left : _hb.width / 2);
+        _hb._gestureAnchorVx = canvasToVirtual(_hb._gestureAnchorX);
+    }, { passive: false });
+
+    listen(canvas, 'gesturechange', function(e) {
+        if (!_hb || !_hb._gestureActive) return;
+        e.preventDefault();
+        var scale = typeof e.scale === 'number' && e.scale > 0 ? e.scale : 1;
+        var nextZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb._gestureStartZoom * scale));
+        _hb.zoom = nextZoom;
+        _hb.viewOffset = _hb._gestureAnchorVx - _hb._gestureAnchorX / nextZoom;
+        clampViewOffsetY(_hb);
+        if (_hb._focusedBlock) {
+            _hb._focusedBlock = null;
+            _hb.hoveredBlock = null;
+        }
+        checkAutoFollow();
+    }, { passive: false });
+
+    listen(canvas, 'gestureend', function(e) {
+        if (!_hb) return;
+        if (_hb._gestureActive) {
+            e.preventDefault();
+            _hb._gestureActive = false;
+        }
+    }, { passive: false });
+
+    // Double-click empty canvas space to zoom in 2.5x toward cursor (Alt/Shift zooms out).
+    listen(canvas, 'dblclick', function(e) {
+        if (!_hb) return;
+        var rect = canvas.getBoundingClientRect();
+        var mx = e.clientX - rect.left;
+        var my = e.clientY - rect.top;
+        // Ignore clicks on bricks, block spikes, or canvas control buttons.
+        if (_hb._ctrlBtns) {
+            for (var bi = 0; bi < _hb._ctrlBtns.length; bi++) {
+                var btn = _hb._ctrlBtns[bi];
+                if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) return;
+            }
+        }
+        var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
+        if (my < baseline + 4 && _hb.zoom >= 0.8 && blipAtCanvasXY(mx, my, baseline, 2)) return;
+        if (blockAtCanvasXY(canvasToVirtual(mx), my, baseline, 8)) return;
+
+        var baseZoom = _hb._zoomAnimTarget || _hb.zoom;
+        var target = (e.altKey || e.shiftKey) ? (baseZoom / 2.5) : (baseZoom * 2.5);
+        animateZoomTo(target, mx, 180);
+    });
+
+    // Wire press-and-hold on HTML - / + zoom buttons (mouse, trackpad, & touch)
+    // plus the interactive zoom-level readout popover (log slider + 4 presets).
+    setupZoomControls();
 
     // Mouse drag: primary button click-and-drag to pan (ignore right/middle clicks)
     listen(canvas, 'mousedown', function(e) {
@@ -296,6 +656,8 @@ export function setupInputHandlers(canvas) {
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(); // user takes over
         if (_hb._intro) _hb._intro = null;
 
+        stopZoomAnim();
+        stopZoomHold();
         stopMomentum();
         _hb.isDragging = true;
         _hb._focusedBlock = null;
@@ -444,6 +806,13 @@ export function setupInputHandlers(canvas) {
         if (!_hb || !e || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
         var k = e.key;
         if (k === 'Escape') {
+            var zoomPop = typeof document !== 'undefined'
+                ? document.getElementById('heartbeat-zoom-popover')
+                : null;
+            if (zoomPop && !zoomPop.classList.contains('hidden')) {
+                setZoomPopoverOpen(false);
+                return;
+            }
             var hintEl = typeof document !== 'undefined'
                 ? document.getElementById('heartbeat-hint-overlay')
                 : null;
@@ -533,6 +902,8 @@ export function setupInputHandlers(canvas) {
             _hb._focusedBlock = null;
             _hb.hoveredBlock = null;
         }
+        stopZoomAnim();
+        stopZoomHold();
         stopMomentum();
 
         if (e.touches.length === 2) {
@@ -755,6 +1126,10 @@ export function handleControlClick(id) {
     // leftover placement) or first-load intro so neither fights the user's view.
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
+    if (id !== 'zoomIn' && id !== 'zoomOut') {
+        stopZoomAnim();
+        stopZoomHold();
+    }
     switch (id) {
         case 'pause':
             _hb.paused = !_hb.paused;
@@ -800,25 +1175,19 @@ export function handleControlClick(id) {
             break;
         case 'zoomIn':
             var cx = _hb.width / 2;
-            var vx = canvasToVirtual(cx);
-            var nextIn = Math.min(_hb.maxZoom, _hb.zoom * 1.2); // 20%/click (was 40% — too coarse)
+            var baseIn = _hb._zoomAnimTarget || _hb.zoom;
+            var nextIn = Math.min(_hb.maxZoom, baseIn * 1.5);
             if (nextIn >= 0.6 && nextIn <= 2.4) nextIn = Math.round(nextIn * 5) / 5;
-            if (nextIn <= _hb.zoom) nextIn = Math.min(_hb.maxZoom, _hb.zoom + 0.2);
-            _hb.zoom = nextIn;
-            _hb.viewOffset = vx - cx / _hb.zoom;
-            clampViewOffsetY(_hb); // keep vertical pan in range as the reachable range changes
-            checkAutoFollow();
+            if (nextIn <= baseIn) nextIn = Math.min(_hb.maxZoom, baseIn + 0.2);
+            animateZoomTo(nextIn, cx, 110);
             break;
         case 'zoomOut':
             var cx2 = _hb.width / 2;
-            var vx2 = canvasToVirtual(cx2);
-            var nextOut = Math.max(_hb.minZoom, _hb.zoom / 1.2);
+            var baseOut = _hb._zoomAnimTarget || _hb.zoom;
+            var nextOut = Math.max(_hb.minZoom, baseOut / 1.5);
             if (nextOut >= 0.6 && nextOut <= 2.4) nextOut = Math.round(nextOut * 5) / 5;
-            if (nextOut >= _hb.zoom) nextOut = Math.max(_hb.minZoom, _hb.zoom - 0.2);
-            _hb.zoom = nextOut;
-            _hb.viewOffset = vx2 - cx2 / _hb.zoom;
-            clampViewOffsetY(_hb); // zoom-out shrinks the range — avoid stranding the timeline
-            checkAutoFollow();
+            if (nextOut >= baseOut) nextOut = Math.max(_hb.minZoom, baseOut - 0.2);
+            animateZoomTo(nextOut, cx2, 110);
             break;
         case 'center':
             if (_hb._viewMode === 'history') {

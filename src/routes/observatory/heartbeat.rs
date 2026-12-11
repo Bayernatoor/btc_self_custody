@@ -1513,12 +1513,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 "max-h-[54%] sm:max-h-[50%] xl:max-h-[58%] 2xl:max-h-[62%]"
                                             };
                                             format!(
-                                                "absolute inset-x-2 sm:inset-x-4 lg:inset-x-6 bottom-10 sm:bottom-12 z-20 mx-auto max-w-6xl 2xl:max-w-7xl bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs xl:text-[13px] 2xl:text-sm text-white/85 overflow-hidden flex flex-col transition-all duration-200 {height_cls}"
+                                                "absolute inset-x-2 sm:inset-x-4 lg:inset-x-6 bottom-10 sm:bottom-12 z-20 mx-auto max-w-6xl bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {height_cls}"
                                             )
                                         }
                                     >
                                         // Slim Top Bar: status + inline TXID + quiet flags + actions + collapse/close
-                                        <div class="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 xl:px-5 2xl:px-6 py-2.5 xl:py-3 2xl:py-3.5 bg-white/[0.025] border-b border-white/[0.08]">
+                                        <div class="hb-pinned-header shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 py-2.5 bg-white/[0.025] border-b border-white/[0.08]">
                                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                                                 {match status_for_badge {
                                                     PinnedTxStatus::Unconfirmed => view! {
@@ -1882,9 +1882,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         // Scrollable Drawer Body (hidden when collapsed to ticker)
                                         <div class=move || if tx_panel_collapsed.get() { "hidden" } else { "bd-modal-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain" }>
                                             // Calm 3-column hairline grid (wider Col 3 for Package/RBF breathing room)
-                                            <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] xl:min-h-[144px] 2xl:min-h-[168px] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
+                                            <div class="hb-pinned-grid grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
                                                 // Column 1: Queue Position / Status + Fee
-                                                <div class="px-4 py-3.5 xl:px-5 xl:py-5 2xl:px-6 2xl:py-6 flex flex-col justify-between gap-3 xl:gap-4 2xl:gap-5 min-w-0">
+                                                <div class="hb-pinned-col px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
                                                     {if is_unconfirmed {
                                                         // Reads `pinned_queue` inside its own reactive scope so 2.5s
                                                         // refreshes update only these nodes without remounting the drawer.
@@ -1983,8 +1983,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 </div>
 
                                                 // Column 2: Vitals & Upward I/O Toggle
-                                                <div class="px-4 py-3.5 xl:px-5 xl:py-5 2xl:px-6 2xl:py-6 flex flex-col justify-between gap-3 xl:gap-4 2xl:gap-5 min-w-0">
-                                                    <div class="grid grid-cols-2 gap-x-4 xl:gap-x-5 gap-y-3 xl:gap-y-4 2xl:gap-y-5">
+                                                <div class="hb-pinned-col px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
+                                                    <div class="hb-pinned-vitals-grid grid grid-cols-2 gap-x-4 gap-y-3">
                                                         <div>
                                                             <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Output Value"</div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{value_text}</div>
@@ -2075,7 +2075,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 </div>
 
                                                 // Column 3: Contextual Details (Package / RBF / OP_RETURN / Quick Flow Preview)
-                                                <div class="px-4 py-3.5 xl:px-5 xl:py-5 2xl:px-6 2xl:py-6 space-y-2.5 xl:space-y-3 min-w-0">
+                                                <div class="hb-pinned-col px-4 py-3.5 space-y-2.5 min-w-0">
                                                     // 3a. Mempool Package & Lineage
                                                     {deep_for_col3.as_ref().and_then(|d| d.lineage.clone()).map(|lin| {
                                                         let parents_list = lin.parents.clone();
@@ -2412,7 +2412,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                     .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
                                                                                     .unwrap_or_else(|| "--".to_string());
                                                                                 let row_cls = if idx >= 2 {
-                                                                                    "hidden xl:flex items-center justify-between gap-2"
+                                                                                    "hb-pinned-extra-out hidden items-center justify-between gap-2"
                                                                                 } else {
                                                                                     "flex items-center justify-between gap-2"
                                                                                 };
@@ -2747,10 +2747,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     " is a transaction."
                                 </p>
                                 <div class="text-white/55 text-xs sm:text-sm space-y-1.5">
-                                    <p>"Drag to scroll through history"</p>
-                                    <p>"Scroll wheel or pinch to zoom"</p>
-                                    <p>"Click a spike for block details"</p>
-                                    <p>"Click a brick for transaction info"</p>
+                                    <p>"Drag or two-finger swipe to scroll history"</p>
+                                    <p>"Scroll, trackpad pinch, or double-click to zoom"</p>
+                                    <p>"Hold - / + or click the zoom readout for slider & presets"</p>
+                                    <p>"Click a spike for block details, or a brick for transaction info"</p>
                                 </div>
                                 <div class="hidden sm:block pt-3 border-t border-white/10 text-left space-y-2">
                                     <div class="text-[10px] font-semibold uppercase tracking-wider text-white/45 text-center">"Keyboard shortcuts"</div>
@@ -2793,7 +2793,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // Unified bottom bar:
                 // - lg+: 1 sleek row (mempool + tx/s | compact control dock | Next block fee)
                 // - <lg: 1 clean single-row control strip + slim mempool/fee strip below
-                <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 border-t border-white/10 bg-[#0a1929]/65">
+                <div class="relative z-30 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 border-t border-white/10 bg-[#0a1929]/65">
                     // Mempool total + prominent live 60s tx/s badge (left on lg+, wraps cleanly on narrow phones)
                     <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-[#00e676] min-w-0">
                         <span class="whitespace-nowrap inline-flex items-center gap-1.5 sm:gap-2">
@@ -2817,23 +2817,75 @@ pub fn HeartbeatPage() -> impl IntoView {
                     // Single-row compact control dock (fits cleanly on 360px+ phones with zero orphan wrap)
                     <div class="order-1 lg:order-2 flex items-center justify-center">
                         <div class="flex items-center justify-center gap-1 sm:gap-1.5 max-w-full overflow-x-auto [scrollbar-width:none] sm:overflow-visible rounded-lg bg-[#071320]/90 border border-white/10 px-1.5 sm:px-2 py-1 shadow-md">
-                            // Zoom cluster
-                            <div class="flex items-center gap-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] p-0.5">
-                                <button aria-label="Zoom out" onclick="handleControlClick('zoomOut')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                            // Zoom cluster (click for 1.5x step, press-and-hold for smooth continuous zoom,
+                            // click readout for logarithmic slider + presets popover)
+                            <div id="heartbeat-zoom-cluster" class="relative flex items-center gap-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] p-0.5">
+                                <button id="heartbeat-btn-zoom-out" type="button" aria-label="Zoom out (hold to glide)"
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/75 hover:bg-white/10 hover:text-white active:bg-white/15 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (-)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (- \u{b7} hold)"</span>
                                 </button>
-                                <span id="heartbeat-zoom-label" class="hidden sm:inline text-[11px] text-white/60 font-mono tabular-nums w-9 text-center select-none">"1.6x"</span>
-                                <button aria-label="Zoom in" onclick="handleControlClick('zoomIn')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                <button
+                                    id="heartbeat-zoom-label"
+                                    type="button"
+                                    aria-haspopup="true"
+                                    aria-expanded="false"
+                                    aria-controls="heartbeat-zoom-popover"
+                                    title="Click for zoom slider and presets"
+                                    class="hidden sm:inline-flex items-center justify-center h-6 sm:h-7 px-1.5 min-w-[2.6rem] rounded text-[11px] text-white/75 hover:text-white hover:bg-white/10 font-mono tabular-nums text-center select-none cursor-pointer transition-colors"
+                                >
+                                    "1.6x"
+                                </button>
+                                <button id="heartbeat-btn-zoom-in" type="button" aria-label="Zoom in (hold to glide)"
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/75 hover:bg-white/10 hover:text-white active:bg-white/15 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+ \u{b7} hold)"</span>
                                 </button>
+
+                                // Compact floating zoom popover (logarithmic slider + 4 one-click presets)
+                                <div
+                                    id="heartbeat-zoom-popover"
+                                    role="region"
+                                    aria-label="Zoom controls"
+                                    class="hidden absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-40 w-56 rounded-xl bg-[#071320]/96 border border-white/15 shadow-[0_14px_36px_rgba(0,0,0,0.68)] backdrop-blur-md p-3 space-y-2.5 text-left"
+                                >
+                                    <div class="flex items-center justify-between gap-2 text-[10px]">
+                                        <span class="uppercase tracking-wider font-semibold text-white/75">"Zoom"</span>
+                                        <span id="heartbeat-zoom-popover-val" class="font-mono font-semibold text-white tabular-nums">"1.6x"</span>
+                                    </div>
+                                    <input
+                                        id="heartbeat-zoom-slider"
+                                        type="range"
+                                        min="0"
+                                        max="1000"
+                                        step="1"
+                                        value="587"
+                                        aria-label="Zoom level"
+                                        class="hb-zoom-slider w-full cursor-pointer"
+                                    />
+                                    <div class="grid grid-cols-4 gap-1">
+                                        <button type="button" data-hb-zoom-preset="fit"
+                                            class="px-1.5 py-1 rounded text-[10px] font-medium bg-white/[0.05] hover:bg-white/15 text-white/80 hover:text-white border border-white/10 cursor-pointer transition-colors">
+                                            "Fit"
+                                        </button>
+                                        <button type="button" data-hb-zoom-preset="1.6"
+                                            class="px-1.5 py-1 rounded text-[10px] font-mono font-medium bg-white/[0.05] hover:bg-white/15 text-white/80 hover:text-white border border-white/10 cursor-pointer transition-colors">
+                                            "1.6x"
+                                        </button>
+                                        <button type="button" data-hb-zoom-preset="6"
+                                            class="px-1.5 py-1 rounded text-[10px] font-mono font-medium bg-white/[0.05] hover:bg-white/15 text-white/80 hover:text-white border border-white/10 cursor-pointer transition-colors">
+                                            "6x"
+                                        </button>
+                                        <button type="button" data-hb-zoom-preset="20"
+                                            class="px-1.5 py-1 rounded text-[10px] font-mono font-medium bg-white/[0.05] hover:bg-white/15 text-white/80 hover:text-white border border-white/10 cursor-pointer transition-colors">
+                                            "20x"
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
 
                             // Playback & block step cluster
