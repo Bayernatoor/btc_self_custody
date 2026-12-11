@@ -245,11 +245,18 @@ export function feeBandIndex(feeRate, feePending) {
 }
 
 // TxFlags bit positions matching `src/stats/heartbeat_sync.rs::TxFlags` 1:1.
+var TX_WHALE            = 1 << 0;
+var TX_FEE_OUTLIER      = 1 << 1;
+var TX_CONSOLIDATION    = 1 << 2;
+var TX_FAN_OUT          = 1 << 3;
+var TX_LARGE_INSCR      = 1 << 4;
+var TX_OP_RETURN_MSG    = 1 << 6;
 export var TX_DORMANT_COIN  = 1 << 20;
 export var TX_NON_STANDARD  = 1 << 21;
 export var TX_QUANTUM_SAFE  = 1 << 22;
 export var TX_TAPSCRIPT_VM  = 1 << 26;
-var TX_NOTABLE_MASK = 0x7f | TX_DORMANT_COIN | TX_NON_STANDARD | TX_QUANTUM_SAFE | TX_TAPSCRIPT_VM; // bits 0..=6 + 20..=22 + 26
+export var TX_NOVEL_SCRIPT  = 1 << 27;
+var TX_NOTABLE_MASK = TX_WHALE | TX_FEE_OUTLIER | TX_CONSOLIDATION | TX_FAN_OUT | TX_LARGE_INSCR | TX_OP_RETURN_MSG | TX_DORMANT_COIN | TX_NON_STANDARD | TX_QUANTUM_SAFE | TX_TAPSCRIPT_VM; // bits 0..=4 + 6 + 20..=22 + 26 (excludes retired bit 5)
 var TX_RBF          = 1 << 7;
 var TX_SEGWIT       = 1 << 8;
 var TX_META_KNOWN   = 1 << 9;
@@ -266,10 +273,44 @@ export var TX_PACKAGE_CPFP  = 1 << 23;
 export var TX_PACKAGE_CHAIN = 1 << 24;
 export var TX_COINJOIN      = 1 << 25;
 
-// Map raw TxFlags bits into the 16-bit X-Ray filter bitmask (bits 0..=12 top
-// pills + bits 13..=15 contextual Packages sub-filters), matching
-// `txMatchesXRayMask` 1:1 so column LOD summaries index the exact same space
-// as `_hb._spotlightXray`.
+// Contextual Notables sub-filter bits (16..=25), OR'd among themselves and
+// AND'd with top-level X-Ray pills, matching `heartbeat_sync.rs` 1:1.
+export var XRAY_NOTABLE_BIT_PQ          = 1 << 16;
+export var XRAY_NOTABLE_BIT_TAPSCRIPT   = 1 << 17;
+export var XRAY_NOTABLE_BIT_NOVEL       = 1 << 18;
+export var XRAY_NOTABLE_BIT_WHALE       = 1 << 19;
+export var XRAY_NOTABLE_BIT_DORMANT     = 1 << 20;
+export var XRAY_NOTABLE_BIT_FEE_OUTLIER = 1 << 21;
+export var XRAY_NOTABLE_BIT_CONSOL      = 1 << 22;
+export var XRAY_NOTABLE_BIT_FAN_OUT     = 1 << 23;
+export var XRAY_NOTABLE_BIT_OP_RET_MSG  = 1 << 24;
+export var XRAY_NOTABLE_BIT_LARGE_INSCR = 1 << 25;
+export var XRAY_NOTABLE_SUB_BITS =
+    XRAY_NOTABLE_BIT_PQ | XRAY_NOTABLE_BIT_TAPSCRIPT | XRAY_NOTABLE_BIT_NOVEL |
+    XRAY_NOTABLE_BIT_WHALE | XRAY_NOTABLE_BIT_DORMANT | XRAY_NOTABLE_BIT_FEE_OUTLIER |
+    XRAY_NOTABLE_BIT_CONSOL | XRAY_NOTABLE_BIT_FAN_OUT | XRAY_NOTABLE_BIT_OP_RET_MSG |
+    XRAY_NOTABLE_BIT_LARGE_INSCR;
+
+function txNotableSubMask(f) {
+    if (!(f & TX_NOTABLE_MASK)) return 0;
+    var m = 0;
+    if (f & TX_QUANTUM_SAFE) m |= XRAY_NOTABLE_BIT_PQ;
+    if (f & TX_TAPSCRIPT_VM) m |= XRAY_NOTABLE_BIT_TAPSCRIPT;
+    if (f & TX_NOVEL_SCRIPT) m |= XRAY_NOTABLE_BIT_NOVEL;
+    if (f & TX_WHALE) m |= XRAY_NOTABLE_BIT_WHALE;
+    if (f & TX_DORMANT_COIN) m |= XRAY_NOTABLE_BIT_DORMANT;
+    if (f & TX_FEE_OUTLIER) m |= XRAY_NOTABLE_BIT_FEE_OUTLIER;
+    if (f & TX_CONSOLIDATION) m |= XRAY_NOTABLE_BIT_CONSOL;
+    if (f & TX_FAN_OUT) m |= XRAY_NOTABLE_BIT_FAN_OUT;
+    if (f & TX_OP_RETURN_MSG) m |= XRAY_NOTABLE_BIT_OP_RET_MSG;
+    if (f & TX_LARGE_INSCR) m |= XRAY_NOTABLE_BIT_LARGE_INSCR;
+    return m;
+}
+
+// Map raw TxFlags bits into the 26-bit X-Ray filter bitmask (bits 0..=12 top
+// pills + bits 13..=15 contextual Packages sub-filters + bits 16..=25
+// contextual Notables sub-filters), matching `txMatchesXRayMask` 1:1 so column
+// LOD summaries index the exact same space as `_hb._spotlightXray`.
 export function txXRayPillMask(flags) {
     var f = flags || 0;
     if (!f) return 0;
@@ -284,7 +325,10 @@ export function txXRayPillMask(flags) {
     if (f & TX_RUNES) m |= (1 << 7);
     if (f & TX_INSCRIPTION) m |= (1 << 8);
     if (f & TX_MULTISIG) m |= (1 << 9);
-    if (f & TX_NOTABLE_MASK) m |= (1 << 10);
+    if (f & TX_NOTABLE_MASK) {
+        m |= (1 << 10);
+        m |= txNotableSubMask(f);
+    }
     if (f & TX_PACKAGE) {
         m |= (1 << 11);
         if (f & TX_PACKAGE_1P1C) m |= (1 << 13);
@@ -295,8 +339,9 @@ export function txXRayPillMask(flags) {
     return m;
 }
 
-// Evaluate multi-select X-Ray pill bitmask (AND intersection), matching Rust's
-// `heartbeat_sync::xray_matches` 1:1.
+// Evaluate multi-select X-Ray pill bitmask (AND across top-level pills &
+// Package sub-filters, OR across selected Notable sub-filters), matching
+// Rust's `heartbeat_sync::xray_matches` 1:1.
 export function txMatchesXRayMask(flags, xrayMask) {
     if (!xrayMask) return true;
     var f = flags || 0;
@@ -311,6 +356,8 @@ export function txMatchesXRayMask(flags, xrayMask) {
     if ((xrayMask & (1 << 8)) && !(f & TX_INSCRIPTION)) return false;
     if ((xrayMask & (1 << 9)) && !(f & TX_MULTISIG)) return false;
     if ((xrayMask & (1 << 10)) && !(f & TX_NOTABLE_MASK)) return false;
+    var notableSub = xrayMask & XRAY_NOTABLE_SUB_BITS;
+    if (notableSub && !(txNotableSubMask(f) & notableSub)) return false;
     if ((xrayMask & (1 << 11)) && !(f & TX_PACKAGE)) return false;
     if ((xrayMask & (1 << 12)) && !(f & TX_COINJOIN)) return false;
     if ((xrayMask & (1 << 13)) && ((f & (TX_PACKAGE | TX_PACKAGE_1P1C)) !== (TX_PACKAGE | TX_PACKAGE_1P1C))) return false;
@@ -343,10 +390,35 @@ var XRAY_PILL_RGB = [
     [52, 211, 153]   // 12: CoinJoin (#34d399)
 ];
 
-// Return `[r, g, b]` accent for the active X-Ray spotlight halo: exact pill color
-// when a single top-level pill is active, or bright platinum white when combined.
+// Accent RGB colors matching `XRAY_NOTABLE_SUB_META` in `heartbeat.rs` 1:1 (bits 16..=25).
+var XRAY_NOTABLE_SUB_RGB = [
+    [45, 212, 191],  // 16: PQ Script (#2dd4bf)
+    [129, 140, 248], // 17: Tapscript VM (#818cf8)
+    [34, 211, 238],  // 18: New Script (#22d3ee)
+    [255, 215, 0],   // 19: Whale (#ffd700)
+    [251, 191, 36],  // 20: Dormant (#fbbf24)
+    [255, 68, 68],   // 21: Fee Outlier (#ff4444)
+    [168, 85, 247],  // 22: Consolidation (#a855f7)
+    [0, 210, 255],   // 23: Fan-out (#00d2ff)
+    [255, 165, 0],   // 24: OP_RETURN Msg (#ffa500)
+    [255, 0, 200]    // 25: Large Inscription (#ff00c8)
+];
+
+// Return `[r, g, b]` accent for the active X-Ray spotlight halo: exact notable
+// sub-filter color when isolating one notable type, exact top-level pill color
+// when a single pill is active, or bright platinum white when combined.
 export function xraySpotlightAccent(xrayMask) {
-    var topMask = (xrayMask || 0) & 0x1fff; // bits 0..=12
+    var mask = xrayMask || 0;
+    var topMask = mask & 0x1fff; // bits 0..=12
+    if (topMask === (1 << 10)) {
+        var subMask = mask & XRAY_NOTABLE_SUB_BITS;
+        if (subMask !== 0 && (subMask & (subMask - 1)) === 0) {
+            for (var si = 0; si < XRAY_NOTABLE_SUB_RGB.length; si++) {
+                if ((subMask & (1 << (16 + si))) !== 0) return XRAY_NOTABLE_SUB_RGB[si];
+            }
+        }
+        return XRAY_PILL_RGB[10];
+    }
     if (topMask !== 0 && (topMask & (topMask - 1)) === 0) {
         for (var i = 0; i < XRAY_PILL_RGB.length; i++) {
             if ((topMask & (1 << i)) !== 0) return XRAY_PILL_RGB[i];

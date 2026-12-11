@@ -1715,6 +1715,38 @@ fn pretty_output_type(core_type: &str, spk_hex: &str) -> String {
     }
 }
 
+/// Parse an undefined SegWit witness program (`OP_1..=OP_16 <2..=40B>`,
+/// excluding Taproot `OP_1 <32B>` and P2A `OP_1 0x4e73`) as `(version, prog_len)`.
+///
+/// Deliberately excludes SegWit v0 (`0x00`) with non-20/32-byte length: under
+/// BIP-141 wrong-length v0 programs fail unconditionally (provably unspendable),
+/// whereas undefined v1–v16 programs evaluate as anyone-can-spend.
+fn parse_witness_unknown(spk: &[u8]) -> Option<(u8, usize)> {
+    if spk.len() < 4 || spk.len() > 42 {
+        return None;
+    }
+    let ver = match spk[0] {
+        0x51..=0x60 => spk[0] - 0x50,
+        _ => return None,
+    };
+    let prog_len = spk[1] as usize;
+    if !(2..=40).contains(&prog_len) || spk.len() != 2 + prog_len {
+        return None;
+    }
+    // Exclude defined v1 witness programs (Taproot P2TR 32B and P2A 0x4e73).
+    if ver == 1
+        && (prog_len == 32
+            || (prog_len == 2 && spk[2] == 0x4e && spk[3] == 0x73))
+    {
+        return None;
+    }
+    Some((ver, prog_len))
+}
+
+fn is_unknown_witness_kind(kind: &str) -> bool {
+    kind == "Witness Unknown" || kind.starts_with("Witness v")
+}
+
 fn explain_spk_bytes(spk: &[u8], kind: &str) -> String {
     match kind {
         "P2TR" => "OP_1 (0x51) followed by a 32-byte x-only Taproot public key (BIP-341).".to_string(),
@@ -1727,6 +1759,12 @@ fn explain_spk_bytes(spk: &[u8], kind: &str) -> String {
         "OP_RETURN" => format!("Provably unspendable data output carrying {} bytes.", spk.len().saturating_sub(1)),
         "P2A (Anchor)" => "BIP-431 Pay-to-Anchor (OP_1 0x4e73): keyless anyone-can-spend CPFP fee-bumping output.".to_string(),
         "Bare Multisig" => "Legacy bare multisig publishing raw public keys directly inside scriptPubKey.".to_string(),
+        k if is_unknown_witness_kind(k) => match parse_witness_unknown(spk) {
+            Some((ver, len)) => format!(
+                "Undefined SegWit v{ver} witness program ({len} B): anyone-can-spend under current consensus rules (non-standard to spend via default relay)."
+            ),
+            None => "Undefined SegWit witness program: anyone-can-spend under current consensus rules (non-standard to spend via default relay).".to_string(),
+        },
         _ => format!("Custom or non-standard locking script ({} B).", spk.len()),
     }
 }
@@ -2661,6 +2699,7 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0x4d => ("OP_PUSHDATA2", "op"),
         0x4e => ("OP_PUSHDATA4", "op"),
         0x4f => ("OP_1NEGATE", "op"),
+        0x50 => ("OP_RESERVED", "op"),
         0x51 => ("OP_1", "op"),
         0x52 => ("OP_2", "op"),
         0x53 => ("OP_3", "op"),
@@ -2678,8 +2717,11 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0x5f => ("OP_15", "op"),
         0x60 => ("OP_16", "op"),
         0x61 => ("OP_NOP", "op"),
+        0x62 => ("OP_VER", "op"),
         0x63 => ("OP_IF", "op"),
         0x64 => ("OP_NOTIF", "op"),
+        0x65 => ("OP_VERIF", "op"),
+        0x66 => ("OP_VERNOTIF", "op"),
         0x67 => ("OP_ELSE", "op"),
         0x68 => ("OP_ENDIF", "op"),
         0x69 => ("OP_VERIFY", "op"),
@@ -2688,6 +2730,10 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0x6c => ("OP_FROMALTSTACK", "op"),
         0x6d => ("OP_2DROP", "op"),
         0x6e => ("OP_2DUP", "op"),
+        0x6f => ("OP_3DUP", "op"),
+        0x70 => ("OP_2OVER", "op"),
+        0x71 => ("OP_2ROT", "op"),
+        0x72 => ("OP_2SWAP", "op"),
         0x73 => ("OP_IFDUP", "op"),
         0x74 => ("OP_DEPTH", "op"),
         0x75 => ("OP_DROP", "op"),
@@ -2702,8 +2748,12 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0x82 => ("OP_SIZE", "op"),
         0x87 => ("OP_EQUAL", "op"),
         0x88 => ("OP_EQUALVERIFY", "op"),
+        0x89 => ("OP_RESERVED1", "op"),
+        0x8a => ("OP_RESERVED2", "op"),
         0x8b => ("OP_1ADD", "op"),
         0x8c => ("OP_1SUB", "op"),
+        0x8f => ("OP_NEGATE", "op"),
+        0x90 => ("OP_ABS", "op"),
         0x91 => ("OP_NOT", "op"),
         0x92 => ("OP_0NOTEQUAL", "op"),
         0x93 => ("OP_ADD", "op"),
@@ -2712,6 +2762,7 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0x9b => ("OP_BOOLOR", "op"),
         0x9c => ("OP_NUMEQUAL", "op"),
         0x9d => ("OP_NUMEQUALVERIFY", "op"),
+        0x9e => ("OP_NUMNOTEQUAL", "op"),
         0x9f => ("OP_LESSTHAN", "op"),
         0xa0 => ("OP_GREATERTHAN", "op"),
         0xa1 => ("OP_LESSTHANOREQUAL", "op"),
@@ -2729,8 +2780,16 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0xad => ("OP_CHECKSIGVERIFY", "op-sig"),
         0xae => ("OP_CHECKMULTISIG", "op-sig"),
         0xaf => ("OP_CHECKMULTISIGVERIFY", "op-sig"),
+        0xb0 => ("OP_NOP1", "op"),
         0xb1 => ("OP_CHECKLOCKTIMEVERIFY", "op"),
         0xb2 => ("OP_CHECKSEQUENCEVERIFY", "op"),
+        0xb3 => ("OP_NOP4", "op"),
+        0xb4 => ("OP_NOP5", "op"),
+        0xb5 => ("OP_NOP6", "op"),
+        0xb6 => ("OP_NOP7", "op"),
+        0xb7 => ("OP_NOP8", "op"),
+        0xb8 => ("OP_NOP9", "op"),
+        0xb9 => ("OP_NOP10", "op"),
         0xba if is_tapscript => ("OP_CHECKSIGADD", "op-sig"),
         _ => return (format!("OP_0x{op:02x}"), "op"),
     };
@@ -3740,6 +3799,21 @@ fn dissect_output(
                 "neutral",
                 "Keyless BIP-431 Pay-to-Anchor output for CPFP fee bumping.".to_string(),
             ),
+            k if is_unknown_witness_kind(k) => {
+                match parse_witness_unknown(&spk_bytes) {
+                    Some((ver, len)) => (
+                        "danger",
+                        format!(
+                            "Anyone-can-spend: undefined SegWit v{ver} ({len} B)"
+                        ),
+                    ),
+                    None => (
+                        "danger",
+                        "Anyone-can-spend: undefined SegWit witness program"
+                            .to_string(),
+                    ),
+                }
+            }
             _ => ("neutral", "Custom locking script.".to_string()),
         }
     };
@@ -3755,6 +3829,15 @@ fn dissect_output(
         "OP_RETURN · Runes" => Some("Provably unspendable Runes protocol Runestone (OP_RETURN OP_13 <payload>). OP_RETURN aborts script execution immediately so nodes prune it from the UTXO set.".to_string()),
         "OP_RETURN" => Some("Provably unspendable data carrier (OP_RETURN immediately aborts script execution), so nodes prune this output from the UTXO set.".to_string()),
         "P2A (Anchor)" => Some("BIP-431 keyless Pay-to-Anchor output (OP_1 0x4e73): anyone can spend it with an empty witness to attach a CPFP child transaction and bump the parent's fee.".to_string()),
+        k if is_unknown_witness_kind(k) => Some(match parse_witness_unknown(&spk_bytes) {
+            Some((1, len)) => format!(
+                "Undefined SegWit v1 witness program ({len} bytes; valid Taproot P2TR requires 32 bytes, P2A requires 2 bytes 0x4e73). Under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends of unknown witness versions unless mined directly."
+            ),
+            Some((ver, len)) => format!(
+                "Undefined SegWit v{ver} witness program ({len} bytes), reserved for future soft forks. Under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends unless mined directly."
+            ),
+            None => "Undefined SegWit witness program: under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends unless mined directly.".to_string(),
+        }),
         _ => Some("Custom locking script (scriptPubKey) defining the spending conditions for this output.".to_string()),
     };
 
@@ -4350,6 +4433,24 @@ fn build_audit_checks(
             level: "info",
             tag: "P2TR Output".to_string(),
             text: "Creates a Taproot output, which publishes a raw 32-byte x-only public key directly in the UTXO set.".to_string(),
+        });
+    }
+
+    // 7b. Anyone-can-spend undefined SegWit witness program warning
+    let witness_unknown_outputs = non_opret_output_types
+        .iter()
+        .filter(|(_, t)| is_unknown_witness_kind(t))
+        .count();
+    if witness_unknown_outputs > 0 {
+        checks.push(AuditCheck {
+            level: "warn",
+            tag: "Anyone-Can-Spend".to_string(),
+            text: format!(
+                "Pays {} output{} to an undefined SegWit witness version (Witness Unknown). Anyone can spend {} under current consensus rules without a signature, though default node relay policy blocks spends unless mined directly.",
+                fmt_u64(witness_unknown_outputs as u64),
+                if witness_unknown_outputs == 1 { "" } else { "s" },
+                if witness_unknown_outputs == 1 { "it" } else { "them" },
+            ),
         });
     }
 
@@ -5544,5 +5645,88 @@ mod tests {
         );
         assert_eq!(folded[2].kind, "op-hash");
         assert_eq!(folded[3].text, "OP_1");
+    }
+
+    #[test]
+    fn witness_unknown_outputs_flag_anyone_can_spend_pill_and_audit() {
+        // OP_1 <20B> (51 14 ...) and OP_2 <20B> (52 14 ...) are undefined
+        // SegWit v1/v2 programs (anyone-can-spend under current consensus).
+        let mut spk_v1 = vec![0x51, 0x14];
+        spk_v1.extend_from_slice(&[0xab; 20]);
+        assert_eq!(parse_witness_unknown(&spk_v1), Some((1, 20)));
+        let mut spk_v2 = vec![0x52, 0x14];
+        spk_v2.extend_from_slice(&[0xbc; 20]);
+        assert_eq!(parse_witness_unknown(&spk_v2), Some((2, 20)));
+        // SegWit v0 with wrong length is provably unspendable, NOT anyone-can-spend.
+        let mut spk_v0_bad = vec![0x00, 0x18];
+        spk_v0_bad.extend_from_slice(&[0xde; 24]);
+        assert_eq!(parse_witness_unknown(&spk_v0_bad), None);
+        // Valid Taproot OP_1 <32B> and P2A OP_1 0x4e73 must NOT match.
+        let mut p2tr = vec![0x51, 0x20];
+        p2tr.extend_from_slice(&[0xcd; 32]);
+        assert_eq!(parse_witness_unknown(&p2tr), None);
+        assert_eq!(parse_witness_unknown(&[0x51, 0x02, 0x4e, 0x73]), None);
+
+        let spk_v1_hex: String =
+            spk_v1.iter().map(|b| format!("{b:02x}")).collect();
+        let spk_v2_hex: String =
+            spk_v2.iter().map(|b| format!("{b:02x}")).collect();
+        let raw_tx = serde_json::json!({
+            "txid": "1d5a541c870218acf841b8d396036005d8822ae969786a82719f4197e94aa55e",
+            "version": 2,
+            "size": 200,
+            "vsize": 200,
+            "weight": 800,
+            "locktime": 0,
+            "vin": [{
+                "txid": "0000000000000000000000000000000000000000000000000000000000000001",
+                "vout": 0,
+                "sequence": 0xffff_fffd_u64,
+                "scriptSig": { "hex": "" }
+            }],
+            "vout": [
+                {
+                    "value": 9.0,
+                    "n": 0,
+                    "scriptPubKey": {
+                        "type": "witness_unknown",
+                        "hex": spk_v1_hex,
+                        "address": "bc1ptz62v0ass4f475ku7m"
+                    }
+                },
+                {
+                    "value": 1.0,
+                    "n": 1,
+                    "scriptPubKey": {
+                        "type": "witness_unknown",
+                        "hex": spk_v2_hex
+                    }
+                }
+            ]
+        });
+        let anatomy =
+            build_tx_anatomy(&raw_tx, &HashMap::new(), None, None, false);
+        assert_eq!(anatomy.outputs[0].badge, "Witness Unknown");
+        assert_eq!(anatomy.outputs[0].pq_status, "danger");
+        assert!(anatomy.outputs[0].pq_note.contains("Anyone-can-spend"));
+        assert!(anatomy.outputs[0].pq_note.contains("SegWit v1 (20 B)"));
+        assert!(anatomy.outputs[0]
+            .script_explain
+            .as_deref()
+            .unwrap_or("")
+            .contains("empty witness"));
+        assert_eq!(anatomy.outputs[1].badge, "Witness v2");
+        assert_eq!(anatomy.outputs[1].pq_status, "danger");
+        assert!(anatomy.outputs[1].pq_note.contains("SegWit v2 (20 B)"));
+        let acs = anatomy
+            .audit
+            .iter()
+            .find(|c| c.level == "warn" && c.tag == "Anyone-Can-Spend")
+            .expect("audit checks must include Anyone-Can-Spend warning");
+        assert!(
+            acs.text.contains("2 outputs"),
+            "unexpected text: {}",
+            acs.text
+        );
     }
 }

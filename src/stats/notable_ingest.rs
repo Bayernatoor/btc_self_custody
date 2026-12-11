@@ -721,17 +721,18 @@ pub fn reconcile_confirmed_block_v3(
         }
     }
 
-    for v in &views {
-        for fp in &v.script_fingerprints {
-            db::record_script_template_observation(
-                &tx,
-                fp,
-                &v.txid,
-                Some(height),
-                timestamp,
-            )?;
-        }
-    }
+    let tx_templates: Vec<(&str, &[super::script_parse::ScriptFingerprint])> =
+        views
+            .iter()
+            .filter(|v| !v.script_fingerprints.is_empty())
+            .map(|v| (v.txid.as_str(), v.script_fingerprints.as_slice()))
+            .collect();
+    db::record_block_script_templates_in_conn(
+        &tx,
+        height,
+        timestamp,
+        &tx_templates,
+    )?;
 
     tx.commit()?;
 
@@ -848,109 +849,44 @@ fn build_notable_inserts<'a>(
         .collect()
 }
 
-/// Persist all confirmed structural script template observations from a parsed
-/// block inside one `BEGIN IMMEDIATE` transaction (never racing with ZMQ or
-/// backfill writers), stamp the rarest headline template hash onto
-/// `notable_txs.detail_meta`, and sync outcomes into the live in-memory
-/// [`TemplateRegistry`] *after* commit (never holding `RwLock` across SQLite).
-fn persist_confirmed_script_templates(
-    conn: &Connection,
+/// Mirror already-committed confirmed script template observations into the
+/// live in-memory [`TemplateRegistry`] *after* SQLite commit (never holding
+/// `RwLock` across SQLite).
+fn sync_committed_script_templates(
     height: u64,
     timestamp: u64,
-    views: &[TxView],
+    tx_templates: &[(&str, &[super::script_parse::ScriptFingerprint])],
+    recorded: &[(usize, usize, db::TemplateObservationOutcome)],
     template_registry: Option<
         &Arc<std::sync::RwLock<super::script_templates::TemplateRegistry>>,
     >,
 ) {
-    let has_any = views.iter().any(|v| !v.script_fingerprints.is_empty());
-    if !has_any {
+    if recorded.is_empty() {
         return;
     }
-
-    let mut recorded: Vec<(
-        &super::script_parse::ScriptFingerprint,
-        &str,
-        db::TemplateObservationOutcome,
-    )> = Vec::new();
-
-    let tx_res: rusqlite::Result<()> = (|| {
-        let tx = rusqlite::Transaction::new_unchecked(
-            conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        for v in views {
-            if v.script_fingerprints.is_empty() {
-                continue;
-            }
-            let mut best_headline: Option<(
-                &super::script_parse::ScriptFingerprint,
-                u64,
-            )> = None;
-            for fp in &v.script_fingerprints {
-                let outcome = db::record_script_template_observation(
-                    &tx,
-                    fp,
-                    &v.txid,
-                    Some(height),
-                    timestamp,
-                )?;
-                let is_better = match best_headline {
-                    None => true,
-                    Some((cur_fp, cur_seen)) => {
-                        (
-                            outcome.seen_count,
-                            !fp.pq_match.family.is_quantum_safe(),
-                            std::cmp::Reverse(fp.pq_match.script_bytes),
-                        ) < (
-                            cur_seen,
-                            !cur_fp.pq_match.family.is_quantum_safe(),
-                            std::cmp::Reverse(cur_fp.pq_match.script_bytes),
-                        )
-                    }
-                };
-                if is_better {
-                    best_headline = Some((fp, outcome.seen_count));
-                }
-                recorded.push((fp, v.txid.as_str(), outcome));
-            }
-            if let Some((headline, _)) = best_headline {
-                db::stamp_notable_template_hash(
-                    &tx,
-                    &v.txid,
-                    &headline.template_hash,
-                )?;
-            }
-        }
-        tx.commit()
-    })();
-
-    if let Err(e) = tx_res {
-        tracing::warn!(
-            height,
-            error = %e,
-            "Failed to record confirmed script template observations"
-        );
-        return;
-    }
-
     if let Some(reg) = template_registry {
         if let Ok(mut guard) = reg.write() {
-            for (fp, txid, outcome) in &recorded {
-                guard.sync_observation(
-                    fp,
-                    txid,
-                    Some(height),
-                    timestamp,
-                    outcome,
-                );
+            for &(tx_idx, fp_idx, ref outcome) in recorded {
+                if let Some(&(txid, fps)) = tx_templates.get(tx_idx) {
+                    if let Some(fp) = fps.get(fp_idx) {
+                        guard.sync_observation(
+                            fp,
+                            txid,
+                            Some(height),
+                            timestamp,
+                            outcome,
+                        );
+                    }
+                }
             }
         }
     }
 }
 
 /// Atomically persist a newly polled live block (`blocks` +
-/// `block_extended_stats` + `notable_txs` + `daily_blocks` +
-/// `daily_extended_stats`) in ONE single `BEGIN IMMEDIATE` transaction.
+/// `block_extended_stats` + `notable_txs` + `script_templates` +
+/// `daily_blocks` + `daily_extended_stats`) in ONE single `BEGIN IMMEDIATE`
+/// transaction.
 pub fn commit_parsed_live_block_atomic(
     conn: &Connection,
     parsed: &super::typed_block_v3::ParsedLiveBlockV3,
@@ -983,20 +919,29 @@ pub fn commit_parsed_live_block_atomic(
             peel_tracker,
         );
     let inserts = build_notable_inserts(parsed, &flagged);
+    let tx_templates: Vec<(&str, &[super::script_parse::ScriptFingerprint])> =
+        parsed
+            .tx_views
+            .iter()
+            .filter(|v| !v.script_fingerprints.is_empty())
+            .map(|v| (v.txid.as_str(), v.script_fingerprints.as_slice()))
+            .collect();
 
-    let (notable_upserted, tentative_removed) = db::commit_live_block_atomic(
-        conn,
-        &parsed.block,
-        parsed.extended.as_ref(),
-        &inserts,
-        &non_flagged_txids,
-    )?;
+    let (notable_upserted, tentative_removed, recorded_templates) =
+        db::commit_live_block_atomic(
+            conn,
+            &parsed.block,
+            parsed.extended.as_ref(),
+            &inserts,
+            &non_flagged_txids,
+            &tx_templates,
+        )?;
 
-    persist_confirmed_script_templates(
-        conn,
+    sync_committed_script_templates(
         parsed.block.height,
         parsed.block.time,
-        &parsed.tx_views,
+        &tx_templates,
+        &recorded_templates,
         template_registry,
     );
 
@@ -1010,8 +955,8 @@ pub fn commit_parsed_live_block_atomic(
 }
 
 /// Atomically persist `block_extended_stats` + `notable_txs` +
-/// `daily_extended_stats` for an already-inserted block (reorgs, healing,
-/// cache-hit fallback).
+/// `script_templates` + `daily_extended_stats` for an already-inserted block
+/// (reorgs, healing, cache-hit fallback).
 pub fn commit_parsed_reconciled_block_atomic(
     conn: &Connection,
     parsed: &super::typed_block_v3::ParsedLiveBlockV3,
@@ -1042,21 +987,30 @@ pub fn commit_parsed_reconciled_block_atomic(
             peel_tracker,
         );
     let inserts = build_notable_inserts(parsed, &flagged);
+    let tx_templates: Vec<(&str, &[super::script_parse::ScriptFingerprint])> =
+        parsed
+            .tx_views
+            .iter()
+            .filter(|v| !v.script_fingerprints.is_empty())
+            .map(|v| (v.txid.as_str(), v.script_fingerprints.as_slice()))
+            .collect();
 
-    let (notable_upserted, tentative_removed) =
+    let (notable_upserted, tentative_removed, recorded_templates) =
         db::commit_reconciled_block_atomic(
             conn,
+            parsed.block.height,
             parsed.block.time,
             parsed.extended.as_ref(),
             &inserts,
             &non_flagged_txids,
+            &tx_templates,
         )?;
 
-    persist_confirmed_script_templates(
-        conn,
+    sync_committed_script_templates(
         parsed.block.height,
         parsed.block.time,
-        &parsed.tx_views,
+        &tx_templates,
+        &recorded_templates,
         template_registry,
     );
 

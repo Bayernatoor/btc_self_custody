@@ -2109,9 +2109,10 @@ pub async fn get_tx_detail(
         .clone()
         .get_or_compute(cache_key, || async move {
             // Bound concurrent uncached interactive RPCs to protect Start9's
-            // `rpcthreads=16` pool from random-txid bursts.
+            // `rpcthreads=16` pool from random-txid bursts while giving clicks
+            // behind hover-prefetches enough room to finish without 503 blips.
             let _rpc_permit = match tokio::time::timeout(
-                Duration::from_millis(250),
+                Duration::from_millis(1_500),
                 state_for_fetch.interactive_rpc_sem.acquire(),
             )
             .await

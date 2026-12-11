@@ -1420,7 +1420,7 @@ pub fn spawn_background_tasks(
                                                 .get(&hl.template_hash)
                                                 .map_or(0, |t| t.seen_count);
                                             if seen
-                                                <= super::script_templates::NOVEL_SCRIPT_SEEN_THRESHOLD
+                                                < super::script_templates::NOVEL_SCRIPT_SEEN_THRESHOLD
                                             {
                                                 flags |= super::heartbeat_sync::TxFlags::NOVEL_SCRIPT;
                                             }

@@ -1319,8 +1319,17 @@
         var hit = getCachedTxDetail(txid);
         if (hit) return Promise.resolve(hit);
         if (_txDetailInFlight.has(txid)) return _txDetailInFlight.get(txid);
-        var p = fetch('/api/stats/tx/' + txid)
-            .then(function(r) { return r.ok ? r.json() : null; })
+        var attemptFetch = function(retriesLeft) {
+            return fetch('/api/stats/tx/' + txid).then(function(r) {
+                if (r.status === 503 && retriesLeft > 0) {
+                    return new Promise(function(resolve) {
+                        setTimeout(function() { resolve(attemptFetch(retriesLeft - 1)); }, 450);
+                    });
+                }
+                return r.ok ? r.json() : null;
+            });
+        };
+        var p = attemptFetch(1)
             .then(function(tx) {
                 if (tx) {
                     if (_txDetailCache.size >= TX_DETAIL_CACHE_MAX) {
@@ -1371,6 +1380,7 @@
     var TX_OPCODE_DOCS = {
         OP_0: 'Pushes an empty byte vector (0). In scriptPubKey, witness version 0 (P2WPKH or P2WSH).',
         OP_1NEGATE: 'Pushes the integer -1 onto the execution stack.',
+        OP_RESERVED: 'Reserved opcode; fails execution if reached in legacy/SegWit v0 (OP_SUCCESS80 in Tapscript).',
         OP_1: 'Pushes integer 1. Followed by a 32-byte key in scriptPubKey, signals Taproot (BIP-341).',
         OP_2: 'Pushes integer 2 onto the stack (commonly a 2-of-N multisig threshold).',
         OP_3: 'Pushes integer 3 onto the stack (commonly a 3-key multisig quorum).',
@@ -1388,8 +1398,11 @@
         OP_15: 'Pushes integer 15 onto the stack.',
         OP_16: 'Pushes integer 16 onto the stack.',
         OP_NOP: 'Does nothing; reserved no-op opcode.',
+        OP_VER: 'Reserved opcode; fails execution if reached in legacy/SegWit v0 (OP_SUCCESS98 in Tapscript).',
         OP_IF: 'Executes the following branch if the top stack item is non-zero.',
         OP_NOTIF: 'Executes the following branch if the top stack item is zero.',
+        OP_VERIF: 'Reserved opcode; makes the transaction invalid even in an unexecuted branch.',
+        OP_VERNOTIF: 'Reserved opcode; makes the transaction invalid even in an unexecuted branch.',
         OP_ELSE: 'Starts the alternate branch of an OP_IF / OP_NOTIF conditional.',
         OP_ENDIF: 'Ends an OP_IF / OP_NOTIF block.',
         OP_VERIFY: 'Pops the top stack item and fails the script immediately if it is false (0).',
@@ -1402,6 +1415,10 @@
         OP_DROP: 'Removes the top item from the execution stack.',
         OP_2DROP: 'Removes the top two items from the execution stack.',
         OP_2DUP: 'Duplicates the top two items on the execution stack.',
+        OP_3DUP: 'Duplicates the top three items on the execution stack.',
+        OP_2OVER: 'Copies the third and fourth items from the top of the stack to the top.',
+        OP_2ROT: 'Moves the fifth and sixth items from the top of the stack to the top.',
+        OP_2SWAP: 'Swaps the top two pairs of items on the execution stack.',
         OP_NIP: 'Removes the second-to-top item from the execution stack.',
         OP_SWAP: 'Swaps the top two items on the execution stack.',
         OP_TUCK: 'Copies the top stack item and inserts it beneath the second-to-top item.',
@@ -1412,8 +1429,12 @@
         OP_SIZE: 'Pushes the byte length of the top stack item without popping it.',
         OP_EQUAL: 'Pushes 1 if the top two stack items are byte-for-byte equal, else 0.',
         OP_EQUALVERIFY: 'Asserts the top two stack items are identical, failing the script if not.',
+        OP_RESERVED1: 'Reserved opcode; fails execution if reached in legacy/SegWit v0 (OP_SUCCESS137 in Tapscript).',
+        OP_RESERVED2: 'Reserved opcode; fails execution if reached in legacy/SegWit v0 (OP_SUCCESS138 in Tapscript).',
         OP_1ADD: 'Adds 1 to the top stack number.',
         OP_1SUB: 'Subtracts 1 from the top stack number.',
+        OP_NEGATE: 'Flips the sign of the top stack number.',
+        OP_ABS: 'Replaces the top stack number with its absolute (non-negative) value.',
         OP_NOT: 'Logical NOT: turns 0 into 1, and any non-zero value into 0.',
         OP_0NOTEQUAL: 'Pushes 0 if the top value is 0, otherwise pushes 1.',
         OP_ADD: 'Adds the top two stack numbers.',
@@ -1422,6 +1443,7 @@
         OP_BOOLOR: 'Pushes 1 if either of the top two stack items is non-zero, else 0.',
         OP_NUMEQUAL: 'Pushes 1 if the top two stack numbers are numerically equal.',
         OP_NUMEQUALVERIFY: 'Asserts the top two stack numbers are numerically equal.',
+        OP_NUMNOTEQUAL: 'Pushes 1 if the top two stack numbers are numerically unequal.',
         OP_LESSTHAN: 'Pushes 1 if the second-from-top number is less than the top number.',
         OP_GREATERTHAN: 'Pushes 1 if the second-from-top number is greater than the top number.',
         OP_LESSTHANOREQUAL: 'Pushes 1 if the second-from-top number is less than or equal to the top number.',
@@ -1440,8 +1462,16 @@
         OP_CHECKMULTISIG: 'Verifies M valid ECDSA signatures against N public keys in order (pops 1 extra dummy item).',
         OP_CHECKMULTISIGVERIFY: 'Verifies M-of-N ECDSA signatures and immediately fails the script if invalid.',
         OP_CHECKSIGADD: 'BIP-342 Tapscript opcode: checks a Schnorr signature and increments an accumulator for M-of-N multisig.',
+        OP_NOP1: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
         OP_CHECKLOCKTIMEVERIFY: 'BIP-65 absolute timelock: fails if transaction nLockTime is earlier than the required height or timestamp.',
-        OP_CHECKSEQUENCEVERIFY: 'BIP-112 relative timelock: fails if the input UTXO has not aged by the required blocks or seconds.'
+        OP_CHECKSEQUENCEVERIFY: 'BIP-112 relative timelock: fails if the input UTXO has not aged by the required blocks or seconds.',
+        OP_NOP4: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
+        OP_NOP5: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
+        OP_NOP6: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
+        OP_NOP7: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
+        OP_NOP8: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
+        OP_NOP9: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).',
+        OP_NOP10: 'Upgradeable no-op reserved for future soft forks (discouraged by default relay policy).'
     };
 
     // ── Transaction Anatomy modal renderer ──────────────────
@@ -1758,9 +1788,33 @@
                         invalid_version: 'Unusual Version', undersized_tx: '<65B Stripped', scriptsig_policy: 'ScriptSig Policy',
                         zero_fee_solo: '0-Fee Out-of-Band'
                     };
+                    var nsTips = {
+                        taproot_annex: 'Taproot Annex (BIP-341): witness carries a final item starting with 0x50. Consensus-valid, but rejected by default Bitcoin Core mempool relay policy (reserved for future soft forks), so it was likely submitted directly to a miner.',
+                        unknown_tapleaf: 'Unknown Tapleaf Version: spends a Tapscript leaf with a version byte other than 0xc0. Consensus-valid (reserved for future upgrades), but rejected by default Bitcoin Core relay policy.',
+                        op_success: 'OP_SUCCESSx (BIP-342): Tapscript contains an upgrade hook opcode that makes the leaf succeed unconditionally. Consensus-valid, but non-standard under default Bitcoin Core relay policy.',
+                        unknown_witness_v: 'Unknown Witness Version: spends an undefined SegWit witness program (v2-v16 or non-standard v1 length). Consensus-valid (anyone-can-spend under current rules), but spending it is rejected by default Bitcoin Core relay policy.',
+                        nonstandard_script: 'Non-Standard Script: creates an output scriptPubKey outside Bitcoin Core standard templates (P2PKH, P2SH, P2WPKH, P2WSH, P2TR, P2A, OP_RETURN, small bare multisig). Consensus-valid, but not relayed by default nodes.',
+                        bare_multisig_gt3: 'Bare Multisig >3 Keys: output uses an unwrapped multisig script with more than 3 public keys, exceeding Bitcoin Core default relay policy.',
+                        oversized_weight: 'Oversized Weight: exceeds Bitcoin Core standard transaction weight limit (400,000 WU / 100 kvB for v1-v2, or 10,000 vB for v3 TRUC transactions).',
+                        p2wsh_policy: 'P2WSH Policy Limit: witness script or stack exceeds Bitcoin Core P2WSH standardness caps (script > 3,600 B, stack item > 80 B, or > 100 stack items).',
+                        invalid_version: 'Unusual nVersion: transaction version is outside Bitcoin Core standard range (v1, v2, or v3 TRUC).',
+                        undersized_tx: 'Undersized Transaction (<65 B stripped): non-witness serialized size is under 65 bytes, rejected by default Bitcoin Core relay policy to prevent Merkle-tree leaf/node ambiguity (CVE-2017-12842).',
+                        scriptsig_policy: 'ScriptSig Policy: legacy input scriptSig exceeds 1,650 bytes or contains non-push opcodes, violating Bitcoin Core push-only relay policy.',
+                        zero_fee_solo: '0-Fee Out-of-Band: confirmed paying 0 sats with no in-block CPFP child sponsor, below Bitcoin Core default minimum relay fee. Typically mined directly by a pool or via an out-of-band accelerator.'
+                    };
                     var nsBox = document.createElement('div');
                     nsBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(251,113,133,0.09);border:1px solid rgba(251,113,133,0.36);';
-                    addSignalLine(nsBox, 'Policy Violation', nsList.map(function(c) { return nsLabels[c] || String(c); }).join(', '), '#fecdd3');
+                    var nsChipWrap = document.createElement('span');
+                    nsChipWrap.style.cssText = 'display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:5px;';
+                    for (var nsi = 0; nsi < nsList.length; nsi++) {
+                        var nsCode = String(nsList[nsi]);
+                        var nsChip = document.createElement('span');
+                        nsChip.textContent = nsLabels[nsCode] || nsCode;
+                        nsChip.style.cssText = 'padding:1px 7px;border-radius:6px;background:rgba(251,113,133,0.16);border:1px dashed rgba(251,113,133,0.5);color:#fecdd3;font-weight:600;cursor:help;';
+                        nsChip.setAttribute('data-tip', nsTips[nsCode] || 'Violates Bitcoin Core default IsStandardTx() mempool relay policy while remaining consensus-valid.');
+                        nsChipWrap.appendChild(nsChip);
+                    }
+                    addSignalLine(nsBox, 'Policy Violation', nsChipWrap);
                     root.appendChild(nsBox);
                 }
             }
@@ -2483,14 +2537,23 @@
             if (Array.isArray(inp.stack) && inp.stack.length > 0) {
                 var isSegwitIn = inp.badge.indexOf('P2W') === 0 || inp.badge.indexOf('P2TR') === 0 || inp.badge.indexOf('P2SH-P2W') === 0;
                 var totalStackCount = (typeof inp.stack_total === 'number' && inp.stack_total > 0) ? inp.stack_total : inp.stack.length;
+                var isMobileViewport = (typeof window !== 'undefined' && window.innerWidth <= 640);
+                var stackVisible = !(isMobileViewport && (totalStackCount > 2 || inp.script_bytes > 0));
                 var stLabel = document.createElement('div');
                 stLabel.className = 'txa-sub-label';
                 var stLabelL = document.createElement('span');
                 stLabelL.textContent = isSegwitIn ? 'Witness Stack' : 'Unlocking Stack';
-                var stLabelR = document.createElement('span');
-                stLabelR.textContent = totalStackCount === 1 ? '1 item' : (Number(totalStackCount).toLocaleString() + ' items');
+                var stLabelRight = document.createElement('span');
+                stLabelRight.style.cssText = 'display:inline-flex;align-items:center;gap:8px;';
+                var stLabelCount = document.createElement('span');
+                stLabelCount.textContent = totalStackCount === 1 ? '1 item' : (Number(totalStackCount).toLocaleString() + ' items');
+                var stToggleBtn = document.createElement('button');
+                stToggleBtn.type = 'button';
+                stToggleBtn.className = 'txa-btn accent';
+                stLabelRight.appendChild(stLabelCount);
+                stLabelRight.appendChild(stToggleBtn);
                 stLabel.appendChild(stLabelL);
-                stLabel.appendChild(stLabelR);
+                stLabel.appendChild(stLabelRight);
                 bodyEl.appendChild(stLabel);
 
                 var renderStackItemNode = function(entry, inputIndex) {
@@ -2638,6 +2701,15 @@
                 for (var si = 0; si < inp.stack.length; si++) {
                     stList.appendChild(renderStackItemNode(inp.stack[si], inp.index));
                 }
+                var syncStackVis = function() {
+                    stList.style.display = stackVisible ? '' : 'none';
+                    stToggleBtn.textContent = stackVisible ? 'Hide \u25b4' : 'Show \u25be';
+                };
+                syncStackVis();
+                stToggleBtn.addEventListener('click', function() {
+                    stackVisible = !stackVisible;
+                    syncStackVis();
+                });
                 bodyEl.appendChild(stList);
             }
 

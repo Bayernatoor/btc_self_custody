@@ -1247,17 +1247,81 @@ pub fn insert_blocks(
 /// `block_extended_stats`, `notable_txs` (flagged upserts + false-tentative
 /// deletions), `daily_blocks`, and `daily_extended_stats` in ONE single
 /// `BEGIN IMMEDIATE` transaction.
+/// Recorded `(tx_index, fp_index, outcome)` tuple returned from atomic block
+/// template persistence so callers can mirror into RAM `TemplateRegistry`.
+pub type RecordedBlockTemplate = (usize, usize, TemplateObservationOutcome);
+
+/// Record all confirmed script template observations for a block inside an
+/// open SQLite transaction and stamp each tx's rarest headline `template_hash`
+/// into `notable_txs.detail_meta`.
 ///
-/// Eliminates the 3-transaction split and double `daily_extended_stats` refresh
+/// Returns the recorded `(tx_index, fp_index, outcome)` tuples so callers can
+/// mirror the committed observations into RAM `TemplateRegistry` after commit.
+pub fn record_block_script_templates_in_conn(
+    conn: &Connection,
+    height: u64,
+    timestamp: u64,
+    tx_templates: &[(&str, &[super::script_parse::ScriptFingerprint])],
+) -> rusqlite::Result<Vec<RecordedBlockTemplate>> {
+    let mut recorded = Vec::new();
+    for (tx_idx, &(txid, fps)) in tx_templates.iter().enumerate() {
+        if fps.is_empty() {
+            continue;
+        }
+        let mut best_headline: Option<(
+            &super::script_parse::ScriptFingerprint,
+            u64,
+        )> = None;
+        for (fp_idx, fp) in fps.iter().enumerate() {
+            let outcome = record_script_template_observation(
+                conn,
+                fp,
+                txid,
+                Some(height),
+                timestamp,
+            )?;
+            let is_better = match best_headline {
+                None => true,
+                Some((cur_fp, cur_seen)) => {
+                    (
+                        outcome.seen_count,
+                        !fp.pq_match.family.is_quantum_safe(),
+                        std::cmp::Reverse(fp.pq_match.script_bytes),
+                    ) < (
+                        cur_seen,
+                        !cur_fp.pq_match.family.is_quantum_safe(),
+                        std::cmp::Reverse(cur_fp.pq_match.script_bytes),
+                    )
+                }
+            };
+            if is_better {
+                best_headline = Some((fp, outcome.seen_count));
+            }
+            recorded.push((tx_idx, fp_idx, outcome));
+        }
+        if let Some((headline, _)) = best_headline {
+            stamp_notable_template_hash(conn, txid, &headline.template_hash)?;
+        }
+    }
+    Ok(recorded)
+}
+
+/// Atomically persist a newly polled live block (`blocks` +
+/// `block_extended_stats` + `notable_txs` + `script_templates` +
+/// `daily_blocks` + `daily_extended_stats`) in ONE single `BEGIN IMMEDIATE`
+/// transaction.
+///
+/// Eliminates transaction splits and double `daily_extended_stats` refreshes
 /// so crashes or concurrent readers can never observe a half-ingested block.
-/// Returns `(notable_upserted, tentative_removed)`.
+/// Returns `(notable_upserted, tentative_removed, recorded_templates)`.
 pub fn commit_live_block_atomic(
     conn: &Connection,
     block: &Block,
     extended: Option<&BlockExtendedStats>,
     notable_inserts: &[NotableTxInsert<'_>],
     non_flagged_txids: &[&str],
-) -> rusqlite::Result<(u64, u64)> {
+    tx_templates: &[(&str, &[super::script_parse::ScriptFingerprint])],
+) -> rusqlite::Result<(u64, u64, Vec<RecordedBlockTemplate>)> {
     let tx = immediate_tx(conn)?;
     insert_blocks_in_conn(&tx, std::slice::from_ref(block))?;
     if let Some(ext) = extended {
@@ -1276,23 +1340,32 @@ pub fn commit_live_block_atomic(
             tentative_removed += del_stmt.execute(params![txid])? as u64;
         }
     }
+    let recorded_templates = record_block_script_templates_in_conn(
+        &tx,
+        block.height,
+        block.time,
+        tx_templates,
+    )?;
     refresh_daily_blocks_for_timestamps(&tx, std::iter::once(block.time))?;
     refresh_daily_extended_for_timestamps(&tx, std::iter::once(block.time))?;
     tx.commit()?;
-    Ok((notable_upserted, tentative_removed))
+    Ok((notable_upserted, tentative_removed, recorded_templates))
 }
 
-/// Atomically persist `block_extended_stats`, `notable_txs`, and the affected
-/// UTC day's `daily_extended_stats` rollup for an already-inserted block
-/// (used by reorg reconciliation and gap/startup healing).
-/// Returns `(notable_upserted, tentative_removed)`.
+/// Atomically persist `block_extended_stats`, `notable_txs`,
+/// `script_templates`, and the affected UTC day's `daily_extended_stats`
+/// rollup for an already-inserted block (used by reorg reconciliation and
+/// gap/startup healing).
+/// Returns `(notable_upserted, tentative_removed, recorded_templates)`.
 pub fn commit_reconciled_block_atomic(
     conn: &Connection,
+    block_height: u64,
     block_timestamp: u64,
     extended: Option<&BlockExtendedStats>,
     notable_inserts: &[NotableTxInsert<'_>],
     non_flagged_txids: &[&str],
-) -> rusqlite::Result<(u64, u64)> {
+    tx_templates: &[(&str, &[super::script_parse::ScriptFingerprint])],
+) -> rusqlite::Result<(u64, u64, Vec<RecordedBlockTemplate>)> {
     let tx = immediate_tx(conn)?;
     if let Some(ext) = extended {
         upsert_block_extended_stats_in_conn(&tx, std::slice::from_ref(ext))?;
@@ -1316,8 +1389,14 @@ pub fn commit_reconciled_block_atomic(
             tentative_removed += del_stmt.execute(params![txid])? as u64;
         }
     }
+    let recorded_templates = record_block_script_templates_in_conn(
+        &tx,
+        block_height,
+        block_timestamp,
+        tx_templates,
+    )?;
     tx.commit()?;
-    Ok((notable_upserted, tentative_removed))
+    Ok((notable_upserted, tentative_removed, recorded_templates))
 }
 
 /// Count blocks needing backfill (backfill_version below current)
@@ -6179,16 +6258,49 @@ pub fn prune_stale_unconfirmed_script_templates(
                     params![tpl],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
-            let (last_txid, last_h, last_at): (String, Option<i64>, i64) = tx
+            // Recompute last_seen_* using the exact `is_later_sighting` rule:
+            // latest confirmed by height first (immune to non-monotonic block
+            // timestamps), compared against latest surviving unconfirmed by seen_at.
+            let latest_conf: Option<(String, Option<i64>, i64)> = tx
                 .query_row(
-                "SELECT txid, confirmed_height, seen_at
+                    "SELECT txid, confirmed_height, seen_at
                      FROM script_template_txs
-                     WHERE template_hash = ?1
-                     ORDER BY seen_at DESC, COALESCE(confirmed_height, 0) DESC
+                     WHERE template_hash = ?1 AND confirmed_height IS NOT NULL
+                     ORDER BY confirmed_height DESC, seen_at DESC
                      LIMIT 1",
-                params![tpl],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+                    params![tpl],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let latest_unconf: Option<(String, Option<i64>, i64)> = tx
+                .query_row(
+                    "SELECT txid, confirmed_height, seen_at
+                     FROM script_template_txs
+                     WHERE template_hash = ?1 AND confirmed_height IS NULL
+                     ORDER BY seen_at DESC
+                     LIMIT 1",
+                    params![tpl],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let (last_txid, last_h, last_at) =
+                match (latest_conf, latest_unconf) {
+                    (Some(c), Some(u)) => {
+                        if is_later_sighting(
+                            None,
+                            u.2.max(0) as u64,
+                            c.1.map(|h| h.max(0) as u64),
+                            c.2.max(0) as u64,
+                        ) {
+                            u
+                        } else {
+                            c
+                        }
+                    }
+                    (Some(c), None) => c,
+                    (None, Some(u)) => u,
+                    (None, None) => (first_txid.clone(), first_h, first_at),
+                };
             tx.execute(
                 "UPDATE script_templates
                  SET seen_count = ?2,
@@ -12165,12 +12277,13 @@ mod tests {
             detail_meta: None,
         };
 
-        let (upserted, removed) = commit_live_block_atomic(
+        let (upserted, removed, _) = commit_live_block_atomic(
             &conn,
             &block,
             Some(&ext),
             &[ins],
             &[false_tentative_txid.as_str()],
+            &[],
         )
         .unwrap();
         assert_eq!((upserted, removed), (1, 1));

@@ -883,9 +883,53 @@ pub struct FeeBandSummary {
 /// `9 = Multisig`, `10 = Notables`, `11 = Packages`, `12 = CoinJoin`.
 pub const XRAY_PILL_COUNT: usize = 13;
 
-/// Total number of X-Ray filter bits across top-level pills (`0..13`) and
-/// contextual `Packages` sub-filters (`13 = 1P1C`, `14 = CPFP`, `15 = Chains`).
-pub const XRAY_FILTER_BIT_COUNT: usize = 16;
+/// Total number of X-Ray filter bits across top-level pills (`0..13`),
+/// contextual `Packages` sub-filters (`13 = 1P1C`, `14 = CPFP`, `15 = Chains`),
+/// and contextual `Notables` sub-filters (`16..=25`).
+pub const XRAY_FILTER_BIT_COUNT: usize = 26;
+
+/// Bitmask constants for `Notables` (bit 10) and its contextual multi-select
+/// sub-filters (bits `16..=25`, OR'd among themselves and AND'd with top pills).
+pub const XRAY_NOTABLE_BIT_ALL: u32 = 1 << 10;
+pub const XRAY_NOTABLE_SUB_COUNT: usize = 10;
+pub const XRAY_NOTABLE_BIT_PQ: u32 = 1 << 16;
+pub const XRAY_NOTABLE_BIT_TAPSCRIPT_VM: u32 = 1 << 17;
+pub const XRAY_NOTABLE_BIT_NOVEL_SCRIPT: u32 = 1 << 18;
+pub const XRAY_NOTABLE_BIT_WHALE: u32 = 1 << 19;
+pub const XRAY_NOTABLE_BIT_DORMANT: u32 = 1 << 20;
+pub const XRAY_NOTABLE_BIT_FEE_OUTLIER: u32 = 1 << 21;
+pub const XRAY_NOTABLE_BIT_CONSOLIDATION: u32 = 1 << 22;
+pub const XRAY_NOTABLE_BIT_FAN_OUT: u32 = 1 << 23;
+pub const XRAY_NOTABLE_BIT_OP_RETURN_MSG: u32 = 1 << 24;
+pub const XRAY_NOTABLE_BIT_LARGE_INSCRIPTION: u32 = 1 << 25;
+pub const XRAY_NOTABLE_SUB_BITS: u32 = XRAY_NOTABLE_BIT_PQ
+    | XRAY_NOTABLE_BIT_TAPSCRIPT_VM
+    | XRAY_NOTABLE_BIT_NOVEL_SCRIPT
+    | XRAY_NOTABLE_BIT_WHALE
+    | XRAY_NOTABLE_BIT_DORMANT
+    | XRAY_NOTABLE_BIT_FEE_OUTLIER
+    | XRAY_NOTABLE_BIT_CONSOLIDATION
+    | XRAY_NOTABLE_BIT_FAN_OUT
+    | XRAY_NOTABLE_BIT_OP_RETURN_MSG
+    | XRAY_NOTABLE_BIT_LARGE_INSCRIPTION;
+
+/// Mapping `(xray_sub_bit, TxFlags bit)` for the 10 live mempool Notable
+/// sub-filters, ordered identically to `XRaySummary::notable_counts`.
+pub const XRAY_NOTABLE_SUB_FLAGS: [(u32, u32); XRAY_NOTABLE_SUB_COUNT] = [
+    (XRAY_NOTABLE_BIT_PQ, TxFlags::QUANTUM_SAFE),
+    (XRAY_NOTABLE_BIT_TAPSCRIPT_VM, TxFlags::TAPSCRIPT_VM),
+    (XRAY_NOTABLE_BIT_NOVEL_SCRIPT, TxFlags::NOVEL_SCRIPT),
+    (XRAY_NOTABLE_BIT_WHALE, TxFlags::WHALE),
+    (XRAY_NOTABLE_BIT_DORMANT, TxFlags::DORMANT_COIN),
+    (XRAY_NOTABLE_BIT_FEE_OUTLIER, TxFlags::FEE_OUTLIER),
+    (XRAY_NOTABLE_BIT_CONSOLIDATION, TxFlags::CONSOLIDATION),
+    (XRAY_NOTABLE_BIT_FAN_OUT, TxFlags::FAN_OUT),
+    (XRAY_NOTABLE_BIT_OP_RETURN_MSG, TxFlags::OP_RETURN_MSG),
+    (
+        XRAY_NOTABLE_BIT_LARGE_INSCRIPTION,
+        TxFlags::LARGE_INSCRIPTION,
+    ),
+];
 
 /// Bitmask constants for `Packages` (bit 11) and its contextual sub-filters.
 pub const XRAY_PKG_BIT_ALL: u32 = 1 << 11;
@@ -907,6 +951,8 @@ pub struct XRaySummary {
     pub script_parsed_txs: u64,
     /// Per-pill match counts ordered `0..XRAY_PILL_COUNT`.
     pub counts: [u64; XRAY_PILL_COUNT],
+    /// Per-category live notable counts ordered identically to `XRAY_NOTABLE_SUB_FLAGS`.
+    pub notable_counts: [u64; XRAY_NOTABLE_SUB_COUNT],
     /// Package sub-filter count: BIP-331 0-fee 1P1C rescues (`TxFlags::PACKAGE_1P1C`).
     pub pkg_1p1c_count: u64,
     /// Package sub-filter count: meaningful non-zero-fee CPFP boosts (`TxFlags::PACKAGE_CPFP`).
@@ -915,8 +961,50 @@ pub struct XRaySummary {
     pub pkg_chain_count: u64,
 }
 
-/// Evaluate whether a transaction with `flags` satisfies ALL selected pills in
-/// `pill_mask` (multi-select AND intersection; empty mask matches everything).
+/// Map a transaction's raw `TxFlags` onto the `XRAY_NOTABLE_SUB_BITS` bitspace
+/// (`bits 16..=25`), gated on `TxFlags::NOTABLE_MASK`.
+pub const fn tx_notable_sub_mask(flags: u32) -> u32 {
+    if (flags & TxFlags::NOTABLE_MASK) == 0 {
+        return 0;
+    }
+    let mut m = 0u32;
+    if (flags & TxFlags::QUANTUM_SAFE) != 0 {
+        m |= XRAY_NOTABLE_BIT_PQ;
+    }
+    if (flags & TxFlags::TAPSCRIPT_VM) != 0 {
+        m |= XRAY_NOTABLE_BIT_TAPSCRIPT_VM;
+    }
+    if (flags & TxFlags::NOVEL_SCRIPT) != 0 {
+        m |= XRAY_NOTABLE_BIT_NOVEL_SCRIPT;
+    }
+    if (flags & TxFlags::WHALE) != 0 {
+        m |= XRAY_NOTABLE_BIT_WHALE;
+    }
+    if (flags & TxFlags::DORMANT_COIN) != 0 {
+        m |= XRAY_NOTABLE_BIT_DORMANT;
+    }
+    if (flags & TxFlags::FEE_OUTLIER) != 0 {
+        m |= XRAY_NOTABLE_BIT_FEE_OUTLIER;
+    }
+    if (flags & TxFlags::CONSOLIDATION) != 0 {
+        m |= XRAY_NOTABLE_BIT_CONSOLIDATION;
+    }
+    if (flags & TxFlags::FAN_OUT) != 0 {
+        m |= XRAY_NOTABLE_BIT_FAN_OUT;
+    }
+    if (flags & TxFlags::OP_RETURN_MSG) != 0 {
+        m |= XRAY_NOTABLE_BIT_OP_RETURN_MSG;
+    }
+    if (flags & TxFlags::LARGE_INSCRIPTION) != 0 {
+        m |= XRAY_NOTABLE_BIT_LARGE_INSCRIPTION;
+    }
+    m
+}
+
+/// Evaluate whether a transaction with `flags` satisfies ALL selected top-level
+/// pills and Package sub-filters in `pill_mask` (AND intersection), plus ANY
+/// selected Notable sub-filter in `XRAY_NOTABLE_SUB_BITS` (OR union within
+/// Notables). Empty mask matches everything.
 ///
 /// Mirrors JS `txMatchesXRayMask` 1:1.
 pub const fn xray_matches(flags: u32, pill_mask: u32) -> bool {
@@ -956,7 +1044,13 @@ pub const fn xray_matches(flags: u32, pill_mask: u32) -> bool {
     if (pill_mask & (1 << 9)) != 0 && (flags & TxFlags::MULTISIG) == 0 {
         return false;
     }
-    if (pill_mask & (1 << 10)) != 0 && (flags & TxFlags::NOTABLE_MASK) == 0 {
+    if (pill_mask & XRAY_NOTABLE_BIT_ALL) != 0
+        && (flags & TxFlags::NOTABLE_MASK) == 0
+    {
+        return false;
+    }
+    let notable_sub = pill_mask & XRAY_NOTABLE_SUB_BITS;
+    if notable_sub != 0 && (tx_notable_sub_mask(flags) & notable_sub) == 0 {
         return false;
     }
     if (pill_mask & XRAY_PKG_BIT_ALL) != 0 && (flags & TxFlags::PACKAGE) == 0 {
@@ -1127,6 +1221,13 @@ impl MirrorStats {
         }
         if (f & TxFlags::NOTABLE_MASK) != 0 {
             self.xray.counts[10] += 1;
+            for (idx, &(_, tx_flag)) in
+                XRAY_NOTABLE_SUB_FLAGS.iter().enumerate()
+            {
+                if (f & tx_flag) != 0 {
+                    self.xray.notable_counts[idx] += 1;
+                }
+            }
         }
         if (f & TxFlags::PACKAGE) != 0 {
             self.xray.counts[11] += 1;
@@ -1207,6 +1308,14 @@ impl MirrorStats {
         }
         if (f & TxFlags::NOTABLE_MASK) != 0 {
             self.xray.counts[10] = self.xray.counts[10].saturating_sub(1);
+            for (idx, &(_, tx_flag)) in
+                XRAY_NOTABLE_SUB_FLAGS.iter().enumerate()
+            {
+                if (f & tx_flag) != 0 {
+                    self.xray.notable_counts[idx] =
+                        self.xray.notable_counts[idx].saturating_sub(1);
+                }
+            }
         }
         if (f & TxFlags::PACKAGE) != 0 {
             self.xray.counts[11] = self.xray.counts[11].saturating_sub(1);
@@ -2042,6 +2151,7 @@ impl HeartbeatMirror {
                 13 => self.stats.xray.pkg_1p1c_count,
                 14 => self.stats.xray.pkg_cpfp_count,
                 15 => self.stats.xray.pkg_chain_count,
+                16..26 => self.stats.xray.notable_counts[pill - 16],
                 _ => self.members.len() as u64,
             };
         } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C) {
@@ -2052,6 +2162,16 @@ impl HeartbeatMirror {
             return self.stats.xray.pkg_cpfp_count;
         } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN) {
             return self.stats.xray.pkg_chain_count;
+        } else if (effective_mask & !XRAY_NOTABLE_SUB_BITS)
+            == XRAY_NOTABLE_BIT_ALL
+            && (effective_mask & XRAY_NOTABLE_SUB_BITS).count_ones() == 1
+        {
+            // Single contextual Notable sub-filter resolves in O(1).
+            let sub_bit = effective_mask & XRAY_NOTABLE_SUB_BITS;
+            let idx = (sub_bit.trailing_zeros() as usize) - 16;
+            if idx < XRAY_NOTABLE_SUB_COUNT {
+                return self.stats.xray.notable_counts[idx];
+            }
         }
         let mut count = 0u64;
         for member in self.members.values() {
@@ -4434,6 +4554,13 @@ mod tests {
                 }
                 if (f & TxFlags::NOTABLE_MASK) != 0 {
                     expected_xray.counts[10] += 1;
+                    for (idx, &(_, tx_flag)) in
+                        XRAY_NOTABLE_SUB_FLAGS.iter().enumerate()
+                    {
+                        if (f & tx_flag) != 0 {
+                            expected_xray.notable_counts[idx] += 1;
+                        }
+                    }
                 }
                 if (f & TxFlags::PACKAGE) != 0 {
                     expected_xray.counts[11] += 1;
@@ -4736,5 +4863,112 @@ mod tests {
         assert_eq!(parent_after.value, Some(50_000));
         assert_ne!(parent_after.flags & TxFlags::PACKAGE, 0);
         assert_ne!(parent_after.flags & TxFlags::PACKAGE_1P1C, 0);
+    }
+
+    #[test]
+    fn xray_notable_sub_filters_support_single_multi_or_and_and_composition() {
+        let plain = TxFlags::META_KNOWN | TxFlags::SEGWIT;
+        let pq_novel = TxFlags::META_KNOWN
+            | TxFlags::SEGWIT
+            | TxFlags::SCRIPT_PARSED
+            | TxFlags::QUANTUM_SAFE
+            | TxFlags::NOVEL_SCRIPT;
+        let tapscript_vm = TxFlags::META_KNOWN
+            | TxFlags::SEGWIT
+            | TxFlags::RBF
+            | TxFlags::SCRIPT_PARSED
+            | TxFlags::TAPSCRIPT_VM;
+        let whale = TxFlags::META_KNOWN | TxFlags::RBF | TxFlags::WHALE;
+        let dormant = TxFlags::META_KNOWN | TxFlags::DORMANT_COIN;
+
+        // Isolating PQ Script only
+        let pq_only = XRAY_NOTABLE_BIT_ALL | XRAY_NOTABLE_BIT_PQ;
+        assert!(!xray_matches(plain, pq_only));
+        assert!(xray_matches(pq_novel, pq_only));
+        assert!(!xray_matches(tapscript_vm, pq_only));
+        assert!(!xray_matches(whale, pq_only));
+
+        // Isolating New Script modifier
+        let novel_only = XRAY_NOTABLE_BIT_ALL | XRAY_NOTABLE_BIT_NOVEL_SCRIPT;
+        assert!(xray_matches(pq_novel, novel_only));
+        assert!(!xray_matches(tapscript_vm, novel_only));
+
+        // Multi-select OR within Notable type (PQ Script OR Tapscript VM)
+        let pq_or_vm = XRAY_NOTABLE_BIT_ALL
+            | XRAY_NOTABLE_BIT_PQ
+            | XRAY_NOTABLE_BIT_TAPSCRIPT_VM;
+        assert!(xray_matches(pq_novel, pq_or_vm));
+        assert!(xray_matches(tapscript_vm, pq_or_vm));
+        assert!(!xray_matches(whale, pq_or_vm));
+        assert!(!xray_matches(dormant, pq_or_vm));
+
+        // Composed AND with top-level RBF pill: RBF AND (PQ Script OR Tapscript VM)
+        let rbf_and_pq_or_vm = (1 << 0) | pq_or_vm;
+        assert!(!xray_matches(pq_novel, rbf_and_pq_or_vm));
+        assert!(xray_matches(tapscript_vm, rbf_and_pq_or_vm));
+        assert!(!xray_matches(whale, rbf_and_pq_or_vm));
+
+        // Mirror O(1) notable_counts and count_matching_spotlight parity
+        let mut mirror = HeartbeatMirror::default();
+        let mk = |n: u8, fee: u64, flags: u32| CompactTx {
+            txid: hex_id(n),
+            first_seen: 1_700_000_000,
+            fee: Some(fee),
+            vsize: Some(200),
+            value: Some(100_000),
+            flags,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        mirror
+            .install_snapshot(base_snapshot(
+                1,
+                vec![
+                    mk(1, 200, plain),
+                    mk(2, 200, pq_novel),
+                    mk(3, 600, tapscript_vm),
+                    mk(4, 200, whale),
+                    mk(5, 200, dormant),
+                ],
+            ))
+            .expect("install");
+
+        let xr = mirror.mempool_breakdown().1;
+        assert_eq!(xr.counts[10], 4); // All notables
+        assert_eq!(xr.notable_counts[0], 1); // PQ Script
+        assert_eq!(xr.notable_counts[1], 1); // Tapscript VM
+        assert_eq!(xr.notable_counts[2], 1); // New Script
+        assert_eq!(xr.notable_counts[3], 1); // Whale
+        assert_eq!(xr.notable_counts[4], 1); // Dormant
+        assert_eq!(
+            mirror.count_matching_spotlight(None, XRAY_NOTABLE_BIT_ALL),
+            4
+        );
+        assert_eq!(mirror.count_matching_spotlight(None, pq_only), 1);
+        assert_eq!(mirror.count_matching_spotlight(None, novel_only), 1);
+        assert_eq!(mirror.count_matching_spotlight(None, pq_or_vm), 2);
+        assert_eq!(mirror.count_matching_spotlight(None, rbf_and_pq_or_vm), 1);
+        // Band 2 (1-2 sat/vB: 200/200 = 1.0) AND (PQ OR Tapscript VM) -> only pq_novel
+        assert_eq!(mirror.count_matching_spotlight(Some(2), pq_or_vm), 1);
+
+        // Removing pq_novel decrements both counts[10] and notable_counts[0],[2] cleanly
+        assert_eq!(
+            mirror.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: "epoch-2026-11-23-a".to_string(),
+                seq: 2,
+                observed_at: 1_700_000_010,
+                kind: DeltaKind::MembershipRemove {
+                    txids: vec![hex_id(2)],
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        let xr2 = mirror.mempool_breakdown().1;
+        assert_eq!(xr2.counts[10], 3);
+        assert_eq!(xr2.notable_counts[0], 0);
+        assert_eq!(xr2.notable_counts[2], 0);
+        assert_eq!(mirror.count_matching_spotlight(None, pq_only), 0);
+        assert_eq!(mirror.count_matching_spotlight(None, pq_or_vm), 1);
     }
 }

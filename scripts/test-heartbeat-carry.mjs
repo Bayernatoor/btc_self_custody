@@ -3477,6 +3477,99 @@ runScenario('35. Staged visible resync atomic swap, instant hidden catch-up, isD
         `35d: intro zoom luminance must stay >= 0.60 (got ${minIntroLum.toFixed(3)})`);
 });
 
+runScenario('36. Notables X-Ray sub-filters (PQ Script / Tapscript VM / New Script OR + AND + LOD)', () => {
+    const fPlain = (1 << 9) | (1 << 8); // META_KNOWN | SEGWIT
+    const fPqNovel = (1 << 9) | (1 << 8) | (1 << 10) | timeline.TX_QUANTUM_SAFE | timeline.TX_NOVEL_SCRIPT;
+    const fTapVm = (1 << 9) | (1 << 8) | (1 << 7) | (1 << 10) | timeline.TX_TAPSCRIPT_VM; // + RBF
+    const fWhale = (1 << 9) | (1 << 7) | (1 << 0); // + RBF + WHALE
+
+    const NOTABLES_ALL = 1 << 10;
+    const PQ_ONLY = NOTABLES_ALL | timeline.XRAY_NOTABLE_BIT_PQ;
+    const NOVEL_ONLY = NOTABLES_ALL | timeline.XRAY_NOTABLE_BIT_NOVEL;
+    const PQ_OR_VM = NOTABLES_ALL | timeline.XRAY_NOTABLE_BIT_PQ | timeline.XRAY_NOTABLE_BIT_TAPSCRIPT;
+    const RBF_AND_PQ_OR_VM = (1 << 0) | PQ_OR_VM;
+
+    assert(!timeline.txMatchesXRayMask(fPlain, PQ_ONLY), '36a: plain tx must not match PQ Script');
+    assert(timeline.txMatchesXRayMask(fPqNovel, PQ_ONLY), '36a: PQ tx must match PQ Script');
+    assert(!timeline.txMatchesXRayMask(fTapVm, PQ_ONLY), '36a: Tapscript VM must not match PQ Script');
+    assert(!timeline.txMatchesXRayMask(fWhale, PQ_ONLY), '36a: Whale must not match PQ Script');
+    assert(timeline.txMatchesXRayMask(fPqNovel, NOVEL_ONLY), '36a: novel PQ tx must match New Script');
+    assert(!timeline.txMatchesXRayMask(fTapVm, NOVEL_ONLY), '36a: non-novel Tapscript VM must not match New Script');
+
+    // Multi-select OR inside Notable type
+    assert(timeline.txMatchesXRayMask(fPqNovel, PQ_OR_VM), '36b: PQ matches PQ OR Tapscript VM');
+    assert(timeline.txMatchesXRayMask(fTapVm, PQ_OR_VM), '36b: Tapscript VM matches PQ OR Tapscript VM');
+    assert(!timeline.txMatchesXRayMask(fWhale, PQ_OR_VM), '36b: Whale excluded by PQ OR Tapscript VM');
+
+    // Composed AND with top-level RBF pill
+    assert(!timeline.txMatchesXRayMask(fPqNovel, RBF_AND_PQ_OR_VM), '36c: non-RBF PQ excluded when RBF AND (PQ OR VM)');
+    assert(timeline.txMatchesXRayMask(fTapVm, RBF_AND_PQ_OR_VM), '36c: RBF Tapscript VM matches RBF AND (PQ OR VM)');
+    assert(!timeline.txMatchesXRayMask(fWhale, RBF_AND_PQ_OR_VM), '36c: RBF Whale excluded when RBF AND (PQ OR VM)');
+
+    // Pill bitmask parity for LOD column masks
+    const mPq = timeline.txXRayPillMask(fPqNovel);
+    assert((mPq & PQ_ONLY) === PQ_ONLY && (mPq & timeline.XRAY_NOTABLE_BIT_NOVEL) !== 0,
+        '36d: txXRayPillMask must populate Notables + PQ + Novel bits');
+    assert((timeline.txXRayPillMask(fWhale) & timeline.XRAY_NOTABLE_BIT_PQ) === 0,
+        '36d: Whale mask must not set PQ bit');
+
+    // Accent RGB: isolating PQ Script uses PQ teal (#2dd4bf); multi-select OR stays Notables gold (#ffd700)
+    const pqAccent = timeline.xraySpotlightAccent(PQ_ONLY);
+    assert(pqAccent[0] === 45 && pqAccent[1] === 212 && pqAccent[2] === 191,
+        `36e: PQ Script spotlight accent should be teal [45,212,191], got [${pqAccent}]`);
+    const orAccent = timeline.xraySpotlightAccent(PQ_OR_VM);
+    assert(orAccent[0] === 255 && orAccent[1] === 215 && orAccent[2] === 0,
+        `36e: multi-notable OR accent should stay gold [255,215,0], got [${orAccent}]`);
+
+    // Zoomed-out LOD rendering: column with only PQ Script must stay bright (not dimmed) under PQ OR Tapscript VM
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sLod = resetState({ virtualX: 500, viewOffset: 0, zoom: 0.2, width: 1200, height: 600 });
+    sLod._spotlightBand = -1;
+    sLod._spotlightXray = PQ_OR_VM;
+    const lodSeg = sLod.timeline[0];
+    lodSeg.x_start = 0;
+    lodSeg._loadFillCount = 200000; // force LOD path
+    sse.ensureSegMaps(lodSeg);
+    const bPq = sse.buildBlip({
+        txid: txid(740001), fee: 200, vsize: 200, value: 50000,
+        first_seen: nowSec - 10, flags: fPqNovel,
+    }, 100, 100, 0, nowSec - 10, false);
+    const bWhale = sse.buildBlip({
+        txid: txid(740002), fee: 200, vsize: 200, value: 5000000000,
+        first_seen: nowSec - 10, flags: fWhale,
+    }, 120, 120, 0, nowSec - 10, false);
+    sse.registerBlipInSeg(lodSeg, bPq);
+    sse.registerBlipInSeg(lodSeg, bWhale);
+
+    const lodFills = [];
+    let curFill = '';
+    let curRects = [];
+    const lodCtx = {
+        save() {}, restore() {}, closePath() {}, stroke() {}, strokeRect() {}, setLineDash() {},
+        fillText() {}, measureText() { return { width: 10 }; },
+        createLinearGradient() { return { addColorStop() {} }; },
+        beginPath() { curRects = []; },
+        moveTo() {}, lineTo() {}, arcTo() {}, quadraticCurveTo() {},
+        rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+        fill() { if (curRects.length) lodFills.push({ style: curFill, rects: curRects.slice() }); },
+        fillRect(x, y, w, h) { lodFills.push({ style: curFill, rects: [{ x, y, w, h }] }); },
+        get fillStyle() { return curFill; }, set fillStyle(v) { curFill = v; },
+        get strokeStyle() { return ''; }, set strokeStyle(_) {},
+        set lineWidth(_) {}, set font(_) {}, set textAlign(_) {}, set textBaseline(_) {},
+        get globalAlpha() { return 1; }, set globalAlpha(_) {},
+    };
+    render.drawFlatlineSegment(lodCtx, lodSeg, 500, 0, 500, 300, '#00e676', true, nowSec, 60, true);
+    const pqColX = Math.floor(100 * 0.2);
+    const whaleColX = Math.floor(120 * 0.2);
+    const pqFill = lodFills.find((f) => f.rects.some((r) => Math.abs(r.x - pqColX) <= 1));
+    const whaleFill = lodFills.find((f) => f.rects.some((r) => Math.abs(r.x - whaleColX) <= 1));
+    assert(pqFill && whaleFill, '36f: both LOD columns should draw');
+    const getAlpha = (s) => { const m = s.match(/,\s*([0-9.]+)\s*\)$/); return m ? parseFloat(m[1]) : 1; };
+    assert(getAlpha(pqFill.style) > 0.7 && getAlpha(whaleFill.style) < 0.3,
+        `36f: LOD must spotlight PQ column (${pqFill.style}) and dim Whale column (${whaleFill.style}) under PQ OR Tapscript VM`);
+    sLod._spotlightXray = 0;
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

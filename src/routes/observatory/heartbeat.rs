@@ -39,8 +39,14 @@ use crate::stats::heartbeat_client::{
 };
 use crate::stats::heartbeat_sync::{
     FeeBandStat, FeeBandSummary, QueuePosition, TxFlags, XRaySummary,
-    FEE_BAND_COUNT, XRAY_PILL_COUNT, XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL,
-    XRAY_PKG_BIT_CHAIN, XRAY_PKG_BIT_CPFP, XRAY_PKG_SUB_BITS,
+    FEE_BAND_COUNT, XRAY_NOTABLE_BIT_ALL, XRAY_NOTABLE_BIT_CONSOLIDATION,
+    XRAY_NOTABLE_BIT_DORMANT, XRAY_NOTABLE_BIT_FAN_OUT,
+    XRAY_NOTABLE_BIT_FEE_OUTLIER, XRAY_NOTABLE_BIT_LARGE_INSCRIPTION,
+    XRAY_NOTABLE_BIT_NOVEL_SCRIPT, XRAY_NOTABLE_BIT_OP_RETURN_MSG,
+    XRAY_NOTABLE_BIT_PQ, XRAY_NOTABLE_BIT_TAPSCRIPT_VM, XRAY_NOTABLE_BIT_WHALE,
+    XRAY_NOTABLE_SUB_BITS, XRAY_NOTABLE_SUB_COUNT, XRAY_PILL_COUNT,
+    XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_ALL, XRAY_PKG_BIT_CHAIN, XRAY_PKG_BIT_CPFP,
+    XRAY_PKG_SUB_BITS,
 };
 use crate::stats::types::HofCategory;
 
@@ -3000,7 +3006,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 .map(|b| FEE_BAND_META[b].1)
                                 .or_else(|| {
                                     let top = mask & ((1u32 << XRAY_PILL_COUNT) - 1);
-                                    if top != 0 && (top & (top - 1)) == 0 {
+                                    if top == XRAY_NOTABLE_BIT_ALL {
+                                        let sub = mask & XRAY_NOTABLE_SUB_BITS;
+                                        if sub != 0 && (sub & (sub - 1)) == 0 {
+                                            XRAY_NOTABLE_SUB_META
+                                                .iter()
+                                                .find(|m| m.bit == sub)
+                                                .map(|m| m.color)
+                                        } else {
+                                            Some(XRAY_PILL_META[10].color)
+                                        }
+                                    } else if top != 0 && (top & (top - 1)) == 0 {
                                         let idx = top.trailing_zeros() as usize;
                                         XRAY_PILL_META.get(idx).map(|m| m.color)
                                     } else {
@@ -3198,6 +3214,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     {
                                         // Turning off Packages also clears any active sub-filter bit.
                                         cur & !(XRAY_PKG_BIT_ALL | XRAY_PKG_SUB_BITS)
+                                    } else if bit == XRAY_NOTABLE_BIT_ALL
+                                        && (cur & XRAY_NOTABLE_BIT_ALL) != 0
+                                    {
+                                        // Turning off Notables also clears any active notable sub-filter bits.
+                                        cur & !(XRAY_NOTABLE_BIT_ALL | XRAY_NOTABLE_SUB_BITS)
                                     } else {
                                         cur ^ bit
                                     };
@@ -3327,6 +3348,130 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         };
                                         format_compact_count(count)
                                     }}
+                                </span>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+
+                // Contextual Notables sub-filter row: rendered statically once
+                // (hidden unless Notables is active) so live `xray_summary`
+                // ticks only update counts without tearing down DOM nodes,
+                // hover tooltips, or keyboard focus. Multi-select OR across
+                // notable types; clicking All resets to every notable category.
+                <div
+                    class=move || {
+                        if spotlight_tab.get() == 1
+                            && (spotlight_xray.get() & XRAY_NOTABLE_BIT_ALL) != 0
+                        {
+                            "flex flex-wrap items-center gap-1.5 pt-1.5 mt-1 border-t border-white/[0.08] text-[11px] sm:text-xs"
+                        } else {
+                            "hidden"
+                        }
+                    }
+                >
+                    <span class="text-[10px] sm:text-[11px] uppercase tracking-wider text-white/55 font-semibold mr-1">
+                        "Notable type"
+                    </span>
+                    <button
+                        type="button"
+                        aria-pressed=move || {
+                            if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
+                                "true"
+                            } else {
+                                "false"
+                            }
+                        }
+                        data-tip="Show all live notable transactions across every category."
+                        class=move || {
+                            if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
+                                "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
+                            } else {
+                                "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
+                            }
+                        }
+                        style=move || {
+                            if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
+                                "border-color:#ffd700;background:#ffd70024;color:#ffffff"
+                            } else {
+                                ""
+                            }
+                        }
+                        on:click=move |_| {
+                            let next_mask = (spotlight_xray.get_untracked()
+                                & !XRAY_NOTABLE_SUB_BITS)
+                                | XRAY_NOTABLE_BIT_ALL;
+                            set_spotlight_xray.set(next_mask);
+                            let band = spotlight_band.get_untracked();
+                            #[cfg(feature = "hydrate")]
+                            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                                c.set_spotlight(band, next_mask);
+                                return;
+                            }
+                            hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
+                        }
+                    >
+                        <span
+                            class="w-1.5 h-1.5 rounded-full shrink-0"
+                            style="background-color:#ffd700"
+                        ></span>
+                        <span>"All"</span>
+                        <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
+                            {move || format_compact_count(xray_summary.get().counts[10])}
+                        </span>
+                    </button>
+                    {XRAY_NOTABLE_SUB_META.iter().enumerate().map(|(sub_idx, meta)| {
+                        let sub_bit = meta.bit;
+                        let accent = meta.color;
+                        view! {
+                            <button
+                                type="button"
+                                aria-pressed=move || {
+                                    if (spotlight_xray.get() & sub_bit) != 0 {
+                                        "true"
+                                    } else {
+                                        "false"
+                                    }
+                                }
+                                data-tip=meta.description
+                                class=move || {
+                                    let is_on = (spotlight_xray.get() & sub_bit) != 0;
+                                    let count = xray_summary.get().notable_counts[sub_idx];
+                                    if is_on {
+                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
+                                    } else if count == 0 {
+                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.02] hover:bg-white/[0.08] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/50 hover:text-white/85"
+                                    } else {
+                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
+                                    }
+                                }
+                                style=move || {
+                                    if (spotlight_xray.get() & sub_bit) != 0 {
+                                        format!("border-color:{accent};background:{accent}24;color:#ffffff")
+                                    } else {
+                                        String::new()
+                                    }
+                                }
+                                on:click=move |_| {
+                                    let cur = spotlight_xray.get_untracked();
+                                    let next_mask = (cur ^ sub_bit) | XRAY_NOTABLE_BIT_ALL;
+                                    set_spotlight_xray.set(next_mask);
+                                    let band = spotlight_band.get_untracked();
+                                    #[cfg(feature = "hydrate")]
+                                    if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                                        c.set_spotlight(band, next_mask);
+                                        return;
+                                    }
+                                    hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
+                                }
+                            >
+                                <span
+                                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style=format!("background-color:{accent}")
+                                ></span>
+                                <span>{meta.label}</span>
+                                <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
+                                    {move || format_compact_count(xray_summary.get().notable_counts[sub_idx])}
                                 </span>
                             </button>
                         }
@@ -3955,7 +4100,7 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
         label: "Notables",
         color: "#ffd700",
         denom: XRayDenominator::Total,
-        description: "Whales, round-number BTC transfers, consolidations, fan-outs, fee outliers, large inscriptions, and OP_RETURN messages.",
+        description: "Whales, PQ scripts, Tapscript VM verifiers, novel script templates, dormant coins, fee outliers, consolidations, fan-outs, OP_RETURN messages, and large inscriptions.\n\nTap to reveal individual notable type toggles.",
     },
     XRayPillMeta {
         label: "Packages",
@@ -3968,6 +4113,78 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
         color: "#34d399",
         denom: XRayDenominator::ScriptParsed,
         description: "Equal-output CoinJoin transactions (5+ inputs, balanced I/O ratio, no OP_RETURN or inscriptions, zero address reuse, and 5+ equal spendable outputs of at least 10,000 sats).",
+    },
+];
+
+struct XRayNotableSubMeta {
+    bit: u32,
+    label: &'static str,
+    color: &'static str,
+    description: &'static str,
+}
+
+/// Contextual `Notable type` sub-filters ordered identically to
+/// `heartbeat_sync::XRAY_NOTABLE_SUB_FLAGS` and `XRaySummary::notable_counts`.
+const XRAY_NOTABLE_SUB_META: [XRayNotableSubMeta; XRAY_NOTABLE_SUB_COUNT] = [
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_PQ,
+        label: "PQ Script",
+        color: "#2dd4bf",
+        description: "Script-level post-quantum constructions (Grind-PQ P2WSH, PQB, and hash-based signatures).",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
+        label: "Tapscript VM",
+        color: "#818cf8",
+        description: "Tapscript hash-ladder, BitVM2, and Winternitz ZK verifier spends.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_NOVEL_SCRIPT,
+        label: "New Script",
+        color: "#22d3ee",
+        description: "Rare or first-ever structural script templates with fewer than 5 prior sightings on chain.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_WHALE,
+        label: "Whale",
+        color: "#ffd700",
+        description: "High-value transactions exceeding the whale USD output threshold.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_DORMANT,
+        label: "Dormant",
+        color: "#fbbf24",
+        description: "Ancient coins unmoved for 10+ years waking up in the mempool.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_FEE_OUTLIER,
+        label: "Fee Outlier",
+        color: "#ff4444",
+        description: "Unusually high fee rate or absolute fee paid.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_CONSOLIDATION,
+        label: "Consolidation",
+        color: "#a855f7",
+        description: "Many inputs (>50) swept into few outputs.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_FAN_OUT,
+        label: "Fan-out",
+        color: "#00d2ff",
+        description: "Few inputs batched out to many outputs (>50).",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_OP_RETURN_MSG,
+        label: "OP_RETURN Msg",
+        color: "#ffa500",
+        description: "OP_RETURN payload containing readable ASCII text.",
+    },
+    XRayNotableSubMeta {
+        bit: XRAY_NOTABLE_BIT_LARGE_INSCRIPTION,
+        label: "Large Inscription",
+        color: "#ff00c8",
+        description: "Ordinals inscription with over 100 KB of witness data.",
     },
 ];
 
@@ -4067,22 +4284,42 @@ fn format_xray_coverage_note(xr: XRaySummary) -> Option<(String, String)> {
 }
 
 /// Unified active spotlight pill label combining optional Fee Band + 1..N X-Ray
-/// pills (including contextual Packages sub-filters) + exact matched tx count.
+/// pills (including contextual Packages and Notables sub-filters) + exact matched tx count.
 fn format_active_spotlight_label(
     band: Option<usize>,
     xray_mask: u32,
     match_count: Option<u64>,
 ) -> String {
-    let mut parts: Vec<&str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     if let Some(b) = band {
         if let Some((lbl, _)) = FEE_BAND_META.get(b) {
-            parts.push(lbl);
+            parts.push((*lbl).to_string());
         }
     }
     for (idx, meta) in XRAY_PILL_META.iter().enumerate() {
         let bit = 1u32 << idx;
         if (xray_mask & bit) != 0 {
-            if bit == XRAY_PKG_BIT_ALL {
+            if bit == XRAY_NOTABLE_BIT_ALL {
+                let sub = xray_mask & XRAY_NOTABLE_SUB_BITS;
+                if sub == 0 {
+                    parts.push(meta.label.to_string());
+                } else {
+                    let selected: Vec<&str> = XRAY_NOTABLE_SUB_META
+                        .iter()
+                        .filter(|m| (sub & m.bit) != 0)
+                        .map(|m| m.label)
+                        .collect();
+                    if selected.len() <= 2 {
+                        parts
+                            .push(format!("Notables: {}", selected.join(", ")));
+                    } else {
+                        parts.push(format!(
+                            "Notables ({} types)",
+                            selected.len()
+                        ));
+                    }
+                }
+            } else if bit == XRAY_PKG_BIT_ALL {
                 let pkg_label = if (xray_mask & XRAY_PKG_BIT_1P1C) != 0 {
                     "Packages: 1P1C"
                 } else if (xray_mask & XRAY_PKG_BIT_CPFP) != 0 {
@@ -4092,9 +4329,9 @@ fn format_active_spotlight_label(
                 } else {
                     meta.label
                 };
-                parts.push(pkg_label);
+                parts.push(pkg_label.to_string());
             } else {
-                parts.push(meta.label);
+                parts.push(meta.label.to_string());
             }
         }
     }
@@ -5794,6 +6031,8 @@ mod tests {
             meta_known_txs: 10_000,
             script_parsed_txs: 4_200,
             counts: [0; crate::stats::heartbeat_sync::XRAY_PILL_COUNT],
+            notable_counts: [0;
+                crate::stats::heartbeat_sync::XRAY_NOTABLE_SUB_COUNT],
             pkg_1p1c_count: 14,
             pkg_cpfp_count: 85,
             pkg_chain_count: 1_100,
@@ -5838,6 +6077,36 @@ mod tests {
                 Some(85),
             ),
             "Spotlight: Packages: CPFP (85 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                None,
+                crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
+                    | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ,
+                Some(3),
+            ),
+            "Spotlight: Notables: PQ Script (3 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                Some(2),
+                crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
+                    | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
+                    | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
+                Some(5),
+            ),
+            "Spotlight: 1\u{2013}2 + Notables: PQ Script, Tapscript VM (5 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                None,
+                crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
+                    | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
+                    | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_WHALE
+                    | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_DORMANT,
+                Some(9),
+            ),
+            "Spotlight: Notables (3 types) (9 txs)"
         );
     }
 }

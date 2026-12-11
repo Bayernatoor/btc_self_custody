@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
@@ -343,10 +343,12 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
             lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#22d3ee' });
         }
     }
-    // When a script-level X-Ray filter (bits 3..9) is active on a cold-boot brick
-    // whose raw scripts were not yet parsed (SCRIPT_PARSED = 1 << 10), say so honestly.
+    // When a script-level X-Ray filter (bits 3..9, CoinJoin bit 12, or script
+    // Notable sub-filters PQ/Tapscript/New Script/OP_RETURN Msg/Large Inscription)
+    // is active on a cold-boot brick whose raw scripts were not yet parsed
+    // (SCRIPT_PARSED = 1 << 10), say so honestly.
     var spotXrayTip = _hb && _hb._spotlightXray ? (_hb._spotlightXray | 0) : 0;
-    if ((spotXrayTip & 0x3f8) !== 0 && !(bFlags & (1 << 10))) {
+    if ((spotXrayTip & 0x030713f8) !== 0 && !(bFlags & (1 << 10))) {
         lines.push({ text: 'Script not inspected (predates restart)', color: 'rgba(148, 163, 184, 0.9)' });
     }
     // Show the "open detail" hint only when the live PinnedTxPanel callback isn't wired.
@@ -2041,14 +2043,19 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var pxInt = Math.floor(cx);
 
                 // Determine spotlight match in O(1) via column bitmasks (falling back to
-                // exact per-blip check when multiple X-Ray pills or fee-band + X-Ray combine).
+                // exact per-blip check when multiple AND axes or fee-band + X-Ray combine).
                 var colSpotMatch = false;
                 if (!linFamilyLod && spotActive) {
                     var bandOk = spotBand < 0 || ((summary.bandsMask & (1 << spotBand)) !== 0);
-                    var xrayOk = spotXray === 0 || ((summary.xrayMask & spotXray) === spotXray);
+                    var andXray = spotXray & ~XRAY_NOTABLE_SUB_BITS;
+                    var orNotable = spotXray & XRAY_NOTABLE_SUB_BITS;
+                    var xrayOk = spotXray === 0
+                        || (((summary.xrayMask & andXray) === andXray)
+                            && (orNotable === 0 || (summary.xrayMask & orNotable) !== 0));
                     if (bandOk && xrayOk) {
-                        var multiXray = (spotXray & (spotXray - 1)) !== 0;
-                        if ((spotBand >= 0 && spotXray !== 0) || multiXray) {
+                        var multiAndXray = (andXray & (andXray - 1)) !== 0;
+                        var combinedNotable = orNotable !== 0 && (andXray & ~(1 << 10)) !== 0;
+                        if ((spotBand >= 0 && spotXray !== 0) || multiAndXray || combinedNotable) {
                             for (var si = 0; si < col.length; si++) {
                                 var sb = col[si];
                                 if (sb && !sb._removed && sb.fadeStart === 0 && blipMatchesSpotlight(sb, spotBand, spotXray)) {
