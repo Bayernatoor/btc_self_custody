@@ -287,6 +287,11 @@ impl TestApp {
             ),
             block_ingest_notify: Arc::new(tokio::sync::Notify::new()),
             sse_connections: AtomicUsize::new(0),
+            sse_connections_peak: AtomicUsize::new(0),
+            sse_connections_total: std::sync::atomic::AtomicU64::new(0),
+            sse_rejections_total: std::sync::atomic::AtomicU64::new(0),
+            db_path,
+            started_at: std::time::Instant::now(),
             shutdown_tx: tokio::sync::watch::channel(false).0,
         });
 
@@ -3266,4 +3271,166 @@ async fn tx_output_spent_status_reports_unspent_spent_skips_op_return_and_genesi
     assert!(gen["anatomy"]["outputs"][0].get("spent").is_none());
 
     server.abort();
+}
+
+#[tokio::test]
+async fn private_ops_router_enforces_auth_headers_metrics_and_no_path_leak() {
+    use crate::stats::ops::build_ops_router;
+    use axum::http::header;
+
+    let app = TestApp::new();
+    let db_path_str = app.state.db_path.to_string_lossy().to_string();
+
+    // 1. Public stats API router must NOT expose /metrics or /ops
+    let pub_metrics = app
+        .send(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(pub_metrics.status(), StatusCode::NOT_FOUND);
+    let pub_ops = app
+        .send(Request::builder().uri("/ops").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(pub_ops.status(), StatusCode::NOT_FOUND);
+
+    // 2. Network-only ops router (no token): /metrics and /ops return 200 with
+    //    hardening headers and zero filesystem path leakage.
+    let open_ops = build_ops_router(Arc::clone(&app.state), None);
+    let res = open_ops
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        res.headers().get("x-robots-tag").unwrap(),
+        "noindex, nofollow"
+    );
+    assert!(res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain; version=0.0.4"));
+    let body = String::from_utf8(
+        axum::body::to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains("wehodlbtc_up 1\n"));
+    assert!(body.contains("wehodlbtc_db_ok 1\n"));
+    assert!(body.contains("wehodlbtc_db_file_bytes{file=\"main\"}"));
+    assert!(body.contains("wehodlbtc_sse_connections_active 0\n"));
+    assert!(body.contains("wehodlbtc_rpc_requests_total 0\n"));
+    assert!(
+        !body.contains(&db_path_str),
+        "metrics must never leak filesystem db_path"
+    );
+
+    let res_json = open_ops
+        .oneshot(Request::builder().uri("/ops").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res_json.status(), StatusCode::OK);
+    let json_bytes = axum::body::to_bytes(res_json.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let json_text = String::from_utf8(json_bytes.to_vec()).unwrap();
+    assert!(
+        !json_text.contains(&db_path_str),
+        "/ops JSON must never leak filesystem db_path"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["db_ok"], true);
+    assert!(parsed["db_files"]["main_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(parsed["sse_connections_active"], 0);
+
+    // 3. Bearer-token protected ops router: reject missing, wrong, and unknown paths
+    let authed_ops =
+        build_ops_router(Arc::clone(&app.state), Some("s3cr3t-ops-token"));
+
+    for (uri, auth_hdr) in [
+        ("/metrics", None),
+        ("/ops", None),
+        ("/unknown-route", None),
+        ("/metrics", Some("Bearer wrong-token")),
+        ("/metrics", Some("Bearer s3cr3t-ops-toke")),
+        ("/metrics", Some("Basic s3cr3t-ops-token")),
+    ] {
+        let mut req = Request::builder().uri(uri);
+        if let Some(h) = auth_hdr {
+            req = req.header(header::AUTHORIZATION, h);
+        }
+        let r = authed_ops
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected 401 for {uri} with {auth_hdr:?}"
+        );
+        assert!(r.headers().contains_key(header::WWW_AUTHENTICATE));
+        assert_eq!(r.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    }
+
+    // Valid token unlocks /metrics and /ops, while unknown routes return 404
+    let ok_metrics = authed_ops
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer s3cr3t-ops-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_metrics.status(), StatusCode::OK);
+
+    let ok_ops = authed_ops
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ops")
+                .header(header::AUTHORIZATION, "Bearer s3cr3t-ops-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_ops.status(), StatusCode::OK);
+
+    let not_found = authed_ops
+        .oneshot(
+            Request::builder()
+                .uri("/unknown-route")
+                .header(header::AUTHORIZATION, "Bearer s3cr3t-ops-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
 }

@@ -333,6 +333,11 @@ pub async fn init() -> Option<(
         novel_script_notifier,
         block_ingest_notify: Arc::new(tokio::sync::Notify::new()),
         sse_connections: std::sync::atomic::AtomicUsize::new(0),
+        sse_connections_peak: std::sync::atomic::AtomicUsize::new(0),
+        sse_connections_total: std::sync::atomic::AtomicU64::new(0),
+        sse_rejections_total: std::sync::atomic::AtomicU64::new(0),
+        db_path: config.db_path.clone(),
+        started_at: std::time::Instant::now(),
         shutdown_tx: tokio::sync::watch::channel(false).0,
     });
 

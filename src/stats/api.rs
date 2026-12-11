@@ -34,7 +34,8 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -223,6 +224,18 @@ pub struct StatsState {
     pub block_ingest_notify: Arc<tokio::sync::Notify>,
     /// Active SSE connection count (guard against connection exhaustion).
     pub sse_connections: AtomicUsize,
+    /// Peak concurrent SSE connections observed since startup.
+    pub sse_connections_peak: AtomicUsize,
+    /// Cumulative accepted SSE connections since startup.
+    pub sse_connections_total: AtomicU64,
+    /// Cumulative SSE connections rejected due to hitting `MAX_SSE_CONNECTIONS`.
+    pub sse_rejections_total: AtomicU64,
+    /// Path to the SQLite database file (used strictly internally by the private
+    /// ops listener to `stat()` main/wal/shm byte sizes; never returned in API
+    /// or metrics payloads).
+    pub db_path: PathBuf,
+    /// Process startup monotonic timestamp for uptime reporting.
+    pub started_at: Instant,
     /// Process shutdown signal (`false` -> `true` on SIGTERM/SIGINT) so
     /// long-lived SSE streams and background writers exit cleanly before the
     /// final SQLite WAL checkpoint.
@@ -3422,11 +3435,17 @@ pub async fn get_heartbeat_v2_sse(
     let prev = state.sse_connections.fetch_add(1, Ordering::Relaxed);
     if prev >= MAX_SSE_CONNECTIONS {
         state.sse_connections.fetch_sub(1, Ordering::Relaxed);
+        state.sse_rejections_total.fetch_add(1, Ordering::Relaxed);
         return Err((
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "Too many connections",
         ));
     }
+    let active_now = prev + 1;
+    state
+        .sse_connections_peak
+        .fetch_max(active_now, Ordering::Relaxed);
+    state.sse_connections_total.fetch_add(1, Ordering::Relaxed);
     let guard = SseConnectionGuard(Arc::clone(&state));
 
     let sub = state

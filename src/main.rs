@@ -128,6 +128,8 @@ async fn main() {
         app = app
             .nest("/api/stats", stats_router)
             .layer(Extension(stats_state.clone()));
+        we_hodl_btc::stats::ops::spawn_ops_server_from_env(stats_state.clone())
+            .await;
         we_hodl_btc::stats::startup::spawn_background_tasks(
             stats_state,
             zmq_tx,

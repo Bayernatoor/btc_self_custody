@@ -622,6 +622,23 @@ fn valid_id_list(ids: &[String]) -> bool {
 /// connection pooling, configurable timeouts, and per-method response caches
 /// (see [`rpc_cache`](super::rpc_cache)) that protect Core from request floods
 /// during `cs_main` stalls at block validation time.
+/// Lock-free cumulative JSON-RPC counters exported by the private `/metrics`
+/// and `/ops` endpoints.
+#[derive(Default)]
+struct RpcTelemetry {
+    requests: std::sync::atomic::AtomicU64,
+    errors: std::sync::atomic::AtomicU64,
+    duration_ms_total: std::sync::atomic::AtomicU64,
+}
+
+/// Snapshot of cumulative Bitcoin Core JSON-RPC telemetry.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct RpcTelemetrySnapshot {
+    pub requests_total: u64,
+    pub errors_total: u64,
+    pub duration_ms_total: u64,
+}
+
 #[derive(Clone)]
 pub struct BitcoinRpc {
     client: Client,
@@ -630,6 +647,7 @@ pub struct BitcoinRpc {
     url: String,
     user: String,
     password: String,
+    telemetry: Arc<RpcTelemetry>,
     // Cache slots for the hot read-only RPCs polled by the dashboard.
     // Each slot holds the last successful response, gates concurrent fetches
     // via singleflight, and falls back to stale-on-error when upstream fails.
@@ -1537,6 +1555,7 @@ impl BitcoinRpc {
             url,
             user,
             password,
+            telemetry: Arc::new(RpcTelemetry::default()),
             mempool_info_cache: Arc::new(CachedSlot::new()),
             blockchain_info_cache: Arc::new(CachedSlot::new()),
             network_hashps_cache: Arc::new(CachedSlot::new()),
@@ -1600,6 +1619,16 @@ impl BitcoinRpc {
     /// Age in seconds of the cached `getmempoolinfo` reading, if populated.
     pub fn mempool_cache_age_secs(&self) -> Option<u64> {
         self.mempool_info_cache.stats().age_seconds
+    }
+
+    /// Snapshot of cumulative JSON-RPC requests, errors, and total latency (ms).
+    pub fn telemetry_snapshot(&self) -> RpcTelemetrySnapshot {
+        use std::sync::atomic::Ordering::Relaxed;
+        RpcTelemetrySnapshot {
+            requests_total: self.telemetry.requests.load(Relaxed),
+            errors_total: self.telemetry.errors.load(Relaxed),
+            duration_ms_total: self.telemetry.duration_ms_total.load(Relaxed),
+        }
     }
 
     /// Snapshot of per-slot cache counters for `/api/stats/cache-stats`.
@@ -1690,6 +1719,29 @@ impl BitcoinRpc {
     /// the error body so callers see the exact JSON-RPC error code instead of
     /// a generic status failure.
     async fn send_rpc_bytes_with_limit(
+        &self,
+        method: &str,
+        body: &Value,
+        limit: Option<(usize, bool)>,
+    ) -> Result<Vec<u8>, StatsError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let started = std::time::Instant::now();
+        let res = self
+            .send_rpc_bytes_with_limit_inner(method, body, limit)
+            .await;
+        let elapsed_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.telemetry.requests.fetch_add(1, Relaxed);
+        self.telemetry
+            .duration_ms_total
+            .fetch_add(elapsed_ms, Relaxed);
+        if res.is_err() {
+            self.telemetry.errors.fetch_add(1, Relaxed);
+        }
+        res
+    }
+
+    async fn send_rpc_bytes_with_limit_inner(
         &self,
         method: &str,
         body: &Value,

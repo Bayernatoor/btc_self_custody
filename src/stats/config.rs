@@ -34,6 +34,14 @@ pub struct StatsConfig {
     /// mempool via RBF/eviction (the `R` events), keeping the live view honest.
     /// Unset (or the node not publishing it) = the feature is simply off.
     pub zmq_sequence_url: Option<String>,
+    /// Private bind address for the opt-in ops telemetry listener (`/metrics`, `/ops`).
+    /// Env: `BITCOIN_STATS_OPS_ADDR` (optional - disabled when unset).
+    /// Must be a loopback, RFC 1918, RFC 6598 (`100.64/10`), or IPv6 ULA address;
+    /// wildcard (`0.0.0.0`, `::`) and public IPs are rejected at startup.
+    pub ops_addr: Option<String>,
+    /// Optional constant-time Bearer token required on every request to `/metrics`
+    /// and `/ops`. Env: `BITCOIN_STATS_OPS_TOKEN` (optional).
+    pub ops_token: Option<String>,
 }
 
 impl StatsConfig {
@@ -56,6 +64,14 @@ impl StatsConfig {
         let zmq_tx_url = std::env::var("BITCOIN_STATS_ZMQ_TX").ok();
         let zmq_block_url = std::env::var("BITCOIN_STATS_ZMQ_BLOCK").ok();
         let zmq_sequence_url = std::env::var("BITCOIN_STATS_ZMQ_SEQUENCE").ok();
+        let ops_addr = std::env::var("BITCOIN_STATS_OPS_ADDR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let ops_token = std::env::var("BITCOIN_STATS_OPS_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         Some(Self {
             rpc_url,
@@ -66,6 +82,8 @@ impl StatsConfig {
             zmq_tx_url,
             zmq_block_url,
             zmq_sequence_url,
+            ops_addr,
+            ops_token,
         })
     }
 }

@@ -23,9 +23,10 @@ e2e/playwright-report/
 .claude/
 .mcp.json
 
-# Environment
+# Environment & private homelab ops
 .env
 .env.local
+ops/
 
 # Project files (not committed)
 resources.txt
