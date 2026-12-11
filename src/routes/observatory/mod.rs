@@ -60,6 +60,7 @@ pub use single_chart::SingleChartPage;
 pub use stats::StatsSummaryPage;
 pub use whale_watch::WhaleWatchPage;
 
+use leptos::portal::Portal;
 use leptos::prelude::*;
 
 use shared::*;
@@ -69,14 +70,75 @@ use shared::*;
 // child navigation works. Shared state is provided via context here.
 // ---------------------------------------------------------------------------
 
-/// Parent route component for the observatory. Provides `ObservatoryState` and
-/// `LiveContext` via context, renders the hero banner (dashboard only), navigation
-/// tabs, overlay panel, block detail modal, and the child page via `Outlet`.
+/// Parent route component for the observatory. Provides `ObservatoryState`,
+/// `LiveContext`, and `ObservatoryPackageModal` via context, renders the hero
+/// banner (dashboard only), navigation tabs, overlay panel, block detail modal,
+/// shared mempool package tree inspector modal, and the child page via `Outlet`.
 #[component]
 pub fn ObservatoryPage() -> impl IntoView {
     let _state = provide_observatory_state();
+    let pkg_modal = package_inspector::ObservatoryPackageModal::new();
+    provide_context(pkg_modal);
 
     let location = leptos_router::hooks::use_location();
+    let navigate = StoredValue::new_local(leptos_router::hooks::use_navigate());
+
+    // Close the shared Package Tree Inspector cleanly on route transitions.
+    let last_pathname = StoredValue::new_local(String::new());
+    Effect::new(move |_| {
+        let path = location.pathname.get();
+        let changed =
+            last_pathname.with_value(|prev| !prev.is_empty() && *prev != path);
+        last_pathname.set_value(path);
+        if changed && pkg_modal.open.get_untracked() {
+            pkg_modal.open.set(false);
+        }
+    });
+
+    // Global bridge for Transaction Anatomy's "Inspect Tree ->" button across
+    // every Observatory page (Lookout, Logbook, Readings, Heartbeat, etc.).
+    // Replaces TX Anatomy in-place with the interactive Package Tree modal
+    // using the TxLineage JSON already fetched by TX Anatomy (zero extra RPCs).
+    #[cfg(feature = "hydrate")]
+    let open_pkg_cb_store = {
+        use wasm_bindgen::JsCast;
+        let cb =
+            wasm_bindgen::closure::Closure::<dyn FnMut(String, String)>::new(
+                move |txid: String, lineage_json: String| {
+                    let trimmed = txid.trim().to_string();
+                    if trimmed.is_empty() || lineage_json.trim().is_empty() {
+                        return;
+                    }
+                    if let Ok(lin) = serde_json::from_str::<
+                        crate::stats::lineage::TxLineage,
+                    >(&lineage_json)
+                    {
+                        pkg_modal.open_with(trimmed, lin);
+                    }
+                },
+            );
+        if let Some(win) = leptos::web_sys::window() {
+            let _ = leptos::web_sys::js_sys::Reflect::set(
+                &win,
+                &wasm_bindgen::JsValue::from_str("__obsOpenPackageTree"),
+                cb.as_ref().unchecked_ref(),
+            );
+        }
+        StoredValue::new_local(Some(cb))
+    };
+
+    on_cleanup(move || {
+        #[cfg(feature = "hydrate")]
+        {
+            if let Some(win) = leptos::web_sys::window() {
+                let _ = leptos::web_sys::js_sys::Reflect::delete_property(
+                    &win,
+                    &wasm_bindgen::JsValue::from_str("__obsOpenPackageTree"),
+                );
+            }
+            let _ = open_pkg_cb_store.try_update_value(|v| v.take());
+        }
+    });
     let on_dashboard =
         Signal::derive(move || location.pathname.get() == "/observatory");
     // The single-chart view is meant to be dominated by the chart, so it drops
@@ -183,6 +245,25 @@ pub fn ObservatoryPage() -> impl IntoView {
             <ChartSettingsPanel/>
             <leptos_router::components::Outlet/>
             <BlockDetailModal/>
+            <Portal>
+                <package_inspector::PackageTreeInspectorModal
+                    open=pkg_modal.open.read_only()
+                    set_open=pkg_modal.open.write_only()
+                    target=pkg_modal.target.read_only()
+                    pinned_heartbeat_txid=pkg_modal.pinned_heartbeat_txid.read_only()
+                    on_jump_tx=Callback::new(move |target_txid: String| {
+                        pkg_modal.open.set(false);
+                        if let Some(cb) = pkg_modal.heartbeat_pin_cb.get_untracked() {
+                            cb.run(target_txid);
+                        } else {
+                            let dest = format!("/observatory/heartbeat?tx={target_txid}");
+                            let _ = navigate.try_with_value(|nav| {
+                                nav(&dest, Default::default());
+                            });
+                        }
+                    })
+                />
+            </Portal>
         </section>
     }
 }

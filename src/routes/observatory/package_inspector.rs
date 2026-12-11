@@ -11,7 +11,6 @@ use leptos::prelude::*;
 #[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::*;
 
-use crate::stats::heartbeat_client::PinnedTxView;
 use crate::stats::lineage::{
     build_dag_layout, export_lineage_csv, export_lineage_dot,
     export_lineage_json, export_lineage_mermaid, format_fee_rate_compact,
@@ -19,6 +18,46 @@ use crate::stats::lineage::{
     CORE_DEFAULT_ANCESTOR_LIMIT, CORE_DEFAULT_DESCENDANT_LIMIT,
     CORE_DEFAULT_PACKAGE_VSIZE_LIMIT,
 };
+
+/// Active root transaction and lineage snapshot shown in the shared
+/// Observatory Mempool Package Tree Inspector modal.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PackageModalTarget {
+    pub txid: String,
+    pub lineage: TxLineage,
+}
+
+/// Shared Leptos context provided by `ObservatoryPage` so any Observatory view
+/// (Lookout, Logbook, Readings, Heartbeat, etc.) can swap TX Anatomy for the
+/// interactive Package Tree Inspector in-place without leaving the page.
+#[derive(Clone, Copy)]
+pub(super) struct ObservatoryPackageModal {
+    pub open: RwSignal<bool>,
+    pub target: RwSignal<Option<PackageModalTarget>>,
+    /// Currently pinned txid on Heartbeat (when Heartbeat is mounted), so the
+    /// modal can show `Pinned` vs `Pin ->` accurately on every row.
+    pub pinned_heartbeat_txid: RwSignal<Option<String>>,
+    /// Registered by `HeartbeatPage` while mounted so clicking `Pin` inside the
+    /// modal pins in-place on Heartbeat; when `None`, `ObservatoryPage`
+    /// navigates to `/observatory/heartbeat?tx=<txid>`.
+    pub heartbeat_pin_cb: RwSignal<Option<Callback<String>>>,
+}
+
+impl ObservatoryPackageModal {
+    pub(super) fn new() -> Self {
+        Self {
+            open: RwSignal::new(false),
+            target: RwSignal::new(None),
+            pinned_heartbeat_txid: RwSignal::new(None),
+            heartbeat_pin_cb: RwSignal::new(None),
+        }
+    }
+
+    pub(super) fn open_with(&self, txid: String, lineage: TxLineage) {
+        self.target.set(Some(PackageModalTarget { txid, lineage }));
+        self.open.set(true);
+    }
+}
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen]
@@ -210,13 +249,14 @@ struct DragPanState {
 }
 
 /// Interactive modal showing the topological DAG, Core package limit meters,
-/// sortable hop table, and 1-click JSON/CSV/DOT/Mermaid exports for the
-/// currently pinned unconfirmed transaction's mempool package.
+/// sortable hop table, and 1-click JSON/CSV/DOT/Mermaid exports for an
+/// unconfirmed transaction's mempool package.
 #[component]
 pub(super) fn PackageTreeInspectorModal(
     open: ReadSignal<bool>,
     set_open: WriteSignal<bool>,
-    pinned_tx: ReadSignal<Option<PinnedTxView>>,
+    target: ReadSignal<Option<PackageModalTarget>>,
+    pinned_heartbeat_txid: ReadSignal<Option<String>>,
     on_jump_tx: Callback<String>,
 ) -> impl IntoView {
     let (focused_txid, set_focused_txid) = signal(Option::<String>::None);
@@ -531,25 +571,20 @@ pub(super) fn PackageTreeInspectorModal(
         }
     });
 
-    // Reset focus and close if the pinned tx is unpinned or loses lineage.
-    // Preserve the user's current `focused_txid` across SWR refreshes when
-    // `p.txid` has not changed.
+    // Reset focus and close if the active target clears (e.g. Heartbeat pinned
+    // tx confirms or loses lineage). Preserve the user's current `focused_txid`
+    // across SWR refreshes when `t.txid` has not changed.
     Effect::new(move |_| {
-        let cur = pinned_tx.get();
-        let has_lin = cur
-            .as_ref()
-            .and_then(|p| p.deep.as_ref())
-            .and_then(|d| d.lineage.as_ref())
-            .is_some();
-        if open.get_untracked() && !has_lin {
+        let cur = target.get();
+        if open.get_untracked() && cur.is_none() {
             set_open.set(false);
         }
-        if let Some(p) = cur {
+        if let Some(t) = cur {
             let changed =
-                last_root_txid.get_value().as_deref() != Some(p.txid.as_str());
+                last_root_txid.get_value().as_deref() != Some(t.txid.as_str());
             if changed {
-                last_root_txid.set_value(Some(p.txid.clone()));
-                set_focused_txid.set(Some(p.txid));
+                last_root_txid.set_value(Some(t.txid.clone()));
+                set_focused_txid.set(Some(t.txid));
             }
         } else {
             last_root_txid.set_value(None);
@@ -567,7 +602,7 @@ pub(super) fn PackageTreeInspectorModal(
             set_can_scroll_right.set(false);
             return;
         }
-        let Some(root_id) = pinned_tx.get().map(|p| p.txid) else {
+        let Some(root_id) = target.get().map(|t| t.txid) else {
             return;
         };
         if last_centered_key.get_value().as_deref() == Some(root_id.as_str()) {
@@ -609,14 +644,11 @@ pub(super) fn PackageTreeInspectorModal(
             if !open.get() {
                 return view! { <div class="hidden"></div> }.into_any();
             }
-            let Some(tx) = pinned_tx.get() else {
+            let Some(active) = target.get() else {
                 return view! { <div class="hidden"></div> }.into_any();
             };
-            let Some(lin) = tx.deep.as_ref().and_then(|d| d.lineage.clone()) else {
-                return view! { <div class="hidden"></div> }.into_any();
-            };
-
-            let root_txid = tx.txid.clone();
+            let lin = active.lineage;
+            let root_txid = active.txid;
             let layout = build_dag_layout(&root_txid, &lin);
             let mut centers_map = HashMap::with_capacity(layout.nodes.len());
             let mut ordered_ids = Vec::with_capacity(layout.nodes.len());
@@ -730,7 +762,6 @@ pub(super) fn PackageTreeInspectorModal(
             // Clones for reactive table & export closures.
             let lin_for_table = lin.clone();
             let root_for_table = root_txid.clone();
-            let root_for_svg_bar = root_txid.clone();
             let lin_for_copy = lin.clone();
             let root_for_copy = root_txid.clone();
             let lin_for_dl = lin.clone();
@@ -1018,7 +1049,7 @@ pub(super) fn PackageTreeInspectorModal(
                                         </span>
                                         <span
                                             tabindex="0"
-                                            data-tip="The transaction currently pinned on Heartbeat (hop 0)."
+                                            data-tip="The inspected transaction (hop 0)."
                                             class="inline-flex items-center gap-1.5"
                                         >
                                             <span class="w-1.5 h-1.5 rounded-full bg-[#f7931a]"></span>
@@ -1034,13 +1065,18 @@ pub(super) fn PackageTreeInspectorModal(
                                         </span>
                                         {move || {
                                             let target = focused_txid.get()?;
-                                            if target == root_for_svg_bar {
+                                            if pinned_heartbeat_txid
+                                                .get()
+                                                .as_deref()
+                                                .is_some_and(|p| p.eq_ignore_ascii_case(&target))
+                                            {
                                                 return None;
                                             }
                                             let short = short_txid(&target);
                                             Some(view! {
                                                 <button
                                                     type="button"
+                                                    title="Pin this transaction on Heartbeat"
                                                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[10px] font-semibold text-[#fdba74] hover:text-white cursor-pointer transition-colors"
                                                     on:click=move |_| on_jump_tx.run(target.clone())
                                                 >
@@ -1734,31 +1770,40 @@ pub(super) fn PackageTreeInspectorModal(
                                                                         }
                                                                         on:click=move |ev| {
                                                                             ev.stop_propagation();
+                                                                            set_open.set(false);
                                                                             super::components::show_tx_detail(&row_tx_inspect);
                                                                         }
                                                                     >
                                                                         "Inspect"
                                                                     </button>
-                                                                    {if is_root {
-                                                                        view! {
-                                                                            <span class="px-1.5 text-[11px] text-[#f7931a] font-semibold">"Pinned"</span>
-                                                                        }.into_any()
-                                                                    } else {
-                                                                        view! {
-                                                                            <button
-                                                                                type="button"
-                                                                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[11px] font-medium text-white/90 hover:text-white cursor-pointer transition-colors"
-                                                                                on:click=move |ev| {
-                                                                                    ev.stop_propagation();
-                                                                                    on_jump_tx.run(row_tx_jump.clone());
-                                                                                }
-                                                                            >
-                                                                                <span>"Pin"</span>
-                                                                                <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                                                    <path d="M5 12h14m-6-6 6 6-6 6"/>
-                                                                                </svg>
-                                                                            </button>
-                                                                        }.into_any()
+                                                                    {move || {
+                                                                        let is_pinned = pinned_heartbeat_txid
+                                                                            .get()
+                                                                            .as_deref()
+                                                                            .is_some_and(|p| p.eq_ignore_ascii_case(&row_tx_jump));
+                                                                        if is_pinned {
+                                                                            view! {
+                                                                                <span class="px-1.5 text-[11px] text-[#f7931a] font-semibold">"Pinned"</span>
+                                                                            }.into_any()
+                                                                        } else {
+                                                                            let jump_id = row_tx_jump.clone();
+                                                                            view! {
+                                                                                <button
+                                                                                    type="button"
+                                                                                    title="Pin this transaction on Heartbeat"
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[11px] font-medium text-white/90 hover:text-white cursor-pointer transition-colors"
+                                                                                    on:click=move |ev| {
+                                                                                        ev.stop_propagation();
+                                                                                        on_jump_tx.run(jump_id.clone());
+                                                                                    }
+                                                                                >
+                                                                                    <span>"Pin"</span>
+                                                                                    <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                        <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                                    </svg>
+                                                                                </button>
+                                                                            }.into_any()
+                                                                        }
                                                                     }}
                                                                 </div>
                                                             </td>

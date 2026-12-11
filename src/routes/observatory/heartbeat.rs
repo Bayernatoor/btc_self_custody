@@ -176,15 +176,54 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (coverage_note, set_coverage_note) = signal(Option::<String>::None);
     let (pinned_tx, set_pinned_tx) = signal(Option::<PinnedTxView>::None);
     let (lineage_direct_only, set_lineage_direct_only) = signal(false);
-    let (show_package_inspector, set_show_package_inspector) = signal(false);
+    let pkg_modal =
+        expect_context::<super::package_inspector::ObservatoryPackageModal>();
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (auto_open_tree_txid, set_auto_open_tree_txid) =
         signal(Option::<String>::None);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (expecting_lineage_txid, set_expecting_lineage_txid) =
         signal(Option::<String>::None);
-    // Auto-open the Package Tree Inspector once a TX pinned via "Inspect Tree ->"
-    // or ?tx=<id>&tree=1 finishes loading its unconfirmed lineage.
+    // Keep the shared Observatory Package Tree modal synchronized with
+    // Heartbeat's live pinned transaction (reflecting which tx is pinned and
+    // pushing live SWR lineage refreshes — or closing if the pinned tx confirms
+    // while the user is inspecting its tree).
+    Effect::new(move |_| {
+        let cur = pinned_tx.get();
+        let pinned_id = cur.as_ref().map(|p| p.txid.clone());
+        pkg_modal.pinned_heartbeat_txid.set(pinned_id);
+        if !pkg_modal.open.get_untracked() {
+            return;
+        }
+        let Some(active) = pkg_modal.target.get_untracked() else {
+            return;
+        };
+        match cur {
+            Some(p) if p.txid.eq_ignore_ascii_case(&active.txid) => {
+                if matches!(p.status, PinnedTxStatus::Unconfirmed) {
+                    if let Some(d) = p.deep {
+                        if let Some(lin) = d.lineage {
+                            if lin != active.lineage {
+                                pkg_modal.target.set(Some(
+                                    super::package_inspector::PackageModalTarget {
+                                        txid: p.txid,
+                                        lineage: lin,
+                                    },
+                                ));
+                            }
+                        } else {
+                            pkg_modal.target.set(None);
+                        }
+                    }
+                } else {
+                    pkg_modal.target.set(None);
+                }
+            }
+            _ => {}
+        }
+    });
+    // Auto-open the Package Tree Inspector once a TX pinned via ?tx=<id>&tree=1
+    // finishes loading its unconfirmed lineage.
     Effect::new(move |_| {
         let Some(target) = auto_open_tree_txid.get() else {
             return;
@@ -196,9 +235,9 @@ pub fn HeartbeatPage() -> impl IntoView {
             return;
         }
         if matches!(p.status, PinnedTxStatus::Unconfirmed) {
-            if p.deep.as_ref().and_then(|d| d.lineage.as_ref()).is_some() {
+            if let Some(lin) = p.deep.as_ref().and_then(|d| d.lineage.clone()) {
                 set_auto_open_tree_txid.set(None);
-                set_show_package_inspector.set(true);
+                pkg_modal.open_with(p.txid, lin);
             } else if p.deep.is_some() {
                 // Deep details loaded without an unconfirmed package (e.g. standalone).
                 set_auto_open_tree_txid.set(None);
@@ -754,60 +793,33 @@ pub fn HeartbeatPage() -> impl IntoView {
         refresh_vitals();
     });
 
-    // Bridge so Transaction Anatomy's "Inspect Tree ->" button can jump straight
-    // into the live Mempool Package Tree Inspector (and re-root if needed) without
-    // leaving Heartbeat.
-    #[cfg(feature = "hydrate")]
-    let open_tree_cb_store = {
-        use wasm_bindgen::JsCast;
-        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(String)>::new(
-            move |txid: String| {
-                let trimmed = txid.trim().to_string();
-                if trimmed.is_empty() {
-                    return;
-                }
-                if let Some(p) = pinned_tx.get_untracked() {
-                    if p.txid.eq_ignore_ascii_case(&trimmed)
-                        && matches!(p.status, PinnedTxStatus::Unconfirmed)
-                        && p.deep
-                            .as_ref()
-                            .and_then(|d| d.lineage.as_ref())
-                            .is_some()
-                    {
-                        set_show_package_inspector.set(true);
-                        return;
-                    }
-                }
-                set_auto_open_tree_txid.set(Some(trimmed.clone()));
-                set_expecting_lineage_txid.set(Some(trimmed.clone()));
+    // Register Heartbeat's in-place pin callback on the shared Observatory
+    // Package Tree modal so clicking "Pin" pins directly on this canvas rather
+    // than re-navigating to /observatory/heartbeat.
+    pkg_modal.heartbeat_pin_cb.set(Some(Callback::new(
+        move |target: String| {
+            #[cfg(feature = "hydrate")]
+            {
+                set_expecting_lineage_txid.set(Some(target.clone()));
                 if let Some(c) =
                     hb_client.try_with_value(|v| v.clone()).flatten()
                 {
-                    c.search(&trimmed);
+                    c.search(&target);
                 }
-            },
-        );
-        if let Some(win) = leptos::web_sys::window() {
-            let _ = leptos::web_sys::js_sys::Reflect::set(
-                &win,
-                &wasm_bindgen::JsValue::from_str("__hbOpenPackageTree"),
-                cb.as_ref().unchecked_ref(),
-            );
-        }
-        StoredValue::new_local(Some(cb))
-    };
+            }
+            #[cfg(not(feature = "hydrate"))]
+            {
+                let _ = target;
+            }
+        },
+    )));
 
     // Cleanup v2 mirror client and canvas animation on navigate away
     on_cleanup(move || {
+        let _ = pkg_modal.heartbeat_pin_cb.try_set(None);
+        let _ = pkg_modal.pinned_heartbeat_txid.try_set(None);
         #[cfg(feature = "hydrate")]
         {
-            if let Some(win) = leptos::web_sys::window() {
-                let _ = leptos::web_sys::js_sys::Reflect::delete_property(
-                    &win,
-                    &wasm_bindgen::JsValue::from_str("__hbOpenPackageTree"),
-                );
-            }
-            let _ = open_tree_cb_store.try_update_value(|v| v.take());
             let client = hb_client.try_update_value(|c| c.take()).flatten();
             if let Some(c) = client {
                 c.destroy();
@@ -2226,7 +2238,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         type="button"
                                                                         class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-[11px] font-semibold text-[#fdba74] hover:text-white cursor-pointer transition-colors shrink-0"
                                                                         title="Open topological package DAG, sortable hop table, and JSON/CSV/DOT/Mermaid export"
-                                                                        on:click=move |_| set_show_package_inspector.set(true)
+                                                                        on:click=move |_| {
+                                                                            if let Some(p) = pinned_tx.get_untracked() {
+                                                                                if let Some(lin) = p.deep.and_then(|d| d.lineage) {
+                                                                                    pkg_modal.open_with(p.txid, lin);
+                                                                                }
+                                                                            }
+                                                                        }
                                                                     >
                                                                         <span>{format!("Inspect Tree ({total_pkg_txs})")}</span>
                                                                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -4106,25 +4124,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                         </div>
                     </div>
                 </Show>
-                <super::package_inspector::PackageTreeInspectorModal
-                    open=show_package_inspector
-                    set_open=set_show_package_inspector
-                    pinned_tx=pinned_tx
-                    on_jump_tx=Callback::new(move |target: String| {
-                        #[cfg(feature = "hydrate")]
-                        {
-                            set_expecting_lineage_txid.set(Some(target.clone()));
-                            if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
-                                c.search(&target);
-                            }
-                        }
-                        #[cfg(not(feature = "hydrate"))]
-                        {
-                            let _ = target;
-                        }
-                        set_show_package_inspector.set(false);
-                    })
-                />
             </Portal>
         </div>
     }

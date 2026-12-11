@@ -2174,18 +2174,22 @@
                 treeLink.style.cssText = 'text-decoration:none;font-weight:600;padding:2px 9px;';
                 treeLink.title = 'Open interactive Mempool Package DAG & researcher export';
                 treeLink.textContent = 'Inspect Tree \u2192';
-                (function(targetTxid) {
+                (function(targetTxid, linSnapshot) {
                     treeLink.addEventListener('click', function(e) {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                        if (typeof window.__hbOpenPackageTree === 'function') {
+                        if (typeof window.__obsOpenPackageTree === 'function' && linSnapshot) {
                             e.preventDefault();
                             if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
-                            window.__hbOpenPackageTree(targetTxid);
+                            try {
+                                window.__obsOpenPackageTree(targetTxid, JSON.stringify(linSnapshot));
+                            } catch (_) {
+                                window.location.href = treeLink.href;
+                            }
                         } else if (typeof window.closeTxDetail === 'function') {
                             window.closeTxDetail();
                         }
                     });
-                })(String(tx.txid));
+                })(String(tx.txid), lin);
                 linRight.appendChild(treeLink);
             }
             linHead.appendChild(linTitle);
@@ -2288,44 +2292,59 @@
                 parentEl.appendChild(scExp);
             }
 
-            // 1-line Script Summary Bar (sig checks, hashes, branches, timelocks, special ops)
+            // 1-line Script Summary Bar (prefers exact whole-script Rust summary over preview tokens)
             var summaryBar = document.createElement('div');
             summaryBar.className = 'txa-asm-summary';
             summaryBar.style.display = 'none';
             var updateSummaryBar = function(tokens) {
-                if (!hasRealScriptHeader || !Array.isArray(tokens) || tokens.length < 3) {
+                if (!hasRealScriptHeader) {
                     summaryBar.style.display = 'none';
                     return;
                 }
-                var sigs = 0, hashes = 0, branches = 0, cltv = 0, csv = 0, special = 0;
-                for (var bi = 0; bi < tokens.length; bi++) {
-                    var bt = tokens[bi];
-                    if (!bt) continue;
-                    if (bt.kind === 'op-sig') sigs++;
-                    else if (bt.kind === 'op-hash') hashes++;
-                    else if (bt.kind === 'op-trunc' && bt.op) special++;
-                    if (bt.op === 'OP_IF' || bt.op === 'OP_NOTIF') branches++;
-                    else if (bt.op === 'OP_CHECKLOCKTIMEVERIFY') cltv++;
-                    else if (bt.op === 'OP_CHECKSEQUENCEVERIFY') csv++;
+                var srv = scriptMeta && scriptMeta.scriptSummary ? scriptMeta.scriptSummary : null;
+                var sigs = 0, hashes = 0, branches = 0, cltv = false, csv = false, special = 0;
+                var isPreviewOnly = false;
+                if (srv) {
+                    sigs = srv.sig_ops || 0;
+                    hashes = srv.hash_ops || 0;
+                    branches = srv.branches || 0;
+                    cltv = !!srv.cltv;
+                    csv = !!srv.csv;
+                    special = srv.special_ops || 0;
+                } else {
+                    if (!Array.isArray(tokens) || tokens.length < 3) {
+                        summaryBar.style.display = 'none';
+                        return;
+                    }
+                    isPreviewOnly = totalOps > tokens.length;
+                    for (var bi = 0; bi < tokens.length; bi++) {
+                        var bt = tokens[bi];
+                        if (!bt) continue;
+                        if (bt.kind === 'op-sig') sigs++;
+                        else if (bt.kind === 'op-hash') hashes++;
+                        else if (bt.kind === 'op-trunc' && bt.op) special++;
+                        if (bt.op === 'OP_IF' || bt.op === 'OP_NOTIF') branches++;
+                        else if (bt.op === 'OP_CHECKLOCKTIMEVERIFY') cltv = true;
+                        else if (bt.op === 'OP_CHECKSEQUENCEVERIFY') csv = true;
+                    }
                 }
                 var items = [];
-                if (sigs > 0) items.push(sigs + (sigs === 1 ? ' sig check' : ' sig checks'));
-                if (hashes > 0) items.push(hashes + (hashes === 1 ? ' hash' : ' hashes'));
-                if (branches > 0) items.push(branches + (branches === 1 ? ' branch' : ' branches'));
-                if (cltv > 0) items.push('CLTV');
-                if (csv > 0) items.push('CSV');
-                if (special > 0) items.push(special + (special === 1 ? ' disabled/OP_SUCCESS' : ' disabled/OP_SUCCESS ops'));
+                if (sigs > 0) items.push(sigs.toLocaleString() + (sigs === 1 ? ' sig check' : ' sig checks'));
+                if (hashes > 0) items.push(hashes.toLocaleString() + (hashes === 1 ? ' hash' : ' hashes'));
+                if (branches > 0) items.push(branches.toLocaleString() + (branches === 1 ? ' branch' : ' branches'));
+                if (cltv) items.push('CLTV');
+                if (csv) items.push('CSV');
+                if (special > 0) items.push(special.toLocaleString() + (special === 1 ? ' disabled/OP_SUCCESS' : ' disabled/OP_SUCCESS ops'));
                 if (items.length === 0) {
                     summaryBar.style.display = 'none';
                     return;
                 }
                 summaryBar.textContent = '';
                 summaryBar.style.display = 'flex';
-                var prefixLbl = (totalOps > tokens.length) ? 'Preview: ' : '';
-                if (prefixLbl) {
+                if (isPreviewOnly) {
                     var pre = document.createElement('span');
                     pre.style.color = 'rgba(255,255,255,0.5)';
-                    pre.textContent = prefixLbl;
+                    pre.textContent = 'Preview: ';
                     summaryBar.appendChild(pre);
                 }
                 for (var ii = 0; ii < items.length; ii++) {
@@ -2910,7 +2929,8 @@
                 scriptBytes: inp.script_bytes,
                 scriptLabel: inp.script_label || null,
                 scriptExplain: inp.script_explain || null,
-                foldedAsm: inp.folded_asm || null
+                foldedAsm: inp.folded_asm || null,
+                scriptSummary: inp.script_summary || null
             });
             card.appendChild(bodyEl);
 
@@ -3031,7 +3051,8 @@
                 scriptBytes: out.script_bytes,
                 scriptLabel: null,
                 scriptExplain: out.script_explain || null,
-                foldedAsm: out.folded_asm || null
+                foldedAsm: out.folded_asm || null,
+                scriptSummary: out.script_summary || null
             });
             card.appendChild(bodyEl);
 

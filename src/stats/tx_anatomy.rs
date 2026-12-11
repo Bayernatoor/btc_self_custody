@@ -235,6 +235,19 @@ impl StackItemNote {
     }
 }
 
+/// Whole-script opcode composition summary computed over the complete raw script
+/// bytes (not truncated at `MAX_ASM_TOKENS`) so large folded PQ/BitVM scripts
+/// always report exact totals in the Transaction Anatomy summary bar.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ScriptOpSummary {
+    pub sig_ops: usize,
+    pub hash_ops: usize,
+    pub branches: usize,
+    pub cltv: bool,
+    pub csv: bool,
+    pub special_ops: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DissectedInput {
     pub index: usize,
@@ -259,6 +272,8 @@ pub struct DissectedInput {
     /// `OP_2DROP × 29`), present when folding meaningfully compresses the script.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folded_asm: Option<Vec<AsmToken>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_summary: Option<ScriptOpSummary>,
     pub total_ops: usize,
     pub script_bytes: usize,
     pub truncated_ops: usize,
@@ -284,6 +299,8 @@ pub struct DissectedOutput {
     /// Mononaut-style run-length-folded script view when compression applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folded_asm: Option<Vec<AsmToken>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_summary: Option<ScriptOpSummary>,
     pub total_ops: usize,
     pub script_bytes: usize,
     pub truncated_ops: usize,
@@ -1802,7 +1819,7 @@ fn classify_spk_bytes(spk: &[u8]) -> String {
         || (spk.len() == 67 && spk[0] == 0x41 && spk[66] == 0xac)
     {
         "P2PK".to_string()
-    } else if spk.len() >= 4 && spk.last() == Some(&0xae) {
+    } else if detect_bare_or_redeem_multisig(spk).is_some() {
         "Bare Multisig".to_string()
     } else if spk.len() == 4 && spk == [0x51, 0x02, 0x4e, 0x73] {
         "P2A (Anchor)".to_string()
@@ -2389,7 +2406,7 @@ impl ContractPattern {
                 hash_op,
                 timelock_op,
             } => format!(
-                "{wrapper} is a Hash Time-Locked Contract (HTLC) combining a {hash_op} preimage claim branch with a {timelock_op} refund branch."
+                "{wrapper} is a Hash Time-Locked Contract (HTLC) combining an {hash_op} preimage claim branch with a {timelock_op} refund branch, commonly used for Lightning submarine swaps, cross-chain atomic swaps, and conditional escrows."
             ),
             Self::Timelocked {
                 is_csv: true,
@@ -2702,6 +2719,76 @@ fn detect_bolt3_commitment_tx(
     let upper24 = (seq & 0x00ff_ffff) as u64;
     let lower24 = locktime & 0x00ff_ffff;
     Some((upper24 << 24) | lower24)
+}
+
+/// Compute exact whole-script opcode totals across all bytes of `script`
+/// (including scripts well beyond `MAX_ASM_TOKENS`), returning `None` when
+/// no summary-worthy opcodes are present (e.g. simple P2TR/P2WPKH outputs).
+fn summarize_script_ops(
+    script: &[u8],
+    is_tapscript: bool,
+) -> Option<ScriptOpSummary> {
+    let mut s = ScriptOpSummary::default();
+    let mut pos = 0usize;
+    while pos < script.len() {
+        let op = script[pos];
+        pos += 1;
+        let push_len: Option<usize> = match op {
+            0x01..=0x4b => Some(op as usize),
+            0x4c => script.get(pos).map(|&b| {
+                pos += 1;
+                b as usize
+            }),
+            0x4d => script.get(pos..pos + 2).map(|b| {
+                pos += 2;
+                u16::from_le_bytes([b[0], b[1]]) as usize
+            }),
+            0x4e => script.get(pos..pos + 4).map(|b| {
+                pos += 4;
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+            }),
+            _ => None,
+        };
+        if let Some(n) = push_len {
+            let take = n.min(script.len().saturating_sub(pos));
+            pos += take;
+            continue;
+        }
+        if is_tapscript
+            && matches!(
+                op,
+                80 | 98
+                    | 126..=129
+                    | 131..=134
+                    | 137..=138
+                    | 141..=142
+                    | 149..=153
+                    | 187..=254
+            )
+        {
+            s.special_ops += 1;
+            continue;
+        }
+        match op {
+            0x63 | 0x64 => s.branches += 1,
+            0xa6..=0xaa => s.hash_ops += 1,
+            0xac..=0xaf => s.sig_ops += 1,
+            0xba if is_tapscript => s.sig_ops += 1,
+            0xb1 => s.cltv = true,
+            0xb2 => s.csv = true,
+            0x7e..=0x81 | 0x83..=0x86 | 0x8d | 0x8e | 0x95..=0x99 => {
+                s.special_ops += 1;
+            }
+            _ => {}
+        }
+    }
+    let has_any = s.sig_ops > 0
+        || s.hash_ops > 0
+        || s.branches > 0
+        || s.cltv
+        || s.csv
+        || s.special_ops > 0;
+    has_any.then_some(s)
 }
 
 /// Disassemble raw Bitcoin Script bytes into the initial window (`0..MAX_ASM_TOKENS`)
@@ -3413,6 +3500,7 @@ fn dissect_input(
             total_ops: 0,
             script_bytes: cb_bytes.len(),
             truncated_ops: 0,
+            script_summary: None,
         };
     }
 
@@ -3475,6 +3563,7 @@ fn dissect_input(
     let mut script_explain: Option<String> = None;
     let mut asm = Vec::new();
     let mut folded_asm: Option<Vec<AsmToken>> = None;
+    let mut script_summary: Option<ScriptOpSummary> = None;
     let mut total_ops = 0usize;
     let mut script_bytes = 0usize;
     let mut truncated_ops = 0usize;
@@ -3601,6 +3690,7 @@ fn dissect_input(
                 disassemble_script(leaf, true);
             asm = leaf_asm;
             folded_asm = fold_script_tokens(leaf, true);
+            script_summary = summarize_script_ops(leaf, true);
             total_ops = leaf_ops;
             script_bytes = leaf.len();
             truncated_ops = leaf_trunc;
@@ -3871,6 +3961,7 @@ fn dissect_input(
             let (ws_asm, ws_ops, ws_trunc) = disassemble_script(ws, false);
             asm = ws_asm;
             folded_asm = fold_script_tokens(ws, false);
+            script_summary = summarize_script_ops(ws, false);
             total_ops = ws_ops;
             script_bytes = ws.len();
             truncated_ops = ws_trunc;
@@ -4035,6 +4126,7 @@ fn dissect_input(
             let (rs_asm, rs_ops, rs_trunc) = disassemble_script(rs, false);
             asm = rs_asm;
             folded_asm = fold_script_tokens(rs, false);
+            script_summary = summarize_script_ops(rs, false);
             total_ops = rs_ops;
             script_bytes = rs.len();
             truncated_ops = rs_trunc;
@@ -4273,6 +4365,7 @@ fn dissect_input(
         script_explain,
         asm,
         folded_asm,
+        script_summary,
         total_ops,
         script_bytes,
         truncated_ops,
@@ -4473,6 +4566,7 @@ fn dissect_output(
 
     let (asm, total_ops, truncated_ops) = disassemble_script(&spk_bytes, false);
     let folded_asm = fold_script_tokens(&spk_bytes, false);
+    let script_summary = summarize_script_ops(&spk_bytes, false);
 
     DissectedOutput {
         index,
@@ -4486,6 +4580,7 @@ fn dissect_output(
         script_explain,
         asm,
         folded_asm,
+        script_summary,
         total_ops,
         script_bytes: spk_bytes.len(),
         truncated_ops,
@@ -6869,5 +6964,42 @@ mod tests {
         assert_eq!(anat.inputs[0].badge, "Witness v2 · Anyone-Can-Spend");
         assert_eq!(anat.inputs[0].pq_status, "danger");
         assert!(anat.inputs[0].sighash_label.contains("No signature check"));
+    }
+
+    #[test]
+    fn summarize_script_ops_counts_full_script_beyond_128_op_preview() {
+        // 150 x <20B> pushes followed by 11 OP_HASH160 and 20 OP_CHECKSIGVERIFY:
+        // preview asm stops at 128 ops, so summary must still see all 11 hashes & 20 sigs!
+        let mut s = Vec::new();
+        for i in 0u8..150 {
+            s.push(0x14);
+            s.extend_from_slice(&[i; 20]);
+        }
+        s.extend(std::iter::repeat_n(0xa9, 11)); // OP_HASH160
+        s.extend(std::iter::repeat_n(0xad, 20)); // OP_CHECKSIGVERIFY
+        let sum = summarize_script_ops(&s, false).expect("non-empty summary");
+        assert_eq!(sum.hash_ops, 11);
+        assert_eq!(sum.sig_ops, 20);
+        assert_eq!(sum.branches, 0);
+        assert!(!sum.cltv && !sum.csv);
+        assert_eq!(sum.special_ops, 0);
+    }
+
+    #[test]
+    fn nonstandard_script_ending_in_checkmultisig_is_not_bare_multisig() {
+        // Real PQB v1 bare PQ scripts contain hash/CLTV branches and end with OP_CHECKMULTISIG.
+        // classify_spk_bytes must require the exact M-of-N Bare Multisig structure, not just trailing 0xae.
+        let mut fake_pq = vec![0x63, 0xa8, 0x88, 0x67, 0xb1, 0x75, 0x68, 0xae];
+        assert_eq!(classify_spk_bytes(&fake_pq), "Non-Standard");
+        // Whereas an actual 1-of-2 bare multisig still matches:
+        fake_pq.clear();
+        fake_pq.push(0x51); // OP_1
+        fake_pq.push(33);
+        fake_pq.extend_from_slice(&[0x02; 33]);
+        fake_pq.push(33);
+        fake_pq.extend_from_slice(&[0x03; 33]);
+        fake_pq.push(0x52); // OP_2
+        fake_pq.push(0xae); // OP_CHECKMULTISIG
+        assert_eq!(classify_spk_bytes(&fake_pq), "Bare Multisig");
     }
 }
