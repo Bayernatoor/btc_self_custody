@@ -2149,8 +2149,32 @@
             var linMeta = document.createElement('span');
             linMeta.className = 'txa-chip';
             linMeta.textContent = (lin.ancestor_count || 1) + ' anc \u00b7 ' + (lin.descendant_count || 1) + ' desc \u00b7 ' + Number(pkgVsize).toLocaleString() + ' vB';
+            var linRight = document.createElement('span');
+            linRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;';
+            linRight.appendChild(linMeta);
+            if (tx.txid) {
+                var treeLink = document.createElement('a');
+                treeLink.href = '/observatory/heartbeat?tx=' + encodeURIComponent(tx.txid) + '&tree=1';
+                treeLink.className = 'txa-btn accent';
+                treeLink.style.cssText = 'text-decoration:none;font-weight:600;padding:2px 9px;';
+                treeLink.title = 'Open interactive Mempool Package DAG & researcher export';
+                treeLink.textContent = 'Inspect Tree \u2192';
+                (function(targetTxid) {
+                    treeLink.addEventListener('click', function(e) {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        if (typeof window.__hbOpenPackageTree === 'function') {
+                            e.preventDefault();
+                            if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
+                            window.__hbOpenPackageTree(targetTxid);
+                        } else if (typeof window.closeTxDetail === 'function') {
+                            window.closeTxDetail();
+                        }
+                    });
+                })(String(tx.txid));
+                linRight.appendChild(treeLink);
+            }
             linHead.appendChild(linTitle);
-            linHead.appendChild(linMeta);
+            linHead.appendChild(linRight);
             linBox.appendChild(linHead);
             if (lin.effective_fee_rate != null) {
                 var effRow = document.createElement('div');
@@ -3544,6 +3568,7 @@
             var txModal = document.getElementById('tx-detail-modal');
             if (txModal && !txModal.classList.contains('hidden')) {
                 window.closeTxDetail();
+                e.stopPropagation();
             }
         }
     });

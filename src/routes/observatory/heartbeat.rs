@@ -177,8 +177,36 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (lineage_direct_only, set_lineage_direct_only) = signal(false);
     let (show_package_inspector, set_show_package_inspector) = signal(false);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (auto_open_tree_txid, set_auto_open_tree_txid) =
+        signal(Option::<String>::None);
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (expecting_lineage_txid, set_expecting_lineage_txid) =
         signal(Option::<String>::None);
+    // Auto-open the Package Tree Inspector once a TX pinned via "Inspect Tree ->"
+    // or ?tx=<id>&tree=1 finishes loading its unconfirmed lineage.
+    Effect::new(move |_| {
+        let Some(target) = auto_open_tree_txid.get() else {
+            return;
+        };
+        let Some(p) = pinned_tx.get() else {
+            return;
+        };
+        if !p.txid.eq_ignore_ascii_case(&target) {
+            return;
+        }
+        if matches!(p.status, PinnedTxStatus::Unconfirmed) {
+            if p.deep.as_ref().and_then(|d| d.lineage.as_ref()).is_some() {
+                set_auto_open_tree_txid.set(None);
+                set_show_package_inspector.set(true);
+            } else if p.deep.is_some() {
+                // Deep details loaded without an unconfirmed package (e.g. standalone).
+                set_auto_open_tree_txid.set(None);
+            }
+        } else {
+            // Confirmed or removed before tree could open.
+            set_auto_open_tree_txid.set(None);
+        }
+    });
     // Sync pinned transaction's unconfirmed parent/child lineage onto the canvas
     // spotlight overlay (clears automatically when unpinned or confirmed).
     Effect::new(move |_| {
@@ -504,15 +532,25 @@ pub fn HeartbeatPage() -> impl IntoView {
 
             #[cfg(feature = "hydrate")]
             {
-                let initial_search_param = leptos::prelude::window()
+                let raw_search = leptos::prelude::window()
                     .location()
                     .search()
-                    .ok()
-                    .and_then(|s| parse_initial_search_param(&s));
+                    .unwrap_or_default();
+                let wants_tree = raw_search
+                    .trim_start_matches('?')
+                    .split('&')
+                    .any(|pair| pair == "tree=1" || pair == "tree=true");
+                let initial_search_param =
+                    parse_initial_search_param(&raw_search);
                 if let Some(ref param) = initial_search_param {
                     match param {
-                        InitialSearchParam::Tx(q)
-                        | InitialSearchParam::Block(q) => {
+                        InitialSearchParam::Tx(q) => {
+                            set_search_query.set(q.clone());
+                            if wants_tree {
+                                set_auto_open_tree_txid.set(Some(q.clone()));
+                            }
+                        }
+                        InitialSearchParam::Block(q) => {
                             set_search_query.set(q.clone());
                         }
                     }
@@ -715,10 +753,60 @@ pub fn HeartbeatPage() -> impl IntoView {
         refresh_vitals();
     });
 
+    // Bridge so Transaction Anatomy's "Inspect Tree ->" button can jump straight
+    // into the live Mempool Package Tree Inspector (and re-root if needed) without
+    // leaving Heartbeat.
+    #[cfg(feature = "hydrate")]
+    let open_tree_cb_store = {
+        use wasm_bindgen::JsCast;
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(String)>::new(
+            move |txid: String| {
+                let trimmed = txid.trim().to_string();
+                if trimmed.is_empty() {
+                    return;
+                }
+                if let Some(p) = pinned_tx.get_untracked() {
+                    if p.txid.eq_ignore_ascii_case(&trimmed)
+                        && matches!(p.status, PinnedTxStatus::Unconfirmed)
+                        && p.deep
+                            .as_ref()
+                            .and_then(|d| d.lineage.as_ref())
+                            .is_some()
+                    {
+                        set_show_package_inspector.set(true);
+                        return;
+                    }
+                }
+                set_auto_open_tree_txid.set(Some(trimmed.clone()));
+                set_expecting_lineage_txid.set(Some(trimmed.clone()));
+                if let Some(c) =
+                    hb_client.try_with_value(|v| v.clone()).flatten()
+                {
+                    c.search(&trimmed);
+                }
+            },
+        );
+        if let Some(win) = leptos::web_sys::window() {
+            let _ = leptos::web_sys::js_sys::Reflect::set(
+                &win,
+                &wasm_bindgen::JsValue::from_str("__hbOpenPackageTree"),
+                cb.as_ref().unchecked_ref(),
+            );
+        }
+        StoredValue::new_local(Some(cb))
+    };
+
     // Cleanup v2 mirror client and canvas animation on navigate away
     on_cleanup(move || {
         #[cfg(feature = "hydrate")]
         {
+            if let Some(win) = leptos::web_sys::window() {
+                let _ = leptos::web_sys::js_sys::Reflect::delete_property(
+                    &win,
+                    &wasm_bindgen::JsValue::from_str("__hbOpenPackageTree"),
+                );
+            }
+            let _ = open_tree_cb_store.try_update_value(|v| v.take());
             let client = hb_client.try_update_value(|c| c.take()).flatten();
             if let Some(c) = client {
                 c.destroy();

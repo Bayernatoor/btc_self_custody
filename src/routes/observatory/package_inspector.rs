@@ -349,6 +349,15 @@ pub(super) fn PackageTreeInspectorModal(
                     if !open.get_untracked() {
                         return;
                     }
+                    // Yield Escape and arrow keys to Transaction Anatomy when it is open above us.
+                    if let Some(tx_modal) = leptos::web_sys::window()
+                        .and_then(|w| w.document())
+                        .and_then(|d| d.get_element_by_id("tx-detail-modal"))
+                    {
+                        if !tx_modal.class_list().contains("hidden") {
+                            return;
+                        }
+                    }
                     let key = ev.key();
                     if key == "Escape" {
                         ev.prevent_default();
@@ -1648,6 +1657,8 @@ pub(super) fn PackageTreeInspectorModal(
                                                     let row_tx_copy = n.txid.clone();
                                                     let row_tx_copied_cmp = n.txid.clone();
                                                     let row_tx_jump = n.txid.clone();
+                                                    let row_tx_inspect = n.txid.clone();
+                                                    let row_tx_prefetch = n.txid.clone();
                                                     let short_id = short_txid(&n.txid);
                                                     let full_id = n.txid.clone();
                                                     let row_dom_id = format!("pkg-row-{}", n.txid);
@@ -1710,27 +1721,46 @@ pub(super) fn PackageTreeInspectorModal(
                                                             <td class="px-3 py-2 whitespace-nowrap font-mono text-[11px] tabular-nums text-white/75">{seen_str}</td>
                                                             <td class="px-3 py-2 whitespace-nowrap text-xs text-white/85">{role}</td>
                                                             <td class="px-3 py-2 text-right whitespace-nowrap">
-                                                                {if is_root {
-                                                                    view! {
-                                                                        <span class="text-[11px] text-[#f7931a] font-semibold">"Pinned"</span>
-                                                                    }.into_any()
-                                                                } else {
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[11px] font-medium text-white/90 hover:text-white cursor-pointer transition-colors"
-                                                                            on:click=move |ev| {
-                                                                                ev.stop_propagation();
-                                                                                on_jump_tx.run(row_tx_jump.clone());
-                                                                            }
-                                                                        >
-                                                                            <span>"Pin"</span>
-                                                                            <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                                                <path d="M5 12h14m-6-6 6 6-6 6"/>
-                                                                            </svg>
-                                                                        </button>
-                                                                    }.into_any()
-                                                                }}
+                                                                <div class="inline-flex items-center justify-end gap-1.5">
+                                                                    <button
+                                                                        type="button"
+                                                                        title="Open Transaction Anatomy (scripts, witness, raw hex, audit)"
+                                                                        class="inline-flex items-center px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[11px] font-medium text-[#f7931a] hover:text-[#ffb74d] cursor-pointer transition-colors"
+                                                                        on:mouseenter=move |_| {
+                                                                            super::components::schedule_tx_prefetch(&row_tx_prefetch);
+                                                                        }
+                                                                        on:mouseleave=move |_| {
+                                                                            super::components::cancel_tx_prefetch();
+                                                                        }
+                                                                        on:click=move |ev| {
+                                                                            ev.stop_propagation();
+                                                                            super::components::show_tx_detail(&row_tx_inspect);
+                                                                        }
+                                                                    >
+                                                                        "Inspect"
+                                                                    </button>
+                                                                    {if is_root {
+                                                                        view! {
+                                                                            <span class="px-1.5 text-[11px] text-[#f7931a] font-semibold">"Pinned"</span>
+                                                                        }.into_any()
+                                                                    } else {
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[11px] font-medium text-white/90 hover:text-white cursor-pointer transition-colors"
+                                                                                on:click=move |ev| {
+                                                                                    ev.stop_propagation();
+                                                                                    on_jump_tx.run(row_tx_jump.clone());
+                                                                                }
+                                                                            >
+                                                                                <span>"Pin"</span>
+                                                                                <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                    <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                                </svg>
+                                                                            </button>
+                                                                        }.into_any()
+                                                                    }}
+                                                                </div>
                                                             </td>
                                                         </tr>
                                                     }
