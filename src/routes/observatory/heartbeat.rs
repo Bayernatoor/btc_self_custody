@@ -30,7 +30,8 @@ use crate::stats::heartbeat_client::{
     hb_v2_focus_pending_slot, hb_v2_focus_tx, hb_v2_is_pending_slot_offscreen,
     hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter,
     hb_v2_step_spotlight, overpay_multiple, primary_notable_label,
-    HistoryModeInfo, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
+    DeepDetailError, HistoryModeInfo, PendingBlockBanner, PinnedTxStatus,
+    PinnedTxView,
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
@@ -1568,6 +1569,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 let is_unconfirmed = matches!(tx.status, PinnedTxStatus::Unconfirmed);
                                 let deep = tx.deep.clone();
                                 let deep_loading = tx.deep_loading;
+                                let deep_error = tx.deep_error.clone();
+                                let deep_error_for_io = deep_error.clone();
+                                let deep_error_for_col3 = deep_error.clone();
 
                                 let has_lineage = deep
                                     .as_ref()
@@ -2150,8 +2154,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                             <span>{super::helpers::format_number(tout)}</span>
                                                                         </span>
                                                                     }.into_any(),
+                                                                    None if matches!(deep_error_for_io, Some(DeepDetailError::Retrying)) => view! {
+                                                                        <span class="text-[11px] text-amber-300/90 animate-pulse">"Node busy..."</span>
+                                                                    }.into_any(),
                                                                     None if deep_loading => view! {
                                                                         <span class="text-[11px] text-white/45 animate-pulse">"Loading..."</span>
+                                                                    }.into_any(),
+                                                                    None if matches!(deep_error_for_io, Some(DeepDetailError::NodeBusy)) => view! {
+                                                                        <span class="text-[11px] text-amber-300/85">"Node busy"</span>
                                                                     }.into_any(),
                                                                     None => view! {
                                                                         <span class="text-white/50">"--"</span>
@@ -2454,8 +2464,60 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         }
                                                     })}
 
-                                                    // 3d. Standalone transaction fallback: compact output preview or loading skeleton
-                                                    {(!has_context_section).then(|| {
+                                                    // 3d. Transient node-stall / retry cue (shown whenever deep fetch stalled,
+                                                    // even if OP_RETURN is already visible above)
+                                                    {(deep_for_col3.is_none() && deep_error_for_col3.is_some()).then(|| {
+                                                        let err_kind = deep_error_for_col3.clone().unwrap();
+                                                        let (cue_text, btn_label, is_retrying) = match err_kind {
+                                                            DeepDetailError::Retrying => (
+                                                                "Node busy \u{b7} retrying automatically...",
+                                                                "Retry now",
+                                                                true,
+                                                            ),
+                                                            DeepDetailError::NodeBusy => (
+                                                                "Node busy while syncing a block.",
+                                                                "Retry",
+                                                                false,
+                                                            ),
+                                                            DeepDetailError::Unavailable => (
+                                                                "Details temporarily unavailable.",
+                                                                "Retry",
+                                                                false,
+                                                            ),
+                                                        };
+                                                        let top_div = if has_op_return {
+                                                            "pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2"
+                                                        } else {
+                                                            "flex flex-wrap items-center justify-between gap-2"
+                                                        };
+                                                        let cue_cls = if is_retrying {
+                                                            "text-[11px] text-amber-300/90 animate-pulse"
+                                                        } else {
+                                                            "text-[11px] text-amber-300/85"
+                                                        };
+                                                        view! {
+                                                            <div class=top_div>
+                                                                <span class=cue_cls>{cue_text}</span>
+                                                                <button
+                                                                    type="button"
+                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[10px] font-semibold text-amber-200 hover:text-white cursor-pointer transition-colors shrink-0"
+                                                                    on:click=move |_| {
+                                                                        #[cfg(feature = "hydrate")]
+                                                                        {
+                                                                            if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
+                                                                                c.retry_pinned_deep_details();
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                >
+                                                                    {btn_label}
+                                                                </button>
+                                                            </div>
+                                                        }
+                                                    })}
+
+                                                    // 3e. Standalone transaction fallback: compact output preview or loading skeleton
+                                                    {(!has_context_section && !(deep_for_col3.is_none() && deep_error_for_col3.is_some())).then(|| {
                                                         if let Some(d) = deep_for_col3.as_ref() {
                                                             let preview_outs: Vec<_> = d.output_items.iter().take(4).cloned().collect();
                                                             let total_out = d.outputs.unwrap_or(d.output_items.len() as u64);
@@ -2548,7 +2610,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         } else {
                                                             view! {
                                                                 <div class="text-[11px] text-white/70 leading-relaxed">
-                                                                    "Standalone transaction \u{b7} no unconfirmed package or RBF history."
+                                                                    "No longer in my mempool."
                                                                 </div>
                                                             }.into_any()
                                                         }

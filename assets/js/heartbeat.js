@@ -11,7 +11,7 @@ import {
     hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips,
     drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns, reservePendingBlockSlot,
     registerBlipInSeg, txidSkylineOffset, buildBlip, updateBlipMetadata,
-    rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch
+    rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch, countRemainingMempool
 } from './heartbeat-sse.js';
 import { playBlockCue, playNotableCue, tuneSound, soundSettings, setSoundPreset, detachAudioUnlock } from './heartbeat-audio.js';
 import { drawFrame } from './heartbeat-render.js';
@@ -635,7 +635,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
             var closingSeg = null;
             var targetLiveSeg = null;
             var absorbX = _hb.virtualX;
-            var harvestRes = { carriedLeftovers: [], revealConfirmed: revealPending ? [] : null, maxPartsPerBlip: 2 };
+            var harvestRes = { carriedLeftovers: [], revealConfirmed: revealPending ? [] : null, maxPartsPerBlip: 2, postClearedCount: 0 };
 
             if (pendingIdx >= 0) {
                 // ── Path A: Replace reserved pending_block slot in place ──
@@ -655,6 +655,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                 }
                 absorbX = (pendingSeg.x_start + pendingSeg.x_end) / 2;
                 harvestRes = harvestFlatlineBricks(_hb, closingSeg, b, absorbX, false, harvestLive, revealPending);
+                harvestRes.postClearedCount = 0;
 
                 // B3: if block_inclusion previously tagged any confirmed brick for b.hash
                 // on an active flatline to the RIGHT of pendingSeg (e.g., a race or multi-pending
@@ -672,6 +673,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                             rblp._pendingInclusionHash = null;
                             if (rfSeg._blipsByTxid && rblp.txid) rfSeg._blipsByTxid.delete(rblp.txid);
                             if (rblp.gridX !== undefined) rfDirty.add(rblp.gridX);
+                            harvestRes.postClearedCount++;
                             if (revealPending && harvestRes.revealConfirmed) {
                                 // Detach from post-flatline and absorb with the reveal
                                 rblp._removed = true;
@@ -899,6 +901,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                     _hb._pendingReveal = {
                         leftovers: carriedLeftovers,
                         confirmed: harvestRes.revealConfirmed || [],
+                        postClearedCount: harvestRes.postClearedCount || 0,
                         absorbX: absorbX,
                         maxParts: harvestRes.maxPartsPerBlip,
                         oldSeg: closingSeg,
@@ -945,8 +948,11 @@ window.pushHeartbeatBlocks = function(json, replay) {
                 var feeBtc2 = (b.total_fees || 0) / 100000000;
                 var heightStr2 = b.height.toLocaleString();
                 var confStr2 = (b.tx_count || 0).toLocaleString() + ' confirmed';
-                var remainPart2 = (harvestLive && carriedLeftovers && carriedLeftovers.length > 0)
-                    ? (' \u00b7 ' + carriedLeftovers.length.toLocaleString() + ' remaining')
+                var remainCount2 = harvestLive
+                    ? countRemainingMempool(_hb, closingSeg, _hb._deferCarryList ? carriedLeftovers : null)
+                    : 0;
+                var remainPart2 = remainCount2 > 0
+                    ? (' \u00b7 ' + remainCount2.toLocaleString() + ' remaining')
                     : '';
                 var feePart2 = feeBtc2 > 0 ? (' \u00b7 ' + feeBtc2.toFixed(4) + ' BTC fees') : '';
                 var nowAnn2 = Date.now() / 1000;

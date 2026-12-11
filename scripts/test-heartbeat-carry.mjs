@@ -3622,6 +3622,169 @@ runScenario('37. Trackpad pinch scaling, horizontal two-finger pan, log zoom sli
     interaction.stopZoomHold();
 });
 
+runScenario('38. Back-to-back pending blocks report full remaining mempool and cleared count (not inter-block gap size)', () => {
+    const HASH_1 = 'b1'.repeat(32);
+    const HASH_2 = 'b2'.repeat(32);
+    const nowTs = Math.floor(Date.now() / 1000);
+
+    // 38a: Reveal mode — 120 txs before Block 1, 1 tx in the tiny gap between Block 1 and Block 2.
+    // Block 1 confirms 20 txs (carrying 100 onto flatline_2). Block 2 confirms 15 of those 100
+    // bricks on flatline_2 while closingSeg (flatline_1) holds only the 1 gap brick.
+    resetState({
+        virtualX: 500,
+        zoom: 1.6,
+        width: 1200,
+        height: 600,
+        autoFollow: true,
+        _revealEnabled: true,
+    });
+    installTxs(120, false);
+
+    // Block 1 observed -> seals flat0 (120 txs), opens gap flat1
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: HASH_1, observed_at: nowTs - 10 }));
+
+    // 1 single tx arrives in the short gap between Block 1 and Block 2
+    const gapTxid = txid(500);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: gapTxid, first_seen: nowTs - 8 }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'tx_details',
+        tx: [gapTxid, nowTs - 8, 2500, 200, 100000, 0, '', 0],
+    }));
+    sse.flushTxBatch(true);
+
+    // Block 2 observed -> seals gap flat1 (1 tx), opens live flat2
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: HASH_2, observed_at: nowTs - 5 }));
+
+    // Block 1 inclusion (20 txs) + details (in non-reveal or finalized reveal) -> carries 100 txs to flat2
+    const b1Confirmed = Array.from({ length: 20 }, (_, i) => txid(i));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_inclusion',
+        hash: HASH_1,
+        height: 979675,
+        confirmed_txids: b1Confirmed,
+    }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details',
+        hash: HASH_1,
+        height: 979675,
+        timestamp: nowTs - 10,
+        tx_count: 3739,
+        total_fees: 4000000,
+        size: 1500000,
+        weight: 3990000,
+        observed_at: nowTs - 10,
+    }));
+    // Finish Block 1's reveal so all 100 leftovers are laid onto live flat2
+    let s = state.getState();
+    assert(!!s._reveal, '38a: Block 1 should arm reveal');
+    let tNow = s._reveal.start;
+    tNow += 2.0; render.runBlockReveal(s, 0.016, tNow, 1200); // form -> harvest
+    tNow += 4.0; render.runBlockReveal(s, 0.016, tNow, 1200); // harvest -> unfurl (relays 100 onto flat2)
+    tNow += 10.0; render.runBlockReveal(s, 0.016, tNow, 1200); // unfurl -> hold
+    tNow += 3.0; render.runBlockReveal(s, 0.016, tNow, 1200); // hold -> return
+    tNow += 4.0; render.runBlockReveal(s, 0.016, tNow, 1200); // return -> done
+    while (rafQueue.length > 0) { const [, cb] = rafQueue.shift(); cb(Date.now()); }
+    assert(!s._reveal, '38a: Block 1 reveal should complete');
+
+    // Block 2 inclusion tags 15 of the 100 bricks sitting on flat2, then Block 2 details resolves
+    const b2Confirmed = Array.from({ length: 15 }, (_, i) => txid(20 + i));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_inclusion',
+        hash: HASH_2,
+        height: 979676,
+        confirmed_txids: b2Confirmed,
+    }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details',
+        hash: HASH_2,
+        height: 979676,
+        timestamp: nowTs - 5,
+        tx_count: 2599,
+        total_fees: 2800000,
+        size: 1400000,
+        weight: 3980000,
+        observed_at: nowTs - 5,
+    }));
+
+    s = state.getState();
+    assert(!!s._reveal, '38a: Block 2 should arm reveal');
+    assert(s._reveal.leftovers.length === 1,
+        `38a: Block 2 closingSeg only had the 1 gap brick, got ${s._reveal.leftovers.length}`);
+    assert(s._reveal.postClearedCount === 15,
+        `38a: Block 2 should record 15 confirmed bricks swept from live flat2, got ${s._reveal.postClearedCount}`);
+
+    // Step Block 2 reveal into unfurl past REVEAL_BANNER2_DELAY (1.5s)
+    tNow = s._reveal.start;
+    tNow += 2.0; render.runBlockReveal(s, 0.016, tNow, 1200); // form -> harvest
+    tNow += 1.0; render.runBlockReveal(s, 0.016, tNow, 1200); // harvest -> unfurl (relays 1 gap brick onto flat2)
+    tNow += 2.0; render.runBlockReveal(s, 0.016, tNow, 1200); // unfurl past 1.5s -> triggers remaining banner
+
+    // Expected remaining = 100 (carried by B1) - 15 (confirmed by B2) + 1 (gap brick) = 86!
+    assert(s._announcement && s._announcement.title.includes('2,599 confirmed') && s._announcement.title.includes('86 remaining'),
+        `38a: reveal banner must show full 86 remaining (not 1 remaining), got "${s._announcement && s._announcement.title}"`);
+    assert(s._announcement && s._announcement.subtitle.includes('15 cleared from my mempool'),
+        `38a: reveal subtitle must report 15 cleared from post-block flatline, got "${s._announcement && s._announcement.subtitle}"`);
+
+    // 38b: Instant (non-reveal) mode on back-to-back blocks also shows full remaining mempool count
+    resetState({
+        virtualX: 500,
+        zoom: 1.6,
+        width: 1200,
+        height: 600,
+        autoFollow: true,
+        _revealEnabled: false,
+    });
+    installTxs(60, false);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: HASH_1, observed_at: nowTs - 10 }));
+    const gapTxid2 = txid(600);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: gapTxid2, first_seen: nowTs - 8 }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'tx_details',
+        tx: [gapTxid2, nowTs - 8, 2500, 200, 100000, 0, '', 0],
+    }));
+    sse.flushTxBatch(true);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: HASH_2, observed_at: nowTs - 5 }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_inclusion',
+        hash: HASH_1,
+        height: 979675,
+        confirmed_txids: Array.from({ length: 10 }, (_, i) => txid(i)),
+    }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details',
+        hash: HASH_1,
+        height: 979675,
+        timestamp: nowTs - 10,
+        tx_count: 3739,
+        total_fees: 4000000,
+        size: 1500000,
+        weight: 3990000,
+        observed_at: nowTs - 10,
+    }));
+    while (rafQueue.length > 0) { const [, cb] = rafQueue.shift(); cb(Date.now()); }
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_inclusion',
+        hash: HASH_2,
+        height: 979676,
+        confirmed_txids: Array.from({ length: 5 }, (_, i) => txid(10 + i)),
+    }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details',
+        hash: HASH_2,
+        height: 979676,
+        timestamp: nowTs - 5,
+        tx_count: 2599,
+        total_fees: 2800000,
+        size: 1400000,
+        weight: 3980000,
+        observed_at: nowTs - 5,
+    }));
+    const sInst = state.getState();
+    // 60 - 10 (B1) - 5 (B2) + 1 (gap) = 46 remaining
+    assert(sInst._announcement && sInst._announcement.subtitle.includes('46 remaining'),
+        `38b: instant banner must show full 46 remaining (not 1 remaining), got "${sInst._announcement && sInst._announcement.subtitle}"`);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

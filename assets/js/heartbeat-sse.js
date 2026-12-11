@@ -275,6 +275,63 @@ function getActiveFlatlines(_hb) {
     return out;
 }
 
+// Count the full live unconfirmed mempool remaining on the canvas after a block
+// resolves: all active flatlines (open live flatline + any flatlines still waiting
+// behind newer pending blocks, excluding `excludeSeg` which is the harvested
+// pre-block segment), plus any carried bricks still draining in `_pendingCarryByTxid`,
+// plus any `unlaidLeftovers` not yet handed to `placeCarriedLeftovers`.
+// Prevents back-to-back blocks from reporting only the tiny inter-block gap's
+// leftovers (e.g. "2,599 confirmed · 1 remaining" above a 74k-tx mempool).
+export function countRemainingMempool(_hb, excludeSeg, unlaidLeftovers) {
+    if (!_hb || !_hb.timeline) {
+        return unlaidLeftovers ? unlaidLeftovers.length : 0;
+    }
+    var activeSegs = getActiveFlatlines(_hb);
+    var activeMaps = [];
+    var total = 0;
+    for (var i = 0; i < activeSegs.length; i++) {
+        var seg = activeSegs[i];
+        if (!seg || seg === excludeSeg) continue;
+        if (seg._blipsByTxid && seg._blipsByTxid.size > 0) {
+            total += seg._blipsByTxid.size;
+            activeMaps.push(seg._blipsByTxid);
+        } else if (seg.blips && seg.blips.length > 0) {
+            for (var bi = 0; bi < seg.blips.length; bi++) {
+                var b = seg.blips[bi];
+                if (b && !b._removed && b.fadeStart === 0) {
+                    total += b.txCount || 1;
+                }
+            }
+        }
+    }
+    var hasInActive = function(txid) {
+        if (!txid) return false;
+        for (var mi = 0; mi < activeMaps.length; mi++) {
+            if (activeMaps[mi].has(txid)) return true;
+        }
+        return false;
+    };
+    if (_hb._pendingCarryByTxid && _hb._pendingCarryByTxid.size > 0) {
+        _hb._pendingCarryByTxid.forEach(function(src, txid) {
+            if (!src || src._removed) return;
+            if (_hb._removedTxids && txid && _hb._removedTxids.has(txid)) return;
+            if (hasInActive(txid)) return;
+            total++;
+        });
+    }
+    if (unlaidLeftovers && unlaidLeftovers.length > 0) {
+        for (var li = 0; li < unlaidLeftovers.length; li++) {
+            var lf = unlaidLeftovers[li];
+            if (!lf || lf._removed) continue;
+            if (_hb._removedTxids && lf.txid && _hb._removedTxids.has(lf.txid)) continue;
+            if (hasInActive(lf.txid)) continue;
+            if (_hb._pendingCarryByTxid && lf.txid && _hb._pendingCarryByTxid.has(lf.txid)) continue;
+            total++;
+        }
+    }
+    return total;
+}
+
 function findPendingBlockIndex(_hb, hash) {
     if (!_hb || !_hb.timeline || !hash) return -1;
     for (var i = _hb.timeline.length - 1; i >= 0; i--) {
@@ -2197,6 +2254,9 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                         if (f0Seg._blipsByTxid && f0Seg._blipsByTxid.has(ctxid0)) {
                             var ghost0 = f0Seg._blipsByTxid.get(ctxid0);
                             f0Seg._blipsByTxid.delete(ctxid0);
+                            if (!ghost0._removed) {
+                                _hb._reveal.postClearedCount = (_hb._reveal.postClearedCount || 0) + 1;
+                            }
                             ghost0._removed = true;
                             if (_hb.hoveredBlip === ghost0) _hb.hoveredBlip = null;
                             if (_hb._pinnedBlip === ghost0) _hb._pinnedBlip = null;
@@ -3078,6 +3138,7 @@ function setupBlockReveal(_hb, pr) {
         interBlock: pr.interBlock !== undefined ? pr.interBlock : null,
         leftovers: pr.leftovers || [],
         confirmed: pr.confirmed || [],
+        postClearedCount: pr.postClearedCount || 0,
         absorbX: pr.absorbX,
         maxParts: pr.maxParts,
         blockFees: spikeSeg.total_fees || 0,

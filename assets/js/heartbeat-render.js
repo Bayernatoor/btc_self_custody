@@ -4,7 +4,7 @@ import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SE
 import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
-import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline } from './heartbeat-sse.js';
+import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline, countRemainingMempool } from './heartbeat-sse.js';
 
 // ── Control bar constants ──────────────────────────────────────
 var CTRL_BTNS = [
@@ -714,7 +714,7 @@ function lerpZoomExp(fromZ, toZ, t) {
     return a * Math.pow(b / a, t);
 }
 
-function runBlockReveal(_hb, dt, now, w) {
+export function runBlockReveal(_hb, dt, now, w) {
     var r = _hb._reveal;
     // Abort the moment the user takes over. NOT gated on autoFollow, the reveal is
     // allowed to run when not head-following (play mode). Drag/pinch/pause are caught
@@ -824,13 +824,18 @@ function runBlockReveal(_hb, dt, now, w) {
         var unfurlFrac = spikeFrac + (0.88 - spikeFrac) * su;
         _hb.viewOffset = fracOff(frontVX, _hb.zoom, unfurlFrac);
         // A bit into the unfurl, cross-fade to the remaining-count banner (same
-        // style): the mempool after the harvest. r.leftovers is the exact carried
-        // set (P5). Persists through the rest of the unfurl + hold, fades on return.
+        // style): the full live mempool remaining after the harvest (not just
+        // r.leftovers, which on back-to-back blocks only holds the inter-block
+        // gap's bricks while the bulk of the mempool already lives on r.newSeg).
+        // Persists through the rest of the unfurl + hold, fades on return.
         if (!r._bannerRemainSet && elapsed >= REVEAL_BANNER2_DELAY) {
             r._bannerRemainSet = true;
             var confirmedBlockN = r.blockTxCount || (r.confirmed ? r.confirmed.length : 0);
-            var clearedLocalN = r.confirmed ? r.confirmed.length : 0;
-            var remainN = r.leftovers ? r.leftovers.length : 0;
+            var clearedLocalN = (r.confirmed ? r.confirmed.length : 0) + (r.postClearedCount || 0);
+            var remainN = countRemainingMempool(_hb, r.oldSeg, r.laid ? null : r.leftovers);
+            if (remainN === 0 && r.leftovers && r.leftovers.length > 0 && typeof window._hbPlaceCarried !== 'function') {
+                remainN = r.leftovers.length;
+            }
             _hb._announcement = {
                 title: confirmedBlockN.toLocaleString() + ' confirmed \u00b7 ' + remainN.toLocaleString() + ' remaining',
                 subtitle: clearedLocalN > 0

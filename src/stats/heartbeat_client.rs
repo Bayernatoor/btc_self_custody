@@ -86,6 +86,44 @@ pub struct TxDeepDetails {
     pub script_template: Option<TxScriptTemplateBadge>,
 }
 
+/// Failure/retry state for the secondary `/api/stats/tx/{txid}` deep-detail fetch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeepDetailError {
+    /// Transient node stall (5xx / timeout / network error) with an automatic
+    /// retry scheduled so the panel shows a live retrying cue + manual retry.
+    Retrying,
+    /// Transient node stall persisted after retry.
+    NodeBusy,
+    /// Details could not be loaded (e.g. brief mempool race on an active tx).
+    Unavailable,
+}
+
+/// Classify an unsuccessful `/api/stats/tx/{txid}` response to decide whether
+/// to schedule a one-shot delayed retry and what UI status cue to show.
+pub fn classify_deep_detail_failure(
+    http_status: Option<u16>,
+    tx_status: &PinnedTxStatus,
+    can_auto_retry: bool,
+) -> (bool, Option<DeepDetailError>) {
+    let is_transient = match http_status {
+        None => true,
+        Some(code) => code == 408 || code == 429 || code >= 500,
+    };
+    if is_transient {
+        if can_auto_retry {
+            (true, Some(DeepDetailError::Retrying))
+        } else {
+            (false, Some(DeepDetailError::NodeBusy))
+        }
+    } else if matches!(tx_status, PinnedTxStatus::Removed)
+        && http_status == Some(404)
+    {
+        (false, None)
+    } else {
+        (false, Some(DeepDetailError::Unavailable))
+    }
+}
+
 /// Reactive view model for the in-place pinned transaction panel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PinnedTxView {
@@ -101,6 +139,7 @@ pub struct PinnedTxView {
     pub on_canvas: bool,
     pub deep: Option<TxDeepDetails>,
     pub deep_loading: bool,
+    pub deep_error: Option<DeepDetailError>,
 }
 
 impl PinnedTxView {
@@ -415,6 +454,7 @@ pub fn pinned_from_compact(tx: &CompactTx, on_canvas: bool) -> PinnedTxView {
         on_canvas,
         deep: None,
         deep_loading: false,
+        deep_error: None,
     }
 }
 
@@ -439,6 +479,7 @@ pub fn pinned_from_confirmed(
         on_canvas: false,
         deep: None,
         deep_loading: false,
+        deep_error: None,
     }
 }
 
@@ -488,6 +529,7 @@ pub fn pinned_from_replaced(
             script_template: None,
         }),
         deep_loading: false,
+        deep_error: None,
     }
 }
 
@@ -612,6 +654,7 @@ pub fn apply_deep_details(
     raw: &RawTxDetailResponse,
 ) {
     pinned.deep_loading = false;
+    pinned.deep_error = None;
     let is_confirmed =
         raw.confirmed.unwrap_or(false) || raw.confirmations.unwrap_or(0) > 0;
     let is_replaced = !is_confirmed && raw.replaced.unwrap_or(false);
@@ -1267,18 +1310,18 @@ mod client {
     use super::{
         ambiguous_hex_not_found_message, apply_block_disconnected_to_pinned,
         apply_deep_details, build_canvas_effect_json,
-        build_canvas_snapshot_json, compute_pinned_queue_position,
-        connection_state_for_mirror, format_u64_commas, hb_v2_apply_effect,
-        hb_v2_enter_history_mode, hb_v2_exit_history_mode,
-        hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
-        hb_v2_install_snapshot, hb_v2_set_connection_state,
-        hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
-        js_bridge, normalize_tx_query, parse_history_mode_info,
-        parse_search_query, pinned_from_compact, pinned_from_confirmed,
-        pinned_from_replaced, retry_delay_ms, update_pinned_from_mirror,
-        ArrivalRateTracker, HistoryModeInfo, InitialSearchParam,
-        PendingBlockBanner, PinnedTxStatus, PinnedTxView, RawTxDetailResponse,
-        SearchQuery,
+        build_canvas_snapshot_json, classify_deep_detail_failure,
+        compute_pinned_queue_position, connection_state_for_mirror,
+        format_u64_commas, hb_v2_apply_effect, hb_v2_enter_history_mode,
+        hb_v2_exit_history_mode, hb_v2_focus_block_height,
+        hb_v2_focus_pending_slot, hb_v2_focus_tx, hb_v2_install_snapshot,
+        hb_v2_set_connection_state, hb_v2_set_pinned_tx,
+        hb_v2_set_spotlight_filter, hb_v2_step_spotlight, js_bridge,
+        normalize_tx_query, parse_history_mode_info, parse_search_query,
+        pinned_from_compact, pinned_from_confirmed, pinned_from_replaced,
+        retry_delay_ms, update_pinned_from_mirror, ArrivalRateTracker,
+        HistoryModeInfo, InitialSearchParam, PendingBlockBanner,
+        PinnedTxStatus, PinnedTxView, RawTxDetailResponse, SearchQuery,
     };
     use crate::stats::heartbeat_sync::{
         ApplyEffect, ApplyOutcome, Coverage, FeeBandSummary, HeartbeatDelta,
@@ -1483,6 +1526,7 @@ mod client {
                 !is_fresh
             } else {
                 pv.deep_loading = true;
+                pv.deep_error = None;
                 true
             }
         }
@@ -2738,6 +2782,7 @@ mod client {
                                 mg,
                                 lg,
                                 true,
+                                true,
                             );
                         }
                     }
@@ -3853,6 +3898,7 @@ mod client {
                                 on_canvas,
                                 deep: None,
                                 deep_loading: false,
+                                deep_error: None,
                             };
                             apply_deep_details(&mut pv, &raw);
                             let queue = {
@@ -3958,6 +4004,30 @@ mod client {
             );
         }
 
+        /// Manually retry fetching `/api/stats/tx/{txid}` for the currently
+        /// pinned transaction after a transient node stall.
+        pub fn retry_pinned_deep_details(&self) {
+            let txid = self
+                .inner
+                .signals
+                .pinned_tx
+                .try_with_untracked(|opt| opt.as_ref().map(|p| p.txid.clone()))
+                .flatten();
+            let Some(txid) = txid else {
+                return;
+            };
+            let (mount_gen, lookup_gen) = self.begin_lookup_generation();
+            let _ = self.inner.signals.set_pinned_tx.try_update(|opt| {
+                if let Some(p) = opt.as_mut() {
+                    if p.txid == txid {
+                        p.deep_loading = true;
+                        p.deep_error = None;
+                    }
+                }
+            });
+            self.fetch_deep_tx_details(&txid, mount_gen, lookup_gen);
+        }
+
         fn fetch_deep_tx_details(
             &self,
             txid: &str,
@@ -3965,8 +4035,94 @@ mod client {
             lookup_gen: u64,
         ) {
             self.fetch_deep_tx_details_inner(
-                txid, mount_gen, lookup_gen, false,
+                txid, mount_gen, lookup_gen, false, true,
             );
+        }
+
+        fn handle_deep_detail_failure(
+            &self,
+            txid: &str,
+            http_status: Option<u16>,
+            mount_gen: u64,
+            lookup_gen: u64,
+            retry_transient_once: bool,
+        ) {
+            let current = self
+                .inner
+                .signals
+                .pinned_tx
+                .try_with_untracked(|opt| {
+                    opt.as_ref().and_then(|p| {
+                        (p.txid == txid)
+                            .then(|| (p.status.clone(), p.deep.is_some()))
+                    })
+                })
+                .flatten();
+            let Some((tx_status, has_deep)) = current else {
+                return;
+            };
+
+            // Preserve already-hydrated details on background SWR refresh errors.
+            if has_deep {
+                let _ = self.inner.signals.set_pinned_tx.try_update(|opt| {
+                    if let Some(p) = opt.as_mut() {
+                        if p.txid == txid {
+                            p.deep_loading = false;
+                            p.deep_error = None;
+                        }
+                    }
+                });
+                return;
+            }
+
+            let (should_auto_retry, err_cue) = classify_deep_detail_failure(
+                http_status,
+                &tx_status,
+                retry_transient_once,
+            );
+            let _ = self.inner.signals.set_pinned_tx.try_update(|opt| {
+                if let Some(p) = opt.as_mut() {
+                    if p.txid == txid {
+                        p.deep_loading = should_auto_retry;
+                        p.deep_error = err_cue.clone();
+                    }
+                }
+            });
+
+            if should_auto_retry {
+                let retry_client = self.downgrade();
+                let retry_txid = txid.to_string();
+                set_timeout(
+                    move || {
+                        let Some(c) = upgrade_client(&retry_client) else {
+                            return;
+                        };
+                        if !c.is_lookup_live(mount_gen, lookup_gen) {
+                            return;
+                        }
+                        let still_waiting = c
+                            .inner
+                            .signals
+                            .pinned_tx
+                            .try_with_untracked(|opt| {
+                                opt.as_ref().is_some_and(|p| {
+                                    p.txid == retry_txid && p.deep.is_none()
+                                })
+                            })
+                            .unwrap_or(false);
+                        if still_waiting {
+                            c.fetch_deep_tx_details_inner(
+                                &retry_txid,
+                                mount_gen,
+                                lookup_gen,
+                                false,
+                                false,
+                            );
+                        }
+                    },
+                    std::time::Duration::from_millis(5000),
+                );
+            }
         }
 
         fn fetch_deep_tx_details_inner(
@@ -3975,6 +4131,7 @@ mod client {
             mount_gen: u64,
             lookup_gen: u64,
             retry_rbf_once: bool,
+            retry_transient_once: bool,
         ) {
             let Ok(controller) = AbortController::new() else {
                 return;
@@ -4078,34 +4235,26 @@ mod client {
                                         mount_gen,
                                         lookup_gen,
                                         false,
+                                        false,
                                     );
                                 }
                             },
                             std::time::Duration::from_millis(900),
                         );
+                        return;
                     }
-                    let needs_clear = ok_client
-                        .inner
-                        .signals
-                        .pinned_tx
-                        .try_with_untracked(|opt| {
-                            opt.as_ref().is_some_and(|p| {
-                                p.txid == txid_ok && p.deep_loading
-                            })
-                        })
-                        .unwrap_or(false);
-                    if needs_clear {
-                        let _ =
-                            ok_client.inner.signals.set_pinned_tx.try_update(
-                                |opt| {
-                                    if let Some(p) = opt.as_mut() {
-                                        if p.txid == txid_ok {
-                                            p.deep_loading = false;
-                                        }
-                                    }
-                                },
-                            );
-                    }
+                    let failure_status = if status == 200 {
+                        Some(502)
+                    } else {
+                        Some(status)
+                    };
+                    ok_client.handle_deep_detail_failure(
+                        &txid_ok,
+                        failure_status,
+                        mount_gen,
+                        lookup_gen,
+                        retry_transient_once,
+                    );
                 },
                 move |_err| {
                     let Some(err_client) = upgrade_client(&err_client) else {
@@ -4114,28 +4263,13 @@ mod client {
                     if !err_client.is_lookup_live(mount_gen, lookup_gen) {
                         return;
                     }
-                    let needs_clear = err_client
-                        .inner
-                        .signals
-                        .pinned_tx
-                        .try_with_untracked(|opt| {
-                            opt.as_ref().is_some_and(|p| {
-                                p.txid == txid_err && p.deep_loading
-                            })
-                        })
-                        .unwrap_or(false);
-                    if needs_clear {
-                        let _ =
-                            err_client.inner.signals.set_pinned_tx.try_update(
-                                |opt| {
-                                    if let Some(p) = opt.as_mut() {
-                                        if p.txid == txid_err {
-                                            p.deep_loading = false;
-                                        }
-                                    }
-                                },
-                            );
-                    }
+                    err_client.handle_deep_detail_failure(
+                        &txid_err,
+                        None,
+                        mount_gen,
+                        lookup_gen,
+                        retry_transient_once,
+                    );
                 },
             );
         }
@@ -4954,6 +5088,7 @@ mod tests {
                 script_template: None,
             }),
             deep_loading: true,
+            deep_error: None,
         };
         let raw = RawTxDetailResponse {
             replaced: Some(true),
@@ -5255,5 +5390,80 @@ mod tests {
         }"#;
         let parsed = parse_history_mode_info(api_json).unwrap();
         assert_eq!(parsed, info);
+    }
+
+    #[test]
+    fn classify_deep_detail_failure_handles_transient_stalls_and_evictions() {
+        let unconf = PinnedTxStatus::Unconfirmed;
+        let conf = PinnedTxStatus::Confirmed {
+            block_hash: "00".repeat(32),
+            block_height: 979_676,
+        };
+        let removed = PinnedTxStatus::Removed;
+
+        // First transient failure (503, 504, 500, 408, 429, or network timeout) schedules
+        // one automatic retry and surfaces the Retrying cue.
+        for code in
+            [None, Some(408), Some(429), Some(500), Some(503), Some(504)]
+        {
+            assert_eq!(
+                classify_deep_detail_failure(code, &unconf, true),
+                (true, Some(DeepDetailError::Retrying))
+            );
+            assert_eq!(
+                classify_deep_detail_failure(code, &unconf, false),
+                (false, Some(DeepDetailError::NodeBusy))
+            );
+            assert_eq!(
+                classify_deep_detail_failure(code, &conf, false),
+                (false, Some(DeepDetailError::NodeBusy))
+            );
+        }
+
+        // Genuine 404 on a Removed tx settles silently without a false error banner.
+        assert_eq!(
+            classify_deep_detail_failure(Some(404), &removed, false),
+            (false, None)
+        );
+        // 404 on an Unconfirmed or Confirmed tx surfaces Unavailable (never "Standalone").
+        assert_eq!(
+            classify_deep_detail_failure(Some(404), &unconf, true),
+            (false, Some(DeepDetailError::Unavailable))
+        );
+        assert_eq!(
+            classify_deep_detail_failure(Some(404), &conf, false),
+            (false, Some(DeepDetailError::Unavailable))
+        );
+    }
+
+    #[test]
+    fn apply_deep_details_clears_transient_deep_error() {
+        let mut pv = pinned_from_compact(
+            &CompactTx {
+                txid: "aa".repeat(32),
+                first_seen: 1_700_000_000,
+                fee: Some(1500),
+                vsize: Some(250),
+                value: Some(50_000),
+                flags: TxFlags::NONE,
+                op_return_text: None,
+                observed_order: 0,
+            },
+            true,
+        );
+        pv.deep_loading = true;
+        pv.deep_error = Some(DeepDetailError::Retrying);
+
+        let raw = RawTxDetailResponse {
+            inputs: Some(1),
+            outputs: Some(2),
+            size: Some(250),
+            weight: Some(1000),
+            ..Default::default()
+        };
+        apply_deep_details(&mut pv, &raw);
+        assert!(!pv.deep_loading);
+        assert_eq!(pv.deep_error, None);
+        assert!(pv.deep.is_some());
     }
 }
