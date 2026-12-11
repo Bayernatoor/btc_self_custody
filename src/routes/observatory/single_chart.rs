@@ -35,17 +35,78 @@ extern "C" {
     #[wasm_bindgen(js_name = downloadChartCSV)]
     fn download_chart_csv(chart_id: &str, title: &str, range: &str);
     #[wasm_bindgen(js_name = downloadChartPNG)]
-    fn download_chart_png(chart_id: &str, title: &str);
+    fn download_chart_png(chart_id: &str, title: &str, meta_json: &str);
     #[wasm_bindgen(js_name = downloadChartJSON)]
     fn download_chart_json(chart_id: &str, title: &str, range: &str);
+    #[wasm_bindgen(js_name = registerChartZoomHandler)]
+    fn register_chart_zoom_handler(chart_id: &str, cb: &wasm_bindgen::JsValue);
+    #[wasm_bindgen(js_name = unregisterChartZoomHandler)]
+    fn unregister_chart_zoom_handler(chart_id: &str);
+    #[wasm_bindgen(js_name = resetChartZoom)]
+    fn reset_chart_zoom(chart_id: &str);
 }
 
 #[cfg(not(feature = "hydrate"))]
 fn download_chart_csv(_id: &str, _title: &str, _range: &str) {}
 #[cfg(not(feature = "hydrate"))]
-fn download_chart_png(_id: &str, _title: &str) {}
+fn download_chart_png(_id: &str, _title: &str, _meta_json: &str) {}
 #[cfg(not(feature = "hydrate"))]
 fn download_chart_json(_id: &str, _title: &str, _range: &str) {}
+#[cfg(not(feature = "hydrate"))]
+fn reset_chart_zoom(_id: &str) {}
+
+/// Format a signed integer with ASCII thousands separators (`4035` -> `"4,035"`).
+fn fmt_int_commas(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Format an unsigned count with ASCII thousands separators (`4320` -> `"4,320"`).
+fn fmt_usize_commas(n: usize) -> String {
+    fmt_int_commas(n as i64)
+}
+
+/// English ordinal suffix for a 0..=100 percentile (`1` -> `"1st"`, `78` -> `"78th"`).
+fn ordinal_pct(p: u8) -> String {
+    let suffix = match (p % 100, p % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{p}{suffix}")
+}
+
+/// Turn an ISO `YYYY-MM-DD` label into a direct Almanac permalink so peak and
+/// low dates in Key Facts connect straight to Bitcoin history for that day.
+fn almanac_date_href(label: Option<&str>) -> Option<String> {
+    let s = label?;
+    let b = s.as_bytes();
+    if b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        Some(format!("/observatory/almanac?date={s}"))
+    } else {
+        None
+    }
+}
 
 /// Miner shares plus the two empty-block groupings, as the mining page
 /// fetches them. Named so the early "this chart does not need it" return
@@ -82,6 +143,8 @@ fn fmt_num(v: f64) -> String {
         format!("{:.2}M", v / 1_000_000.0)
     } else if abs >= 10_000.0 {
         format!("{:.1}k", v / 1_000.0)
+    } else if abs >= 1_000.0 {
+        fmt_int_commas(v.round() as i64)
     } else if abs >= 100.0 {
         format!("{v:.0}")
     } else if abs >= 1.0 {
@@ -288,6 +351,14 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
     // Weight-weighted (Core/mempool.space vbyte weighting) vs equal-vote per-tx
     // fee rate percentiles on `median-rate` and `fee-heatmap`.
     let (fee_weighted, set_fee_weighted) = signal(true);
+    // Client-side moving-average smoothing override (Auto keeps the chart's
+    // native series, Off strips any built-in MA, Window(n) draws an n-point MA).
+    let (ma_mode, set_ma_mode) = signal(crate::stats::charts::MaMode::Auto);
+    // Active ECharts dataZoom slice so Key Facts & Hero readout follow zoom live.
+    let (zoom_window, set_zoom_window) =
+        signal::<Option<kpi::ZoomWindow>>(None);
+    // Inline category quick-switcher dropdown in the breadcrumb bar.
+    let (switcher_open, set_switcher_open) = signal(false);
     // Collapsing the rail is the lever that actually makes the chart fill a
     // wide monitor: more height alone still leaves a 16:9 plot. Only applies
     // from `lg` up, since below that the rail is stacked underneath and costs
@@ -525,6 +596,11 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         let pct = pct_mode.get();
         let sats = fee_sats.get();
         let weighted = fee_weighted.get();
+        let ma = if meta.supports_ma_toggle() {
+            ma_mode.get()
+        } else {
+            crate::stats::charts::MaMode::Auto
+        };
         let logv = log_scale.get() && meta.supports_log();
 
         let cmp = compare_meta.get();
@@ -539,6 +615,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             if v.is_null() {
                 return String::new();
             }
+            crate::stats::charts::apply_moving_average(&mut v, ma, is_daily);
             crate::stats::charts::apply_overlays(&mut v, &flags, is_daily);
             // After the overlays, because `apply_overlays` sets grid.right to
             // a fixed width for its mark-line labels, and adding an axis has
@@ -849,6 +926,26 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         }
     });
 
+    // Reset zoom when the underlying range or resolution changes, and reset
+    // custom MA window when crossing the daily/per-block boundary so a 7-day
+    // window is never silently applied as 7 blocks.
+    Effect::new(move |_| {
+        let _ = range.get();
+        let _ = state.custom_from.get();
+        let _ = state.custom_to.get();
+        let _ = resolved_daily.get();
+        set_zoom_window.set(None);
+    });
+    Effect::new(move |prev: Option<bool>| {
+        let cur = resolved_daily.get();
+        if let Some(was) = prev {
+            if was != cur {
+                set_ma_mode.set(crate::stats::charts::MaMode::Auto);
+            }
+        }
+        cur
+    });
+
     // A chart with no daily builder draws nothing at long ranges. Saying which
     // ranges it supports is the honest version of an empty frame.
     let daily_gap =
@@ -858,32 +955,33 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         if daily_gap.get() {
             return kpi::Kpis::Unavailable;
         }
+        let z = zoom_window.get();
         if meta.is_cumulative_stock() {
-            kpi::compute_stock(&option.get(), meta.shape, meta.unit)
+            kpi::compute_stock_windowed(&option.get(), meta.shape, meta.unit, z)
         } else {
-            kpi::compute(
+            kpi::compute_windowed(
                 &option.get(),
                 meta.shape,
                 meta.unit,
                 meta.plots_interval_totals(resolved_daily.get()),
+                z,
             )
         }
     });
-    // The same five numbers for the comparison. Seeing the shape of a second
-    // series but not being able to read its peak is half a comparison, and
-    // the reader would otherwise have to open the other chart to get them.
-    // Read off axis 1, with the compared chart's own shape, since that
-    // decides whether they are a series, bands or categories.
+    // The same key figures for the comparison series (axis 1), synced to the
+    // active zoom window alongside the primary series.
     let compare_kpis = Signal::derive(move || {
+        let z = zoom_window.get();
         compare_meta.get().map(|c| {
             (
                 c,
-                kpi::compute_axis(
+                kpi::compute_axis_windowed(
                     &option.get(),
                     c.shape,
                     c.unit,
                     c.plots_interval_totals(resolved_daily.get()),
                     1,
+                    z,
                 ),
             )
         })
@@ -905,6 +1003,123 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
     });
 
     let cid = canvas_id(meta.slug);
+
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::JsCast;
+        let cid_reg = cid.clone();
+        let cb = Closure::<dyn Fn(f64, f64, f64, f64)>::new(
+            move |start_pct: f64,
+                  end_pct: f64,
+                  start_val: f64,
+                  end_val: f64| {
+                let z = kpi::ZoomWindow {
+                    start_pct,
+                    end_pct,
+                    start_value: start_val.is_finite().then_some(start_val),
+                    end_value: end_val.is_finite().then_some(end_val),
+                };
+                if z.is_active() {
+                    let _ = set_zoom_window.try_set(Some(z));
+                } else {
+                    let _ = set_zoom_window.try_set(None);
+                }
+            },
+        );
+        register_chart_zoom_handler(&cid_reg, cb.as_ref().unchecked_ref());
+        let holder = StoredValue::new_local(Some(cb));
+        let cid_unreg = cid.clone();
+        on_cleanup(move || {
+            unregister_chart_zoom_handler(&cid_unreg);
+            let _ = holder.try_update_value(|slot| slot.take());
+        });
+    }
+
+    let is_zoomed = Signal::derive(move || {
+        zoom_window.get().is_some_and(kpi::ZoomWindow::is_active)
+    });
+    let active_unit = Signal::derive(move || {
+        if matches!(meta.source, Source::Fees) && fee_sats.get() {
+            registry::Unit::Sats
+        } else {
+            meta.unit
+        }
+    });
+    let live_tip_height = Memo::new(move |_| {
+        state
+            .cached_live
+            .get()
+            .map(|s| s.blockchain.blocks)
+            .filter(|&h| h > 0)
+    });
+    let trigger_png_download = {
+        let cid_png = cid.clone();
+        move || {
+            let u = active_unit.get_untracked();
+            let (latest_str, delta_str) = match kpis.get_untracked() {
+                Kpis::Series { first, last, .. } => {
+                    let latest_s = u.qualify(&fmt_num(last));
+                    let change = last - first;
+                    let delta_s = if meta.reports_change()
+                        && first != 0.0
+                        && (last / first).abs() < PCT_MEANINGFUL_RATIO
+                    {
+                        let p = change / first.abs() * 100.0;
+                        format!("{p:+.1}%")
+                    } else {
+                        String::new()
+                    };
+                    (latest_s, delta_s)
+                }
+                Kpis::Bands { total_latest, .. } => {
+                    (u.qualify(&fmt_num(total_latest)), String::new())
+                }
+                _ => (String::new(), String::new()),
+            };
+            let is_daily = resolved_daily.get_untracked();
+            let ma_label = match ma_mode.get_untracked() {
+                crate::stats::charts::MaMode::Auto => String::new(),
+                crate::stats::charts::MaMode::Off => "Raw".to_string(),
+                crate::stats::charts::MaMode::Window(n) => {
+                    if is_daily {
+                        format!("{n}D MA")
+                    } else {
+                        format!("{n}b MA")
+                    }
+                }
+            };
+            let meta_payload = serde_json::json!({
+                "slug": meta.slug,
+                "range": range.get_untracked().to_uppercase(),
+                "resolution": if is_daily { "Daily" } else { "Per-block" },
+                "scale": if log_scale.get_untracked() && meta.supports_log() { "Log" } else { "Linear" },
+                "ma": ma_label,
+                "compare": compare_meta.get_untracked().map(|c| c.title).unwrap_or_default(),
+                "zoomed": is_zoomed.get_untracked(),
+                "latest": latest_str,
+                "delta": delta_str,
+                "tipHeight": live_tip_height.get_untracked(),
+                "dateUtc": chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            });
+            download_chart_png(&cid_png, meta.title, &meta_payload.to_string());
+        }
+    };
+    let category_charts = registry::charts_in_category(meta.category);
+    let (prev_chart, next_chart) = registry::category_neighbors(meta);
+    let show_resolution_badge = !matches!(
+        meta.shape,
+        registry::Shape::Donut
+            | registry::Shape::Gauge
+            | registry::Shape::Histogram
+    );
+    let mode = move || {
+        if resolved_daily.get() {
+            "1 point = 1 day".to_string()
+        } else {
+            "1 point = 1 block".to_string()
+        }
+    };
     let title_tag = format!("{} | Bitcoin Chart | We Hodl BTC", meta.title);
     let desc_tag = meta_description(meta);
 
@@ -932,148 +1147,191 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         <Link rel="canonical" href=canonical/>
         <crate::extras::schema::JsonLd data=dataset_ld/>
 
-        <div class="mb-2.5 lg:mb-3 flex items-center gap-2 text-xs sm:text-sm">
-            <a
-                href=meta.category.page_path()
-                class="text-white/60 hover:text-[#f7931a] transition-colors"
-            >
-                {meta.category.label()} " charts"
-            </a>
-            <span class="text-white/40">"/"</span>
-            <span class="text-white/80">{meta.title}</span>
+        // Breadcrumb + Category Quick-Switcher + Quiet Resolution + Prev/Next surfing
+        <div class="mb-2.5 lg:mb-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+            <div class="flex items-center gap-2 relative min-w-0">
+                <a
+                    href=meta.category.page_path()
+                    class="text-white/60 hover:text-[#f7931a] transition-colors shrink-0"
+                >
+                    {meta.category.label()} " charts"
+                </a>
+                <span class="text-white/40 shrink-0">"/"</span>
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 text-white font-medium transition-colors cursor-pointer min-w-0"
+                    aria-expanded=move || switcher_open.get()
+                    on:click=move |_| set_switcher_open.update(|v| *v = !*v)
+                >
+                    <span class="truncate">{meta.title}</span>
+                    <svg class="w-3 h-3 text-white/50 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
+                    </svg>
+                </button>
+                <Show when=move || switcher_open.get()>
+                    <div
+                        class="fixed inset-0 z-30"
+                        on:click=move |_| set_switcher_open.set(false)
+                    ></div>
+                    <div class="absolute top-full left-0 mt-1.5 w-64 max-h-80 overflow-y-auto bg-[#0b1d30] border border-white/15 rounded-xl p-1.5 shadow-2xl shadow-black/60 z-40">
+                        <p class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-white/45">
+                            {meta.category.label()} " charts (" {category_charts.len()} ")"
+                        </p>
+                        {category_charts.iter().map(|c| {
+                            let is_cur = c.slug == meta.slug;
+                            view! {
+                                <a
+                                    href=format!("/observatory/chart/{}", c.slug)
+                                    class=if is_cur {
+                                        "flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs bg-[#f7931a]/15 text-[#f7931a] font-semibold"
+                                    } else {
+                                        "flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-white/80 hover:bg-white/[0.06] hover:text-white transition-colors"
+                                    }
+                                    on:click=move |_| set_switcher_open.set(false)
+                                >
+                                    <span class="truncate">{c.title}</span>
+                                    {(!is_cur).then(|| view! { <span class="text-white/35 ml-2 shrink-0">"->"</span> })}
+                                </a>
+                            }
+                        }).collect_view()}
+                    </div>
+                </Show>
+            </div>
+
+            <div class="flex items-center gap-2.5 shrink-0">
+                {show_resolution_badge.then(|| view! {
+                    <span class="hidden sm:inline-flex items-center text-[11px] font-mono text-white/50">
+                        <DefinedTerm
+                            label=Signal::derive(mode)
+                            text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
+                        />
+                    </span>
+                })}
+                {(prev_chart.is_some() || next_chart.is_some()).then(|| view! {
+                    <div class="inline-flex items-center rounded-lg bg-[#0d2137] border border-white/10 overflow-hidden text-xs">
+                        {prev_chart.map(|p| view! {
+                            <a
+                                href=format!("/observatory/chart/{}", p.slug)
+                                title=format!("Previous: {}", p.title)
+                                class="px-2.5 py-1 text-white/65 hover:text-[#f7931a] hover:bg-white/[0.05] transition-colors"
+                            >
+                                "<- Prev"
+                            </a>
+                        })}
+                        {next_chart.map(|n| view! {
+                            <a
+                                href=format!("/observatory/chart/{}", n.slug)
+                                title=format!("Next: {}", n.title)
+                                class="px-2.5 py-1 border-l border-white/10 text-white/65 hover:text-[#f7931a] hover:bg-white/[0.05] transition-colors"
+                            >
+                                "Next ->"
+                            </a>
+                        })}
+                    </div>
+                })}
+            </div>
         </div>
 
         <div class=move || if rail_open.get() {
-            "grid grid-cols-1 lg:grid-cols-[1fr_15.5rem] xl:grid-cols-[1fr_17rem] gap-3 lg:gap-4 items-start"
+            "grid grid-cols-1 lg:grid-cols-[1fr_16.5rem] xl:grid-cols-[1fr_18rem] gap-3 lg:gap-4 items-start"
         } else {
             "grid grid-cols-1 gap-3 lg:gap-4 items-start"
         }>
-            // ── chart column ──────────────────────────────────────────
+            // -- chart column --
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-3.5 sm:p-4 lg:p-5 min-w-0 lg:col-start-1 lg:row-start-1">
-                // Keep title/subtitle stacked above the range controls until
-                // `2xl` (1536px+): on 1024-1440px laptops with the right rail
-                // open, putting a 12-button range tray beside the title starved
-                // the title column to ~240px and wrapped the subtitle to 4 lines.
-                <div class="flex flex-col gap-2.5 2xl:flex-row 2xl:items-start 2xl:justify-between 2xl:gap-4 mb-2.5 lg:mb-3">
-                    <div class="min-w-0 flex items-start justify-between gap-3">
-                        <div class="min-w-0">
-                            // No info icon here: the one-liner is directly beneath it
-                            // and the long-form About is below the chart, so a
-                            // third copy of the same sentence in a bubble would
-                            // teach a reader that the icons are noise.
-                            <h1 class="text-base sm:text-lg xl:text-xl text-white font-semibold leading-snug">{meta.title}</h1>
-                            // The same one-liner the card shows, switching with
-                            // the range the way chart_desc does on the pages, so
-                            // the two views describe the metric identically.
-                            <p class="text-xs sm:text-sm text-white/75 mt-0.5 leading-snug">{move || {
-                                if resolved_daily.get() {
-                                    meta.desc_daily
-                                } else {
-                                    meta.desc_per_block
-                                }
-                            }}</p>
+                <div class="flex flex-col gap-2.5 mb-2.5 lg:mb-3">
+                    <div class="flex flex-col gap-2.5 2xl:flex-row 2xl:items-start 2xl:justify-between 2xl:gap-4">
+                        <div class="min-w-0 flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <h1 class="text-base sm:text-lg xl:text-xl text-white font-semibold leading-snug">{meta.title}</h1>
+                                <p class="text-xs sm:text-sm text-white/65 mt-0.5 leading-snug">{move || {
+                                    if resolved_daily.get() {
+                                        meta.desc_daily
+                                    } else {
+                                        meta.desc_per_block
+                                    }
+                                }}</p>
+                            </div>
+                            <button
+                                class="hidden lg:inline-flex 2xl:hidden items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5 shrink-0"
+                                title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
+                                on:click=move |_| set_rail_open.update(|v| *v = !*v)
+                            >
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
+                                        "M13 5l7 7-7 7M5 5l7 7-7 7"
+                                    } else {
+                                        "M11 19l-7-7 7-7M19 19l-7-7 7-7"
+                                    }/>
+                                </svg>
+                            </button>
                         </div>
-                        <button
-                            class="hidden lg:inline-flex 2xl:hidden items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5 shrink-0"
-                            title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
-                            on:click=move |_| set_rail_open.update(|v| *v = !*v)
-                        >
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
-                                <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
-                                    "M13 5l7 7-7 7M5 5l7 7-7 7"
-                                } else {
-                                    "M11 19l-7-7 7-7M19 19l-7-7 7-7"
-                                }/>
-                            </svg>
-                        </button>
-                    </div>
-                    // Range sits in the chart header rather than the rail:
-                    // it is one row of buttons and it was costing the chart
-                    // 20rem of width to hold it in a column.
-                    <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 2xl:justify-end">
-                        {meta.supports_log().then(|| view! {
-                            <ScaleSwitch
-                                on=log_scale
-                                set_on=set_log_scale
-                                // Unlabelled while it is the only switch on
-                                // the page, since there is nothing to tell it
-                                // apart from.
-                                axis_label=Signal::derive(move || if has_right_axis.get() {
-                                    meta.unit.label().to_string()
-                                } else {
-                                    String::new()
-                                })
-                                title_log="Logarithmic value axis, at any range. Zero and negative points cannot be plotted on it; the chart says how many were left out"
+
+                        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 2xl:justify-end">
+                            {meta.supports_log().then(|| view! {
+                                <ScaleSwitch
+                                    on=log_scale
+                                    set_on=set_log_scale
+                                    axis_label=Signal::derive(move || if has_right_axis.get() {
+                                        meta.unit.label().to_string()
+                                    } else {
+                                        String::new()
+                                    })
+                                    title_log="Logarithmic value axis, at any range. Zero and negative points cannot be plotted on it; the chart says how many were left out"
+                                />
+                            })}
+                            <Show when=move || has_right_axis.get()>
+                                <ScaleSwitch
+                                    on=right_log_scale
+                                    set_on=set_right_log_scale
+                                    axis_label=Signal::derive(move || right_axis_label(&overlay_flags.get(), compare_meta.get()))
+                                    title_log="Logarithmic axis for whatever is on the right: the price overlay, chain size, or a compared chart. Only positive values can be drawn on it"
+                                    explain=false
+                                />
+                            </Show>
+                            <RailRange
+                                resolved_daily=resolved_daily
+                                has_daily=meta.has_daily()
+                                show_resolution_badge=false
                             />
-                        })}
-                        // Only while an overlay owns the right axis, because
-                        // there is otherwise no second scale to switch. The
-                        // label names the axis, since two identical
-                        // Linear/Log pairs side by side would not say which
-                        // one moves what.
-                        <Show when=move || has_right_axis.get()>
-                            <ScaleSwitch
-                                on=right_log_scale
-                                set_on=set_right_log_scale
-                                axis_label=Signal::derive(move || right_axis_label(&overlay_flags.get(), compare_meta.get()))
-                                title_log="Logarithmic axis for whatever is on the right: the price overlay, chain size, or a compared chart. Only positive values can be drawn on it"
-                                // The switch beside it already explains the
-                                // difference, and it is the same difference.
-                                explain=false
-                            />
-                        </Show>
-                        <RailRange
-                            resolved_daily=resolved_daily
-                            has_daily=meta.has_daily()
-                            show_resolution_badge=!matches!(
-                                meta.shape,
-                                registry::Shape::Donut
-                                    | registry::Shape::Gauge
-                                    | registry::Shape::Histogram
-                            )
-                        />
-                        <button
-                            class="hidden 2xl:inline-flex items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5"
-                            title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
-                            on:click=move |_| set_rail_open.update(|v| *v = !*v)
-                        >
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
-                                <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
-                                    "M13 5l7 7-7 7M5 5l7 7-7 7"
-                                } else {
-                                    "M11 19l-7-7 7-7M19 19l-7-7 7-7"
-                                }/>
-                            </svg>
-                        </button>
+                            <button
+                                class="hidden 2xl:inline-flex items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5"
+                                title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
+                                on:click=move |_| set_rail_open.update(|v| *v = !*v)
+                            >
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
+                                        "M13 5l7 7-7 7M5 5l7 7-7 7"
+                                    } else {
+                                        "M11 19l-7-7 7-7M19 19l-7-7 7-7"
+                                    }/>
+                                </svg>
+                            </button>
+                        </div>
                     </div>
+
+                    // Hero stat readout: Latest reading + delta + historical percentile
+                    <HeroStatReadout
+                        kpis=kpis
+                        unit=active_unit
+                        reports_change=meta.reports_change()
+                        range=range
+                        is_zoomed=is_zoomed
+                    />
                 </div>
 
-                // Viewport height, not a fixed pixel value: the point of this
-                // view is that the chart dominates, and a fixed 620px beside a
-                // 1600px plot is a letterbox. The clamps keep one layout
-                // across screen types, with a compact 340px floor so short
-                // 13-14" HiDPI laptops still fit the full plot + zoom slider
-                // above the fold, and a 920px ceiling for 4K displays.
-                <div class="relative w-full h-[58svh] min-h-[300px] max-h-[520px] sm:h-[60svh] sm:max-h-[600px] lg:h-[calc(100svh-16.5rem)] lg:min-h-[340px] lg:max-h-[920px]">
+                <div class="relative w-full h-[58svh] min-h-[300px] max-h-[520px] sm:h-[60svh] sm:max-h-[600px] lg:h-[calc(100svh-18rem)] lg:min-h-[340px] lg:max-h-[880px]">
                     <Chart id=cid.clone() option=option class="w-full h-full".to_string()/>
                     <Show when=move || daily_gap.get()>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl px-6">
                             <div class="text-center max-w-sm">
                                 <p class="text-white/85 text-sm mb-1">"Not available at this range"</p>
-                                // Short, and matching the card's frame word for
-                                // word. "1M" rather than "1m" because that is
-                                // what the range button reads, and the whole
-                                // point of the sentence is to name the button.
                                 <p class="text-white/60 text-xs">
                                     "This chart is computed per block. Pick 1M or shorter."
                                 </p>
                             </div>
                         </div>
                     </Show>
-                    // A failed fetch is an error, not a slow one. The skeleton
-                    // below shows whenever the option is empty, and a failed
-                    // resource leaves it empty forever, so this is checked
-                    // first and wins over it.
                     <Show when=move || load_failed.get()>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl">
                             <DataLoadError on_retry=Callback::new(move |_| {
@@ -1092,85 +1350,140 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     </Show>
                 </div>
 
-                {matches!(meta.source, Source::FullnessDist | Source::TimeDist).then(|| view! {
-                    <div class="mt-3 flex items-center gap-2">
-                        <span class="text-xs text-white/60">"Show as"</span>
-                        <button
-                            class=move || if pct_mode.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
-                            on:click=move |_| set_pct_mode.set(true)
-                        >"%"</button>
-                        <button
-                            class=move || if pct_mode.get() { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" }
-                            on:click=move |_| set_pct_mode.set(false)
-                        >"count"</button>
-                    </div>
-                })}
+                // Above-the-fold bottom action strip: MA smoothing + chart controls (left) & Exports/Share (right)
+                <div class="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+                    <div class="flex flex-wrap items-center gap-2.5">
+                        {meta.supports_ma_toggle().then(|| view! {
+                            <Show when=move || !daily_gap.get()>
+                                <div class="flex items-center gap-1.5">
+                                    <span class="text-[11px] text-white/45">"MA"</span>
+                                    <div class=SEGMENTED_GROUP>
+                                        <button
+                                            class=move || segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Auto)
+                                            title="Default moving average for this chart"
+                                            on:click=move |_| set_ma_mode.set(crate::stats::charts::MaMode::Auto)
+                                        >"Auto"</button>
+                                        <button
+                                            class=move || segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Off)
+                                            title="Show raw series only"
+                                            on:click=move |_| set_ma_mode.set(crate::stats::charts::MaMode::Off)
+                                        >"Off"</button>
+                                        <button
+                                            class=move || {
+                                                let w = if resolved_daily.get() { 7 } else { 144 };
+                                                segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Window(w))
+                                            }
+                                            title="Short trailing moving average (7 days daily, 144 blocks per-block)"
+                                            on:click=move |_| {
+                                                let w = if resolved_daily.get_untracked() { 7 } else { 144 };
+                                                set_ma_mode.set(crate::stats::charts::MaMode::Window(w));
+                                            }
+                                        >{move || if resolved_daily.get() { "7D" } else { "144b" }}</button>
+                                        <button
+                                            class=move || {
+                                                let w = if resolved_daily.get() { 30 } else { 1008 };
+                                                segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Window(w))
+                                            }
+                                            title="Long trailing moving average (30 days daily, 1,008 blocks per-block)"
+                                            on:click=move |_| {
+                                                let w = if resolved_daily.get_untracked() { 30 } else { 1008 };
+                                                set_ma_mode.set(crate::stats::charts::MaMode::Window(w));
+                                            }
+                                        >{move || if resolved_daily.get() { "30D" } else { "1008b" }}</button>
+                                    </div>
+                                </div>
+                            </Show>
+                        })}
 
-                {matches!(meta.source, Source::Fees).then(|| view! {
-                    <div class="mt-3 flex items-center gap-2">
-                        <span class="text-xs text-white/60">"Unit"</span>
-                        <button
-                            class=move || if fee_sats.get() { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" }
-                            on:click=move |_| set_fee_sats.set(false)
-                        >"BTC"</button>
-                        <button
-                            class=move || if fee_sats.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
-                            on:click=move |_| set_fee_sats.set(true)
-                        >"sats"</button>
-                    </div>
-                })}
-
-                {matches!(meta.slug, "median-rate" | "fee-heatmap").then(|| view! {
-                    <Show when=move || !daily_gap.get()>
-                        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                            <div class="flex items-center gap-2">
-                                <span class="text-xs text-white/60">"Weighting"</span>
-                                <button
-                                    class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" }
-                                    on:click=move |_| set_fee_weighted.set(true)
-                                >"By vbyte (Core)"</button>
-                                <button
-                                    class=move || if fee_weighted.get() { "text-xs px-2 py-1 rounded-md bg-white/5 text-white/70 cursor-pointer" } else { "text-xs px-2 py-1 rounded-md bg-[#f7931a]/20 text-[#f7931a] cursor-pointer" }
-                                    on:click=move |_| set_fee_weighted.set(false)
-                                >"By tx"</button>
+                        {matches!(meta.source, Source::FullnessDist | Source::TimeDist).then(|| view! {
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-[11px] text-white/50">"Show as"</span>
+                                <div class=SEGMENTED_GROUP>
+                                    <button
+                                        class=move || segmented_button_subtle(pct_mode.get())
+                                        on:click=move |_| set_pct_mode.set(true)
+                                    >"%"</button>
+                                    <button
+                                        class=move || segmented_button_subtle(!pct_mode.get())
+                                        on:click=move |_| set_pct_mode.set(false)
+                                    >"count"</button>
+                                </div>
                             </div>
-                            <span class="text-xs text-white/75">
-                                {move || if fee_weighted.get() {
-                                    "Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
-                                } else {
-                                    "Gives every transaction one equal vote, showing what the typical transaction paid."
-                                }}
-                            </span>
-                        </div>
-                    </Show>
-                })}
+                        })}
+
+                        {matches!(meta.source, Source::Fees).then(|| view! {
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-[11px] text-white/50">"Unit"</span>
+                                <div class=SEGMENTED_GROUP>
+                                    <button
+                                        class=move || segmented_button_subtle(!fee_sats.get())
+                                        on:click=move |_| set_fee_sats.set(false)
+                                    >"BTC"</button>
+                                    <button
+                                        class=move || segmented_button_subtle(fee_sats.get())
+                                        on:click=move |_| set_fee_sats.set(true)
+                                    >"sats"</button>
+                                </div>
+                            </div>
+                        })}
+
+                        {matches!(meta.slug, "median-rate" | "fee-heatmap").then(|| view! {
+                            <Show when=move || !daily_gap.get()>
+                                <div class="flex items-center gap-1.5">
+                                    <span class="text-[11px] text-white/50">"Weighting"</span>
+                                    <div class=SEGMENTED_GROUP>
+                                        <button
+                                            class=move || segmented_button_subtle(fee_weighted.get())
+                                            title="Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
+                                            on:click=move |_| set_fee_weighted.set(true)
+                                        >"By vbyte"</button>
+                                        <button
+                                            class=move || segmented_button_subtle(!fee_weighted.get())
+                                            title="Gives every transaction one equal vote, showing what the typical transaction paid."
+                                            on:click=move |_| set_fee_weighted.set(false)
+                                        >"By tx"</button>
+                                    </div>
+                                </div>
+                            </Show>
+                        })}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <ExportButton
+                            label="PNG"
+                            hint="Download a 2x annotated PNG with title, active range/scale, and node-verified attribution"
+                            highlight=true
+                            on_click=trigger_png_download
+                        />
+                        <ExportButton
+                            label="CSV"
+                            hint="Download the plotted series as comma-separated values"
+                            on_click={
+                                let id = cid.clone();
+                                move || download_chart_csv(&id, meta.title, &range.get_untracked())
+                            }
+                        />
+                        <ExportButton
+                            label="JSON"
+                            hint="Download the plotted series as JSON, with block heights where available"
+                            on_click={
+                                let id = cid.clone();
+                                move || download_chart_json(&id, meta.title, &range.get_untracked())
+                            }
+                        />
+                        <CopyPageLinkButton/>
+                    </div>
+                </div>
             </div>
 
-            // ── right rail ────────────────────────────────────────────
-            // number. A reader wants one or the other, rarely both, so
-            // running them together would make each group read past the one
-            // they did not come for. Charts without the long copy fall back
-            // to the one-liner rather than an empty heading.
+            // -- about & formula/citation card --
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 lg:p-5 lg:col-start-1 lg:row-start-2">
                 <h2 class="text-[0.7rem] uppercase tracking-widest text-white font-semibold mb-3">
                     "About this metric"
                 </h2>
                 {match meta.about {
                     Some(copy) => view! {
-                        // Two columns on a wide screen, each capped at 34rem:
-                        // one column at `max-w-3xl` ran about 110 characters,
-                        // past where a reader loses the return sweep. The grid
-                        // is capped as well as each column, or the two blocks
-                        // drift apart with a growing void between them.
-                        // `items-start` lets them keep their own heights.
                         <div class="space-y-3 max-w-3xl lg:max-w-[72rem] lg:grid lg:grid-cols-2 lg:gap-x-10 lg:gap-y-0 lg:space-y-0 lg:items-start">
-                            // Not every chart has a definition; the subtitle
-                            // above carries the short answer, so an absent one
-                            // shows nothing rather than an empty heading.
-                            // Split on a blank line, as the method below is,
-                            // so copy covering several subjects reads as
-                            // several paragraphs. Copy with no blank line
-                            // renders as exactly one.
                             {copy.definition.map(|d| view! {
                                 <div class="space-y-3 max-w-[34rem]">
                                 {d.split("\n\n")
@@ -1188,9 +1501,6 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                     .collect_view()}
                                 </div>
                             })}
-                            // These run long by design: the section exists to
-                            // say exactly what was measured and what it
-                            // excludes. Same blank-line split as above.
                             <div class="space-y-3 max-w-[34rem]">
                             {copy.technical.split("\n\n")
                                 .enumerate()
@@ -1209,79 +1519,71 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 .collect_view()}
                             </div>
                         </div>
-                        <p class="text-xs text-white/55 mt-3">
-                            "Measured from my own Bitcoin node. "
-                            <a href="/observatory/learn/methodology" class="hover:text-[#f7931a] transition-colors">
-                                "Methodology"
-                            </a>
-                        </p>
                     }.into_any(),
-                    // No long copy, so nothing but the methodology link.
-                    // Repeating `desc_per_block` here would restate the
-                    // subtitle above it, and in daily mode restate the wrong
-                    // resolution's.
-                    None => view! {
-                        <p class="text-xs text-white/55 mt-2">
-                            "Measured from my own Bitcoin node. "
-                            <a href="/observatory/learn/methodology" class="hover:text-[#f7931a] transition-colors">
-                                "Methodology"
-                            </a>
-                        </p>
-                    }.into_any(),
+                    None => view! { <div></div> }.into_any(),
                 }}
+
+                <FormulaCitationDrawer
+                    meta=meta
+                    resolved_daily=resolved_daily
+                    range=range
+                    compare=compare
+                    tip_height=live_tip_height
+                />
+
+                <p class="text-xs text-white/55 mt-3">
+                    "Measured from my own Bitcoin node. "
+                    <a href="/observatory/learn/methodology" class="hover:text-[#f7931a] transition-colors">
+                        "Methodology"
+                    </a>
+                </p>
             </div>
-            // Placed explicitly. The grid is `1fr 17rem`, and these children
-            // are in reading order for a phone (chart, then the explanation,
-            // then the rail), which is not the order the two desktop columns
-            // want. Without the placement the About block would land in the
-            // 17rem rail column.
+
+            // -- right sticky rail --
             <aside class=move || if rail_open.get() {
-                "space-y-4 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-20"
+                "space-y-3.5 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-20"
             } else {
-                "space-y-4 lg:hidden"
+                "space-y-3.5 lg:hidden"
             }>
                 <RailSection
                     title="Key facts"
-                    explain="Calculated from the points currently plotted, so they follow the range you pick. Zooming with the slider changes only what you see, not these."
+                    explain="Calculated from the plotted points. Zooming with the slider or drag-box updates these figures live for your zoomed window."
                 >
-                    // "Over selected range", not "visible": these follow the
-                    // range slice, not the zoom slider, which changes only the
-                    // view. Making them follow zoom needs a datazoom handler.
-                    <p class="text-[0.7rem] uppercase tracking-widest text-white/70 mb-2">
-                        "over selected range"
-                    </p>
-                    // The active unit, not the registry's. The fee chart
-                    // switches between BTC and sats, and passing the static
-                    // declaration printed "2.00M BTC" over a figure that was
-                    // two million satoshis.
+                    <div class="flex items-center justify-between gap-2 mb-2.5">
+                        <p class=move || if is_zoomed.get() {
+                            "text-[0.68rem] uppercase tracking-widest text-[#f7931a] font-semibold"
+                        } else {
+                            "text-[0.68rem] uppercase tracking-widest text-white/60"
+                        }>
+                            {move || if is_zoomed.get() {
+                                "over zoomed window"
+                            } else {
+                                "over selected range"
+                            }}
+                        </p>
+                        <Show when=move || is_zoomed.get()>
+                            <button
+                                type="button"
+                                class="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] hover:bg-[#f7931a]/25 transition-colors cursor-pointer"
+                                on:click={
+                                    let cid_rst = cid.clone();
+                                    move |_| {
+                                        set_zoom_window.set(None);
+                                        reset_chart_zoom(&cid_rst);
+                                    }
+                                }
+                            >
+                                "Reset zoom"
+                            </button>
+                        </Show>
+                    </div>
                     <KeyFacts
                         kpis=kpis
                         reports_change=meta.reports_change()
-                        unit=Signal::derive(move || {
-                            if matches!(meta.source, Source::Fees) && fee_sats.get() {
-                                registry::Unit::Sats
-                            } else {
-                                meta.unit
-                            }
-                        })
+                        unit=active_unit
                     />
-                    // Under a rule and behind the comparison's own colour, so
-                    // the two sets are never mistaken for one.
                     {move || compare_kpis.get().map(|(c, k)| {
-                        // Read off axis 1 of the built option, so "no figures"
-                        // means the line is genuinely absent rather than that
-                        // the rail failed to find it. The picker only offers
-                        // pairings that can be drawn, but it cannot know the
-                        // reader's range: a spike detector plots nothing over
-                        // a week with no spikes, so a valid choice can still
-                        // arrive empty.
-                        //
-                        // A plain branch rather than `<Show>`, which wants
-                        // children it can call repeatedly; the owned `Kpis`
-                        // here cannot give it that.
                         let body = if matches!(k, kpi::Kpis::Loading) {
-                            // Not a range problem: the compared chart's option
-                            // is still in flight.
                             view! {
                                 <p class="text-xs text-white/40">"Loading..."</p>
                             }.into_any()
@@ -1298,7 +1600,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         };
                         view! {
                             <div class="border-t border-white/10 mt-3 pt-3">
-                                <p class="text-[0.7rem] uppercase tracking-widest text-white/70 mb-2 flex items-center gap-1.5">
+                                <p class="text-[0.7rem] uppercase tracking-widest text-[#60a5fa] font-semibold mb-2 flex items-center gap-1.5">
                                     <span class="inline-block w-2 h-2 rounded-full bg-[#60a5fa] shrink-0"></span>
                                     {c.title}
                                 </p>
@@ -1322,12 +1624,6 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     />
                 </RailSection>
 
-                // Rendered here and again at the foot of the page, one of the
-                // two always `display: none`, which keeps it out of the
-                // accessibility tree rather than merely out of sight. A
-                // single node cannot do this job: the rail is a different
-                // grid cell, so there is no stacking order that puts Related
-                // under Overlays on desktop and last on a phone.
                 {
                     let rel = registry::related(meta, 4);
                     (!rel.is_empty()).then(|| view! {
@@ -1336,13 +1632,14 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 title="Related"
                                 explain="Charts measuring the same thing or covering the same part of the network, for reading this one in context."
                             >
-                                <div class="space-y-1.5">
+                                <div class="space-y-1">
                                     {rel.into_iter().map(|r| view! {
                                         <a
                                             href=format!("/observatory/chart/{}", r.slug)
-                                            class="block text-sm text-white/85 hover:text-[#f7931a] transition-colors"
+                                            class="flex items-center justify-between px-2 py-1 -mx-2 rounded-lg text-sm text-white/80 hover:text-[#f7931a] hover:bg-white/[0.04] transition-colors"
                                         >
-                                            {r.title}
+                                            <span class="truncate">{r.title}</span>
+                                            <span class="text-white/30 text-xs ml-2 shrink-0">"->"</span>
                                         </a>
                                     }).collect_view()}
                                 </div>
@@ -1353,86 +1650,29 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             </aside>
         </div>
 
-        // Exports and prose go full width under the chart, not in the rail:
-        // downloading is what you do after reading, and a paragraph needs the
-        // width to be readable.
-        <div class=move || if rail_open.get() {
-            "mt-3 lg:mt-4 space-y-3 lg:space-y-4 lg:pr-[17.75rem]"
-        } else {
-            "mt-3 lg:mt-4 space-y-3 lg:space-y-4"
-        }>
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-4">
-                <h2 class="text-[0.7rem] uppercase tracking-widest text-white font-semibold mb-3">
-                    "Get this data"
-                </h2>
-                <div class="flex flex-wrap items-center gap-2">
-                    <ExportButton
-                        label="CSV"
-                        hint="The plotted series as comma-separated values"
-                        on_click={
-                            let id = cid.clone();
-                            move || download_chart_csv(&id, meta.title, &range.get_untracked())
-                        }
-                    />
-                    <ExportButton
-                        label="JSON"
-                        hint="The plotted series as JSON, with block heights where the chart has them"
-                        on_click={
-                            let id = cid.clone();
-                            move || download_chart_json(&id, meta.title, &range.get_untracked())
-                        }
-                    />
-                    <ExportButton
-                        label="PNG"
-                        hint="This chart as an image"
-                        on_click={
-                            let id = cid.clone();
-                            move || download_chart_png(&id, meta.title)
-                        }
-                    />
-                    <CopyPageLinkButton/>
-                    // Two different things, and one note beside three
-                    // buttons read as though it covered all of them. CSV and
-                    // JSON are the data; PNG is a picture of the chart as it
-                    // currently looks, zoom and overlays included.
-                    <span class="text-xs text-white/50 ml-1">
-                        "CSV and JSON take the selected range without overlay series. PNG captures the chart as it looks now."
-                    </span>
-                </div>
-            </div>
-
-                // The phone copy. Chips rather than a stacked list, because
-                // four full-width links are four rows of mostly empty line
-                // and each is a small tap target in a tall one.
-                {
-                    let rel = registry::related(meta, 4);
-                    (!rel.is_empty()).then(|| view! {
-                        <div class="lg:hidden">
-                            <RailSection
-                                title="Related"
-                                explain="Charts measuring the same thing or covering the same part of the network, for reading this one in context."
-                            >
-                                // One per row on a phone, wrapping pills from
-                                // `sm` up. Wrapping at 393px left a ragged
-                                // two-then-one-then-two arrangement that read
-                                // as broken rather than as a list.
-                                <div class="flex flex-col sm:flex-row sm:flex-wrap gap-1.5">
-                                    {rel.into_iter().map(|r| view! {
-                                        <a
-                                            href=format!("/observatory/chart/{}", r.slug)
-                                            class="block sm:inline-block text-center sm:text-left px-2.5 py-1.5 rounded-lg bg-white/5 text-sm text-white/85 hover:text-[#f7931a] hover:bg-white/10 transition-colors"
-                                        >
-                                            {r.title}
-                                        </a>
-                                    }).collect_view()}
-                                </div>
-                            </RailSection>
+        // Mobile Related links (desktop copy lives in the right rail above)
+        {
+            let rel = registry::related(meta, 4);
+            (!rel.is_empty()).then(|| view! {
+                <div class="mt-3 lg:hidden">
+                    <RailSection
+                        title="Related"
+                        explain="Charts measuring the same thing or covering the same part of the network, for reading this one in context."
+                    >
+                        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-1.5">
+                            {rel.into_iter().map(|r| view! {
+                                <a
+                                    href=format!("/observatory/chart/{}", r.slug)
+                                    class="block sm:inline-block text-center sm:text-left px-2.5 py-1.5 rounded-lg bg-white/5 text-sm text-white/85 hover:text-[#f7931a] hover:bg-white/10 transition-colors"
+                                >
+                                    {r.title}
+                                </a>
+                            }).collect_view()}
                         </div>
-                    })
-                }
-        </div>
-        // Without this the view is a dead end: four related charts and the
-        // browser back button. The drawer indexes every registered chart.
+                    </RailSection>
+                </div>
+            })
+        }
         <super::shared::ChartDrawer/>
     }
 }
@@ -1624,19 +1864,21 @@ const SEGMENTED_GROUP: &str =
 /// desktop rail. Two columns at 390px give each pair about 170px, and half
 /// these rows carry a date under the value, so they come out ragged with an
 /// orphan on the last line.
-const FACT_GRID: &str = "grid grid-cols-1 gap-y-2 sm:grid-cols-2 \
-                         sm:gap-x-4 lg:grid-cols-1 lg:gap-0 lg:space-y-2";
+const FACT_GRID: &str = "grid grid-cols-2 gap-2";
 
-/// One button inside a [`SEGMENTED_GROUP`].
-///
-/// Inactive buttons have no background of their own: the tray is the ground
-/// they sit on, and giving them one as well produced the blocky strip this
-/// replaced.
 fn segmented_button(active: bool) -> &'static str {
     if active {
         "px-2 py-1 text-xs rounded-md bg-[#f7931a] text-[#1a1a2e] font-semibold cursor-pointer"
     } else {
         "px-2 py-1 text-xs rounded-md text-white/70 hover:text-white/95 hover:bg-white/10 transition-colors cursor-pointer"
+    }
+}
+
+fn segmented_button_subtle(active: bool) -> &'static str {
+    if active {
+        "px-2 py-0.5 text-[11px] rounded-md bg-white/15 text-white font-semibold cursor-pointer"
+    } else {
+        "px-2 py-0.5 text-[11px] rounded-md text-white/60 hover:text-white/90 hover:bg-white/[0.06] transition-colors cursor-pointer"
     }
 }
 
@@ -1958,11 +2200,17 @@ fn CopyPageLinkButton() -> impl IntoView {
 fn ExportButton(
     label: &'static str,
     hint: &'static str,
+    #[prop(default = false)] highlight: bool,
     on_click: impl Fn() + 'static,
 ) -> impl IntoView {
+    let cls = if highlight {
+        "text-xs px-2.5 py-1 rounded-lg bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] font-semibold hover:bg-[#f7931a]/25 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+    } else {
+        "text-xs px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-white/80 hover:text-[#f7931a] hover:border-[#f7931a]/40 hover:bg-white/[0.08] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+    };
     view! {
         <button
-            class="text-xs px-3 py-1.5 rounded-lg bg-white/5 text-white/85 hover:text-[#f7931a] hover:bg-white/10 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            class=cls
             title=hint
             on:click=move |_| on_click()
         >
@@ -1971,6 +2219,282 @@ fn ExportButton(
             </svg>
             {label}
         </button>
+    }
+}
+
+/// Prominent hero reading beneath the chart title: latest value, change pill,
+/// empirical percentile within the active window, and latest timestamp.
+#[component]
+fn HeroStatReadout(
+    kpis: Signal<Kpis>,
+    unit: Signal<registry::Unit>,
+    reports_change: bool,
+    range: ReadSignal<String>,
+    is_zoomed: Signal<bool>,
+) -> impl IntoView {
+    view! {
+        {move || match kpis.get() {
+            Kpis::Series {
+                first,
+                last,
+                last_point,
+                percentile,
+                observations,
+                axis_labels,
+                ..
+            } => {
+                let u = unit.get();
+                let change = last - first;
+                let pct = (reports_change
+                    && first != 0.0
+                    && (last / first).abs() < PCT_MEANINGFUL_RATIO)
+                    .then(|| change / first.abs() * 100.0);
+                let signed_abs = format!(
+                    "{}{}",
+                    if change >= 0.0 { "+" } else { "" },
+                    fmt_num(change)
+                );
+                let delta_pill = if reports_change {
+                    let text = match pct {
+                        Some(p) => format!("{p:+.1}% ({signed_abs})"),
+                        None if matches!(u, registry::Unit::Percent) => {
+                            format!("{signed_abs} pp")
+                        }
+                        None => u.qualify(&signed_abs),
+                    };
+                    let positive = change >= 0.0;
+                    Some((text, positive))
+                } else {
+                    None
+                };
+                let scope_lbl = if is_zoomed.get() {
+                    "window".to_string()
+                } else {
+                    range.get().to_uppercase()
+                };
+                let latest_dt = point_label(&last_point, &axis_labels);
+                view! {
+                    <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 pt-0.5">
+                        <span class="text-xl sm:text-2xl font-mono font-bold tracking-tight text-white tabular-nums">
+                            {u.qualify(&fmt_num(last))}
+                        </span>
+                        {delta_pill.map(|(txt, pos)| view! {
+                            <span class=if pos {
+                                "px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-400/15 text-emerald-300 border border-emerald-400/30 tabular-nums"
+                            } else {
+                                "px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-rose-400/15 text-rose-300 border border-rose-400/30 tabular-nums"
+                            }>
+                                {txt}
+                            </span>
+                        })}
+                        {(observations >= 5).then(|| view! {
+                            <span
+                                class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.05] text-white/70 border border-white/10 tabular-nums"
+                                title="Share of plotted points in the active window at or below the latest reading"
+                            >
+                                {format!("{} pct of {scope_lbl}", ordinal_pct(percentile))}
+                            </span>
+                        })}
+                        {latest_dt.map(|dt| view! {
+                            <span class="text-[11px] font-mono text-white/40 tabular-nums">
+                                "Latest: " {dt}
+                            </span>
+                        })}
+                    </div>
+                }.into_any()
+            }
+            Kpis::Bands {
+                total_latest,
+                dominant,
+                dominant_share_pct,
+                dominant_over_range,
+                ..
+            } => {
+                let u = unit.get();
+                view! {
+                    <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 pt-0.5">
+                        <span class="text-xl sm:text-2xl font-mono font-bold tracking-tight text-white tabular-nums">
+                            {u.qualify(&fmt_num(total_latest))}
+                        </span>
+                        <span class="text-[11px] font-mono text-white/50">"latest total"</span>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.05] text-white/75 border border-white/10">
+                            {format!("{dominant}: {}", share_note(dominant_share_pct, dominant_over_range))}
+                        </span>
+                    </div>
+                }.into_any()
+            }
+            _ => view! { <div></div> }.into_any(),
+        }}
+    }
+}
+
+/// Collapsible Formula, Population & Citation accordion auto-generated from
+/// `ChartMeta.measurements` so documentation can never drift from code.
+#[allow(unused_variables)]
+#[component]
+fn FormulaCitationDrawer(
+    meta: &'static ChartMeta,
+    resolved_daily: Signal<bool>,
+    range: ReadSignal<String>,
+    compare: ReadSignal<String>,
+    tip_height: Memo<Option<u64>>,
+) -> impl IntoView {
+    let (copied_kind, set_copied_kind) = signal::<Option<&'static str>>(None);
+    let (cite_mode, set_cite_mode) = signal("md");
+
+    let build_citation = move |fmt: &str| -> String {
+        let r = range.get().to_uppercase();
+        let cmp = compare.get();
+        let mut url = format!(
+            "https://www.wehodlbtc.com/observatory/chart/{}?range={}",
+            meta.slug,
+            range.get()
+        );
+        if !cmp.is_empty() {
+            url.push_str(&format!("&compare={cmp}"));
+        }
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let tip_note = match tip_height.get() {
+            Some(h) => {
+                format!("tip #{}, {today} UTC", fmt_int_commas(h as i64))
+            }
+            None => format!("{today} UTC"),
+        };
+        if fmt == "bib" {
+            let key_slug = meta.slug.replace('-', "_");
+            let key_date = today.replace('-', "");
+            format!(
+                "@misc{{wehodlbtc_{key_slug}_{key_date},\n  title={{{title}}},\n  author={{We Hodl BTC Observatory}},\n  url={{{url}}},\n  note={{Verified from my own Bitcoin node ({tip_note}, range {r})}}\n}}",
+                title = meta.title
+            )
+        } else {
+            format!(
+                "[{title}]({url}) · We Hodl BTC Observatory (my own Bitcoin node, {tip_note})",
+                title = meta.title
+            )
+        }
+    };
+
+    let trigger_copy = move |fmt: &'static str| {
+        set_cite_mode.set(fmt);
+        #[cfg(feature = "hydrate")]
+        {
+            let text = build_citation(fmt);
+            if super::helpers::copy_to_clipboard(&text) {
+                set_copied_kind.set(Some(fmt));
+                leptos::prelude::set_timeout(
+                    move || {
+                        let _ = set_copied_kind.try_set(None);
+                    },
+                    std::time::Duration::from_secs(2),
+                );
+            }
+        }
+    };
+
+    view! {
+        <details class="mt-4 border border-white/10 rounded-xl bg-[#091726] overflow-hidden group/formula">
+            <summary class="px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:bg-white/[0.03] transition-colors">
+                <span class="text-xs font-semibold text-white/85 group-hover/formula:text-white">
+                    "Formula, Population & Citation"
+                </span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-white/45">
+                    <span>{move || if resolved_daily.get() { "Daily resolution" } else { "Per-block resolution" }}</span>
+                    <svg class="w-3.5 h-3.5 transition-transform group-open/formula:rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
+                    </svg>
+                </span>
+            </summary>
+            <div class="px-3.5 py-3 border-t border-white/10 space-y-3.5">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead>
+                            <tr class="text-[10px] uppercase tracking-wider text-white/45 border-b border-white/10">
+                                <th class="pb-1.5 pr-3 font-semibold">"Series"</th>
+                                <th class="pb-1.5 pr-3 font-semibold">"Quantity"</th>
+                                <th class="pb-1.5 pr-3 font-semibold">"Method"</th>
+                                <th class="pb-1.5 pr-3 font-semibold">"Aggregation"</th>
+                                <th class="pb-1.5 font-semibold">"Population & exclusions"</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-white/[0.06]">
+                            {meta.measurements.iter().map(|m| {
+                                view! {
+                                    <tr>
+                                        <td class="py-2 pr-3 font-medium text-white/90 whitespace-nowrap">
+                                            {move || {
+                                                if resolved_daily.get() && !m.series_daily.is_empty() {
+                                                    m.series_daily
+                                                } else if !m.series.is_empty() {
+                                                    m.series
+                                                } else {
+                                                    meta.title
+                                                }
+                                            }}
+                                        </td>
+                                        <td class="py-2 pr-3 text-white/70">{m.quantity}</td>
+                                        <td class="py-2 pr-3 whitespace-nowrap">
+                                            {move || {
+                                                let method = if resolved_daily.get() {
+                                                    m.method_daily
+                                                } else {
+                                                    m.method_per_block
+                                                };
+                                                let badge_cls = match method {
+                                                    registry::Method::Measured => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-400/15 text-emerald-300 border border-emerald-400/30",
+                                                    registry::Method::Calculated => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-400/15 text-sky-300 border border-sky-400/30",
+                                                    registry::Method::Estimated => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-400/15 text-amber-300 border border-amber-400/30",
+                                                    registry::Method::HeuristicallyDetected => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-400/15 text-purple-300 border border-purple-400/30",
+                                                };
+                                                view! {
+                                                    <span class=badge_cls title=method.explanation()>
+                                                        {method.label()}
+                                                    </span>
+                                                }
+                                            }}
+                                        </td>
+                                        <td class="py-2 pr-3 text-white/75">
+                                            {move || {
+                                                let agg = if resolved_daily.get() { m.daily } else { m.per_block };
+                                                agg.label()
+                                            }}
+                                        </td>
+                                        <td class="py-2 text-white/70 leading-relaxed">{m.population}</td>
+                                    </tr>
+                                }
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="pt-2.5 border-t border-white/10 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[10px] uppercase tracking-widest text-white/45 font-semibold">
+                            "Cite / reproduce"
+                        </span>
+                        <div class="flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                class="px-2.5 py-1 rounded-md text-[11px] bg-white/[0.05] border border-white/10 text-white/80 hover:border-[#f7931a]/45 hover:text-[#f7931a] transition-colors cursor-pointer"
+                                on:click=move |_| trigger_copy("md")
+                            >
+                                {move || if copied_kind.get() == Some("md") { "Copied Markdown" } else { "Copy Markdown" }}
+                            </button>
+                            <button
+                                type="button"
+                                class="px-2.5 py-1 rounded-md text-[11px] bg-white/[0.05] border border-white/10 text-white/80 hover:border-[#f7931a]/45 hover:text-[#f7931a] transition-colors cursor-pointer"
+                                on:click=move |_| trigger_copy("bib")
+                            >
+                                {move || if copied_kind.get() == Some("bib") { "Copied BibTeX" } else { "Copy BibTeX" }}
+                            </button>
+                        </div>
+                    </div>
+                    <pre class="p-2.5 rounded-lg bg-[#06101b] border border-white/[0.08] font-mono text-[11px] text-white/70 whitespace-pre-wrap break-words leading-relaxed">
+                        {move || build_citation(cite_mode.get())}
+                    </pre>
+                </div>
+            </div>
+        </details>
     }
 }
 
@@ -2153,35 +2677,11 @@ fn KeyFacts(
 ) -> impl IntoView {
     view! {
         {move || match kpis.get() {
-            Kpis::Series { average, peak, low, first, last, observations, axis_labels } => {
+            Kpis::Series { average, peak, low, first, last, percentile, observations, axis_labels, .. } => {
                 let change = last - first;
-                // A relative change is only meaningful against a baseline of
-                // comparable size. Difficulty over ALL starts at 1 and ends at
-                // 1.6e14, which the old guard let through as
-                // "+12745078971584212.0%" because it only skipped an exact
-                // zero. Past four orders of magnitude the percentage says
-                // nothing the absolute change does not say better.
                 let pct = (first != 0.0
                     && (last / first).abs() < PCT_MEANINGFUL_RATIO)
                     .then(|| change / first.abs() * 100.0);
-                // A mean of per-point ratios is not the ratio over the range,
-                // and the gap widens with the range rather than staying in
-                // the last decimal. OP_RETURN Block Share over ALL reads
-                // 1.06% as a mean of daily shares against 1.60% across all of
-                // them, because a 2011 day of near-empty blocks counts as
-                // much as a 2025 day of full ones. Measured 2026-10-22.
-                //
-                // Naming the population rather than changing the computation,
-                // because the mean of points is the honest answer for every
-                // non-ratio chart and switching would silently restate a
-                // published figure on every percentage chart at once.
-                // **Say "across", and say how many.** This read "mean of
-                // per-point shares" until a reader took it to mean the mean
-                // *within* one point, and asked whether a daily point was
-                // therefore an average of its blocks. It is the opposite: a
-                // point is already a finished figure, and this averages the
-                // points. Naming the count ties it to the observations row
-                // directly below, where the same number appears.
                 let averaged_population = matches!(
                     unit.get(),
                     registry::Unit::Percent | registry::Unit::Ratio
@@ -2200,36 +2700,57 @@ fn KeyFacts(
                 } else {
                     u.qualify(&signed_change)
                 };
+                let change_tone = if change >= 0.0 {
+                    "text-emerald-300"
+                } else {
+                    "text-rose-300"
+                };
+                let peak_lbl = point_label(&peak, &axis_labels);
+                let peak_href = almanac_date_href(peak_lbl.as_deref());
+                let low_lbl = point_label(&low, &axis_labels);
+                let low_href = almanac_date_href(low_lbl.as_deref());
                 view! {
-                    <div class=FACT_GRID>
-                        <Fact label="average" value=u.qualify(&fmt_num(average)) note=averaged_population/>
-                        <Fact label="peak" value=u.qualify(&fmt_num(peak.y)) note=point_label(&peak, &axis_labels)/>
-                        <Fact label="low" value=u.qualify(&fmt_num(low.y)) note=point_label(&low, &axis_labels)/>
-                        {reports_change.then(|| view! {
-                            <Fact
-                                label="change"
-                                value=change_val
-                                note=pct.map(|p| format!("{p:+.1}%"))
-                            />
-                        })}
-                        <Fact label="observations" value=observations.to_string() note=None/>
+                    <div class="space-y-2">
+                        <div class=FACT_GRID>
+                            <Fact label="average" value=u.qualify(&fmt_num(average)) note=averaged_population/>
+                            {reports_change.then(|| view! {
+                                <Fact
+                                    label="change"
+                                    value=change_val
+                                    note=pct.map(|p| format!("{p:+.1}%"))
+                                    value_class=change_tone
+                                />
+                            })}
+                            <Fact label="peak" value=u.qualify(&fmt_num(peak.y)) note=peak_lbl note_href=peak_href/>
+                            <Fact label="low" value=u.qualify(&fmt_num(low.y)) note=low_lbl note_href=low_href/>
+                        </div>
+                        <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.08] text-[11px] text-white/55">
+                            <Fact label="observations" value=fmt_usize_commas(observations) note=None inline=true/>
+                            {(observations >= 5).then(|| view! {
+                                <span class="font-mono tabular-nums text-white/75" title="Percentile rank of the latest value within the active window">
+                                    {format!("{} pct", ordinal_pct(percentile))}
+                                </span>
+                            })}
+                        </div>
                     </div>
                 }.into_any()
             }
             Kpis::Bands { total_range, average_total, total_latest, dominant, dominant_share_pct, dominant_over_range, band_count, observations } => {
                 let u = unit.get();
                 view! {
-                    <div class=FACT_GRID>
-                        {total_range.map(|t| view! {
-                            <Fact label="range total" value=u.qualify(&fmt_num(t)) note=None/>
-                        })}
-                        {average_total.map(|a| view! {
-                            <Fact label="average total" value=u.qualify(&fmt_num(a)) note=None/>
-                        })}
-                        <Fact label="latest total" value=u.qualify(&fmt_num(total_latest)) note=None/>
-                        <Fact label="largest band" value=dominant note=Some(share_note(dominant_share_pct, dominant_over_range))/>
-                        <Fact label="bands" value=band_count.to_string() note=None/>
-                        <Fact label="observations" value=observations.to_string() note=None/>
+                    <div class="space-y-2">
+                        <div class=FACT_GRID>
+                            {total_range.map(|t| view! {
+                                <Fact label="range total" value=u.qualify(&fmt_num(t)) note=None/>
+                            })}
+                            {average_total.map(|a| view! {
+                                <Fact label="average total" value=u.qualify(&fmt_num(a)) note=None/>
+                            })}
+                            <Fact label="latest total" value=u.qualify(&fmt_num(total_latest)) note=None/>
+                            <Fact label="largest band" value=dominant note=Some(share_note(dominant_share_pct, dominant_over_range))/>
+                            <Fact label="bands" value=band_count.to_string() note=None/>
+                            <Fact label="observations" value=fmt_usize_commas(observations) note=None/>
+                        </div>
                     </div>
                 }.into_any()
             }
@@ -2252,14 +2773,6 @@ fn KeyFacts(
             Kpis::Loading => view! {
                 <p class="text-sm text-white/40">"Loading..."</p>
             }.into_any(),
-            // There is data; it just has no single summary. Worded without a
-            // reason because there are two: Batching plots several
-            // measurements at one x, and Mining Diversity plots a single
-            // gauge value where an average, a peak and a low are the same
-            // number three times. Naming the first was false for the second.
-            //
-            // Not a range problem either way, which is what the shared
-            // "Not available for this range" got wrong.
             Kpis::NotSummarizable => view! {
                 <p class="text-sm text-white/60">
                     "A single average, peak or change is not meaningful for this chart."
@@ -2273,29 +2786,60 @@ fn KeyFacts(
 fn Fact(
     label: &'static str,
     #[prop(into)] value: String,
-    /// Not `#[prop(optional)]`: that makes the builder take a `String` and
-    /// wrap it, so an `Option` cannot be passed through. Every call site here
-    /// has an explicit answer for whether there is a note.
+    /// Not `#[prop(optional)]`: every call site makes an explicit decision
+    /// about whether a note is rendered.
     note: Option<String>,
+    /// Optional permalink for the note (e.g. Peak/Low date -> Almanac).
+    #[prop(default = None)]
+    note_href: Option<String>,
+    /// Optional Tailwind color override for the value (e.g. green/rose delta).
+    #[prop(default = "text-white")]
+    value_class: &'static str,
+    /// Compact single-line footer layout (used for observations row).
+    #[prop(default = false)]
+    inline: bool,
 ) -> impl IntoView {
     let hint = fact_hint(label);
+    let label_view = if hint.is_empty() {
+        view! { {label} }.into_any()
+    } else {
+        view! { <DefinedTerm label=label text=hint/> }.into_any()
+    };
+    if inline {
+        return view! {
+            <span class="inline-flex items-baseline gap-1.5 text-[11px] text-white/55">
+                <span>{label_view}":"</span>
+                <span class=format!("font-mono font-semibold tabular-nums {value_class}")>{value}</span>
+            </span>
+        }
+        .into_any();
+    }
+    let value_title = value.clone();
     view! {
-        <div class="flex items-baseline justify-between gap-3">
-            <span class="text-sm text-white/90 shrink-0">
-                {if hint.is_empty() {
-                    view! { {label} }.into_any()
-                } else {
-                    view! { <DefinedTerm label=label text=hint/> }.into_any()
-                }}
+        <div class="bg-[#091726] border border-white/[0.07] rounded-xl px-2.5 py-2 min-w-0 flex flex-col justify-between">
+            <span class="text-[10px] uppercase tracking-wider text-white/50">
+                {label_view}
             </span>
-            <span class="text-right min-w-0">
-                <span class="text-sm text-white font-mono tabular-nums">{value}</span>
-                {note.map(|n| view! {
-                    <span class="block text-xs text-white/75 tabular-nums">{n}</span>
-                })}
+            <span class=format!("text-sm font-mono font-semibold tabular-nums mt-0.5 truncate {value_class}") title=value_title>
+                {value}
             </span>
+            {note.map(|n| match note_href {
+                Some(href) => view! {
+                    <a
+                        href=href
+                        title="Open this date in The Almanac"
+                        class="block text-[10.5px] font-mono text-sky-300/90 hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
+                    >
+                        {n} " ->"
+                    </a>
+                }.into_any(),
+                None => view! {
+                    <span class="block text-[10.5px] text-white/60 tabular-nums mt-0.5 leading-snug">{n}</span>
+                }.into_any(),
+            })}
         </div>
     }
+    .into_any()
 }
 
 /// The overlay controls, always on screen rather than behind a panel.
@@ -2336,41 +2880,51 @@ fn OverlayToggles(
     });
     let groups =
         Signal::derive(move || registry::comparable_with(meta, daily.get()));
-    let never = Signal::derive(|| false);
+    let preset_candidates = Signal::derive(move || {
+        let is_d = daily.get();
+        meta.compare_presets()
+            .iter()
+            .filter_map(|slug| registry::comparison_for(meta, slug, is_d))
+            .collect::<Vec<_>>()
+    });
     view! {
-        <p class="text-[0.7rem] uppercase tracking-widest text-white/50 mb-1.5">
+        <p class="text-[0.68rem] uppercase tracking-widest text-white/45 mb-2">
             "Event markers"
         </p>
-        <div class="space-y-1.5">
-            <Toggle
+        <div class="grid grid-cols-2 gap-1.5">
+            <EventPillToggle
                 label="Halvings"
-                get=s.overlay_halvings set=s.set_overlay_halvings disabled=never
+                dot_class="bg-[#f7931a]"
+                active_class="bg-[#f7931a]/15 border-[#f7931a]/45 text-white"
+                get=s.overlay_halvings set=s.set_overlay_halvings
                 hint="Every 210,000 blocks, roughly every four years, the block subsidy halves. Fees are the other part of what a miner collects and do not halve with it. Four halvings have happened so far."
             />
-            <Toggle
-                label="BIP activations"
-                get=s.overlay_bips set=s.set_overlay_bips disabled=never
+            <EventPillToggle
+                label="BIPs"
+                dot_class="bg-[#38bdf8]"
+                active_class="bg-[#38bdf8]/15 border-[#38bdf8]/45 text-white"
+                get=s.overlay_bips set=s.set_overlay_bips
                 hint="A BIP is a Bitcoin Improvement Proposal: a design document for a change to the protocol. These lines mark the dates that proposals such as SegWit and Taproot became active on the network."
             />
-            <Toggle
-                label="Core releases"
-                get=s.overlay_core set=s.set_overlay_core disabled=never
+            <EventPillToggle
+                label="Core"
+                dot_class="bg-[#c084fc]"
+                active_class="bg-[#c084fc]/15 border-[#c084fc]/45 text-white"
+                get=s.overlay_core set=s.set_overlay_core
                 hint="Releases of Bitcoin Core, the software most nodes run. A release does not change consensus rules by itself, but it often changes what transactions a node will relay, which can show up in these charts."
             />
-            <Toggle
+            <EventPillToggle
                 label="Events"
-                get=s.overlay_events set=s.set_overlay_events disabled=never
+                dot_class="bg-[#fb7185]"
+                active_class="bg-[#fb7185]/15 border-[#fb7185]/45 text-white"
+                get=s.overlay_events set=s.set_overlay_events
                 hint="Dated moments outside the protocol that moved the numbers: exchange failures, country-level bans, the first Ordinals inscriptions."
             />
         </div>
-        <p class="text-[0.7rem] uppercase tracking-widest text-white/50 mt-3 mb-1.5">
+        <p class="text-[0.68rem] uppercase tracking-widest text-white/45 mt-3 mb-1.5">
             "Comparison series"
         </p>
         <div class="space-y-1.5">
-            // Also disabled when the window is shorter than one price sample,
-            // which is a different refusal from the axis being taken and needs
-            // its own reason: at 1D the overlay was accepted, added its legend
-            // entry, and drew no line at all.
             <Toggle
                 label="Price (USD)"
                 get=s.overlay_price
@@ -2382,11 +2936,6 @@ fn OverlayToggles(
                 label="Chain size"
                 get=s.overlay_chain_size
                 set=s.set_overlay_chain_size
-                // Also refused on a chart that already plots chain size:
-                // laying it over itself drew the same values twice on two
-                // axes, which fit their own bounds, so identical numbers
-                // landed at different heights. `apply_overlays` refuses to
-                // draw it; this stops the control claiming otherwise.
                 disabled=Signal::derive(move || {
                     price_holds_axis.get()
                         || meta.unit == registry::Unit::Gigabytes
@@ -2399,25 +2948,15 @@ fn OverlayToggles(
                 hint="The total size of the block chain on disk, growing as blocks are added. An archival node keeps every byte of it; a pruned one verifies the same blocks and then discards the old ones."
             />
         </div>
-        // A select rather than a list of toggles: 50-odd candidates will not
-        // fit in a 15rem rail, and the native control brings its own keyboard
-        // handling, type-ahead and mobile picker for nothing.
         <Show when=move || !groups.get().is_empty()>
-            <p class="text-[0.7rem] uppercase tracking-widest text-white/50 mt-3 mb-1.5">
+            <p class="text-[0.68rem] uppercase tracking-widest text-white/45 mt-3 mb-1.5">
                 "Compare with"
             </p>
             <select
-                // `color-scheme: dark` is what actually fixes the popup. The
-                // list of options is drawn by the browser, not by our CSS, so
-                // it ignored the dark theme and rendered white; the options
-                // then inherited the select's own white text and the whole
-                // list was invisible. The explicit colours below are the
-                // belt to that brace, since a few platforms honour one and
-                // not the other.
                 class=move || if overlay_holds_axis.get() {
-                    "w-full text-sm bg-white/5 border border-white/10 rounded-md px-2 py-1.5 text-white/50 cursor-not-allowed [color-scheme:dark]"
+                    "w-full text-xs bg-[#091726] border border-white/10 rounded-lg px-2.5 py-1.5 text-white/45 cursor-not-allowed [color-scheme:dark]"
                 } else {
-                    "w-full text-sm bg-white/5 border border-white/10 rounded-md px-2 py-1.5 text-white/85 hover:border-white/25 cursor-pointer [color-scheme:dark]"
+                    "w-full text-xs bg-[#091726] border border-white/15 rounded-lg px-2.5 py-1.5 text-white/85 hover:border-white/30 cursor-pointer [color-scheme:dark]"
                 }
                 prop:disabled=move || overlay_holds_axis.get()
                 prop:value=move || compare.get()
@@ -2428,10 +2967,6 @@ fn OverlayToggles(
                 }
                 on:change=move |ev| set_compare.set(event_target_value(&ev))
             >
-                // `selected` as well as `prop:value`, because the prop is
-                // only applied once WASM has hydrated. Without it a link
-                // carrying a comparison paints a chart with two series beside
-                // a picker reading "None" until hydration catches up.
                 <option
                     class="bg-[#0d2137] text-white"
                     value=""
@@ -2444,9 +2979,6 @@ fn OverlayToggles(
                 >
                     <optgroup class="bg-[#0d2137] text-white/70" label=group.0.label()>
                         {group.1.iter().map(|c| {
-                            // Copied out of the borrow: these are `&'static`
-                            // already, and the `selected` closure outlives
-                            // the iteration that produced them.
                             let (slug, title) = (c.slug, c.title);
                             view! {
                                 <option
@@ -2459,6 +2991,46 @@ fn OverlayToggles(
                     </optgroup>
                 </For>
             </select>
+            // Curated 1-click comparison preset chips
+            <Show when=move || !preset_candidates.get().is_empty()>
+                <div class="flex flex-wrap gap-1.5 mt-2">
+                    {move || preset_candidates.get().into_iter().map(|cand| {
+                        let slug = cand.slug;
+                        let title = cand.title;
+                        let is_active = move || compare.get() == slug && !overlay_holds_axis.get();
+                        view! {
+                            <button
+                                type="button"
+                                disabled=move || overlay_holds_axis.get()
+                                title=move || if overlay_holds_axis.get() {
+                                    "Turn off Price or Chain size first to compare two charts"
+                                } else {
+                                    title
+                                }
+                                class=move || if overlay_holds_axis.get() {
+                                    "px-2 py-0.5 rounded-full text-[11px] bg-white/[0.03] border border-white/10 text-white/35 cursor-not-allowed"
+                                } else if is_active() {
+                                    "px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#60a5fa]/15 border border-[#60a5fa]/55 text-[#60a5fa] cursor-pointer transition-colors"
+                                } else {
+                                    "px-2 py-0.5 rounded-full text-[11px] bg-white/[0.04] border border-white/10 text-white/75 hover:border-[#60a5fa]/45 hover:text-white cursor-pointer transition-colors"
+                                }
+                                on:click=move |_| {
+                                    if overlay_holds_axis.get() {
+                                        return;
+                                    }
+                                    if compare.get_untracked() == slug {
+                                        set_compare.set(String::new());
+                                    } else {
+                                        set_compare.set(slug.to_string());
+                                    }
+                                }
+                            >
+                                {title}
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+            </Show>
         </Show>
         // The line under the picker was already spent on a constraint note,
         // so saying what the chosen chart measures costs no space and no new
@@ -2499,6 +3071,37 @@ fn OverlayToggles(
                 </p>
             }.into_any(),
         }}
+    }
+}
+
+#[component]
+fn EventPillToggle(
+    label: &'static str,
+    dot_class: &'static str,
+    active_class: &'static str,
+    get: ReadSignal<bool>,
+    set: WriteSignal<bool>,
+    hint: &'static str,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            aria-pressed=move || get.get()
+            title=hint
+            class=move || if get.get() {
+                format!("flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer {active_class}")
+            } else {
+                "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#091726] text-xs font-medium text-white/60 hover:text-white/90 hover:border-white/25 transition-colors cursor-pointer".to_string()
+            }
+            on:click=move |_| set.update(|v| *v = !*v)
+        >
+            <span class=move || if get.get() {
+                format!("w-2 h-2 rounded-full shrink-0 {dot_class}")
+            } else {
+                format!("w-2 h-2 rounded-full shrink-0 opacity-45 {dot_class}")
+            }></span>
+            <span class="truncate">{label}</span>
+        </button>
     }
 }
 
@@ -2598,6 +3201,31 @@ mod tests {
         assert_eq!(fmt_num(-0.9400), "-0.94");
         assert_eq!(fmt_num(0.0025), "0.0025");
         assert_eq!(fmt_num(0.5000), "0.5");
+        // Thousands commas for 4-digit readings (e.g. Transaction Count).
+        assert_eq!(fmt_num(4035.0), "4,035");
+        assert_eq!(fmt_num(-2364.0), "-2,364");
+        assert_eq!(fmt_num(5602.0), "5,602");
+        assert_eq!(fmt_num(999.0), "999");
+    }
+
+    #[test]
+    fn almanac_date_links_and_percentiles_format_cleanly() {
+        assert_eq!(
+            super::almanac_date_href(Some("2026-11-15")).as_deref(),
+            Some("/observatory/almanac?date=2026-11-15")
+        );
+        assert_eq!(super::almanac_date_href(Some("Monday")), None);
+        assert_eq!(super::almanac_date_href(None), None);
+
+        assert_eq!(super::ordinal_pct(1), "1st");
+        assert_eq!(super::ordinal_pct(2), "2nd");
+        assert_eq!(super::ordinal_pct(3), "3rd");
+        assert_eq!(super::ordinal_pct(11), "11th");
+        assert_eq!(super::ordinal_pct(12), "12th");
+        assert_eq!(super::ordinal_pct(13), "13th");
+        assert_eq!(super::ordinal_pct(21), "21st");
+        assert_eq!(super::ordinal_pct(78), "78th");
+        assert_eq!(super::ordinal_pct(100), "100th");
     }
 
     /// A paragraph with no marker survives intact, markers become links, and

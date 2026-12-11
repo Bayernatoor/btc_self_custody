@@ -158,6 +158,23 @@ pub enum Aggregation {
     Unsupported,
 }
 
+impl Aggregation {
+    /// Human-readable label for the Formula & Population drawer.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PerBlockObservation => "Per-block observation",
+            Self::DailyTotal => "Daily total (UTC day)",
+            Self::MeanOfPerBlockValues => "Mean of per-block values (UTC day)",
+            Self::RatioOfTotals => "Ratio of daily totals (UTC day)",
+            Self::CumulativeInWindow => "Cumulative running total in window",
+            Self::WindowedDerived => "Trailing-window derived metric",
+            Self::InverseOfDailyCount => "Inverse of daily block count",
+            Self::GroupedSummary => "Grouped bucket summary",
+            Self::Unsupported => "Not available at this resolution",
+        }
+    }
+}
+
 /// How a number came to exist, kept separate from where it came from and from
 /// how it was aggregated.
 ///
@@ -657,6 +674,52 @@ impl ChartMeta {
     /// unspent BTC held in the UTXO set) rather than an interval flow. Adding
     /// stock snapshots across consecutive blocks or days is meaningless at any
     /// resolution.
+    /// Curated 1-click comparison presets shown beneath the Compare picker on
+    /// flagship single-chart views. Every slug listed here must pass
+    /// [`is_valid_comparison`] at both per-block and daily resolutions (pinned
+    /// by `compare_presets_are_valid_comparisons`).
+    pub fn compare_presets(&self) -> &'static [&'static str] {
+        match self.slug {
+            "txcount" => &["median-rate", "weight-util", "segwit"],
+            "median-rate" => &["txcount", "weight-util", "inscription-share"],
+            "fee-revenue-share" => &["median-rate", "avg-fee-tx", "hash-rate"],
+            "avg-fee-tx" => &["median-rate", "txcount", "avg-tx-size"],
+            "hash-rate" => &["difficulty", "median-rate", "fee-revenue-share"],
+            "difficulty" => &["hash-rate", "interval", "median-rate"],
+            "size" => &["weight-util", "txcount", "witness-share"],
+            "weight-util" => &["median-rate", "txcount", "size"],
+            "segwit" => &["taproot", "witness-share", "weight-util"],
+            "taproot" => &["segwit", "inscription-share", "witness-share"],
+            "witness-share" => &["segwit", "taproot", "inscription-share"],
+            "inscription-share" => {
+                &["median-rate", "op-block-share", "taproot"]
+            }
+            "op-block-share" => {
+                &["median-rate", "inscription-share", "txcount"]
+            }
+            "utxo-growth" => &["txcount", "inscriptions", "median-rate"],
+            "rbf" => &["median-rate", "txcount", "weight-util"],
+            "btc-volume" => &["txcount", "median-rate", "avg-tx-size"],
+            "tps" => &["txcount", "median-rate", "weight-util"],
+            _ => &[],
+        }
+    }
+
+    /// Whether the single-chart view should offer the `MA: Auto | Off | 7D | 30D`
+    /// smoothing toggle for this chart.
+    pub fn supports_ma_toggle(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Line
+                | Shape::Bar
+                | Shape::BarWithLine
+                | Shape::LineWithScatter
+        ) && !MULTI_METRIC.contains(&self.slug)
+            && !NON_TIME_X_AXIS.contains(&self.slug)
+            && !POINTS_ARE_SELECTED_EVENTS.contains(&self.slug)
+            && !POINTS_ARE_CHANGES.contains(&self.slug)
+    }
+
     pub fn is_cumulative_stock(&self) -> bool {
         !self.measurements.is_empty()
             && self.measurements.iter().all(|m| {
@@ -3737,6 +3800,29 @@ pub fn comparable_with(
         }
     }
     groups
+}
+
+/// Every registered chart in a category, in registry order, for the
+/// breadcrumb quick-switcher and Prev/Next surfing on `/observatory/chart/:slug`.
+pub fn charts_in_category(cat: Category) -> Vec<&'static ChartMeta> {
+    CHARTS.iter().filter(|c| c.category == cat).collect()
+}
+
+/// Immediate `(prev, next)` neighbors within `meta.category`, wrapping at the
+/// ends so Prev/Next navigation never hits a dead end.
+pub fn category_neighbors(
+    meta: &ChartMeta,
+) -> (Option<&'static ChartMeta>, Option<&'static ChartMeta>) {
+    let list = charts_in_category(meta.category);
+    if list.len() <= 1 {
+        return (None, None);
+    }
+    let Some(pos) = list.iter().position(|c| c.slug == meta.slug) else {
+        return (None, None);
+    };
+    let prev = list[(pos + list.len() - 1) % list.len()];
+    let next = list[(pos + 1) % list.len()];
+    (Some(prev), Some(next))
 }
 
 #[cfg(test)]
@@ -7389,6 +7475,34 @@ mod tests {
                     "{} has no time axis but accepts a second series",
                     c.slug
                 );
+            }
+        }
+    }
+
+    /// Every curated 1-click compare preset must name an existing chart and
+    /// satisfy `is_valid_comparison` at both per-block and daily resolutions.
+    #[test]
+    fn compare_presets_are_valid_comparisons() {
+        for primary in CHARTS {
+            for &slug in primary.compare_presets() {
+                let cand = find(slug).unwrap_or_else(|| {
+                    panic!(
+                        "{}: compare preset `{slug}` not found in CHARTS",
+                        primary.slug
+                    )
+                });
+                assert!(
+                    is_valid_comparison(primary, cand, false),
+                    "{}: compare preset `{slug}` is not a valid per-block comparison",
+                    primary.slug
+                );
+                if primary.has_daily() {
+                    assert!(
+                        is_valid_comparison(primary, cand, true),
+                        "{}: compare preset `{slug}` is not a valid daily comparison",
+                        primary.slug
+                    );
+                }
             }
         }
     }

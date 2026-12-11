@@ -206,12 +206,28 @@ pub(crate) fn chart_defaults() -> serde_json::Value {
 pub(crate) fn data_zoom() -> serde_json::Value {
     json!([
         {
-            // 32px, up from 20. The slider is both a control and a preview
-            // of the whole series, and at 20px the preview was a smudge and
-            // the grab target was thinner than a scrollbar.
-            "type": "slider", "start": 0, "end": 100, "height": 32, "bottom": 8,
-            "borderColor": "#333", "fillerColor": "rgba(247,147,26,0.15)",
-            "handleStyle": { "color": "#f7931a" }, "textStyle": { "color": "#d4d4d4", "fontSize": 10 }
+            "type": "slider",
+            "start": 0,
+            "end": 100,
+            "height": 24,
+            "bottom": 8,
+            "backgroundColor": "rgba(9,23,38,0.65)",
+            "borderColor": "rgba(255,255,255,0.10)",
+            "fillerColor": "rgba(247,147,26,0.14)",
+            "dataBackground": {
+                "lineStyle": { "color": "rgba(247,147,26,0.38)", "width": 1 },
+                "areaStyle": { "color": "rgba(247,147,26,0.08)" }
+            },
+            "selectedDataBackground": {
+                "lineStyle": { "color": "rgba(247,147,26,0.75)", "width": 1 },
+                "areaStyle": { "color": "rgba(247,147,26,0.16)" }
+            },
+            "handleStyle": {
+                "color": "#f7931a",
+                "borderColor": "#f7931a"
+            },
+            "moveHandleSize": 4,
+            "textStyle": { "color": "rgba(255,255,255,0.55)", "fontSize": 10 }
         }
     ])
 }
@@ -272,7 +288,7 @@ pub(crate) fn x_axis_for(
             "type": "category",
             "data": categories,
             "axisLabel": label,
-            "axisLine": { "lineStyle": { "color": "#7a7a7a" } }
+            "axisLine": { "lineStyle": { "color": "rgba(255,255,255,0.16)" } }
         })
     } else {
         json!({
@@ -299,7 +315,7 @@ pub(crate) fn x_axis_for(
                     "none": "{d} {MMM} {HH}:{mm}"
                 }
             },
-            "axisLine": { "lineStyle": { "color": "#7a7a7a" } }
+            "axisLine": { "lineStyle": { "color": "rgba(255,255,255,0.16)" } }
         })
     }
 }
@@ -431,12 +447,10 @@ fn date_label_sentinel(categories: &[String]) -> &'static str {
 
 /// Span above which the category axis labels months rather than days.
 ///
-/// Two years is where day-level labels stop being legible: beyond it there
-/// are too many to thin down to something evenly spaced. Shared with
-/// [`calendar_tick_indices`], which only aligns ticks to the calendar once
-/// the labels name months, so the two cannot disagree about which regime the
-/// axis is in.
-const DATE_LABEL_MONTH_YEAR_DAYS: i64 = 730;
+/// Above ~6 months (200 days) day-level ticks pack 30+ dates shoulder to
+/// shoulder on a 1Y chart, so 1Y and longer align cleanly to calendar months
+/// (`Jan '26`, `Feb '26`, ...) while 1M/3M stay day-level (`13 Jun`).
+const DATE_LABEL_MONTH_YEAR_DAYS: i64 = 200;
 
 fn days_between(from: &str, to: &str) -> Option<i64> {
     let a = chrono::NaiveDate::parse_from_str(from, "%Y-%m-%d").ok()?;
@@ -449,16 +463,182 @@ pub(crate) const DATE_LABEL_MONTH_YEAR: &str = "__date_month_year__";
 /// `2026-06-13` renders as `13 Jun`. Must match `stats.js`.
 pub(crate) const DATE_LABEL_DAY_MONTH: &str = "__date_day_month__";
 
-/// Y-axis config with name label, dashed grid lines, and dark theme styling.
+/// Y-axis config with name label, subtle dashed grid lines, and dark theme styling.
 pub(crate) fn y_axis(name: &str) -> serde_json::Value {
     json!({
         "type": "value",
         "name": name,
-        "nameTextStyle": { "color": "#d4d4d4" },
-        "axisLabel": { "color": "#d4d4d4" },
-        "axisLine": { "lineStyle": { "color": "#7a7a7a" } },
-        "splitLine": { "lineStyle": { "color": "rgba(255,255,255,0.28)", "type": "dashed" } }
+        "nameTextStyle": { "color": "rgba(255,255,255,0.55)", "fontSize": 11 },
+        "axisLabel": { "color": "rgba(255,255,255,0.65)" },
+        "axisLine": { "lineStyle": { "color": "rgba(255,255,255,0.16)" } },
+        "splitLine": { "lineStyle": { "color": "rgba(255,255,255,0.08)", "type": "dashed" } }
     })
+}
+
+/// Moving-average smoothing override for the single-chart view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MaMode {
+    /// Keep whatever the chart builder emitted by default.
+    Auto,
+    /// Strip any built-in MA companion series and show the raw primary series cleanly.
+    Off,
+    /// Replace any built-in MA companion series with a trailing `N`-point MA
+    /// (`N` days on daily charts, `N` blocks on per-block charts).
+    Window(usize),
+}
+
+fn is_ma_series(s: &serde_json::Value) -> bool {
+    let name = s
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name.contains(" ma")
+        || name.contains("moving average")
+        || name.ends_with("ma")
+}
+
+/// Apply a user-selected [`MaMode`] to a built ECharts option before overlays
+/// and scale sanitization run.
+pub fn apply_moving_average(
+    opt: &mut serde_json::Value,
+    mode: MaMode,
+    is_daily: bool,
+) {
+    if mode == MaMode::Auto {
+        return;
+    }
+    let Some(series_arr) = opt.get_mut("series").and_then(|s| s.as_array_mut())
+    else {
+        return;
+    };
+
+    series_arr.retain(|s| {
+        let axis = s.get("yAxisIndex").and_then(|v| v.as_u64()).unwrap_or(0);
+        !(axis == 0 && is_ma_series(s))
+    });
+
+    let primary_idx = series_arr.iter().position(|s| {
+        let axis = s.get("yAxisIndex").and_then(|v| v.as_u64()).unwrap_or(0);
+        let is_comp = s
+            .get(COMPANION_MARKER)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        axis == 0
+            && !is_comp
+            && s.get("data")
+                .and_then(|d| d.as_array())
+                .is_some_and(|a| !a.is_empty())
+    });
+    let Some(primary_idx) = primary_idx else {
+        return;
+    };
+
+    match mode {
+        MaMode::Auto => {}
+        MaMode::Off => {
+            if let Some(ls) = series_arr[primary_idx]
+                .as_object_mut()
+                .and_then(|o| o.get_mut("lineStyle"))
+                .and_then(|l| l.as_object_mut())
+            {
+                ls.insert("opacity".into(), json!(0.95));
+                ls.insert("width".into(), json!(1.8));
+            }
+        }
+        MaMode::Window(win) => {
+            if win < 2 {
+                return;
+            }
+            let raw_data = series_arr[primary_idx]
+                .get("data")
+                .and_then(|d| d.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if raw_data.len() < 2 {
+                return;
+            }
+
+            let mut ys: Vec<Option<f64>> = Vec::with_capacity(raw_data.len());
+            let mut xs: Vec<Option<serde_json::Value>> =
+                Vec::with_capacity(raw_data.len());
+            for item in &raw_data {
+                match item {
+                    serde_json::Value::Number(n) => {
+                        ys.push(n.as_f64());
+                        xs.push(None);
+                    }
+                    serde_json::Value::Array(arr) if arr.len() >= 2 => {
+                        xs.push(Some(arr[0].clone()));
+                        ys.push(arr[1].as_f64());
+                    }
+                    _ => {
+                        ys.push(None);
+                        xs.push(None);
+                    }
+                }
+            }
+
+            let mut ma_data: Vec<serde_json::Value> =
+                Vec::with_capacity(raw_data.len());
+            for i in 0..ys.len() {
+                let start = i.saturating_sub(win - 1);
+                let mut sum = 0.0;
+                let mut count = 0usize;
+                for y in ys[start..=i].iter().flatten() {
+                    if y.is_finite() {
+                        sum += *y;
+                        count += 1;
+                    }
+                }
+                let val = if count > 0 {
+                    let avg =
+                        (sum / count as f64 * 10_000.0).round() / 10_000.0;
+                    json!(avg)
+                } else {
+                    serde_json::Value::Null
+                };
+                if let Some(ref x) = xs[i] {
+                    ma_data.push(json!([x, val]));
+                } else {
+                    ma_data.push(val);
+                }
+            }
+
+            if let Some(primary_obj) = series_arr[primary_idx].as_object_mut() {
+                let is_line = primary_obj
+                    .get("type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("line")
+                    == "line";
+                if is_line {
+                    let ls = primary_obj
+                        .entry("lineStyle")
+                        .or_insert_with(|| json!({}));
+                    if let Some(ls_obj) = ls.as_object_mut() {
+                        ls_obj.insert("opacity".into(), json!(0.52));
+                        ls_obj.insert("width".into(), json!(1.25));
+                    }
+                }
+            }
+
+            let label = if is_daily {
+                format!("{win}-day MA")
+            } else {
+                format!("{win}-block MA")
+            };
+            series_arr.push(json!({
+                "name": label,
+                "type": "line",
+                "data": ma_data,
+                "symbol": "none",
+                "smooth": false,
+                "lineStyle": { "color": "#ffffff", "width": 2.0 },
+                "itemStyle": { "color": "#ffffff" },
+                "z": 4
+            }));
+        }
+    }
 }
 
 /// Switch the left value axis to a logarithmic scale.
@@ -2785,15 +2965,17 @@ mod tests {
         );
     }
 
-    /// Below two years the labels are days, where nobody reads the axis as
-    /// calendar boundaries. Aligning there would thin a 3M chart to three
-    /// labels for no gain, so the span floor has to hold.
+    /// Below ~6 months (200 days) the labels are days, where nobody reads the
+    /// axis as calendar boundaries. Aligning there would thin a 3M chart to
+    /// three labels for no gain, so the span floor has to hold.
     #[test]
     fn calendar_ticks_are_declined_on_short_and_non_date_axes() {
         assert!(calendar_tick_indices(&daily_categories("2025-01-01", 90))
             .is_none());
-        assert!(calendar_tick_indices(&daily_categories("2024-01-01", 730))
+        assert!(calendar_tick_indices(&daily_categories("2025-01-01", 200))
             .is_none());
+        assert!(calendar_tick_indices(&daily_categories("2025-01-01", 365))
+            .is_some());
         assert!(calendar_tick_indices(&[]).is_none());
         // The weekday and fee-bucket axes are words, not dates.
         let words: Vec<String> = ["Mon", "Tue", "Wed"]
@@ -3746,13 +3928,13 @@ mod tests {
             ["2026-06-13".into(), "2026-09-11".into()].into();
         assert_eq!(date_label_sentinel(&quarter), DATE_LABEL_DAY_MONTH);
 
-        // Two years exactly stays day-level; past it, months.
-        let two_years: Vec<String> =
-            ["2024-09-11".into(), "2026-09-10".into()].into();
-        assert_eq!(date_label_sentinel(&two_years), DATE_LABEL_DAY_MONTH);
-        let over: Vec<String> =
-            ["2024-09-11".into(), "2026-10-11".into()].into();
-        assert_eq!(date_label_sentinel(&over), DATE_LABEL_MONTH_YEAR);
+        // 200 days stays day-level; past it (e.g. 1Y), calendar months.
+        let six_months: Vec<String> =
+            ["2026-01-01".into(), "2026-07-20".into()].into();
+        assert_eq!(date_label_sentinel(&six_months), DATE_LABEL_DAY_MONTH);
+        let one_year: Vec<String> =
+            ["2025-12-11".into(), "2026-12-11".into()].into();
+        assert_eq!(date_label_sentinel(&one_year), DATE_LABEL_MONTH_YEAR);
 
         // Empty or unparseable must not panic, and falls back to day level.
         assert_eq!(date_label_sentinel(&[]), DATE_LABEL_DAY_MONTH);
@@ -5235,5 +5417,25 @@ mod tests {
         let chart = network::block_fullness_histogram_from_buckets(&buckets);
         let series = chart.get("series").unwrap().as_array().unwrap();
         assert!(!series.is_empty());
+    }
+
+    #[test]
+    fn apply_moving_average_replaces_existing_ma_and_strips_on_off() {
+        let mut opt = json!({
+            "series": [
+                {"name": "Avg Tx Count", "type": "line", "data": [10.0, 20.0, 30.0, 40.0]},
+                {"name": "7-day MA", "type": "line", "data": [10.0, 15.0, 20.0, 25.0]}
+            ]
+        });
+        apply_moving_average(&mut opt, MaMode::Window(3), true);
+        let series = opt["series"].as_array().unwrap();
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[1]["name"], "3-day MA");
+        assert_eq!(series[1]["data"], json!([10.0, 15.0, 20.0, 30.0]));
+
+        apply_moving_average(&mut opt, MaMode::Off, true);
+        let series = opt["series"].as_array().unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0]["name"], "Avg Tx Count");
     }
 }

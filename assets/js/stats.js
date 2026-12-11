@@ -66,6 +66,7 @@
                         // Re-check: user may have scrolled back before timeout
                         if (el._lazyVisible || !el._chart) return;
                         if (el._resizeObs) { el._resizeObs.disconnect(); el._resizeObs = null; }
+                        if (el._zoomTimer) { clearTimeout(el._zoomTimer); el._zoomTimer = null; }
                         el._chart.dispose();
                         el._chart = null;
                         el._lastOptionJson = null;
@@ -814,7 +815,35 @@
                 // Re-activate the zoom brush after Reset-zoom (restore) fires,
                 // which otherwise leaves the chart in a click-to-open-but-
                 // can't-zoom state until the user clicks the toolbox zoom icon.
-                el._chart.on('restore', activateZoomBrush);
+                el._chart.on('restore', function() {
+                    activateZoomBrush();
+                    var h = chartZoomHandlers[el.id];
+                    if (typeof h === 'function') {
+                        try { h(0, 100, NaN, NaN); } catch (_) {}
+                    }
+                });
+
+                // Throttled ECharts dataZoom -> WASM bridge so single-chart
+                // Key Facts and Hero stat readout follow the zoomed window live.
+                el._chart.on('datazoom', function() {
+                    if (typeof chartZoomHandlers[el.id] !== 'function') return;
+                    if (el._zoomTimer) clearTimeout(el._zoomTimer);
+                    el._zoomTimer = setTimeout(function() {
+                        el._zoomTimer = null;
+                        var h = chartZoomHandlers[el.id];
+                        if (typeof h !== 'function' || !el._chart) return;
+                        try {
+                            var opt = el._chart.getOption();
+                            var dz = opt && opt.dataZoom && opt.dataZoom[0];
+                            if (!dz) return;
+                            var sPct = typeof dz.start === 'number' && isFinite(dz.start) ? dz.start : 0;
+                            var ePct = typeof dz.end === 'number' && isFinite(dz.end) ? dz.end : 100;
+                            var sVal = typeof dz.startValue === 'number' && isFinite(dz.startValue) ? dz.startValue : NaN;
+                            var eVal = typeof dz.endValue === 'number' && isFinite(dz.endValue) ? dz.endValue : NaN;
+                            h(sPct, ePct, sVal, eVal);
+                        } catch (_) {}
+                    }, 60);
+                });
             }
 
             // Bind DOM mousedown/mouseup click detection once per persistent DOM
@@ -907,6 +936,7 @@
         if (!el) return;
         _pendingChartUpdates.delete(el);
         if (el._resizeObs) { el._resizeObs.disconnect(); el._resizeObs = null; }
+        if (el._zoomTimer) { clearTimeout(el._zoomTimer); el._zoomTimer = null; }
         if (el._chart) { el._chart.dispose(); el._chart = null; }
         if (_enterObserver) _enterObserver.unobserve(el);
         if (_exitObserver) _exitObserver.unobserve(el);
@@ -3796,31 +3826,201 @@
         }
         setTimeout(_tryHashScroll, 800);
     }
-    // CSV export: extract data from an ECharts instance and trigger download.
-    // PNG export for the single-chart view. The ECharts toolbox is hidden
-    // below 640px by applyMobileAdjustments, so on a phone this is the only
-    // image export that exists.
-    window.downloadChartPNG = function(chartId, title) {
+    // Registry of active single-chart dataZoom callbacks (chartId -> fn).
+    var chartZoomHandlers = Object.create(null);
+
+    window.registerChartZoomHandler = function(chartId, fn) {
+        if (!chartId || typeof fn !== 'function') return;
+        chartZoomHandlers[chartId] = fn;
+    };
+
+    window.unregisterChartZoomHandler = function(chartId) {
+        if (!chartId) return;
+        delete chartZoomHandlers[chartId];
+    };
+
+    window.resetChartZoom = function(chartId) {
         var el = document.getElementById(chartId);
         if (!el || !el._chart) return;
-        var url = el._chart.getDataURL({
+        try {
+            el._chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+            if (window.innerWidth >= 640) {
+                el._chart.dispatchAction({
+                    type: 'takeGlobalCursor',
+                    key: 'dataZoomSelect',
+                    dataZoomSelectActive: true
+                });
+            }
+        } catch (_) {}
+        var h = chartZoomHandlers[chartId];
+        if (typeof h === 'function') {
+            try { h(0, 100, NaN, NaN); } catch (_) {}
+        }
+    };
+
+    function triggerDownloadUrl(url, filename) {
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    }
+
+    function fmtTipCommas(n) {
+        return String(Math.floor(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+
+    // PNG export for charts. When `metaJson` is supplied (single-chart view),
+    // composites a publication-ready 2x header (title, latest reading, active
+    // range/scale/MA/compare pill) and footer (wehodlbtc.com canonical path +
+    // own-node verification + tip height) onto an offscreen canvas.
+    window.downloadChartPNG = function(chartId, title, metaJson) {
+        var el = document.getElementById(chartId);
+        if (!el || !el._chart) return;
+        var chartUrl = el._chart.getDataURL({
             type: 'png',
             pixelRatio: 2,
             backgroundColor: '#0d2137'
         });
-        // Prefixed, because a saved chart travels: it gets pasted into a
-        // thread with no link back, and the filename is the only thing on it
-        // that says where it came from. The toolbox's save tool did this and
-        // this replaced it, so dropping the prefix would have been a quiet
-        // regression rather than a change anyone decided on.
-        var name = (title || 'chart').replace(/[^a-z0-9]+/gi, '-')
-            .replace(/^-|-$/g, '').toLowerCase();
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = 'wehodlbtc_' + name + '.png';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        var meta = null;
+        if (typeof metaJson === 'string' && metaJson.length > 0) {
+            try { meta = JSON.parse(metaJson); } catch (_) { meta = null; }
+        }
+        var slugOrName = (meta && meta.slug)
+            ? String(meta.slug).replace(/[^a-z0-9-]+/gi, '-').toLowerCase()
+            : (title || 'chart').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+        var filename = 'wehodlbtc_' + slugOrName + '.png';
+
+        if (!meta) {
+            triggerDownloadUrl(chartUrl, filename);
+            return;
+        }
+
+        var img = new Image();
+        img.onerror = function() {
+            triggerDownloadUrl(chartUrl, filename);
+        };
+        img.onload = function() {
+            try {
+                var W = img.width;
+                var H = img.height;
+                var padX = 36;
+                var headerH = 112;
+                var footerH = 68;
+                var canvas = document.createElement('canvas');
+                canvas.width = W;
+                canvas.height = headerH + H + footerH;
+                var ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    triggerDownloadUrl(chartUrl, filename);
+                    return;
+                }
+
+                // Base background
+                ctx.fillStyle = '#0d2137';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Top header bar
+                ctx.fillStyle = '#091829';
+                ctx.fillRect(0, 0, W, headerH);
+                ctx.fillStyle = 'rgba(255,255,255,0.10)';
+                ctx.fillRect(0, headerH - 2, W, 2);
+
+                // Left accent stripe on header
+                ctx.fillStyle = '#f7931a';
+                ctx.fillRect(0, 0, 8, headerH);
+
+                // Chart title
+                ctx.fillStyle = '#f8fafc';
+                ctx.font = '600 32px Inter, system-ui, -apple-system, sans-serif';
+                ctx.textBaseline = 'middle';
+                var titleText = String(title || 'Bitcoin Chart');
+                var hasLatest = meta.latest && String(meta.latest).length > 0;
+                ctx.fillText(titleText, padX, hasLatest ? 42 : headerH / 2);
+
+                // Optional latest hero reading + delta under title
+                if (hasLatest) {
+                    var statLine = 'Latest: ' + String(meta.latest);
+                    if (meta.delta) statLine += ' (' + String(meta.delta) + ')';
+                    if (meta.zoomed) statLine += '  ·  Zoomed window';
+                    ctx.fillStyle = '#f7931a';
+                    ctx.font = '600 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+                    ctx.fillText(statLine, padX, 82);
+                }
+
+                // Right context pill (range · resolution · scale · MA · compare)
+                var parts = [];
+                if (meta.range) parts.push(String(meta.range));
+                if (meta.resolution) parts.push(String(meta.resolution));
+                if (meta.scale) parts.push(String(meta.scale));
+                if (meta.ma) parts.push(String(meta.ma));
+                if (meta.compare) parts.push('+ ' + String(meta.compare));
+                var pillText = parts.join('  ·  ');
+                if (pillText) {
+                    ctx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+                    var tw = ctx.measureText(pillText).width;
+                    var pillW = tw + 32;
+                    var pillH = 40;
+                    var pillX = Math.max(padX + 240, W - padX - pillW);
+                    var pillY = (headerH - pillH) / 2;
+                    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+                    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    if (typeof ctx.roundRect === 'function') {
+                        ctx.roundRect(pillX, pillY, pillW, pillH, 20);
+                    } else {
+                        ctx.rect(pillX, pillY, pillW, pillH);
+                    }
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.fillStyle = 'rgba(248,250,252,0.88)';
+                    ctx.fillText(pillText, pillX + 16, headerH / 2 + 1);
+                }
+
+                // Chart bitmap
+                ctx.drawImage(img, 0, headerH);
+
+                // Footer bar
+                var footY = headerH + H;
+                ctx.fillStyle = '#081523';
+                ctx.fillRect(0, footY, W, footerH);
+                ctx.fillStyle = 'rgba(255,255,255,0.10)';
+                ctx.fillRect(0, footY, W, 2);
+
+                ctx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+                ctx.textBaseline = 'middle';
+                var footMid = footY + footerH / 2 + 1;
+                var brand = 'wehodlbtc.com';
+                ctx.fillStyle = '#f7931a';
+                ctx.fillText(brand, padX, footMid);
+                var brandW = ctx.measureText(brand).width;
+                ctx.fillStyle = 'rgba(248,250,252,0.58)';
+                ctx.font = '500 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+                var routePath = '/observatory/chart/' + slugOrName;
+                ctx.fillText(routePath, padX + brandW, footMid);
+
+                var rightParts = ['Verified from my own Bitcoin node'];
+                if (typeof meta.tipHeight === 'number' && meta.tipHeight > 0) {
+                    rightParts.push('Tip #' + fmtTipCommas(meta.tipHeight));
+                }
+                if (meta.dateUtc) {
+                    rightParts.push(String(meta.dateUtc) + ' UTC');
+                }
+                var rightText = rightParts.join('  ·  ');
+                var rw = ctx.measureText(rightText).width;
+                if (W - padX - rw > padX + brandW + ctx.measureText(routePath).width + 24) {
+                    ctx.fillStyle = 'rgba(248,250,252,0.58)';
+                    ctx.fillText(rightText, W - padX - rw, footMid);
+                }
+
+                triggerDownloadUrl(canvas.toDataURL('image/png'), filename);
+            } catch (_) {
+                triggerDownloadUrl(chartUrl, filename);
+            }
+        };
+        img.src = chartUrl;
     };
 
     // JSON export, for anyone who would otherwise parse our CSV. Same series

@@ -33,7 +33,31 @@ pub struct Point {
     pub idx: usize,
 }
 
-/// Figures for one chart over the selected range.
+/// Active ECharts `datazoom` slice passed from the chart canvas so Key Facts
+/// follow the reader's zoomed window in real time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoomWindow {
+    /// Start percentage in `0.0..=100.0`.
+    pub start_pct: f64,
+    /// End percentage in `0.0..=100.0`.
+    pub end_pct: f64,
+    /// Exact start axis value when ECharts supplies it (millisecond timestamp
+    /// on a time axis, or 0-based category index on a category axis).
+    pub start_value: Option<f64>,
+    /// Exact end axis value when ECharts supplies it.
+    pub end_value: Option<f64>,
+}
+
+impl ZoomWindow {
+    /// True when the slider or brush is narrowed inside the full range.
+    pub fn is_active(self) -> bool {
+        let s = self.start_pct.clamp(0.0, 100.0);
+        let e = self.end_pct.clamp(0.0, 100.0);
+        (s > 0.05 || e < 99.95) && e > s
+    }
+}
+
+/// Figures for one chart over the selected range (or zoomed window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kpis {
     /// A single series against time: the common case.
@@ -43,6 +67,11 @@ pub enum Kpis {
         low: Point,
         first: f64,
         last: f64,
+        /// The final plotted point in the active window (for `Latest: YYYY-MM-DD`).
+        last_point: Point,
+        /// Empirical percentile rank (0..=100) of `last` within the active
+        /// window (`count(y <= last) / observations * 100`, rounded).
+        percentile: u8,
         observations: usize,
         /// `xAxis.data` when the chart uses a category axis, so the caller can
         /// label the peak and low. Empty for a time axis, where `Point::x`
@@ -246,14 +275,49 @@ pub fn compute(
     unit: Unit,
     points_are_interval_totals: bool,
 ) -> Kpis {
-    compute_axis(option_json, shape, unit, points_are_interval_totals, 0)
+    compute_axis_windowed(
+        option_json,
+        shape,
+        unit,
+        points_are_interval_totals,
+        0,
+        None,
+    )
+}
+
+/// Key figures for the metric's own axis restricted to an active zoom window.
+pub fn compute_windowed(
+    option_json: &str,
+    shape: Shape,
+    unit: Unit,
+    points_are_interval_totals: bool,
+    zoom: Option<ZoomWindow>,
+) -> Kpis {
+    compute_axis_windowed(
+        option_json,
+        shape,
+        unit,
+        points_are_interval_totals,
+        0,
+        zoom,
+    )
 }
 
 /// Key figures for a cumulative stock chart (e.g. live UTXO set BTC balances),
 /// where summing consecutive block/day snapshots is meaningless so both range
 /// totals and range-summed band ranking are disabled.
 pub fn compute_stock(option_json: &str, shape: Shape, unit: Unit) -> Kpis {
-    compute_axis_inner(option_json, shape, unit, false, 0, true)
+    compute_axis_inner(option_json, shape, unit, false, 0, true, None)
+}
+
+/// Windowed variant of [`compute_stock`].
+pub fn compute_stock_windowed(
+    option_json: &str,
+    shape: Shape,
+    unit: Unit,
+    zoom: Option<ZoomWindow>,
+) -> Kpis {
+    compute_axis_inner(option_json, shape, unit, false, 0, true, zoom)
 }
 
 /// Key figures for one axis of a chart.
@@ -279,6 +343,27 @@ pub fn compute_axis(
         points_are_interval_totals,
         axis,
         false,
+        None,
+    )
+}
+
+/// Windowed variant of [`compute_axis`].
+pub fn compute_axis_windowed(
+    option_json: &str,
+    shape: Shape,
+    unit: Unit,
+    points_are_interval_totals: bool,
+    axis: u64,
+    zoom: Option<ZoomWindow>,
+) -> Kpis {
+    compute_axis_inner(
+        option_json,
+        shape,
+        unit,
+        points_are_interval_totals,
+        axis,
+        false,
+        zoom,
     )
 }
 
@@ -289,6 +374,7 @@ fn compute_axis_inner(
     points_are_interval_totals: bool,
     axis: u64,
     is_stock: bool,
+    zoom: Option<ZoomWindow>,
 ) -> Kpis {
     // An empty option is what every caller passes while its data is in
     // flight, so it means "not yet" rather than "nothing to show".
@@ -301,17 +387,6 @@ fn compute_axis_inner(
     let Some(series) = opt.get("series").and_then(|s| s.as_array()) else {
         return Kpis::Unavailable;
     };
-    // Only what the metric itself plots. A price overlay, a chain-size
-    // overlay and a comparison series all sit on the right axis, and all
-    // three are something laid beside the metric rather than part of it.
-    //
-    // This is what `bands` got wrong: it summed every series, so switching on
-    // the price overlay added the dollar price to "latest total" on a stacked
-    // chart and counted it as an extra band. Wrong before compare existed and
-    // wrong more often afterwards, since a stacked absolute chart accepts a
-    // comparison. Filtering here rather than in each branch, because the rule
-    // is the same for all three and a fourth right-axis occupant would
-    // otherwise have to remember it.
     let series: Vec<serde_json::Value> = series
         .iter()
         .filter(|s| {
@@ -323,28 +398,85 @@ fn compute_axis_inner(
         return Kpis::Unavailable;
     }
 
+    let active_zoom = zoom.filter(|z| z.is_active());
+
     match shape {
         Shape::Donut | Shape::Histogram => categorical(&opt, &series),
-        // A gauge carries one value against a band. There is no average, no
-        // extreme and no set of categories to concentrate, so reading it as a
-        // one-slice donut produced "largest: Moderate, 100.0% of total, 1
-        // entries": all three figures describe the widget.
         Shape::Gauge => Kpis::NotSummarizable,
         Shape::StackedAbsolute | Shape::StackedPercent => bands(
+            &opt,
             &series,
             x_axis_is_time(&opt),
             unit,
             shape,
             points_are_interval_totals,
             is_stock,
+            active_zoom,
         ),
-        _ => single_series(&opt, &series),
+        _ => single_series(&opt, &series, active_zoom),
     }
+}
+
+/// Filter a chronological vector of points to an active [`ZoomWindow`].
+fn filter_points_for_zoom(
+    pts: Vec<Point>,
+    x_is_time: bool,
+    axis_len: usize,
+    zoom: Option<ZoomWindow>,
+) -> Vec<Point> {
+    let Some(z) = zoom.filter(|z| z.is_active()) else {
+        return pts;
+    };
+    if pts.is_empty() {
+        return pts;
+    }
+    let s_pct = z.start_pct.clamp(0.0, 100.0) / 100.0;
+    let e_pct = z.end_pct.clamp(0.0, 100.0) / 100.0;
+
+    if x_is_time {
+        if let (Some(lo), Some(hi)) = (z.start_value, z.end_value) {
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            return pts
+                .into_iter()
+                .filter(|p| p.x.is_some_and(|x| x >= lo - 1.0 && x <= hi + 1.0))
+                .collect();
+        }
+        let mut xs = pts.iter().filter_map(|p| p.x);
+        if let Some(first_x) = xs.next() {
+            let (min_x, max_x) = xs
+                .fold((first_x, first_x), |(mn, mx), x| (mn.min(x), mx.max(x)));
+            let span = (max_x - min_x).max(0.0);
+            let lo = min_x + span * s_pct;
+            let hi = min_x + span * e_pct;
+            return pts
+                .into_iter()
+                .filter(|p| p.x.is_some_and(|x| x >= lo - 1.0 && x <= hi + 1.0))
+                .collect();
+        }
+    }
+
+    // Category axis (or non-time fallback): slice by 0-based index.
+    let (lo_idx, hi_idx) =
+        if let (Some(lo), Some(hi)) = (z.start_value, z.end_value) {
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            (lo.floor().max(0.0) as usize, hi.ceil().max(0.0) as usize)
+        } else {
+            let max_idx = pts.iter().map(|p| p.idx).max().unwrap_or(0);
+            let denom = axis_len.saturating_sub(1).max(max_idx) as f64;
+            (
+                (denom * s_pct).floor().max(0.0) as usize,
+                (denom * e_pct).ceil().max(0.0) as usize,
+            )
+        };
+    pts.into_iter()
+        .filter(|p| p.idx >= lo_idx && p.idx <= hi_idx)
+        .collect()
 }
 
 fn single_series(
     opt: &serde_json::Value,
     series: &[serde_json::Value],
+    zoom: Option<ZoomWindow>,
 ) -> Kpis {
     let x_is_time = x_axis_is_time(opt);
     // Prefer series that measure something; fall back to everything, so a
@@ -364,34 +496,10 @@ fn single_series(
     if metric.is_empty() {
         return Kpis::Unavailable;
     }
-    // Several series on one axis are one of two different things, and a plain
-    // line chart can be either: `batching` plots two measurements.
-    //
-    // - **One measurement split for rendering.** `diff-adjustment` draws
-    //   "Harder" and "Easier" as separate series so the bars can be coloured
-    //   by sign. Every retarget belongs to exactly one of them, so their x
-    //   positions are **disjoint** and concatenating reconstructs the single
-    //   series the reader sees. Reading only the first excluded every easing
-    //   retarget and made the low unable to go negative.
-    //
-    // - **Several measurements at the same x.** `batching` plots inputs per
-    //   transaction and outputs per transaction, both at every block.
-    //   Concatenating averages two different quantities into one number and
-    //   counts every x twice: the rail reported 8,622 observations across
-    //   4,321 blocks and a change that described neither series.
-    //
-    // Disjoint x separates the two, and it is a property of the data rather
-    // than of a series' name or position, which is why it can be decided
-    // here. Where they overlap there is no single honest answer, so the rail
-    // says nothing rather than blending them. Phase 2 replaces this with
-    // named measurements, at which point both cases report properly.
     if metric.len() > 1 {
         let mut seen = std::collections::HashSet::new();
         let concurrent = metric.iter().any(|s| {
             series_points(s, x_is_time).iter().any(|p| {
-                // Keyed on x where the axis carries it and on position
-                // otherwise, with the discriminant in the key so a bit
-                // pattern can never collide with an index.
                 let key = match p.x {
                     Some(x) => (true, x.to_bits()),
                     None => (false, p.idx as u64),
@@ -407,13 +515,6 @@ fn single_series(
         .iter()
         .flat_map(|s| series_points(s, x_is_time))
         .collect();
-    // Chronological, not concatenated.
-    //
-    // A metric split for rendering arrives as all of one series then all of
-    // the other, and `first`/`last` read that order. On difficulty adjustment
-    // that made "change" the distance from the first rise to the last fall: a
-    // real sequence of -10, +20, -10, +20 reported -30 instead of +30.
-    // Sorting by x restores the order the reader sees.
     if metric.len() > 1 {
         pts.sort_by(|a, b| match (a.x, b.x) {
             (Some(x), Some(y)) => {
@@ -422,56 +523,63 @@ fn single_series(
             _ => a.idx.cmp(&b.idx),
         });
     }
+    let labels = axis_labels(opt);
+    let pts = filter_points_for_zoom(pts, x_is_time, labels.len(), zoom);
     if pts.is_empty() {
         return Kpis::Unavailable;
     }
 
     let sum: f64 = pts.iter().map(|p| p.y).sum();
     let average = sum / pts.len() as f64;
-    // `fold` rather than `max_by` so the first of equal extremes wins
-    // deterministically, which keeps the reported date stable across renders.
     let peak = pts
         .iter()
         .fold(pts[0], |a, b| if b.y > a.y { *b } else { a });
     let low = pts
         .iter()
         .fold(pts[0], |a, b| if b.y < a.y { *b } else { a });
+    let last_point = pts[pts.len() - 1];
+    let le_count = pts.iter().filter(|p| p.y <= last_point.y).count();
+    let percentile = ((le_count as f64 / pts.len() as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8;
 
     Kpis::Series {
         average,
         peak,
         low,
         first: pts[0].y,
-        last: pts[pts.len() - 1].y,
+        last: last_point.y,
+        last_point,
+        percentile,
         observations: pts.len(),
-        axis_labels: axis_labels(opt),
+        axis_labels: labels,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bands(
+    opt: &serde_json::Value,
     series: &[serde_json::Value],
     x_is_time: bool,
     unit: Unit,
     shape: Shape,
     points_are_interval_totals: bool,
     is_stock: bool,
+    zoom: Option<ZoomWindow>,
 ) -> Kpis {
-    // Two readings per band: its value at the last point, which is what the
-    // chart's right edge shows, and its sum across the window, which is what
-    // the rail's heading promises. Bands with no data are skipped rather than
-    // counted as zero.
+    let labels_len = axis_labels(opt).len();
     let mut latest: Vec<(String, f64)> = Vec::new();
     let mut summed: Vec<(String, f64)> = Vec::new();
     let mut observations = 0usize;
-    // Which x positions any band actually reached, so the average divides by
-    // the points that exist rather than by the longest band's length.
-    // `series_points` enumerates before it filters, so a null leaves a gap in
-    // `idx` rather than shifting every later point one place left, and a band
-    // that is absent at one x does not make the stack absent there.
     let mut filled: std::collections::BTreeSet<usize> =
         std::collections::BTreeSet::new();
     for s in series {
-        let pts = series_points(s, x_is_time);
+        let pts = filter_points_for_zoom(
+            series_points(s, x_is_time),
+            x_is_time,
+            labels_len,
+            zoom,
+        );
         if pts.is_empty() {
             continue;
         }
@@ -1263,5 +1371,89 @@ mod tests {
             compute_axis(json, Shape::Line, Unit::Count, true, 1),
             Kpis::Unavailable
         ));
+    }
+
+    #[test]
+    fn windowed_kpis_slice_category_axis_by_index_and_update_percentile() {
+        let json = r#"{
+            "xAxis": {"type": "category", "data": ["2026-01-01","2026-01-02","2026-01-03","2026-01-04","2026-01-05"]},
+            "series": [{"name": "Tx Count", "data": [100, 200, 500, 300, 400]}]
+        }"#;
+        let zoom = ZoomWindow {
+            start_pct: 25.0,
+            end_pct: 75.0,
+            start_value: Some(1.0),
+            end_value: Some(3.0),
+        };
+        match compute_windowed(
+            json,
+            Shape::Line,
+            Unit::Count,
+            false,
+            Some(zoom),
+        ) {
+            Kpis::Series {
+                average,
+                peak,
+                low,
+                first,
+                last,
+                last_point,
+                percentile,
+                observations,
+                ..
+            } => {
+                assert_eq!(observations, 3);
+                assert!((average - (200.0 + 500.0 + 300.0) / 3.0).abs() < 1e-9);
+                assert_eq!(peak.y, 500.0);
+                assert_eq!(peak.idx, 2);
+                assert_eq!(low.y, 200.0);
+                assert_eq!(low.idx, 1);
+                assert_eq!(first, 200.0);
+                assert_eq!(last, 300.0);
+                assert_eq!(last_point.idx, 3);
+                // 200 and 300 are <= 300 out of 3 points => 67%
+                assert_eq!(percentile, 67);
+            }
+            other => panic!("expected Series, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn windowed_kpis_slice_time_axis_and_bands() {
+        let json = r#"{
+            "xAxis": {"type": "time"},
+            "series": [
+                {"name": "A", "data": [[1000, 10], [2000, 20], [3000, 30], [4000, 40]]},
+                {"name": "B", "data": [[1000, 5], [2000, 50], [3000, 5], [4000, 5]]}
+            ]
+        }"#;
+        let zoom = ZoomWindow {
+            start_pct: 30.0,
+            end_pct: 70.0,
+            start_value: Some(2000.0),
+            end_value: Some(3000.0),
+        };
+        match compute_windowed(
+            json,
+            Shape::StackedAbsolute,
+            Unit::Count,
+            true,
+            Some(zoom),
+        ) {
+            Kpis::Bands {
+                total_range,
+                total_latest,
+                dominant,
+                observations,
+                ..
+            } => {
+                assert_eq!(observations, 2);
+                assert_eq!(total_range, Some(20.0 + 30.0 + 50.0 + 5.0));
+                assert_eq!(total_latest, 35.0);
+                assert_eq!(dominant, "B");
+            }
+            other => panic!("expected Bands, got {other:?}"),
+        }
     }
 }
