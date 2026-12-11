@@ -1039,7 +1039,7 @@ pub fn BlockDetailModal() -> impl IntoView {
             // Transaction detail modal (Transaction Anatomy Inspector)
             <div id="tx-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-2.5 sm:p-5" style="z-index: 10001">
                 <div class="absolute inset-0 bg-black/70 backdrop-blur-[2px]" onclick="closeTxDetail()"></div>
-                <div class="bd-modal-scroll relative bg-[#0d2137] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.68)] w-full max-w-[780px] max-h-[88vh] overflow-y-auto overflow-x-hidden">
+                <div class="bd-modal-scroll relative bg-[#0d2137] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.68)] w-full max-w-[780px] xl:max-w-[860px] 2xl:max-w-[920px] max-h-[88vh] overflow-y-auto overflow-x-hidden">
                     <div class="sticky top-0 z-10 flex items-center justify-between px-4 sm:px-6 py-3 bg-[#0d2137]/95 backdrop-blur-sm border-b border-white/10">
                         <span id="tx-detail-title" class="text-white font-semibold tracking-tight text-sm sm:text-base">"Transaction Anatomy"</span>
                         <button

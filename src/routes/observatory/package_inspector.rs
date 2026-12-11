@@ -741,7 +741,7 @@ pub(super) fn PackageTreeInspectorModal(
                     on:click=move |_| set_open.set(false)
                 >
                     <div
-                        class="w-full max-w-5xl max-h-[92vh] flex flex-col bg-[#071320] border border-white/12 rounded-2xl shadow-2xl text-white/85 overflow-hidden"
+                        class="w-full max-w-5xl xl:max-w-6xl 2xl:max-w-7xl max-h-[92vh] flex flex-col bg-[#071320] border border-white/12 rounded-2xl shadow-2xl text-white/85 overflow-hidden"
                         on:click=move |ev| ev.stop_propagation()
                     >
                         // Calm Header (title + single shape pill + selected tx & effective rate)
