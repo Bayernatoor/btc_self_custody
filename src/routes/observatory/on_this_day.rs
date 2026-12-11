@@ -375,52 +375,59 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
     }
 }
 
-/// On This Day page. Reads the initial date from the `?date=MM-DD` query param
-/// (defaults to today) and fetches per-year data. Supports day navigation, a date
-/// picker, and a Notable Dates dropdown that scrolls to the relevant year card.
+/// Parse `?date=` (either `MM-DD` or ISO `YYYY-MM-DD`) and optional `?year=YYYY`.
+fn parse_almanac_query(
+    date_param: Option<String>,
+    year_param: Option<String>,
+    default_date: String,
+) -> (String, Option<u32>) {
+    let explicit_year = year_param.and_then(|s| s.parse::<u32>().ok());
+    if let Some(raw) = date_param {
+        let b = raw.as_bytes();
+        // Full ISO YYYY-MM-DD
+        if b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b[0..4].iter().all(u8::is_ascii_digit)
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[8..10].iter().all(u8::is_ascii_digit)
+        {
+            let yr = explicit_year.or_else(|| raw[0..4].parse::<u32>().ok());
+            return (raw[5..10].to_string(), yr);
+        }
+        // Canonical MM-DD
+        if b.len() == 5
+            && b[2] == b'-'
+            && b[0..2].iter().all(u8::is_ascii_digit)
+            && b[3..5].iter().all(u8::is_ascii_digit)
+        {
+            return (raw, explicit_year);
+        }
+    }
+    (default_date, explicit_year)
+}
+
+/// On This Day page. Reads the initial date from the `?date=MM-DD` (or
+/// `?date=YYYY-MM-DD`) query param (defaults to today) and fetches per-year
+/// data. Supports day navigation, a date picker, and a Notable Dates dropdown
+/// that scrolls to the relevant year card.
 #[component]
 pub fn OnThisDayPage() -> impl IntoView {
     let query = use_query_map();
     let now = chrono::Utc::now();
     let default_date = format!("{:02}-{:02}", now.month(), now.day());
 
-    let initial_date = query
-        .read_untracked()
-        .get("date")
-        .filter(|s| s.len() == 5 && s.contains('-'))
-        .unwrap_or(default_date);
+    let (initial_date, initial_year) = {
+        let q = query.read_untracked();
+        parse_almanac_query(q.get("date"), q.get("year"), default_date)
+    };
 
     let (selected_date, set_selected_date) = signal(initial_date);
     let (sort_by, set_sort_by) = signal("year_desc".to_string());
     #[allow(unused_variables)]
     let (link_copied, set_link_copied) = signal(false);
-
-    // Scroll to year card on initial load (when linked from Hall of Fame)
-    #[cfg(feature = "hydrate")]
-    if let Some(yr) = query
-        .read_untracked()
-        .get("year")
-        .and_then(|s| s.parse::<u32>().ok())
-    {
-        let target_id = format!("year-{yr}");
-        // Delay to allow data to load and render
-        leptos::prelude::set_timeout(
-            move || {
-                if let Some(el) =
-                    leptos::prelude::document().get_element_by_id(&target_id)
-                {
-                    let rect = el.get_bounding_client_rect();
-                    let offset =
-                        leptos::prelude::window().scroll_y().unwrap_or(0.0)
-                            + rect.top()
-                            - 80.0;
-                    leptos::prelude::window()
-                        .scroll_to_with_x_and_y(0.0, offset);
-                }
-            },
-            std::time::Duration::from_millis(800),
-        );
-    }
+    #[allow(unused_variables)]
+    let (pending_scroll_year, set_pending_scroll_year) = signal(initial_year);
 
     let month_day = Signal::derive(move || {
         let d = selected_date.get();
@@ -438,6 +445,36 @@ pub fn OnThisDayPage() -> impl IntoView {
     let data = LocalResource::new(move || {
         let (m, d) = month_day.get();
         async move { fetch_on_this_day(m, d).await.map_err(|e| e.to_string()) }
+    });
+
+    // Scroll to the requested year card as soon as the year list finishes
+    // rendering (works reliably whether the API responds in 50ms or 2s).
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let Some(yr) = pending_scroll_year.get() else {
+            return;
+        };
+        if !matches!(data.get(), Some(Ok(_))) {
+            return;
+        }
+        set_pending_scroll_year.set(None);
+        let target_id = format!("year-{yr}");
+        leptos::prelude::set_timeout(
+            move || {
+                if let Some(el) =
+                    leptos::prelude::document().get_element_by_id(&target_id)
+                {
+                    let rect = el.get_bounding_client_rect();
+                    let offset =
+                        leptos::prelude::window().scroll_y().unwrap_or(0.0)
+                            + rect.top()
+                            - 80.0;
+                    leptos::prelude::window()
+                        .scroll_to_with_x_and_y(0.0, offset);
+                }
+            },
+            std::time::Duration::from_millis(80),
+        );
     });
 
     let display_date = Signal::derive(move || {
@@ -965,5 +1002,34 @@ pub fn OnThisDayPage() -> impl IntoView {
                 }.into_any(),
             }}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_almanac_query;
+
+    #[test]
+    fn parse_almanac_query_handles_month_day_and_full_iso_dates() {
+        assert_eq!(
+            parse_almanac_query(
+                Some("07-19".into()),
+                Some("2026".into()),
+                "12-11".into(),
+            ),
+            ("07-19".to_string(), Some(2026))
+        );
+        assert_eq!(
+            parse_almanac_query(
+                Some("2026-07-19".into()),
+                None,
+                "12-11".into(),
+            ),
+            ("07-19".to_string(), Some(2026))
+        );
+        assert_eq!(
+            parse_almanac_query(Some("invalid".into()), None, "12-11".into(),),
+            ("12-11".to_string(), None)
+        );
     }
 }

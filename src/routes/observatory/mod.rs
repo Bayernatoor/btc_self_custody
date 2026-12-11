@@ -178,10 +178,11 @@ pub fn ObservatoryPage() -> impl IntoView {
         <ObservatoryNav/>
         <section
             class=move || if solo_chart.get() {
-                // Reserve left gutter across all breakpoints so the fixed
-                // `left-0` CHARTS drawer tab (`~36px`) never overlaps the
-                // single-chart card on compact laptops or phones.
-                "max-w-none mx-auto pl-7 pr-2 sm:pl-11 sm:pr-4 lg:pl-12 lg:pr-5 pt-2.5 sm:pt-3.5 pb-12"
+                // Full symmetric width on phones (ChartDrawer tab hides `< sm`
+                // on single-chart routes where the breadcrumb switcher and
+                // Prev/Next handle chart navigation); reserve left gutter from
+                // `sm` up for the fixed `left-0` CHARTS drawer tab.
+                "max-w-none mx-auto px-2.5 sm:pl-11 sm:pr-4 lg:pl-12 lg:pr-5 pt-2.5 sm:pt-3.5 pb-12"
             } else if on_chart_section.get() {
                 "max-w-[1750px] mx-auto pl-7 pr-3 sm:pl-11 sm:pr-4 lg:pl-11 lg:pr-8 xl:pl-12 pt-3.5 xl:pt-5 pb-20 xl:pb-24"
             } else if on_heartbeat.get() {

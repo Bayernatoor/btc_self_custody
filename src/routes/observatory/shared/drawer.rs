@@ -464,11 +464,22 @@ fn drawer_pages() -> Vec<DrawerPage> {
 /// and section. Clicking a chart name scrolls to it. The current page is highlighted.
 #[allow(unused_variables)]
 #[component]
-pub fn ChartDrawer() -> impl IntoView {
+pub fn ChartDrawer(
+    /// Hide the floating left-edge pull tab on narrow mobile screens (`< sm`),
+    /// where the single-chart view already provides a top breadcrumb chart
+    /// switcher and Prev/Next navigation so the chart keeps full phone width.
+    #[prop(default = false)]
+    hide_on_mobile: bool,
+) -> impl IntoView {
     let (open, set_open) = signal(false);
     let (query, set_query) = signal(String::new());
     let location = use_location();
     let navigate = StoredValue::new_local(leptos_router::hooks::use_navigate());
+    let tab_display = if hide_on_mobile {
+        "hidden sm:flex"
+    } else {
+        "flex"
+    };
 
     view! {
         // Toggle tab fixed on the left edge
@@ -499,7 +510,7 @@ pub fn ChartDrawer() -> impl IntoView {
             // The label goes with it: "CHARTS" set vertically needs width
             // this does not have, and a clipped word is worse than none. The
             // icon and the `aria-label` still say what it is.
-            class="fixed left-0 top-1/3 -translate-y-1/4 h-[20vh] min-h-[7rem] w-5 sm:w-8 flex flex-col items-center justify-center gap-2 bg-[#0d2137] border-[3px] border-l-0 border-[#f7931a]/70 hover:border-[#ffa534] rounded-r-lg cursor-pointer hover:bg-[#143050] hover:w-7 sm:hover:w-9 transition-all group shadow-lg shadow-black/30"
+            class=format!("fixed left-0 top-1/3 -translate-y-1/4 h-[20vh] min-h-[7rem] w-5 sm:w-8 {tab_display} flex-col items-center justify-center gap-2 bg-[#0d2137] border-[3px] border-l-0 border-[#f7931a]/70 hover:border-[#ffa534] rounded-r-lg cursor-pointer hover:bg-[#143050] hover:w-7 sm:hover:w-9 transition-all group shadow-lg shadow-black/30")
             on:click=move |_| set_open.set(true)
             title="Chart index"
         >

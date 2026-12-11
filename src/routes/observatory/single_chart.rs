@@ -90,8 +90,8 @@ fn ordinal_pct(p: u8) -> String {
     format!("{p}{suffix}")
 }
 
-/// Turn an ISO `YYYY-MM-DD` label into a direct Almanac permalink so peak and
-/// low dates in Key Facts connect straight to Bitcoin history for that day.
+/// Turn an ISO `YYYY-MM-DD` label into a direct Almanac permalink (`?date=MM-DD&year=YYYY`)
+/// so peak and low dates in Key Facts jump straight to that day and scroll to that year.
 fn almanac_date_href(label: Option<&str>) -> Option<String> {
     let s = label?;
     let b = s.as_bytes();
@@ -102,7 +102,9 @@ fn almanac_date_href(label: Option<&str>) -> Option<String> {
         && b[5..7].iter().all(u8::is_ascii_digit)
         && b[8..10].iter().all(u8::is_ascii_digit)
     {
-        Some(format!("/observatory/almanac?date={s}"))
+        let year = &s[0..4];
+        let md = &s[5..10];
+        Some(format!("/observatory/almanac?date={md}&year={year}"))
     } else {
         None
     }
@@ -1147,73 +1149,74 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         <Link rel="canonical" href=canonical/>
         <crate::extras::schema::JsonLd data=dataset_ld/>
 
-        // Breadcrumb + Category Quick-Switcher + Quiet Resolution + Prev/Next surfing
+        // Breadcrumb + Category Quick-Switcher + Prev/Next surfing (left) & Quiet Resolution (right)
         <div class="mb-2.5 lg:mb-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-            <div class="flex items-center gap-2 relative min-w-0">
-                <a
-                    href=meta.category.page_path()
-                    class="text-white/60 hover:text-[#f7931a] transition-colors shrink-0"
-                >
-                    {meta.category.label()} " charts"
-                </a>
-                <span class="text-white/40 shrink-0">"/"</span>
-                <button
-                    type="button"
-                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 hover:border-[#f7931a]/45 text-white font-medium transition-colors cursor-pointer min-w-0"
-                    aria-expanded=move || switcher_open.get()
-                    on:click=move |_| set_switcher_open.update(|v| *v = !*v)
-                >
-                    <span class="truncate">{meta.title}</span>
-                    <svg class="w-3 h-3 text-white/50 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
-                    </svg>
-                </button>
-                <Show when=move || switcher_open.get()>
-                    <div
-                        class="fixed inset-0 z-30"
-                        on:click=move |_| set_switcher_open.set(false)
-                    ></div>
-                    <div class="absolute top-full left-0 mt-1.5 w-64 max-h-80 overflow-y-auto bg-[#0b1d30] border border-white/15 rounded-xl p-1.5 shadow-2xl shadow-black/60 z-40">
-                        <p class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-white/45">
-                            {meta.category.label()} " charts (" {category_charts.len()} ")"
-                        </p>
-                        {category_charts.iter().map(|c| {
-                            let is_cur = c.slug == meta.slug;
-                            view! {
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <div class="flex items-center gap-2 relative min-w-0">
+                    <a
+                        href=meta.category.page_path()
+                        class="text-white/85 hover:text-[#f7931a] transition-colors shrink-0 font-medium"
+                    >
+                        {meta.category.label()} " charts"
+                    </a>
+                    <span class="text-white/55 shrink-0">"/"</span>
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 hover:border-[#f7931a]/50 text-white font-medium transition-colors cursor-pointer min-w-0"
+                        aria-expanded=move || switcher_open.get()
+                        on:click=move |_| set_switcher_open.update(|v| *v = !*v)
+                    >
+                        <span class="truncate">{meta.title}</span>
+                        <svg class="w-3.5 h-3.5 text-white/80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
+                        </svg>
+                    </button>
+                    <Show when=move || switcher_open.get()>
+                        <div
+                            class="fixed inset-0 z-30"
+                            on:click=move |_| set_switcher_open.set(false)
+                        ></div>
+                        <div class="absolute top-full left-0 mt-1.5 w-72 max-h-80 overflow-y-auto bg-[#0b1d30] border border-white/20 rounded-xl p-1.5 shadow-2xl shadow-black/60 z-40">
+                            <p class="px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wider text-white/80">
+                                {meta.category.label()} " charts (" {category_charts.len()} ")"
+                            </p>
+                            {category_charts.iter().map(|c| {
+                                let is_cur = c.slug == meta.slug;
+                                view! {
+                                    <a
+                                        href=format!("/observatory/chart/{}", c.slug)
+                                        class=if is_cur {
+                                            "flex items-center justify-between px-2.5 py-1.5 rounded-lg text-sm bg-[#f7931a]/15 text-[#f7931a] font-semibold"
+                                        } else {
+                                            "flex items-center justify-between px-2.5 py-1.5 rounded-lg text-sm text-white/90 hover:bg-white/[0.08] hover:text-white transition-colors"
+                                        }
+                                        on:click=move |_| set_switcher_open.set(false)
+                                    >
+                                        <span class="truncate">{c.title}</span>
+                                        {(!is_cur).then(|| view! { <span class="text-white/55 ml-2 shrink-0">"->"</span> })}
+                                    </a>
+                                }
+                            }).collect_view()}
+                            <div class="mt-1 pt-1 border-t border-white/10">
                                 <a
-                                    href=format!("/observatory/chart/{}", c.slug)
-                                    class=if is_cur {
-                                        "flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs bg-[#f7931a]/15 text-[#f7931a] font-semibold"
-                                    } else {
-                                        "flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-white/80 hover:bg-white/[0.06] hover:text-white transition-colors"
-                                    }
+                                    href="/observatory/charts"
+                                    class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#f7931a] hover:bg-white/[0.06] transition-colors"
                                     on:click=move |_| set_switcher_open.set(false)
                                 >
-                                    <span class="truncate">{c.title}</span>
-                                    {(!is_cur).then(|| view! { <span class="text-white/35 ml-2 shrink-0">"->"</span> })}
+                                    <span>"Browse all charts"</span>
+                                    <span>"->"</span>
                                 </a>
-                            }
-                        }).collect_view()}
-                    </div>
-                </Show>
-            </div>
-
-            <div class="flex items-center gap-2.5 shrink-0">
-                {show_resolution_badge.then(|| view! {
-                    <span class="hidden sm:inline-flex items-center text-[11px] font-mono text-white/50">
-                        <DefinedTerm
-                            label=Signal::derive(mode)
-                            text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
-                        />
-                    </span>
-                })}
+                            </div>
+                        </div>
+                    </Show>
+                </div>
                 {(prev_chart.is_some() || next_chart.is_some()).then(|| view! {
-                    <div class="inline-flex items-center rounded-lg bg-[#0d2137] border border-white/10 overflow-hidden text-xs">
+                    <div class="inline-flex items-center rounded-lg bg-[#0d2137] border border-white/15 overflow-hidden text-xs font-medium shrink-0">
                         {prev_chart.map(|p| view! {
                             <a
                                 href=format!("/observatory/chart/{}", p.slug)
                                 title=format!("Previous: {}", p.title)
-                                class="px-2.5 py-1 text-white/65 hover:text-[#f7931a] hover:bg-white/[0.05] transition-colors"
+                                class="px-2.5 py-1 text-white/90 hover:text-[#f7931a] hover:bg-white/[0.07] transition-colors"
                             >
                                 "<- Prev"
                             </a>
@@ -1222,7 +1225,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                             <a
                                 href=format!("/observatory/chart/{}", n.slug)
                                 title=format!("Next: {}", n.title)
-                                class="px-2.5 py-1 border-l border-white/10 text-white/65 hover:text-[#f7931a] hover:bg-white/[0.05] transition-colors"
+                                class="px-2.5 py-1 border-l border-white/15 text-white/90 hover:text-[#f7931a] hover:bg-white/[0.07] transition-colors"
                             >
                                 "Next ->"
                             </a>
@@ -1230,10 +1233,19 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     </div>
                 })}
             </div>
+
+            {show_resolution_badge.then(|| view! {
+                <span class="hidden sm:inline-flex items-center text-xs font-mono text-white/85 shrink-0">
+                    <DefinedTerm
+                        label=Signal::derive(mode)
+                        text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
+                    />
+                </span>
+            })}
         </div>
 
         <div class=move || if rail_open.get() {
-            "grid grid-cols-1 lg:grid-cols-[1fr_16.5rem] xl:grid-cols-[1fr_18rem] gap-3 lg:gap-4 items-start"
+            "grid grid-cols-1 lg:grid-cols-[1fr_18.5rem] xl:grid-cols-[1fr_20rem] gap-3 lg:gap-4 items-start"
         } else {
             "grid grid-cols-1 gap-3 lg:gap-4 items-start"
         }>
@@ -1243,8 +1255,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     <div class="flex flex-col gap-2.5 2xl:flex-row 2xl:items-start 2xl:justify-between 2xl:gap-4">
                         <div class="min-w-0 flex items-start justify-between gap-3">
                             <div class="min-w-0">
-                                <h1 class="text-base sm:text-lg xl:text-xl text-white font-semibold leading-snug">{meta.title}</h1>
-                                <p class="text-xs sm:text-sm text-white/65 mt-0.5 leading-snug">{move || {
+                                <h1 class="text-lg sm:text-xl xl:text-2xl text-white font-semibold leading-snug">{meta.title}</h1>
+                                <p class="text-sm text-white/85 mt-0.5 leading-snug">{move || {
                                     if resolved_daily.get() {
                                         meta.desc_daily
                                     } else {
@@ -1253,7 +1265,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 }}</p>
                             </div>
                             <button
-                                class="hidden lg:inline-flex 2xl:hidden items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5 shrink-0"
+                                class="hidden lg:inline-flex 2xl:hidden items-center text-white/80 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/10 shrink-0"
                                 title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
                                 on:click=move |_| set_rail_open.update(|v| *v = !*v)
                             >
@@ -1295,7 +1307,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 show_resolution_badge=false
                             />
                             <button
-                                class="hidden 2xl:inline-flex items-center text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/5"
+                                class="hidden 2xl:inline-flex items-center text-white/80 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/10"
                                 title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
                                 on:click=move |_| set_rail_open.update(|v| *v = !*v)
                             >
@@ -1325,8 +1337,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     <Show when=move || daily_gap.get()>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl px-6">
                             <div class="text-center max-w-sm">
-                                <p class="text-white/85 text-sm mb-1">"Not available at this range"</p>
-                                <p class="text-white/60 text-xs">
+                                <p class="text-white text-sm font-medium mb-1">"Not available at this range"</p>
+                                <p class="text-white/80 text-xs">
                                     "This chart is computed per block. Pick 1M or shorter."
                                 </p>
                             </div>
@@ -1345,18 +1357,18 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     </Show>
                     <Show when=move || !load_failed.get() && !daily_gap.get() && (option.get().is_empty() || data_loading.get())>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl">
-                            <span class="text-xs text-white/50">"Loading chart data..."</span>
+                            <span class="text-sm text-white/80">"Loading chart data..."</span>
                         </div>
                     </Show>
                 </div>
 
                 // Above-the-fold bottom action strip: MA smoothing + chart controls (left) & Exports/Share (right)
-                <div class="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
-                    <div class="flex flex-wrap items-center gap-2.5">
+                <div class="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+                    <div class="flex flex-wrap items-center gap-3">
                         {meta.supports_ma_toggle().then(|| view! {
                             <Show when=move || !daily_gap.get()>
-                                <div class="flex items-center gap-1.5">
-                                    <span class="text-[11px] text-white/45">"MA"</span>
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs font-semibold text-white/90">"MA"</span>
                                     <div class=SEGMENTED_GROUP>
                                         <button
                                             class=move || segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Auto)
@@ -1396,8 +1408,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         })}
 
                         {matches!(meta.source, Source::FullnessDist | Source::TimeDist).then(|| view! {
-                            <div class="flex items-center gap-1.5">
-                                <span class="text-[11px] text-white/50">"Show as"</span>
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs font-semibold text-white/90">"Show as"</span>
                                 <div class=SEGMENTED_GROUP>
                                     <button
                                         class=move || segmented_button_subtle(pct_mode.get())
@@ -1412,8 +1424,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         })}
 
                         {matches!(meta.source, Source::Fees).then(|| view! {
-                            <div class="flex items-center gap-1.5">
-                                <span class="text-[11px] text-white/50">"Unit"</span>
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs font-semibold text-white/90">"Unit"</span>
                                 <div class=SEGMENTED_GROUP>
                                     <button
                                         class=move || segmented_button_subtle(!fee_sats.get())
@@ -1429,8 +1441,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
 
                         {matches!(meta.slug, "median-rate" | "fee-heatmap").then(|| view! {
                             <Show when=move || !daily_gap.get()>
-                                <div class="flex items-center gap-1.5">
-                                    <span class="text-[11px] text-white/50">"Weighting"</span>
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs font-semibold text-white/90">"Weighting"</span>
                                     <div class=SEGMENTED_GROUP>
                                         <button
                                             class=move || segmented_button_subtle(fee_weighted.get())
@@ -1448,7 +1460,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         })}
                     </div>
 
-                    <div class="flex flex-wrap items-center gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
                         <ExportButton
                             label="PNG"
                             hint="Download a 2x annotated PNG with title, active range/scale, and node-verified attribution"
@@ -1478,7 +1490,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
 
             // -- about & formula/citation card --
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 lg:p-5 lg:col-start-1 lg:row-start-2">
-                <h2 class="text-[0.7rem] uppercase tracking-widest text-white font-semibold mb-3">
+                <h2 class="text-xs uppercase tracking-widest text-white font-bold mb-3">
                     "About this metric"
                 </h2>
                 {match meta.about {
@@ -1493,7 +1505,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                             {(i == 0).then(|| view! {
                                                 <h3 class=ABOUT_LABEL>"Definition"</h3>
                                             })}
-                                            <p class="text-sm text-white/85 leading-relaxed">
+                                            <p class="text-sm text-white/90 leading-relaxed">
                                                 {copy_with_links(para)}
                                             </p>
                                         </div>
@@ -1511,7 +1523,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                                 "How it is measured"
                                             </h3>
                                         })}
-                                        <p class="text-sm text-white/85 leading-relaxed">
+                                        <p class="text-sm text-white/90 leading-relaxed">
                                             {copy_with_links(para)}
                                         </p>
                                     </div>
@@ -1531,9 +1543,9 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     tip_height=live_tip_height
                 />
 
-                <p class="text-xs text-white/55 mt-3">
+                <p class="text-xs text-white/80 mt-3">
                     "Measured from my own Bitcoin node. "
-                    <a href="/observatory/learn/methodology" class="hover:text-[#f7931a] transition-colors">
+                    <a href="/observatory/learn/methodology" class="text-white underline decoration-white/35 hover:text-[#f7931a] hover:decoration-[#f7931a] transition-colors">
                         "Methodology"
                     </a>
                 </p>
@@ -1551,9 +1563,9 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 >
                     <div class="flex items-center justify-between gap-2 mb-2.5">
                         <p class=move || if is_zoomed.get() {
-                            "text-[0.68rem] uppercase tracking-widest text-[#f7931a] font-semibold"
+                            "text-xs uppercase tracking-wider text-[#f7931a] font-semibold"
                         } else {
-                            "text-[0.68rem] uppercase tracking-widest text-white/60"
+                            "text-xs uppercase tracking-wider text-white/80 font-medium"
                         }>
                             {move || if is_zoomed.get() {
                                 "over zoomed window"
@@ -1564,7 +1576,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         <Show when=move || is_zoomed.get()>
                             <button
                                 type="button"
-                                class="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] hover:bg-[#f7931a]/25 transition-colors cursor-pointer"
+                                class="px-2.5 py-0.5 text-xs font-semibold rounded-md bg-[#f7931a]/20 border border-[#f7931a]/55 text-[#f7931a] hover:bg-[#f7931a]/30 transition-colors cursor-pointer"
                                 on:click={
                                     let cid_rst = cid.clone();
                                     move |_| {
@@ -1585,11 +1597,11 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     {move || compare_kpis.get().map(|(c, k)| {
                         let body = if matches!(k, kpi::Kpis::Loading) {
                             view! {
-                                <p class="text-xs text-white/40">"Loading..."</p>
+                                <p class="text-xs text-white/75">"Loading..."</p>
                             }.into_any()
                         } else if matches!(k, kpi::Kpis::Unavailable) {
                             view! {
-                                <p class="text-xs text-white/55 leading-relaxed">
+                                <p class="text-xs text-white/80 leading-relaxed">
                                     "Nothing to draw over this range, so it is not on the chart. Try a longer one."
                                 </p>
                             }.into_any()
@@ -1600,7 +1612,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         };
                         view! {
                             <div class="border-t border-white/10 mt-3 pt-3">
-                                <p class="text-[0.7rem] uppercase tracking-widest text-[#60a5fa] font-semibold mb-2 flex items-center gap-1.5">
+                                <p class="text-xs uppercase tracking-wider text-[#60a5fa] font-semibold mb-2 flex items-center gap-1.5">
                                     <span class="inline-block w-2 h-2 rounded-full bg-[#60a5fa] shrink-0"></span>
                                     {c.title}
                                 </p>
@@ -1636,10 +1648,10 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                     {rel.into_iter().map(|r| view! {
                                         <a
                                             href=format!("/observatory/chart/{}", r.slug)
-                                            class="flex items-center justify-between px-2 py-1 -mx-2 rounded-lg text-sm text-white/80 hover:text-[#f7931a] hover:bg-white/[0.04] transition-colors"
+                                            class="flex items-center justify-between px-2 py-1.5 -mx-2 rounded-lg text-sm text-white/90 hover:text-[#f7931a] hover:bg-white/[0.06] transition-colors"
                                         >
                                             <span class="truncate">{r.title}</span>
-                                            <span class="text-white/30 text-xs ml-2 shrink-0">"->"</span>
+                                            <span class="text-white/55 text-xs ml-2 shrink-0">"->"</span>
                                         </a>
                                     }).collect_view()}
                                 </div>
@@ -1673,7 +1685,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 </div>
             })
         }
-        <super::shared::ChartDrawer/>
+        <super::shared::ChartDrawer hide_on_mobile=true/>
     }
 }
 
@@ -1705,7 +1717,7 @@ fn ScaleSwitch(
                 <InfoTip text="Linear: equal distances are equal differences, so 0 to 100 takes the same height as 100 to 200. Logarithmic: equal distances are equal ratios, so each step up is a multiplication, and only positive values can be drawn. A series spanning several orders of magnitude, such as price or difficulty, shows its early years on a log axis and flattens into a line along the bottom on a linear one."/>
             })}
             <Show when=move || !axis_label.get().is_empty()>
-                <span class="text-[11px] text-white/55 whitespace-nowrap">
+                <span class="text-xs text-white/85 whitespace-nowrap">
                     {move || axis_label.get()}
                 </span>
             </Show>
@@ -1737,8 +1749,7 @@ fn ScaleSwitch(
 /// `0.65rem` rather than the card headings' `0.7rem`. Matching them left
 /// colour carrying the whole hierarchy, so three headings read as one level to
 /// anyone who does not separate orange from white (WCAG 1.4.1).
-const ABOUT_LABEL: &str =
-    "text-[0.65rem] uppercase tracking-widest text-[#f7931a]/85 \
+const ABOUT_LABEL: &str = "text-xs uppercase tracking-widest text-[#f7931a] \
      font-semibold mb-1.5";
 
 /// Render one paragraph of About copy, turning `[label](target)` into a link.
@@ -1870,15 +1881,15 @@ fn segmented_button(active: bool) -> &'static str {
     if active {
         "px-2 py-1 text-xs rounded-md bg-[#f7931a] text-[#1a1a2e] font-semibold cursor-pointer"
     } else {
-        "px-2 py-1 text-xs rounded-md text-white/70 hover:text-white/95 hover:bg-white/10 transition-colors cursor-pointer"
+        "px-2 py-1 text-xs rounded-md text-white/85 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
     }
 }
 
 fn segmented_button_subtle(active: bool) -> &'static str {
     if active {
-        "px-2 py-0.5 text-[11px] rounded-md bg-white/15 text-white font-semibold cursor-pointer"
+        "px-2.5 py-1 text-xs rounded-md bg-white/20 text-white font-semibold cursor-pointer"
     } else {
-        "px-2 py-0.5 text-[11px] rounded-md text-white/60 hover:text-white/90 hover:bg-white/[0.06] transition-colors cursor-pointer"
+        "px-2.5 py-1 text-xs rounded-md text-white/85 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
     }
 }
 
@@ -2158,7 +2169,7 @@ fn CopyPageLinkButton() -> impl IntoView {
     let (copied, set_copied) = signal(false);
     view! {
         <button
-            class="text-xs px-3 py-1.5 rounded-lg bg-white/5 text-white/85 hover:text-[#f7931a] hover:bg-white/10 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            class="text-[11px] sm:text-xs px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-white/[0.07] border border-white/15 text-white/90 font-medium hover:text-[#f7931a] hover:border-[#f7931a]/45 hover:bg-white/[0.12] transition-colors cursor-pointer inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap"
             title="Copy a direct link to this chart with the current range and settings"
             on:click=move |_| {
                 #[cfg(feature = "hydrate")]
@@ -2179,14 +2190,14 @@ fn CopyPageLinkButton() -> impl IntoView {
         >
             {move || if copied.get() {
                 view! {
-                    <svg class="w-3.5 h-3.5 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/>
                     </svg>
                     <span class="text-[#f7931a]">"Copied"</span>
                 }.into_any()
             } else {
                 view! {
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                    <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m9.364-9.364a4.5 4.5 0 0 1 6.364 6.364l-1.757 1.757m-7.07 7.07 4.243-4.243"/>
                     </svg>
                     <span>"Copy link"</span>
@@ -2204,9 +2215,9 @@ fn ExportButton(
     on_click: impl Fn() + 'static,
 ) -> impl IntoView {
     let cls = if highlight {
-        "text-xs px-2.5 py-1 rounded-lg bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] font-semibold hover:bg-[#f7931a]/25 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+        "text-[11px] sm:text-xs px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-[#f7931a]/20 border border-[#f7931a]/55 text-[#f7931a] font-semibold hover:bg-[#f7931a]/30 transition-colors cursor-pointer inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap"
     } else {
-        "text-xs px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-white/80 hover:text-[#f7931a] hover:border-[#f7931a]/40 hover:bg-white/[0.08] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+        "text-[11px] sm:text-xs px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-white/[0.07] border border-white/15 text-white/90 font-medium hover:text-[#f7931a] hover:border-[#f7931a]/45 hover:bg-white/[0.12] transition-colors cursor-pointer inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap"
     };
     view! {
         <button
@@ -2214,7 +2225,7 @@ fn ExportButton(
             title=hint
             on:click=move |_| on_click()
         >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+            <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/>
             </svg>
             {label}
@@ -2274,30 +2285,31 @@ fn HeroStatReadout(
                 };
                 let latest_dt = point_label(&last_point, &axis_labels);
                 view! {
-                    <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 pt-0.5">
-                        <span class="text-xl sm:text-2xl font-mono font-bold tracking-tight text-white tabular-nums">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5">
+                        <span class="text-2xl sm:text-[1.65rem] font-mono font-bold tracking-tight text-white tabular-nums">
                             {u.qualify(&fmt_num(last))}
                         </span>
                         {delta_pill.map(|(txt, pos)| view! {
                             <span class=if pos {
-                                "px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-400/15 text-emerald-300 border border-emerald-400/30 tabular-nums"
+                                "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-emerald-400/20 text-emerald-200 border border-emerald-400/40 tabular-nums"
                             } else {
-                                "px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-rose-400/15 text-rose-300 border border-rose-400/30 tabular-nums"
+                                "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-rose-400/20 text-rose-200 border border-rose-400/40 tabular-nums"
                             }>
                                 {txt}
                             </span>
                         })}
                         {(observations >= 5).then(|| view! {
                             <span
-                                class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.05] text-white/70 border border-white/10 tabular-nums"
+                                class="px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-white/10 text-white border border-white/20 tabular-nums"
                                 title="Share of plotted points in the active window at or below the latest reading"
                             >
                                 {format!("{} pct of {scope_lbl}", ordinal_pct(percentile))}
                             </span>
                         })}
                         {latest_dt.map(|dt| view! {
-                            <span class="text-[11px] font-mono text-white/40 tabular-nums">
-                                "Latest: " {dt}
+                            <span class="text-xs font-mono text-white/85 tabular-nums">
+                                <span class="text-white/75">"Latest: "</span>
+                                <span class="text-white font-medium">{dt}</span>
                             </span>
                         })}
                     </div>
@@ -2312,12 +2324,12 @@ fn HeroStatReadout(
             } => {
                 let u = unit.get();
                 view! {
-                    <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5 pt-0.5">
-                        <span class="text-xl sm:text-2xl font-mono font-bold tracking-tight text-white tabular-nums">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5">
+                        <span class="text-2xl sm:text-[1.65rem] font-mono font-bold tracking-tight text-white tabular-nums">
                             {u.qualify(&fmt_num(total_latest))}
                         </span>
-                        <span class="text-[11px] font-mono text-white/50">"latest total"</span>
-                        <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.05] text-white/75 border border-white/10">
+                        <span class="text-xs font-mono text-white/85">"latest total"</span>
+                        <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-white/10 text-white border border-white/20">
                             {format!("{dominant}: {}", share_note(dominant_share_pct, dominant_over_range))}
                         </span>
                     </div>
@@ -2393,35 +2405,89 @@ fn FormulaCitationDrawer(
     };
 
     view! {
-        <details class="mt-4 border border-white/10 rounded-xl bg-[#091726] overflow-hidden group/formula">
-            <summary class="px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:bg-white/[0.03] transition-colors">
-                <span class="text-xs font-semibold text-white/85 group-hover/formula:text-white">
+        <details class="mt-4 border border-white/15 rounded-xl bg-[#091726] overflow-hidden group/formula">
+            <summary class="px-3 sm:px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:bg-white/[0.04] transition-colors">
+                <span class="text-xs sm:text-sm font-semibold text-white">
                     "Formula, Population & Citation"
                 </span>
-                <span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-white/45">
-                    <span>{move || if resolved_daily.get() { "Daily resolution" } else { "Per-block resolution" }}</span>
-                    <svg class="w-3.5 h-3.5 transition-transform group-open/formula:rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                <span class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-mono text-white/80 shrink-0 whitespace-nowrap">
+                    <span class="sm:hidden">{move || if resolved_daily.get() { "Daily" } else { "Per-block" }}</span>
+                    <span class="hidden sm:inline">{move || if resolved_daily.get() { "Daily resolution" } else { "Per-block resolution" }}</span>
+                    <svg class="w-4 h-4 transition-transform group-open/formula:rotate-180 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
                     </svg>
                 </span>
             </summary>
-            <div class="px-3.5 py-3 border-t border-white/10 space-y-3.5">
-                <div class="overflow-x-auto">
+            <div class="px-3 sm:px-3.5 py-3 border-t border-white/10 space-y-3.5">
+                // Mobile stacked cards (avoids cramped multi-column horizontal scroll on phones)
+                <div class="md:hidden space-y-2.5">
+                    {meta.measurements.iter().map(|m| {
+                        view! {
+                            <div class="rounded-lg bg-[#06101b] border border-white/10 p-3 space-y-2">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="text-sm font-semibold text-white leading-snug">
+                                        {move || {
+                                            if resolved_daily.get() && !m.series_daily.is_empty() {
+                                                m.series_daily
+                                            } else if !m.series.is_empty() {
+                                                m.series
+                                            } else {
+                                                meta.title
+                                            }
+                                        }}
+                                    </span>
+                                    {move || {
+                                        let method = if resolved_daily.get() {
+                                            m.method_daily
+                                        } else {
+                                            m.method_per_block
+                                        };
+                                        let badge_cls = match method {
+                                            registry::Method::Measured => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-400/20 text-emerald-200 border border-emerald-400/40 shrink-0",
+                                            registry::Method::Calculated => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-sky-400/20 text-sky-200 border border-sky-400/40 shrink-0",
+                                            registry::Method::Estimated => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-400/20 text-amber-200 border border-amber-400/40 shrink-0",
+                                            registry::Method::HeuristicallyDetected => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-purple-400/20 text-purple-200 border border-purple-400/40 shrink-0",
+                                        };
+                                        view! {
+                                            <span class=badge_cls title=method.explanation()>
+                                                {method.label()}
+                                            </span>
+                                        }
+                                    }}
+                                </div>
+                                <p class="text-xs text-white/90 leading-relaxed">{m.quantity}</p>
+                                <div class="text-xs text-white/80">
+                                    <span class="text-white/60 font-medium">"Aggregation: "</span>
+                                    {move || {
+                                        let agg = if resolved_daily.get() { m.daily } else { m.per_block };
+                                        agg.label()
+                                    }}
+                                </div>
+                                <p class="text-xs text-white/80 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                                    {m.population}
+                                </p>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>
+
+                // Desktop / tablet 5-column table
+                <div class="hidden md:block overflow-x-auto">
                     <table class="w-full text-left border-collapse text-xs">
                         <thead>
-                            <tr class="text-[10px] uppercase tracking-wider text-white/45 border-b border-white/10">
-                                <th class="pb-1.5 pr-3 font-semibold">"Series"</th>
-                                <th class="pb-1.5 pr-3 font-semibold">"Quantity"</th>
-                                <th class="pb-1.5 pr-3 font-semibold">"Method"</th>
-                                <th class="pb-1.5 pr-3 font-semibold">"Aggregation"</th>
-                                <th class="pb-1.5 font-semibold">"Population & exclusions"</th>
+                            <tr class="text-xs uppercase tracking-wider text-white/80 border-b border-white/15">
+                                <th class="pb-2 pr-3 font-semibold">"Series"</th>
+                                <th class="pb-2 pr-3 font-semibold">"Quantity"</th>
+                                <th class="pb-2 pr-3 font-semibold">"Method"</th>
+                                <th class="pb-2 pr-3 font-semibold">"Aggregation"</th>
+                                <th class="pb-2 font-semibold">"Population & exclusions"</th>
                             </tr>
                         </thead>
-                        <tbody class="divide-y divide-white/[0.06]">
+                        <tbody class="divide-y divide-white/[0.08]">
                             {meta.measurements.iter().map(|m| {
                                 view! {
                                     <tr>
-                                        <td class="py-2 pr-3 font-medium text-white/90 whitespace-nowrap">
+                                        <td class="py-2 pr-3 font-semibold text-white whitespace-nowrap">
                                             {move || {
                                                 if resolved_daily.get() && !m.series_daily.is_empty() {
                                                     m.series_daily
@@ -2432,7 +2498,7 @@ fn FormulaCitationDrawer(
                                                 }
                                             }}
                                         </td>
-                                        <td class="py-2 pr-3 text-white/70">{m.quantity}</td>
+                                        <td class="py-2 pr-3 text-white/90">{m.quantity}</td>
                                         <td class="py-2 pr-3 whitespace-nowrap">
                                             {move || {
                                                 let method = if resolved_daily.get() {
@@ -2441,10 +2507,10 @@ fn FormulaCitationDrawer(
                                                     m.method_per_block
                                                 };
                                                 let badge_cls = match method {
-                                                    registry::Method::Measured => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-400/15 text-emerald-300 border border-emerald-400/30",
-                                                    registry::Method::Calculated => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-400/15 text-sky-300 border border-sky-400/30",
-                                                    registry::Method::Estimated => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-400/15 text-amber-300 border border-amber-400/30",
-                                                    registry::Method::HeuristicallyDetected => "inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-400/15 text-purple-300 border border-purple-400/30",
+                                                    registry::Method::Measured => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-emerald-400/20 text-emerald-200 border border-emerald-400/40",
+                                                    registry::Method::Calculated => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-sky-400/20 text-sky-200 border border-sky-400/40",
+                                                    registry::Method::Estimated => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-amber-400/20 text-amber-200 border border-amber-400/40",
+                                                    registry::Method::HeuristicallyDetected => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-purple-400/20 text-purple-200 border border-purple-400/40",
                                                 };
                                                 view! {
                                                     <span class=badge_cls title=method.explanation()>
@@ -2453,13 +2519,13 @@ fn FormulaCitationDrawer(
                                                 }
                                             }}
                                         </td>
-                                        <td class="py-2 pr-3 text-white/75">
+                                        <td class="py-2 pr-3 text-white/90">
                                             {move || {
                                                 let agg = if resolved_daily.get() { m.daily } else { m.per_block };
                                                 agg.label()
                                             }}
                                         </td>
-                                        <td class="py-2 text-white/70 leading-relaxed">{m.population}</td>
+                                        <td class="py-2 text-white/90 leading-relaxed">{m.population}</td>
                                     </tr>
                                 }
                             }).collect_view()}
@@ -2469,27 +2535,27 @@ fn FormulaCitationDrawer(
 
                 <div class="pt-2.5 border-t border-white/10 space-y-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="text-[10px] uppercase tracking-widest text-white/45 font-semibold">
+                        <span class="text-xs uppercase tracking-wider text-white/85 font-semibold">
                             "Cite / reproduce"
                         </span>
-                        <div class="flex items-center gap-1.5">
+                        <div class="flex items-center gap-2">
                             <button
                                 type="button"
-                                class="px-2.5 py-1 rounded-md text-[11px] bg-white/[0.05] border border-white/10 text-white/80 hover:border-[#f7931a]/45 hover:text-[#f7931a] transition-colors cursor-pointer"
+                                class="px-2.5 py-1 rounded-md text-xs font-medium bg-white/[0.08] border border-white/15 text-white hover:border-[#f7931a]/50 hover:text-[#f7931a] transition-colors cursor-pointer"
                                 on:click=move |_| trigger_copy("md")
                             >
                                 {move || if copied_kind.get() == Some("md") { "Copied Markdown" } else { "Copy Markdown" }}
                             </button>
                             <button
                                 type="button"
-                                class="px-2.5 py-1 rounded-md text-[11px] bg-white/[0.05] border border-white/10 text-white/80 hover:border-[#f7931a]/45 hover:text-[#f7931a] transition-colors cursor-pointer"
+                                class="px-2.5 py-1 rounded-md text-xs font-medium bg-white/[0.08] border border-white/15 text-white hover:border-[#f7931a]/50 hover:text-[#f7931a] transition-colors cursor-pointer"
                                 on:click=move |_| trigger_copy("bib")
                             >
                                 {move || if copied_kind.get() == Some("bib") { "Copied BibTeX" } else { "Copy BibTeX" }}
                             </button>
                         </div>
                     </div>
-                    <pre class="p-2.5 rounded-lg bg-[#06101b] border border-white/[0.08] font-mono text-[11px] text-white/70 whitespace-pre-wrap break-words leading-relaxed">
+                    <pre class="p-3 rounded-lg bg-[#06101b] border border-white/15 font-mono text-xs text-white/90 whitespace-pre-wrap break-words leading-relaxed">
                         {move || build_citation(cite_mode.get())}
                     </pre>
                 </div>
@@ -2516,13 +2582,13 @@ fn RailSection(
             // `list-none` kills the marker in Firefox and Chrome;
             // `::-webkit-details-marker` is still needed for Safari, which
             // would otherwise draw a triangle beside our own chevron.
-            <summary class="text-[0.7rem] uppercase tracking-widest text-white font-semibold flex items-center gap-1 cursor-pointer list-none [&::-webkit-details-marker]:hidden lg:cursor-default">
+            <summary class="text-xs uppercase tracking-widest text-white font-bold flex items-center gap-1.5 cursor-pointer list-none [&::-webkit-details-marker]:hidden lg:cursor-default">
                 {title}
                 {(!explain.is_empty()).then(|| view! { <InfoTip text=explain/> })}
                 // The chevron is the only affordance saying this collapses,
                 // so it is hidden where collapsing is pointless.
                 <svg
-                    class="w-3.5 h-3.5 ml-auto text-white/55 transition-transform group-open/sec:rotate-180 lg:hidden"
+                    class="w-3.5 h-3.5 ml-auto text-white/75 transition-transform group-open/sec:rotate-180 lg:hidden"
                     fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"
                 >
                     <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
@@ -2568,7 +2634,7 @@ fn DefinedTerm(
         <span class="relative inline-flex group/tip">
             <button
                 type="button"
-                class="text-left decoration-dotted decoration-white/40 underline underline-offset-2 hover:decoration-[#f7931a] focus:decoration-[#f7931a] focus:outline-none cursor-help transition-colors"
+                class="text-left decoration-dotted decoration-white/55 underline underline-offset-2 hover:decoration-[#f7931a] focus:decoration-[#f7931a] focus:outline-none cursor-help transition-colors"
                 aria-label=move || format!("{}: {text}", label.get())
             >
                 {move || label.get()}
@@ -2597,7 +2663,7 @@ fn InfoTip(text: &'static str) -> impl IntoView {
         <span class="relative inline-flex group/tip align-middle shrink-0">
             <button
                 type="button"
-                class="w-3.5 h-3.5 rounded-full border border-white/45 text-white/80 hover:text-[#f7931a] hover:border-[#f7931a]/60 focus:text-[#f7931a] focus:border-[#f7931a]/60 focus:outline-none text-[0.6rem] leading-none flex items-center justify-center cursor-help transition-colors normal-case"
+                class="w-4 h-4 rounded-full border border-white/55 text-white/90 hover:text-[#f7931a] hover:border-[#f7931a]/70 focus:text-[#f7931a] focus:border-[#f7931a]/70 focus:outline-none text-[0.65rem] leading-none flex items-center justify-center cursor-help transition-colors normal-case"
                 aria-label=format!("What this means: {text}")
             >
                 "i"
@@ -2724,10 +2790,10 @@ fn KeyFacts(
                             <Fact label="peak" value=u.qualify(&fmt_num(peak.y)) note=peak_lbl note_href=peak_href/>
                             <Fact label="low" value=u.qualify(&fmt_num(low.y)) note=low_lbl note_href=low_href/>
                         </div>
-                        <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.08] text-[11px] text-white/55">
+                        <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs text-white/90">
                             <Fact label="observations" value=fmt_usize_commas(observations) note=None inline=true/>
                             {(observations >= 5).then(|| view! {
-                                <span class="font-mono tabular-nums text-white/75" title="Percentile rank of the latest value within the active window">
+                                <span class="font-mono font-semibold tabular-nums text-white" title="Percentile rank of the latest value within the active window">
                                     {format!("{} pct", ordinal_pct(percentile))}
                                 </span>
                             })}
@@ -2765,21 +2831,41 @@ fn KeyFacts(
             }
             // A zero here would be a claim about the data. This is not.
             Kpis::Unavailable => view! {
-                <p class="text-sm text-white/60">"Not available for this range."</p>
+                <p class="text-sm text-white/85">"Not available for this range."</p>
             }.into_any(),
             // And neither is this one, yet. The chart area beside the rail
             // shows its skeleton while the rows are in flight, and the rail
             // used to assert "Not available for this range" throughout.
             Kpis::Loading => view! {
-                <p class="text-sm text-white/40">"Loading..."</p>
+                <p class="text-sm text-white/75">"Loading..."</p>
             }.into_any(),
             Kpis::NotSummarizable => view! {
-                <p class="text-sm text-white/60">
+                <p class="text-sm text-white/85 leading-relaxed">
                     "A single average, peak or change is not meaningful for this chart."
                 </p>
             }.into_any(),
         }}
     }
+}
+
+/// Split a formatted numeric KPI with a unit suffix (`"67.59 sat/vB"`,
+/// `"-40.3k sat/vB"`, `"+12.4 pp"`) into `(number, unit)` so the number stays
+/// prominent while the unit renders slightly smaller and never truncates with
+/// an ellipsis inside the 2-column Key Facts grid. Non-numeric values such as
+/// pool names (`"Foundry USA"`) are left intact.
+fn split_numeric_unit(value: &str) -> (&str, Option<&str>) {
+    let starts_numeric = value
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'$'));
+    if starts_numeric {
+        if let Some((num, unit)) = value.split_once(' ') {
+            if !unit.is_empty() {
+                return (num, Some(unit));
+            }
+        }
+    }
+    (value, None)
 }
 
 #[component]
@@ -2807,34 +2893,41 @@ fn Fact(
     };
     if inline {
         return view! {
-            <span class="inline-flex items-baseline gap-1.5 text-[11px] text-white/55">
+            <span class="inline-flex items-baseline gap-1.5 text-xs text-white/90">
                 <span>{label_view}":"</span>
-                <span class=format!("font-mono font-semibold tabular-nums {value_class}")>{value}</span>
+                <span class=format!("font-mono font-bold tabular-nums {value_class}")>{value}</span>
             </span>
         }
         .into_any();
     }
     let value_title = value.clone();
+    let (main_val, unit_suffix) = match split_numeric_unit(&value) {
+        (num, Some(u)) => (num.to_string(), Some(u.to_string())),
+        (all, None) => (all.to_string(), None),
+    };
     view! {
-        <div class="bg-[#091726] border border-white/[0.07] rounded-xl px-2.5 py-2 min-w-0 flex flex-col justify-between">
-            <span class="text-[10px] uppercase tracking-wider text-white/50">
+        <div class="bg-[#091726] border border-white/10 rounded-xl px-2.5 py-2.5 min-w-0 flex flex-col gap-0.5">
+            <span class="text-xs font-medium text-white/85">
                 {label_view}
             </span>
-            <span class=format!("text-sm font-mono font-semibold tabular-nums mt-0.5 truncate {value_class}") title=value_title>
-                {value}
+            <span class=format!("flex flex-wrap items-baseline gap-x-1 font-mono font-bold tabular-nums leading-tight {value_class}") title=value_title>
+                <span class="text-[15px]">{main_val}</span>
+                {unit_suffix.map(|u| view! {
+                    <span class="text-xs font-medium text-white/80">{u}</span>
+                })}
             </span>
             {note.map(|n| match note_href {
                 Some(href) => view! {
                     <a
                         href=href
                         title="Open this date in The Almanac"
-                        class="block text-[10.5px] font-mono text-sky-300/90 hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
+                        class="block text-xs font-mono font-medium text-sky-300 hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
                     >
                         {n} " ->"
                     </a>
                 }.into_any(),
                 None => view! {
-                    <span class="block text-[10.5px] text-white/60 tabular-nums mt-0.5 leading-snug">{n}</span>
+                    <span class="block text-xs font-medium text-white/85 tabular-nums mt-0.5 leading-snug">{n}</span>
                 }.into_any(),
             })}
         </div>
@@ -2888,43 +2981,43 @@ fn OverlayToggles(
             .collect::<Vec<_>>()
     });
     view! {
-        <p class="text-[0.68rem] uppercase tracking-widest text-white/45 mb-2">
+        <p class="text-xs uppercase tracking-wider text-white/80 font-semibold mb-2">
             "Event markers"
         </p>
         <div class="grid grid-cols-2 gap-1.5">
             <EventPillToggle
                 label="Halvings"
                 dot_class="bg-[#f7931a]"
-                active_class="bg-[#f7931a]/15 border-[#f7931a]/45 text-white"
+                active_class="bg-[#f7931a]/20 border-[#f7931a]/55 text-white"
                 get=s.overlay_halvings set=s.set_overlay_halvings
                 hint="Every 210,000 blocks, roughly every four years, the block subsidy halves. Fees are the other part of what a miner collects and do not halve with it. Four halvings have happened so far."
             />
             <EventPillToggle
                 label="BIPs"
                 dot_class="bg-[#38bdf8]"
-                active_class="bg-[#38bdf8]/15 border-[#38bdf8]/45 text-white"
+                active_class="bg-[#38bdf8]/20 border-[#38bdf8]/55 text-white"
                 get=s.overlay_bips set=s.set_overlay_bips
                 hint="A BIP is a Bitcoin Improvement Proposal: a design document for a change to the protocol. These lines mark the dates that proposals such as SegWit and Taproot became active on the network."
             />
             <EventPillToggle
                 label="Core"
                 dot_class="bg-[#c084fc]"
-                active_class="bg-[#c084fc]/15 border-[#c084fc]/45 text-white"
+                active_class="bg-[#c084fc]/20 border-[#c084fc]/55 text-white"
                 get=s.overlay_core set=s.set_overlay_core
                 hint="Releases of Bitcoin Core, the software most nodes run. A release does not change consensus rules by itself, but it often changes what transactions a node will relay, which can show up in these charts."
             />
             <EventPillToggle
                 label="Events"
                 dot_class="bg-[#fb7185]"
-                active_class="bg-[#fb7185]/15 border-[#fb7185]/45 text-white"
+                active_class="bg-[#fb7185]/20 border-[#fb7185]/55 text-white"
                 get=s.overlay_events set=s.set_overlay_events
                 hint="Dated moments outside the protocol that moved the numbers: exchange failures, country-level bans, the first Ordinals inscriptions."
             />
         </div>
-        <p class="text-[0.68rem] uppercase tracking-widest text-white/45 mt-3 mb-1.5">
+        <p class="text-xs uppercase tracking-wider text-white/80 font-semibold mt-3.5 mb-2">
             "Comparison series"
         </p>
-        <div class="space-y-1.5">
+        <div class="space-y-2">
             <Toggle
                 label="Price (USD)"
                 get=s.overlay_price
@@ -2949,14 +3042,14 @@ fn OverlayToggles(
             />
         </div>
         <Show when=move || !groups.get().is_empty()>
-            <p class="text-[0.68rem] uppercase tracking-widest text-white/45 mt-3 mb-1.5">
+            <p class="text-xs uppercase tracking-wider text-white/80 font-semibold mt-3.5 mb-2">
                 "Compare with"
             </p>
             <select
                 class=move || if overlay_holds_axis.get() {
-                    "w-full text-xs bg-[#091726] border border-white/10 rounded-lg px-2.5 py-1.5 text-white/45 cursor-not-allowed [color-scheme:dark]"
+                    "w-full text-xs sm:text-sm bg-[#091726] border border-white/10 rounded-lg px-2.5 py-2 text-white/50 cursor-not-allowed [color-scheme:dark]"
                 } else {
-                    "w-full text-xs bg-[#091726] border border-white/15 rounded-lg px-2.5 py-1.5 text-white/85 hover:border-white/30 cursor-pointer [color-scheme:dark]"
+                    "w-full text-xs sm:text-sm bg-[#091726] border border-white/20 rounded-lg px-2.5 py-2 text-white hover:border-white/40 cursor-pointer [color-scheme:dark]"
                 }
                 prop:disabled=move || overlay_holds_axis.get()
                 prop:value=move || compare.get()
@@ -2977,7 +3070,7 @@ fn OverlayToggles(
                     key=|(cat, members)| (cat.label(), members.len())
                     let:group
                 >
-                    <optgroup class="bg-[#0d2137] text-white/70" label=group.0.label()>
+                    <optgroup class="bg-[#0d2137] text-white/80" label=group.0.label()>
                         {group.1.iter().map(|c| {
                             let (slug, title) = (c.slug, c.title);
                             view! {
@@ -3008,11 +3101,11 @@ fn OverlayToggles(
                                     title
                                 }
                                 class=move || if overlay_holds_axis.get() {
-                                    "px-2 py-0.5 rounded-full text-[11px] bg-white/[0.03] border border-white/10 text-white/35 cursor-not-allowed"
+                                    "px-2.5 py-1 rounded-full text-xs bg-white/[0.04] border border-white/10 text-white/45 cursor-not-allowed"
                                 } else if is_active() {
-                                    "px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#60a5fa]/15 border border-[#60a5fa]/55 text-[#60a5fa] cursor-pointer transition-colors"
+                                    "px-2.5 py-1 rounded-full text-xs font-semibold bg-[#60a5fa]/20 border border-[#60a5fa]/65 text-sky-200 cursor-pointer transition-colors"
                                 } else {
-                                    "px-2 py-0.5 rounded-full text-[11px] bg-white/[0.04] border border-white/10 text-white/75 hover:border-[#60a5fa]/45 hover:text-white cursor-pointer transition-colors"
+                                    "px-2.5 py-1 rounded-full text-xs font-medium bg-white/[0.07] border border-white/15 text-white/90 hover:border-[#60a5fa]/60 hover:text-white cursor-pointer transition-colors"
                                 }
                                 on:click=move |_| {
                                     if overlay_holds_axis.get() {
@@ -3042,7 +3135,7 @@ fn OverlayToggles(
         // since that is when it applies.
         {move || match compare_meta.get() {
             Some(c) => view! {
-                <p class="text-xs text-white/65 mt-1.5 leading-relaxed">
+                <p class="text-xs text-white/85 mt-2 leading-relaxed">
                     <span class="inline-block w-2 h-2 rounded-full bg-[#60a5fa] mr-1 align-middle"></span>
                     // The same one-liner that chart's own page shows, and it
                     // switches with the range the way that page's does, so a
@@ -3058,7 +3151,7 @@ fn OverlayToggles(
                     // new page first.
                     <a
                         href=format!("/observatory/chart/{}", c.slug)
-                        class="text-white/80 hover:text-[#f7931a] underline decoration-white/20 underline-offset-2 transition-colors"
+                        class="text-white hover:text-[#f7931a] underline decoration-white/35 underline-offset-2 transition-colors"
                         on:click=move |_| set_compare.set(String::new())
                     >
                         "Open its chart"
@@ -3066,7 +3159,7 @@ fn OverlayToggles(
                 </p>
             }.into_any(),
             None => view! {
-                <p class="text-xs text-white/45 mt-1.5">
+                <p class="text-xs text-white/75 mt-2">
                     "one at a time: they share the right axis"
                 </p>
             }.into_any(),
@@ -3089,16 +3182,16 @@ fn EventPillToggle(
             aria-pressed=move || get.get()
             title=hint
             class=move || if get.get() {
-                format!("flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer {active_class}")
+                format!("flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer {active_class}")
             } else {
-                "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/10 bg-[#091726] text-xs font-medium text-white/60 hover:text-white/90 hover:border-white/25 transition-colors cursor-pointer".to_string()
+                "flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-white/15 bg-[#091726] text-xs font-medium text-white/90 hover:text-white hover:border-white/35 transition-colors cursor-pointer".to_string()
             }
             on:click=move |_| set.update(|v| *v = !*v)
         >
             <span class=move || if get.get() {
                 format!("w-2 h-2 rounded-full shrink-0 {dot_class}")
             } else {
-                format!("w-2 h-2 rounded-full shrink-0 opacity-45 {dot_class}")
+                format!("w-2 h-2 rounded-full shrink-0 opacity-75 {dot_class}")
             }></span>
             <span class="truncate">{label}</span>
         </button>
@@ -3161,14 +3254,14 @@ fn Toggle(
                     }
                 }
             />
-            <span class="text-sm text-white/80 group-hover:text-white/90 transition-colors truncate">
+            <span class="text-sm text-white/95 group-hover:text-white transition-colors truncate">
                 {(hint.is_empty()).then_some(label)}
             </span>
         </label>
         // Outside the label, or explaining the term would toggle the overlay
         // it sits beside.
         {(!hint.is_empty()).then(|| view! {
-            <span class="text-sm text-white/80">
+            <span class="text-sm text-white/95">
                 <DefinedTerm label=label text=hint/>
             </span>
         })}
@@ -3212,9 +3305,14 @@ mod tests {
     fn almanac_date_links_and_percentiles_format_cleanly() {
         assert_eq!(
             super::almanac_date_href(Some("2026-11-15")).as_deref(),
-            Some("/observatory/almanac?date=2026-11-15")
+            Some("/observatory/almanac?date=11-15&year=2026")
+        );
+        assert_eq!(
+            super::almanac_date_href(Some("2009-01-03")).as_deref(),
+            Some("/observatory/almanac?date=01-03&year=2009")
         );
         assert_eq!(super::almanac_date_href(Some("Monday")), None);
+        assert_eq!(super::almanac_date_href(Some("Block #840,000")), None);
         assert_eq!(super::almanac_date_href(None), None);
 
         assert_eq!(super::ordinal_pct(1), "1st");
@@ -3226,6 +3324,20 @@ mod tests {
         assert_eq!(super::ordinal_pct(21), "21st");
         assert_eq!(super::ordinal_pct(78), "78th");
         assert_eq!(super::ordinal_pct(100), "100th");
+
+        assert_eq!(
+            super::split_numeric_unit("67.59 sat/vB"),
+            ("67.59", Some("sat/vB"))
+        );
+        assert_eq!(
+            super::split_numeric_unit("-40.3k sat/vB"),
+            ("-40.3k", Some("sat/vB"))
+        );
+        assert_eq!(super::split_numeric_unit("3,456"), ("3,456", None));
+        assert_eq!(
+            super::split_numeric_unit("Foundry USA"),
+            ("Foundry USA", None)
+        );
     }
 
     /// A paragraph with no marker survives intact, markers become links, and

@@ -714,7 +714,9 @@ impl ChartMeta {
                 | Shape::Bar
                 | Shape::BarWithLine
                 | Shape::LineWithScatter
-        ) && !MULTI_METRIC.contains(&self.slug)
+        ) && self.measurements.len() == 1
+            && !self.is_cumulative_stock()
+            && !MULTI_METRIC.contains(&self.slug)
             && !NON_TIME_X_AXIS.contains(&self.slug)
             && !POINTS_ARE_SELECTED_EVENTS.contains(&self.slug)
             && !POINTS_ARE_CHANGES.contains(&self.slug)
