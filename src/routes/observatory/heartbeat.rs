@@ -1508,17 +1508,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             let height_cls = if tx_panel_collapsed.get() {
                                                 "max-h-14"
                                             } else if io_expanded.get() {
-                                                "max-h-[72%] sm:max-h-[66%]"
+                                                "max-h-[72%] sm:max-h-[66%] xl:max-h-[74%] 2xl:max-h-[78%]"
                                             } else {
-                                                "max-h-[54%] sm:max-h-[50%]"
+                                                "max-h-[54%] sm:max-h-[50%] xl:max-h-[58%] 2xl:max-h-[62%]"
                                             };
                                             format!(
-                                                "absolute inset-x-2 sm:inset-x-4 lg:inset-x-6 bottom-10 sm:bottom-12 z-20 mx-auto max-w-6xl bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {height_cls}"
+                                                "absolute inset-x-2 sm:inset-x-4 lg:inset-x-6 bottom-10 sm:bottom-12 z-20 mx-auto max-w-6xl 2xl:max-w-7xl bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs xl:text-[13px] 2xl:text-sm text-white/85 overflow-hidden flex flex-col transition-all duration-200 {height_cls}"
                                             )
                                         }
                                     >
                                         // Slim Top Bar: status + inline TXID + quiet flags + actions + collapse/close
-                                        <div class="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 py-2.5 bg-white/[0.025] border-b border-white/[0.08]">
+                                        <div class="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 xl:px-5 2xl:px-6 py-2.5 xl:py-3 2xl:py-3.5 bg-white/[0.025] border-b border-white/[0.08]">
                                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                                                 {match status_for_badge {
                                                     PinnedTxStatus::Unconfirmed => view! {
@@ -1576,7 +1576,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         }
                                                     }
                                                 >
-                                                    <span class="font-mono text-[11px] sm:text-xs font-semibold truncate">{txid_short}</span>
+                                                    <span class="font-mono text-[11px] sm:text-xs xl:text-[13px] 2xl:text-sm font-semibold truncate">{txid_short}</span>
                                                     {move || if copied_txid.get() {
                                                         view! {
                                                             <span class="text-[10px] text-[#00e676] font-semibold shrink-0">"Copied"</span>
@@ -1882,9 +1882,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         // Scrollable Drawer Body (hidden when collapsed to ticker)
                                         <div class=move || if tx_panel_collapsed.get() { "hidden" } else { "bd-modal-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain" }>
                                             // Calm 3-column hairline grid (wider Col 3 for Package/RBF breathing room)
-                                            <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
+                                            <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] xl:min-h-[144px] 2xl:min-h-[168px] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
                                                 // Column 1: Queue Position / Status + Fee
-                                                <div class="px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
+                                                <div class="px-4 py-3.5 xl:px-5 xl:py-5 2xl:px-6 2xl:py-6 flex flex-col justify-between gap-3 xl:gap-4 2xl:gap-5 min-w-0">
                                                     {if is_unconfirmed {
                                                         // Reads `pinned_queue` inside its own reactive scope so 2.5s
                                                         // refreshes update only these nodes without remounting the drawer.
@@ -1907,7 +1907,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 <div class="flex items-baseline justify-between gap-2">
                                                                     <span class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Queue (est.)"</span>
                                                                     <span
-                                                                        class="font-mono text-xs sm:text-sm font-bold tabular-nums"
+                                                                        class="font-mono text-xs sm:text-sm xl:text-base font-bold tabular-nums"
                                                                         style=move || format!("color: {}", q_view.get().2)
                                                                     >
                                                                         {move || q_view.get().0}
@@ -1917,7 +1917,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     class=move || if q_view.get().1.is_empty() {
                                                                         "hidden"
                                                                     } else {
-                                                                        "text-[11px] text-white/80 tabular-nums mt-0.5 truncate"
+                                                                        "text-[11px] xl:text-xs text-white/80 tabular-nums mt-0.5 truncate"
                                                                     }
                                                                 >
                                                                     {move || q_view.get().1}
@@ -1983,8 +1983,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 </div>
 
                                                 // Column 2: Vitals & Upward I/O Toggle
-                                                <div class="px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
-                                                    <div class="grid grid-cols-2 gap-x-4 gap-y-3">
+                                                <div class="px-4 py-3.5 xl:px-5 xl:py-5 2xl:px-6 2xl:py-6 flex flex-col justify-between gap-3 xl:gap-4 2xl:gap-5 min-w-0">
+                                                    <div class="grid grid-cols-2 gap-x-4 xl:gap-x-5 gap-y-3 xl:gap-y-4 2xl:gap-y-5">
                                                         <div>
                                                             <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Output Value"</div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{value_text}</div>
@@ -2075,7 +2075,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 </div>
 
                                                 // Column 3: Contextual Details (Package / RBF / OP_RETURN / Quick Flow Preview)
-                                                <div class="px-4 py-3.5 space-y-2.5 min-w-0">
+                                                <div class="px-4 py-3.5 xl:px-5 xl:py-5 2xl:px-6 2xl:py-6 space-y-2.5 xl:space-y-3 min-w-0">
                                                     // 3a. Mempool Package & Lineage
                                                     {deep_for_col3.as_ref().and_then(|d| d.lineage.clone()).map(|lin| {
                                                         let parents_list = lin.parents.clone();
@@ -2187,7 +2187,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 </div>
 
                                                                 {(!parents_list.is_empty() || !children_list.is_empty()).then(|| view! {
-                                                                    <div class="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-0.5">
+                                                                    <div class="flex flex-wrap gap-1.5 max-h-20 xl:max-h-32 2xl:max-h-40 overflow-y-auto pt-0.5">
                                                                         {parents_list.into_iter().map(|ptx| {
                                                                             let short = short_io_label(&ptx);
                                                                             let target = ptx.clone();
@@ -2280,7 +2280,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         <span class="font-mono text-[#fdba74] font-semibold tabular-nums">{b}</span>
                                                                     })}
                                                                 </div>
-                                                                <div class="space-y-1 max-h-20 overflow-y-auto">
+                                                                <div class="space-y-1 max-h-20 xl:max-h-36 2xl:max-h-44 overflow-y-auto">
                                                                     {hops.into_iter().enumerate().map(|(idx, hop)| {
                                                                         let is_viewing = hop.txid.eq_ignore_ascii_case(&viewing_id);
                                                                         let is_last = idx + 1 == total_hops;
@@ -2308,9 +2308,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         };
                                                                         let hop_txid = hop.txid.clone();
                                                                         let row_cls = if is_viewing {
-                                                                            "w-full flex items-center justify-between gap-2 px-2 py-0.5 rounded bg-[#f7931a]/15 border border-[#f7931a]/40 text-[10px] text-white text-left"
+                                                                            "w-full flex items-center justify-between gap-2 px-2 py-0.5 xl:py-1 rounded bg-[#f7931a]/15 border border-[#f7931a]/40 text-[10px] xl:text-[11px] text-white text-left"
                                                                         } else {
-                                                                            "w-full flex items-center justify-between gap-2 px-2 py-0.5 rounded bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-[10px] text-white/80 hover:text-white cursor-pointer transition-colors text-left"
+                                                                            "w-full flex items-center justify-between gap-2 px-2 py-0.5 xl:py-1 rounded bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-[10px] xl:text-[11px] text-white/80 hover:text-white cursor-pointer transition-colors text-left"
                                                                         };
                                                                         let chip_cls = if !is_last {
                                                                             "text-[9px] text-white/45"
@@ -2361,7 +2361,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         view! {
                                                             <div class=top_div>
                                                                 <div class="text-[10px] text-[#ffa500] uppercase tracking-wider font-semibold">"OP_RETURN"</div>
-                                                                <p class="font-mono text-[11px] text-white/85 break-words line-clamp-3 whitespace-pre-wrap">{msg}</p>
+                                                                <p class="font-mono text-[11px] text-white/85 break-words line-clamp-3 xl:line-clamp-4 2xl:line-clamp-5 whitespace-pre-wrap">{msg}</p>
                                                             </div>
                                                         }
                                                     })}
@@ -2369,13 +2369,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     // 3d. Standalone transaction fallback: compact output preview or loading skeleton
                                                     {(!has_context_section).then(|| {
                                                         if let Some(d) = deep_for_col3.as_ref() {
-                                                            let preview_outs: Vec<_> = d.output_items.iter().take(2).cloned().collect();
+                                                            let preview_outs: Vec<_> = d.output_items.iter().take(4).cloned().collect();
                                                             let total_out = d.outputs.unwrap_or(d.output_items.len() as u64);
                                                             let more_io = total_out > 2 || !d.input_items.is_empty();
                                                             if !preview_outs.is_empty() {
                                                                 view! {
-                                                                    <div class="space-y-1.5">
-                                                                        <div class="flex items-center justify-between gap-2 text-[10px]">
+                                                                    <div class="space-y-1.5 xl:space-y-2">
+                                                                        <div class="flex items-center justify-between gap-2 text-[10px] xl:text-[11px]">
                                                                             <span class="text-white/80 font-semibold uppercase tracking-wider">"Top Outputs"</span>
                                                                             {more_io.then(|| view! {
                                                                                 <button
@@ -2403,16 +2403,21 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 </button>
                                                                             })}
                                                                         </div>
-                                                                        <div class="space-y-1 font-mono text-[10px]">
-                                                                            {preview_outs.into_iter().map(|entry| {
+                                                                        <div class="space-y-1 xl:space-y-1.5 font-mono text-[10px] xl:text-[11px] 2xl:text-xs">
+                                                                            {preview_outs.into_iter().enumerate().map(|(idx, entry)| {
                                                                                 let st_badge = entry.script_type.clone();
                                                                                 let short_lbl = short_io_label(&entry.label);
                                                                                 let amt = entry
                                                                                     .value
                                                                                     .map(|s| format!("{:.8} BTC", s as f64 / 1e8))
                                                                                     .unwrap_or_else(|| "--".to_string());
+                                                                                let row_cls = if idx >= 2 {
+                                                                                    "hidden xl:flex items-center justify-between gap-2"
+                                                                                } else {
+                                                                                    "flex items-center justify-between gap-2"
+                                                                                };
                                                                                 view! {
-                                                                                    <div class="flex items-center justify-between gap-2">
+                                                                                    <div class=row_cls>
                                                                                         <span class="inline-flex items-center gap-1.5 min-w-0">
                                                                                             {st_badge.map(|st| view! {
                                                                                                 <span class="px-1 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] text-white/85 shrink-0">{st}</span>
@@ -2478,7 +2483,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 Some(view! {
                                                     <div
                                                         class=move || if io_expanded.get() {
-                                                            "bd-modal-scroll border-t border-white/[0.08] bg-[#040c16]/85 px-3.5 py-2.5 max-h-48 overflow-y-auto overscroll-contain"
+                                                            "bd-modal-scroll border-t border-white/[0.08] bg-[#040c16]/85 px-3.5 py-2.5 max-h-48 xl:max-h-60 2xl:max-h-72 overflow-y-auto overscroll-contain"
                                                         } else {
                                                             "hidden"
                                                         }
