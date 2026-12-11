@@ -1426,19 +1426,34 @@
         OP_PICK: 'Copies the item N positions down in the stack to the top.',
         OP_ROLL: 'Moves the item N positions down in the stack to the top.',
         OP_ROT: 'Rotates the top three items on the stack.',
+        OP_CAT: 'Disabled legacy opcode (0x7e): originally concatenated two byte strings; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS126 in Tapscript).',
+        OP_SUBSTR: 'Disabled legacy opcode (0x7f): originally returned a substring; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS127 in Tapscript).',
+        OP_LEFT: 'Disabled legacy opcode (0x80): originally kept the left N bytes; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS128 in Tapscript).',
+        OP_RIGHT: 'Disabled legacy opcode (0x81): originally kept the right N bytes; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS129 in Tapscript).',
         OP_SIZE: 'Pushes the byte length of the top stack item without popping it.',
+        OP_INVERT: 'Disabled legacy opcode (0x83): originally flipped all bits; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS131 in Tapscript).',
+        OP_AND: 'Disabled legacy opcode (0x84): originally bitwise AND; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS132 in Tapscript).',
+        OP_OR: 'Disabled legacy opcode (0x85): originally bitwise OR; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS133 in Tapscript).',
+        OP_XOR: 'Disabled legacy opcode (0x86): originally bitwise XOR; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS134 in Tapscript).',
         OP_EQUAL: 'Pushes 1 if the top two stack items are byte-for-byte equal, else 0.',
         OP_EQUALVERIFY: 'Asserts the top two stack items are identical, failing the script if not.',
         OP_RESERVED1: 'Reserved opcode; fails execution if reached in legacy/SegWit v0 (OP_SUCCESS137 in Tapscript).',
         OP_RESERVED2: 'Reserved opcode; fails execution if reached in legacy/SegWit v0 (OP_SUCCESS138 in Tapscript).',
         OP_1ADD: 'Adds 1 to the top stack number.',
         OP_1SUB: 'Subtracts 1 from the top stack number.',
+        OP_2MUL: 'Disabled legacy opcode (0x8d): originally multiplied by 2; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS141 in Tapscript).',
+        OP_2DIV: 'Disabled legacy opcode (0x8e): originally divided by 2; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS142 in Tapscript).',
         OP_NEGATE: 'Flips the sign of the top stack number.',
         OP_ABS: 'Replaces the top stack number with its absolute (non-negative) value.',
         OP_NOT: 'Logical NOT: turns 0 into 1, and any non-zero value into 0.',
         OP_0NOTEQUAL: 'Pushes 0 if the top value is 0, otherwise pushes 1.',
         OP_ADD: 'Adds the top two stack numbers.',
         OP_SUB: 'Subtracts the top stack number from the second-from-top.',
+        OP_MUL: 'Disabled legacy opcode (0x95): originally multiplied two numbers; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS149 in Tapscript).',
+        OP_DIV: 'Disabled legacy opcode (0x96): originally divided two numbers; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS150 in Tapscript).',
+        OP_MOD: 'Disabled legacy opcode (0x97): originally computed remainder; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS151 in Tapscript).',
+        OP_LSHIFT: 'Disabled legacy opcode (0x98): originally shifted bits left; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS152 in Tapscript).',
+        OP_RSHIFT: 'Disabled legacy opcode (0x99): originally shifted bits right; invalid in legacy/SegWit v0 even in unexecuted branches (OP_SUCCESS153 in Tapscript).',
         OP_BOOLAND: 'Pushes 1 if both top stack items are non-zero, else 0.',
         OP_BOOLOR: 'Pushes 1 if either of the top two stack items is non-zero, else 0.',
         OP_NUMEQUAL: 'Pushes 1 if the top two stack numbers are numerically equal.',
@@ -2219,7 +2234,22 @@
                 : null;
             var isFoldedView = !!foldedAsm;
             var foldToggleBtn = null;
+            var formatToggleBtn = null;
             var moreOpsBtn = null;
+            var hasStatementOps = function(toks) {
+                if (!Array.isArray(toks) || toks.length < 4) return false;
+                for (var si = 0; si < toks.length; si++) {
+                    var op = toks[si] && toks[si].op;
+                    if (!op) continue;
+                    if (op === 'OP_IF' || op === 'OP_NOTIF' || op === 'OP_ELSE' || op === 'OP_ENDIF'
+                        || op === 'OP_CODESEPARATOR'
+                        || (op.length >= 6 && op.slice(-6) === 'VERIFY')) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            var isStatementView = hasStatementOps(isFoldedView ? foldedAsm : asmTokens);
             var hasRealScriptHeader = scriptMeta && (scriptMeta.scriptLabel || scriptMeta.side === 'out') && scriptBytes > 0;
             if (hasRealScriptHeader) {
                 var scLabel = document.createElement('div');
@@ -2233,6 +2263,13 @@
                 var scStats = document.createElement('span');
                 scStats.textContent = Number(scriptBytes).toLocaleString() + ' B \u00b7 ' + Number(totalOps).toLocaleString() + ' ops';
                 scRight.appendChild(scStats);
+                if (hasStatementOps(asmTokens) || (foldedAsm && hasStatementOps(foldedAsm))) {
+                    formatToggleBtn = document.createElement('button');
+                    formatToggleBtn.type = 'button';
+                    formatToggleBtn.style.cssText = 'padding:1px 7px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:600;background:rgba(255,255,255,0.06);color:#cbd5e1;border:1px solid rgba(255,255,255,0.18);cursor:pointer;';
+                    formatToggleBtn.title = 'Toggle between indented statement lines and compact inline script view';
+                    scRight.appendChild(formatToggleBtn);
+                }
                 if (foldedAsm) {
                     foldToggleBtn = document.createElement('button');
                     foldToggleBtn.type = 'button';
@@ -2250,6 +2287,60 @@
                 scExp.textContent = scriptMeta.scriptExplain;
                 parentEl.appendChild(scExp);
             }
+
+            // 1-line Script Summary Bar (sig checks, hashes, branches, timelocks, special ops)
+            var summaryBar = document.createElement('div');
+            summaryBar.className = 'txa-asm-summary';
+            summaryBar.style.display = 'none';
+            var updateSummaryBar = function(tokens) {
+                if (!hasRealScriptHeader || !Array.isArray(tokens) || tokens.length < 3) {
+                    summaryBar.style.display = 'none';
+                    return;
+                }
+                var sigs = 0, hashes = 0, branches = 0, cltv = 0, csv = 0, special = 0;
+                for (var bi = 0; bi < tokens.length; bi++) {
+                    var bt = tokens[bi];
+                    if (!bt) continue;
+                    if (bt.kind === 'op-sig') sigs++;
+                    else if (bt.kind === 'op-hash') hashes++;
+                    else if (bt.kind === 'op-trunc' && bt.op) special++;
+                    if (bt.op === 'OP_IF' || bt.op === 'OP_NOTIF') branches++;
+                    else if (bt.op === 'OP_CHECKLOCKTIMEVERIFY') cltv++;
+                    else if (bt.op === 'OP_CHECKSEQUENCEVERIFY') csv++;
+                }
+                var items = [];
+                if (sigs > 0) items.push(sigs + (sigs === 1 ? ' sig check' : ' sig checks'));
+                if (hashes > 0) items.push(hashes + (hashes === 1 ? ' hash' : ' hashes'));
+                if (branches > 0) items.push(branches + (branches === 1 ? ' branch' : ' branches'));
+                if (cltv > 0) items.push('CLTV');
+                if (csv > 0) items.push('CSV');
+                if (special > 0) items.push(special + (special === 1 ? ' disabled/OP_SUCCESS' : ' disabled/OP_SUCCESS ops'));
+                if (items.length === 0) {
+                    summaryBar.style.display = 'none';
+                    return;
+                }
+                summaryBar.textContent = '';
+                summaryBar.style.display = 'flex';
+                var prefixLbl = (totalOps > tokens.length) ? 'Preview: ' : '';
+                if (prefixLbl) {
+                    var pre = document.createElement('span');
+                    pre.style.color = 'rgba(255,255,255,0.5)';
+                    pre.textContent = prefixLbl;
+                    summaryBar.appendChild(pre);
+                }
+                for (var ii = 0; ii < items.length; ii++) {
+                    if (ii > 0) {
+                        var dot = document.createElement('span');
+                        dot.className = 'sep';
+                        dot.textContent = '\u00b7';
+                        summaryBar.appendChild(dot);
+                    }
+                    var seg = document.createElement('span');
+                    seg.textContent = items[ii];
+                    summaryBar.appendChild(seg);
+                }
+            };
+            parentEl.appendChild(summaryBar);
 
             var asmBox = document.createElement('div');
             asmBox.className = 'txa-asm';
@@ -2284,66 +2375,126 @@
                 noteSlot.appendChild(note);
             };
 
+            var buildTokenSpan = function(tok) {
+                var sp = document.createElement('span');
+                var cls = kindClass[tok.kind] || 'txa-tok-push';
+                var opDoc = null;
+                if (tok.op) {
+                    if (TX_OPCODE_DOCS[tok.op]) {
+                        opDoc = TX_OPCODE_DOCS[tok.op];
+                    } else if (tok.op.indexOf('OP_SUCCESS') === 0) {
+                        opDoc = 'BIP-342 Tapscript soft-fork hook: makes the entire leaf succeed unconditionally (non-standard under default relay policy).';
+                    }
+                }
+                if (opDoc) {
+                    hasInteractiveTok = true;
+                    sp.className = cls + ' txa-op-btn';
+                    sp.title = 'Click to explain ' + tok.op;
+                    (function(el, opName, docStr) {
+                        el.addEventListener('click', function() {
+                            showTokenNote(el, function(note) {
+                                var c = document.createElement('code');
+                                c.textContent = opName;
+                                note.appendChild(c);
+                                note.appendChild(document.createTextNode(docStr));
+                            });
+                        });
+                    })(sp, tok.op, opDoc);
+                } else if (tok.push_explain) {
+                    hasInteractiveTok = true;
+                    sp.className = cls + ' txa-push-btn';
+                    sp.title = (tok.push_bytes != null) ? 'Click to inspect data push' : 'Click to inspect folded pattern';
+                    (function(el, pushBytes, pushExplain, pushHex) {
+                        el.addEventListener('click', function() {
+                            showTokenNote(el, function(note) {
+                                var c = document.createElement('code');
+                                c.textContent = (pushBytes != null)
+                                    ? ('DATA PUSH (' + Number(pushBytes).toLocaleString() + ' B)')
+                                    : 'FOLDED PATTERN';
+                                note.appendChild(c);
+                                note.appendChild(document.createTextNode(pushExplain));
+                                if (pushHex && pushHex.length > 0) {
+                                    var hexRow = document.createElement('div');
+                                    hexRow.className = 'txa-asm-note-hex';
+                                    var hexVal = document.createElement('span');
+                                    hexVal.textContent = pushHex;
+                                    hexRow.appendChild(hexVal);
+                                    if (pushHex.indexOf('...') === -1) {
+                                        hexRow.appendChild(makeCopyBtn('Copy', pushHex, true));
+                                    }
+                                    note.appendChild(hexRow);
+                                }
+                            });
+                        });
+                    })(sp, tok.push_bytes, tok.push_explain, tok.push_hex || '');
+                } else {
+                    sp.className = cls;
+                }
+                sp.textContent = tok.text;
+                return sp;
+            };
+
             var appendTokens = function(tokens, prependSpace) {
-                for (var ai = 0; ai < tokens.length; ai++) {
-                    if (prependSpace || ai > 0) asmBox.appendChild(document.createTextNode(' '));
-                    var tok = tokens[ai];
-                    var sp = document.createElement('span');
-                    var cls = kindClass[tok.kind] || 'txa-tok-push';
-                    var opDoc = null;
-                    if (tok.op) {
-                        if (TX_OPCODE_DOCS[tok.op]) {
-                            opDoc = TX_OPCODE_DOCS[tok.op];
-                        } else if (tok.op.indexOf('OP_SUCCESS') === 0) {
-                            opDoc = 'BIP-342 Tapscript soft-fork hook: makes the entire leaf succeed unconditionally (non-standard under default relay policy).';
+                if (isStatementView && hasStatementOps(tokens)) {
+                    var indent = 0;
+                    var curLine = null;
+                    var flushLine = function() {
+                        if (curLine && curLine.childNodes.length > 0) {
+                            asmBox.appendChild(curLine);
+                        }
+                        curLine = null;
+                    };
+                    var ensureLine = function(level) {
+                        if (!curLine) {
+                            curLine = document.createElement('span');
+                            curLine.className = 'txa-asm-line';
+                            if (level > 0) {
+                                curLine.style.paddingLeft = (Math.min(level, 6) * 16) + 'px';
+                            }
+                        }
+                        return curLine;
+                    };
+                    for (var ai = 0; ai < tokens.length; ai++) {
+                        var tok = tokens[ai];
+                        var op = tok && tok.op ? tok.op : '';
+                        if (op === 'OP_IF' || op === 'OP_NOTIF') {
+                            flushLine();
+                            var ifLine = ensureLine(indent);
+                            ifLine.appendChild(buildTokenSpan(tok));
+                            flushLine();
+                            indent++;
+                            continue;
+                        }
+                        if (op === 'OP_ELSE') {
+                            flushLine();
+                            indent = Math.max(0, indent - 1);
+                            var elseLine = ensureLine(indent);
+                            elseLine.appendChild(buildTokenSpan(tok));
+                            flushLine();
+                            indent++;
+                            continue;
+                        }
+                        if (op === 'OP_ENDIF') {
+                            flushLine();
+                            indent = Math.max(0, indent - 1);
+                            var endLine = ensureLine(indent);
+                            endLine.appendChild(buildTokenSpan(tok));
+                            flushLine();
+                            continue;
+                        }
+                        var ln = ensureLine(indent);
+                        if (ln.childNodes.length > 0) ln.appendChild(document.createTextNode(' '));
+                        ln.appendChild(buildTokenSpan(tok));
+                        if (op === 'OP_CODESEPARATOR' || (op.length >= 6 && op.slice(-6) === 'VERIFY')) {
+                            flushLine();
                         }
                     }
-                    if (opDoc) {
-                        hasInteractiveTok = true;
-                        sp.className = cls + ' txa-op-btn';
-                        sp.title = 'Click to explain ' + tok.op;
-                        (function(el, opName, docStr) {
-                            el.addEventListener('click', function() {
-                                showTokenNote(el, function(note) {
-                                    var c = document.createElement('code');
-                                    c.textContent = opName;
-                                    note.appendChild(c);
-                                    note.appendChild(document.createTextNode(docStr));
-                                });
-                            });
-                        })(sp, tok.op, opDoc);
-                    } else if (tok.push_explain) {
-                        hasInteractiveTok = true;
-                        sp.className = cls + ' txa-push-btn';
-                        sp.title = (tok.push_bytes != null) ? 'Click to inspect data push' : 'Click to inspect folded pattern';
-                        (function(el, pushBytes, pushExplain, pushHex) {
-                            el.addEventListener('click', function() {
-                                showTokenNote(el, function(note) {
-                                    var c = document.createElement('code');
-                                    c.textContent = (pushBytes != null)
-                                        ? ('DATA PUSH (' + Number(pushBytes).toLocaleString() + ' B)')
-                                        : 'FOLDED PATTERN';
-                                    note.appendChild(c);
-                                    note.appendChild(document.createTextNode(pushExplain));
-                                    if (pushHex && pushHex.length > 0) {
-                                        var hexRow = document.createElement('div');
-                                        hexRow.className = 'txa-asm-note-hex';
-                                        var hexVal = document.createElement('span');
-                                        hexVal.textContent = pushHex;
-                                        hexRow.appendChild(hexVal);
-                                        if (pushHex.indexOf('...') === -1) {
-                                            hexRow.appendChild(makeCopyBtn('Copy', pushHex, true));
-                                        }
-                                        note.appendChild(hexRow);
-                                    }
-                                });
-                            });
-                        })(sp, tok.push_bytes, tok.push_explain, tok.push_hex || '');
-                    } else {
-                        sp.className = cls;
-                    }
-                    sp.textContent = tok.text;
-                    asmBox.appendChild(sp);
+                    flushLine();
+                    return;
+                }
+                for (var bi = 0; bi < tokens.length; bi++) {
+                    if (prependSpace || bi > 0) asmBox.appendChild(document.createTextNode(' '));
+                    asmBox.appendChild(buildTokenSpan(tokens[bi]));
                 }
             };
 
@@ -2351,10 +2502,13 @@
                 asmBox.textContent = '';
                 activeTokEl = null;
                 noteSlot.textContent = '';
-                if (isFoldedView && foldedAsm) {
-                    appendTokens(foldedAsm, false);
-                } else {
-                    appendTokens(rawTokensCache, false);
+                var activeTokens = (isFoldedView && foldedAsm) ? foldedAsm : rawTokensCache;
+                updateSummaryBar(rawTokensCache);
+                appendTokens(activeTokens, false);
+                if (formatToggleBtn) {
+                    var canFmt = hasStatementOps(activeTokens);
+                    formatToggleBtn.style.display = canFmt ? '' : 'none';
+                    formatToggleBtn.textContent = isStatementView ? 'Statements' : 'Inline';
                 }
                 if (foldToggleBtn && foldedAsm) {
                     var foldedCount = 0;
@@ -2369,6 +2523,13 @@
                     moreOpsBtn.style.display = (isFoldedView || totalOps <= loadedOps) ? 'none' : '';
                 }
             };
+
+            if (formatToggleBtn) {
+                formatToggleBtn.addEventListener('click', function() {
+                    isStatementView = !isStatementView;
+                    renderAsmView();
+                });
+            }
 
             if (foldToggleBtn) {
                 foldToggleBtn.addEventListener('click', function() {
@@ -2421,14 +2582,19 @@
                             }
                             var hadPrev = loadedOps > 0;
                             loadedOps += pageData.tokens.length;
-                            if (!isFoldedView) {
-                                appendTokens(pageData.tokens, hadPrev);
-                            }
                             if (typeof pageData.total_ops === 'number' && pageData.total_ops > totalOps) {
                                 totalOps = pageData.total_ops;
                             }
                             if (pageData.remaining <= 0) {
                                 loadedOps = totalOps;
+                            }
+                            if (!isFoldedView) {
+                                if (isStatementView && hasStatementOps(rawTokensCache)) {
+                                    renderAsmView();
+                                } else {
+                                    updateSummaryBar(rawTokensCache);
+                                    appendTokens(pageData.tokens, hadPrev);
+                                }
                             }
                             syncMoreOpsLabel();
                         })
@@ -2443,7 +2609,7 @@
             if (hasInteractiveTok) {
                 var hint = document.createElement('div');
                 hint.className = 'txa-hint';
-                hint.textContent = 'Click any dotted opcode or data push above to inspect it.';
+                hint.textContent = 'Click any opcode or data push above to inspect it.';
                 noteSlot.appendChild(hint);
             }
             parentEl.appendChild(noteSlot);

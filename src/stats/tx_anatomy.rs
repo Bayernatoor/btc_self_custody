@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::script_parse::{
     classify_pq_script, decode_hex, extract_op_return_pushes,
@@ -403,6 +404,9 @@ pub fn build_tx_anatomy(
         Vec::with_capacity(vin.len().min(MAX_DISSECTED_IO));
     let mut explicit_seq_rbf = false;
     let mut all_final = !vin.is_empty();
+    let mut first_seq: Option<u32> = None;
+    let mut csv_block_locks: Vec<(usize, u32)> = Vec::new();
+    let mut csv_time_locks: Vec<(usize, u64)> = Vec::new();
     let mut any_uncompressed_pubkey = false;
     let mut detected_pq_family: Option<PqScriptFamily> = None;
     let mut detected_pq_details: Option<(usize, usize)> = None; // (bytes, ops)
@@ -412,11 +416,27 @@ pub fn build_tx_anatomy(
 
     for (idx, inp) in vin.iter().enumerate() {
         let seq = inp["sequence"].as_u64().unwrap_or(0xffff_ffff) as u32;
+        if idx == 0 {
+            first_seq = Some(seq);
+        }
         if !is_coinbase && seq < 0xffff_fffe {
             explicit_seq_rbf = true;
         }
         if seq != 0xffff_ffff {
             all_final = false;
+        }
+        // Active BIP-68 relative locktime: strictly v2+, non-coinbase, bit 31 clear,
+        // and non-zero masked lock value (sequence 0x00000000 enforces 0 delay and is
+        // commonly used for RBF/legacy wallets, so we ignore 0-delay sequences).
+        if !is_coinbase && version >= 2 && (seq & 0x8000_0000) == 0 {
+            let masked = seq & 0x0000_ffff;
+            if masked > 0 {
+                if (seq & 0x0040_0000) != 0 {
+                    csv_time_locks.push((idx, (masked as u64) * 512));
+                } else {
+                    csv_block_locks.push((idx, masked));
+                }
+            }
         }
 
         // Only build full dissected struct for the first MAX_DISSECTED_IO inputs,
@@ -461,6 +481,8 @@ pub fn build_tx_anatomy(
     let mut has_runes_op_return = false;
     let mut non_opret_output_types: Vec<(usize, String)> = Vec::new();
     let mut output_type_map: HashMap<String, usize> = HashMap::new();
+    let mut spendable_outputs_for_cj: Vec<(u64, [u8; 32])> =
+        Vec::with_capacity(vout.len());
 
     for (idx, out) in vout.iter().enumerate() {
         let spk = &out["scriptPubKey"];
@@ -474,7 +496,14 @@ pub fn build_tx_anatomy(
         }
 
         let core_type = spk["type"].as_str().unwrap_or("nonstandard");
-        let pretty_type = pretty_output_type(core_type, spk_hex);
+        let mut pretty_type = pretty_output_type(core_type, spk_hex);
+        if pretty_type == "Non-Standard" {
+            if let Some(spk_bytes) = decode_hex(spk_hex) {
+                if let Some(m) = classify_pq_script(&spk_bytes, false) {
+                    pretty_type = format!("Bare · {}", m.family.label());
+                }
+            }
+        }
         *output_type_map.entry(pretty_type.clone()).or_insert(0) += 1;
         match pretty_type.as_str() {
             "P2TR" => has_p2tr_output = true,
@@ -487,6 +516,16 @@ pub fn build_tx_anatomy(
                 }
             }
             _ => {}
+        }
+        if !pretty_type.starts_with("OP_RETURN") {
+            let val_sats = out["value"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| (v * 100_000_000.0).round() as u64)
+                .unwrap_or(0);
+            let spk_bytes_cj = decode_hex(spk_hex).unwrap_or_default();
+            let digest: [u8; 32] = Sha256::digest(&spk_bytes_cj).into();
+            spendable_outputs_for_cj.push((val_sats, digest));
         }
         // Only treat normal payment/vault outputs as change-fingerprint candidates
         // (never OP_RETURN data carriers, keyless P2A anchors, or Non-Standard burns).
@@ -545,9 +584,76 @@ pub fn build_tx_anatomy(
         detected_multisig,
     );
 
+    // BOLT #3 obscured Lightning commitment encoding check
+    let bolt3_obscured = detect_bolt3_commitment_tx(
+        version,
+        locktime,
+        vin.len(),
+        first_seq,
+        is_coinbase,
+    );
+
     // LockTime metric card
-    let (locktime_label, locktime_sub) =
-        summarize_locktime(locktime, block_height, is_coinbase, all_final);
+    let (locktime_label, locktime_sub) = summarize_locktime(
+        locktime,
+        block_height,
+        is_coinbase,
+        all_final,
+        bolt3_obscured,
+    );
+
+    // Shared CoinJoin heuristic (exact same rules as Sweep 16 & Heartbeat X-Ray)
+    let coinjoin_info: Option<(usize, u64)> = if !is_coinbase {
+        super::rpc::detect_coinjoin(
+            vin.len(),
+            vout.len(),
+            &spendable_outputs_for_cj,
+            has_op_return || detected_inscription.is_some(),
+            !reused_output_indices.is_empty(),
+        )
+        .and_then(|_| {
+            // Find the largest equal-value non-dust pool (>= 5 outputs) for the chip copy
+            let mut vals: Vec<u64> = spendable_outputs_for_cj
+                .iter()
+                .map(|&(v, _)| v)
+                .filter(|&v| v >= 10_000)
+                .collect();
+            vals.sort_unstable();
+            let mut best: Option<(usize, u64, u64)> = None;
+            let mut i = 0;
+            while i < vals.len() {
+                let v = vals[i];
+                let mut j = i + 1;
+                while j < vals.len() && vals[j] == v {
+                    j += 1;
+                }
+                let run = j - i;
+                if run >= 5 {
+                    let pool = v.saturating_mul(run as u64);
+                    if best.is_none_or(|(_, _, bp)| pool > bp) {
+                        best = Some((run, v, pool));
+                    }
+                }
+                i = j;
+            }
+            best.map(|(run, denom, _)| (run, denom))
+        })
+    } else {
+        None
+    };
+
+    // Custom non-SIGHASH_ALL flags across dissected inputs
+    let mut custom_sighashes: Vec<String> = Vec::new();
+    for di in &dissected_inputs {
+        let lbl = di.sighash_label.as_str();
+        let is_custom = lbl.contains("SIGHASH_NONE")
+            || lbl.contains("SIGHASH_SINGLE")
+            || lbl.contains("ANYONECANPAY")
+            || lbl.contains("SIGHASH(0x");
+        if is_custom && !custom_sighashes.iter().any(|s| s == lbl) {
+            custom_sighashes.push(lbl.to_string());
+        }
+    }
 
     // Plain-English Anatomy summary sentence
     let summary = build_summary_sentence(
@@ -574,6 +680,7 @@ pub fn build_tx_anatomy(
         locktime,
         block_height,
         all_final,
+        bolt3_obscured,
         any_rbf,
         explicit_seq_rbf,
         all_prevouts_present,
@@ -586,6 +693,11 @@ pub fn build_tx_anatomy(
         has_p2tr_output,
         has_p2pk_output,
         has_bare_multisig_output,
+        vin.len(),
+        coinjoin_info,
+        &custom_sighashes,
+        &csv_block_locks,
+        &csv_time_locks,
     );
 
     TxAnatomy {
@@ -1302,6 +1414,7 @@ fn parse_wire_hex(
     // 4. Inputs (all Base)
     let mut grouped_in_start: Option<usize> = None;
     let mut all_final = in_count > 0;
+    let mut first_seq: Option<u32> = None;
     for i in 0..in_count {
         let inp_start = pos;
         if i == MAX_HEX_DETAILED_IO {
@@ -1326,6 +1439,9 @@ fn parse_wire_hex(
         let seq_bytes: [u8; 4] = raw.get(pos..pos + 4)?.try_into().ok()?;
         let seq = u32::from_le_bytes(seq_bytes);
         pos += 4;
+        if i == 0 {
+            first_seq = Some(seq);
+        }
         if seq != 0xffff_ffff {
             all_final = false;
         }
@@ -1592,8 +1708,20 @@ fn parse_wire_hex(
         return None;
     }
 
-    let (lt_label, lt_sub) =
-        summarize_locktime(lt, block_height, is_coinbase, all_final);
+    let bolt3_obscured = detect_bolt3_commitment_tx(
+        ver as i64,
+        lt,
+        in_count,
+        first_seq,
+        is_coinbase,
+    );
+    let (lt_label, lt_sub) = summarize_locktime(
+        lt,
+        block_height,
+        is_coinbase,
+        all_final,
+        bolt3_obscured,
+    );
     slices.push(WireHexSlice {
         kind: "lock",
         display_hex: encode_hex(&lock_bytes),
@@ -2173,6 +2301,409 @@ fn detect_tapscript_multisig(script: &[u8]) -> Option<(u8, u8)> {
     None
 }
 
+/// High-confidence structural Bitcoin Script contract patterns detected in
+/// P2WSH witnessScripts, P2SH redeemScripts, and Tapscript leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ContractPattern {
+    /// BOLT #3 Lightning `to_local`:
+    /// `OP_IF <revocation_pk> OP_ELSE <to_self_delay> OP_CSV OP_DROP <delayed_pk> OP_ENDIF OP_CHECKSIG`
+    LightningToLocal { delay_blocks: Option<u32> },
+    /// BOLT #3 Lightning Offered or Received HTLC script.
+    LightningHtlc { is_received: bool },
+    /// Generic Hash Time-Locked Contract (atomic swap / submarine swap).
+    Htlc {
+        hash_op: &'static str,
+        timelock_op: &'static str,
+    },
+    /// Timelocked vault / delayed recovery script using CLTV or CSV.
+    Timelocked {
+        is_csv: bool,
+        lock_value: Option<u64>,
+    },
+}
+
+impl ContractPattern {
+    fn badge_suffix(&self) -> &'static str {
+        match self {
+            Self::LightningToLocal { .. } => "Lightning to_local",
+            Self::LightningHtlc { .. } => "Lightning HTLC",
+            Self::Htlc { .. } => "HTLC",
+            Self::Timelocked { is_csv: true, .. } => "Timelocked (CSV)",
+            Self::Timelocked { is_csv: false, .. } => "Timelocked (CLTV)",
+        }
+    }
+
+    fn short_label(&self) -> String {
+        match self {
+            Self::LightningToLocal {
+                delay_blocks: Some(d),
+            } => {
+                format!("Lightning to_local ({} blk delay)", fmt_u64(*d as u64))
+            }
+            Self::LightningToLocal { delay_blocks: None } => {
+                "Lightning to_local".to_string()
+            }
+            Self::LightningHtlc { is_received: true } => {
+                "Lightning Received HTLC".to_string()
+            }
+            Self::LightningHtlc { is_received: false } => {
+                "Lightning Offered HTLC".to_string()
+            }
+            Self::Htlc {
+                hash_op,
+                timelock_op,
+            } => format!("HTLC ({hash_op} + {timelock_op})"),
+            Self::Timelocked { is_csv, lock_value } => match lock_value {
+                Some(v) => format!(
+                    "{} Timelock ({})",
+                    if *is_csv { "CSV" } else { "CLTV" },
+                    format_script_timelock(*is_csv, *v)
+                ),
+                None => {
+                    if *is_csv {
+                        "CSV Relative Timelock".to_string()
+                    } else {
+                        "CLTV Absolute Timelock".to_string()
+                    }
+                }
+            },
+        }
+    }
+
+    fn explain(&self, wrapper: &str) -> String {
+        match self {
+            Self::LightningToLocal {
+                delay_blocks: Some(d),
+            } => format!(
+                "{wrapper} matches BOLT #3's Lightning to_local revocation/delay script: either the counterparty sweeps immediately with the revocation key (if a revoked state was broadcast), or the broadcaster claims after a {}-block OP_CHECKSEQUENCEVERIFY delay.",
+                fmt_u64(*d as u64)
+            ),
+            Self::LightningToLocal { delay_blocks: None } => format!(
+                "{wrapper} matches BOLT #3's Lightning to_local script: immediate revocation path or CSV-delayed local claim path."
+            ),
+            Self::LightningHtlc { is_received } => format!(
+                "{wrapper} matches BOLT #3's Lightning {} HTLC contract: enforces revocation-key penalty, 32-byte payment preimage hash lock, and timeout/multisig resolution paths.",
+                if *is_received { "received" } else { "offered" }
+            ),
+            Self::Htlc {
+                hash_op,
+                timelock_op,
+            } => format!(
+                "{wrapper} is a Hash Time-Locked Contract (HTLC) combining a {hash_op} preimage claim branch with a {timelock_op} refund branch."
+            ),
+            Self::Timelocked {
+                is_csv: true,
+                lock_value: Some(v),
+            } => format!(
+                "{wrapper} enforces a BIP-112 relative timelock (OP_CHECKSEQUENCEVERIFY: {}) before this spending path can confirm.",
+                format_script_timelock(true, *v)
+            ),
+            Self::Timelocked {
+                is_csv: false,
+                lock_value: Some(v),
+            } => format!(
+                "{wrapper} enforces a BIP-65 absolute timelock (OP_CHECKLOCKTIMEVERIFY: {}) before this spending path can confirm.",
+                format_script_timelock(false, *v)
+            ),
+            Self::Timelocked { is_csv: true, .. } => format!(
+                "{wrapper} contains an OP_CHECKSEQUENCEVERIFY (BIP-112) relative timelock condition."
+            ),
+            Self::Timelocked { is_csv: false, .. } => format!(
+                "{wrapper} contains an OP_CHECKLOCKTIMEVERIFY (BIP-65) absolute timelock condition."
+            ),
+        }
+    }
+}
+
+struct RawScriptToken<'a> {
+    op: u8,
+    data: Option<&'a [u8]>,
+}
+
+/// Tokenize up to 512 raw script tokens safely without panicking on truncated pushes.
+/// Returns `None` if the script contains a truncated data push (malformed script).
+fn parse_raw_script_tokens(script: &[u8]) -> Option<Vec<RawScriptToken<'_>>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < script.len() && out.len() < 512 {
+        let op = script[pos];
+        pos += 1;
+        let push_len = match op {
+            0x01..=0x4b => Some(op as usize),
+            0x4c => {
+                let &n = script.get(pos)?;
+                pos += 1;
+                Some(n as usize)
+            }
+            0x4d => {
+                let b = script.get(pos..pos + 2)?;
+                pos += 2;
+                Some(u16::from_le_bytes([b[0], b[1]]) as usize)
+            }
+            0x4e => {
+                let b = script.get(pos..pos + 4)?;
+                pos += 4;
+                Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            }
+            _ => None,
+        };
+        if let Some(n) = push_len {
+            let end = pos.checked_add(n)?;
+            let data = script.get(pos..end)?;
+            pos = end;
+            out.push(RawScriptToken {
+                op,
+                data: Some(data),
+            });
+        } else {
+            out.push(RawScriptToken { op, data: None });
+        }
+    }
+    Some(out)
+}
+
+/// Decode a positive Bitcoin CScriptNum from either small-int opcode (`OP_0..OP_16`)
+/// or a 1..=5-byte little-endian data push (rejecting negative numbers).
+fn decode_script_num(tok: &RawScriptToken<'_>) -> Option<u64> {
+    match (tok.op, tok.data) {
+        (0x00, None) => Some(0),
+        (0x51..=0x60, None) => Some((tok.op - 0x50) as u64),
+        (_, Some(bytes)) if !bytes.is_empty() && bytes.len() <= 5 => {
+            if (bytes[bytes.len() - 1] & 0x80) != 0 {
+                return None; // negative CScriptNum
+            }
+            let mut val = 0u64;
+            for (i, &b) in bytes.iter().enumerate() {
+                val |= (b as u64) << (8 * i);
+            }
+            Some(val)
+        }
+        _ => None,
+    }
+}
+
+fn format_script_timelock(is_csv: bool, raw_val: u64) -> String {
+    if is_csv {
+        let masked = raw_val & 0x0000_ffff;
+        if (raw_val & 0x0040_0000) != 0 {
+            let secs = masked.saturating_mul(512);
+            if secs >= 86_400 {
+                format!("~{:.1}d ({}s)", secs as f64 / 86_400.0, fmt_u64(secs))
+            } else if secs >= 3600 {
+                format!("~{:.1}h ({}s)", secs as f64 / 3600.0, fmt_u64(secs))
+            } else {
+                format!("{}s", fmt_u64(secs))
+            }
+        } else {
+            format!(
+                "{} {}",
+                fmt_u64(masked),
+                if masked == 1 { "block" } else { "blocks" }
+            )
+        }
+    } else if raw_val < 500_000_000 {
+        format!("block #{}", fmt_u64(raw_val))
+    } else {
+        format_unix_utc_date(raw_val)
+            .map(|d| format!("{d} UTC"))
+            .unwrap_or_else(|| format!("UNIX {}", fmt_u64(raw_val)))
+    }
+}
+
+/// Detect high-confidence Bitcoin Script contract patterns (BOLT #3 Lightning
+/// `to_local` & HTLCs, generic atomic-swap HTLCs, and CLTV/CSV timelocked vaults),
+/// ignoring unexecuted `OP_FALSE OP_IF ... OP_ENDIF` data envelopes.
+fn classify_contract_script(script: &[u8]) -> Option<ContractPattern> {
+    let tokens = parse_raw_script_tokens(script)?;
+    if tokens.is_empty() {
+        return None;
+    }
+
+    // 1. Exact BOLT #3 Lightning `to_local`:
+    //    OP_IF <32|33B pk> OP_ELSE <delay> OP_CSV OP_DROP <32|33B pk> OP_ENDIF OP_CHECKSIG
+    if tokens.len() == 9
+        && tokens[0].op == 0x63
+        && tokens[1]
+            .data
+            .is_some_and(|d| d.len() == 32 || d.len() == 33)
+        && tokens[2].op == 0x67
+        && tokens[4].op == 0xb2
+        && tokens[5].op == 0x75
+        && tokens[6]
+            .data
+            .is_some_and(|d| d.len() == 32 || d.len() == 33)
+        && tokens[7].op == 0x68
+        && tokens[8].op == 0xac
+    {
+        let delay_blocks = decode_script_num(&tokens[3]).and_then(|v| {
+            // Only report active block-based CSV delays (bit 31 & bit 22 clear)
+            if (v & 0x8040_0000) == 0 && (v & 0xffff) > 0 {
+                Some((v & 0xffff) as u32)
+            } else {
+                None
+            }
+        });
+        return Some(ContractPattern::LightningToLocal { delay_blocks });
+    }
+
+    // 2. BOLT #3 Lightning Offered / Received HTLC structural prefix:
+    //    OP_DUP OP_HASH160 <20B> OP_EQUAL OP_IF OP_CHECKSIG OP_ELSE <33B> OP_SWAP OP_SIZE <0x20> OP_EQUAL ...
+    if tokens.len() >= 18
+        && tokens[0].op == 0x76 // OP_DUP
+        && tokens[1].op == 0xa9 // OP_HASH160
+        && tokens[2].data.is_some_and(|d| d.len() == 20)
+        && tokens[3].op == 0x87 // OP_EQUAL
+        && tokens[4].op == 0x63 // OP_IF
+        && tokens[5].op == 0xac // OP_CHECKSIG
+        && tokens[6].op == 0x67 // OP_ELSE
+        && tokens[7].data.is_some_and(|d| d.len() == 33)
+        && tokens[8].op == 0x7c // OP_SWAP
+        && tokens[9].op == 0x82 // OP_SIZE
+        && decode_script_num(&tokens[10]) == Some(32)
+        && tokens[11].op == 0x87 // OP_EQUAL
+        && tokens.iter().any(|t| t.op == 0xae)
+    // OP_CHECKMULTISIG
+    {
+        let is_received = tokens.iter().any(|t| t.op == 0xb1); // OP_CLTV in received HTLC
+        return Some(ContractPattern::LightningHtlc { is_received });
+    }
+
+    // Walk executable tokens while skipping dead `OP_FALSE OP_IF ... OP_ENDIF` envelopes
+    // (e.g. Ordinals inscriptions) so embedded data cannot trigger false positives.
+    let mut has_if = false;
+    let mut has_else = false;
+    let mut has_endif = false;
+    let mut has_sig = false;
+    let mut preimage_hash_op: Option<&'static str> = None;
+    let mut first_timelock: Option<(bool, Option<u64>)> = None;
+
+    let mut i = 0usize;
+    let mut dead_if_depth = 0usize;
+    while i < tokens.len() {
+        let op = tokens[i].op;
+        if dead_if_depth > 0 {
+            if op == 0x63 || op == 0x64 {
+                dead_if_depth += 1;
+            } else if op == 0x68 {
+                dead_if_depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        // Skip `OP_0 OP_IF ... OP_ENDIF` unexecuted data envelopes
+        if op == 0x00 && tokens.get(i + 1).is_some_and(|t| t.op == 0x63) {
+            dead_if_depth = 1;
+            i += 2;
+            continue;
+        }
+
+        match op {
+            0x63 | 0x64 => has_if = true,
+            0x67 => has_else = true,
+            0x68 => has_endif = true,
+            0xac | 0xad | 0xae | 0xaf | 0xba => has_sig = true,
+            // Preimage hash lock: `<hash_op> <20B|32B digest> OP_EQUAL[VERIFY]`
+            // Explicitly exclude P2PKH pubkey-hash (`OP_DUP OP_HASH160 <20B> OP_EQUALVERIFY OP_CHECKSIG`)
+            // so timelocked P2PKH recovery scripts are never misclassified as HTLCs.
+            0xa6 | 0xa8 | 0xa9 | 0xaa => {
+                let expected_len = match op {
+                    0xa6 | 0xa9 => 20usize,
+                    _ => 32usize,
+                };
+                let is_p2pkh_pattern = op == 0xa9
+                    && i > 0
+                    && tokens[i - 1].op == 0x76
+                    && tokens.get(i + 2).is_some_and(|t| t.op == 0x88)
+                    && tokens.get(i + 3).is_some_and(|t| t.op == 0xac);
+                let has_digest_eq = tokens
+                    .get(i + 1)
+                    .and_then(|t| t.data)
+                    .is_some_and(|d| d.len() == expected_len)
+                    && tokens
+                        .get(i + 2)
+                        .is_some_and(|t| t.op == 0x87 || t.op == 0x88);
+                if !is_p2pkh_pattern
+                    && has_digest_eq
+                    && preimage_hash_op.is_none()
+                {
+                    preimage_hash_op = Some(match op {
+                        0xa6 => "OP_RIPEMD160",
+                        0xa8 => "OP_SHA256",
+                        0xa9 => "OP_HASH160",
+                        _ => "OP_HASH256",
+                    });
+                }
+            }
+            0xb1 | 0xb2 if first_timelock.is_none() => {
+                let is_csv = op == 0xb2;
+                let lock_val = if i > 0 {
+                    decode_script_num(&tokens[i - 1])
+                } else {
+                    None
+                };
+                // Ignore disabled CSV values (BIP-68 bit 31 set)
+                if is_csv && lock_val.is_some_and(|v| (v & 0x8000_0000) != 0) {
+                    i += 1;
+                    continue;
+                }
+                first_timelock = Some((is_csv, lock_val));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if let (Some(hash_op), Some((is_csv, _))) =
+        (preimage_hash_op, first_timelock)
+    {
+        if has_if && has_else && has_endif && has_sig {
+            return Some(ContractPattern::Htlc {
+                hash_op,
+                timelock_op: if is_csv { "CSV" } else { "CLTV" },
+            });
+        }
+    }
+
+    if let Some((is_csv, lock_value)) = first_timelock {
+        return Some(ContractPattern::Timelocked { is_csv, lock_value });
+    }
+
+    None
+}
+
+/// Detect BOLT #3's obscured 48-bit Lightning commitment number encoding.
+///
+/// Strict structural conditions from BOLT #3 ("Commitment Transaction"):
+/// - Non-coinbase, `nVersion == 2`
+/// - Exactly 1 input (spending the channel funding output)
+/// - `nLockTime` top byte is `0x20` (`0x2000_0000..=0x20ff_ffff`)
+/// - Input #0 `nSequence` top byte is `0x80` (`0x8000_0000..=0x80ff_ffff`,
+///   which clears BIP-68 enforcement while carrying the upper 24 obscured bits)
+///
+/// Returns the 48-bit obscured commitment value `(upper24 << 24) | lower24`.
+fn detect_bolt3_commitment_tx(
+    version: i64,
+    locktime: u64,
+    input_count: usize,
+    first_seq: Option<u32>,
+    is_coinbase: bool,
+) -> Option<u64> {
+    if is_coinbase
+        || version != 2
+        || input_count != 1
+        || (locktime & 0xff00_0000) != 0x2000_0000
+    {
+        return None;
+    }
+    let seq = first_seq?;
+    if (seq & 0xff00_0000) != 0x8000_0000 {
+        return None;
+    }
+    let upper24 = (seq & 0x00ff_ffff) as u64;
+    let lower24 = locktime & 0x00ff_ffff;
+    Some((upper24 << 24) | lower24)
+}
+
 /// Disassemble raw Bitcoin Script bytes into the initial window (`0..MAX_ASM_TOKENS`)
 /// of educational `AsmToken`s, preserving exact total op count & remaining count.
 pub fn disassemble_script(
@@ -2745,19 +3276,36 @@ fn opcode_name_and_kind(op: u8, is_tapscript: bool) -> (String, &'static str) {
         0x7b => ("OP_ROT", "op"),
         0x7c => ("OP_SWAP", "op"),
         0x7d => ("OP_TUCK", "op"),
+        // Disabled legacy string/bitwise/arithmetic opcodes (invalid even in unexecuted
+        // legacy/SegWit v0 branches; Tapscript turns these into OP_SUCCESSx above).
+        0x7e => ("OP_CAT", "op-trunc"),
+        0x7f => ("OP_SUBSTR", "op-trunc"),
+        0x80 => ("OP_LEFT", "op-trunc"),
+        0x81 => ("OP_RIGHT", "op-trunc"),
         0x82 => ("OP_SIZE", "op"),
+        0x83 => ("OP_INVERT", "op-trunc"),
+        0x84 => ("OP_AND", "op-trunc"),
+        0x85 => ("OP_OR", "op-trunc"),
+        0x86 => ("OP_XOR", "op-trunc"),
         0x87 => ("OP_EQUAL", "op"),
         0x88 => ("OP_EQUALVERIFY", "op"),
         0x89 => ("OP_RESERVED1", "op"),
         0x8a => ("OP_RESERVED2", "op"),
         0x8b => ("OP_1ADD", "op"),
         0x8c => ("OP_1SUB", "op"),
+        0x8d => ("OP_2MUL", "op-trunc"),
+        0x8e => ("OP_2DIV", "op-trunc"),
         0x8f => ("OP_NEGATE", "op"),
         0x90 => ("OP_ABS", "op"),
         0x91 => ("OP_NOT", "op"),
         0x92 => ("OP_0NOTEQUAL", "op"),
         0x93 => ("OP_ADD", "op"),
         0x94 => ("OP_SUB", "op"),
+        0x95 => ("OP_MUL", "op-trunc"),
+        0x96 => ("OP_DIV", "op-trunc"),
+        0x97 => ("OP_MOD", "op-trunc"),
+        0x98 => ("OP_LSHIFT", "op-trunc"),
+        0x99 => ("OP_RSHIFT", "op-trunc"),
         0x9a => ("OP_BOOLAND", "op"),
         0x9b => ("OP_BOOLOR", "op"),
         0x9c => ("OP_NUMEQUAL", "op"),
@@ -2979,6 +3527,12 @@ fn dissect_input(
             let pq_m = classify_pq_script(leaf, true);
             let ins_list = parse_inscriptions_in_tapscript(leaf);
             let ts_msig = detect_tapscript_multisig(leaf);
+            let contract_pat =
+                if pq_m.is_none() && ins_list.is_empty() && ts_msig.is_none() {
+                    classify_contract_script(leaf)
+                } else {
+                    None
+                };
 
             if let Some(m) = pq_m {
                 if detected_pq_family.is_none() {
@@ -3001,6 +3555,8 @@ fn dissect_input(
                     *detected_multisig = Some((m, n));
                 }
                 badge = format!("P2TR · {m}-of-{n} Tapscript");
+            } else if let Some(ref pat) = contract_pat {
+                badge = format!("P2TR · {}", pat.badge_suffix());
             } else {
                 badge = "P2TR · Script-Path".to_string();
             }
@@ -3055,16 +3611,20 @@ fn dissect_input(
                 "The control block proves this Tapscript leaf belongs to the Taproot output. Inside, an OP_FALSE OP_IF ... OP_ENDIF envelope stores the Ordinals inscription payload (skipped during execution), followed by the spending signature check.".to_string()
             } else if let Some((m, n)) = ts_msig {
                 format!("The control block proves this Tapscript leaf belongs to the Taproot output. Nodes then execute these BIP-342 opcodes to verify {m}-of-{n} Schnorr signatures via OP_CHECKSIGADD.")
+            } else if let Some(ref pat) = contract_pat {
+                pat.explain("This Tapscript leaf")
             } else {
                 "To spend a Taproot script-path output, nodes first check the control block's Merkle proof against the funding output key, then execute this Tapscript leaf with the witness stack arguments above.".to_string()
             });
 
             let leaf_label = if pq_m.is_some() {
-                "Tapscript Leaf (Hash-Ladder Verifier)"
+                "Tapscript Leaf (Hash-Ladder Verifier)".to_string()
             } else if !ins_list.is_empty() {
-                "Tapscript Leaf (Ordinals Envelope)"
+                "Tapscript Leaf (Ordinals Envelope)".to_string()
+            } else if let Some(ref pat) = contract_pat {
+                format!("Tapscript Leaf ({})", pat.short_label())
             } else {
-                "Tapscript Leaf (BIP-342)"
+                "Tapscript Leaf (BIP-342)".to_string()
             };
             stack.push(StackItemNote::with_bytes(
                 eff_len - 2,
@@ -3234,6 +3794,11 @@ fn dissect_input(
         if let Some(ws) = wit_items.last() {
             let pq_m = classify_pq_script(ws, false);
             let msig = detect_bare_or_redeem_multisig(ws);
+            let contract_pat = if pq_m.is_none() && msig.is_none() {
+                classify_contract_script(ws)
+            } else {
+                None
+            };
             if let Some(m) = pq_m {
                 if detected_pq_family.is_none() {
                     *detected_pq_family = Some(m.family);
@@ -3251,6 +3816,8 @@ fn dissect_input(
                     *detected_multisig = Some((m, n));
                 }
                 badge = format!("{prefix} · {m}-of-{n} Multisig");
+            } else if let Some(ref pat) = contract_pat {
+                badge = format!("{prefix} · {}", pat.badge_suffix());
             } else {
                 badge = format!("{prefix} · Script-Path");
             }
@@ -3319,6 +3886,8 @@ fn dissect_input(
                 format!(
                     "To spend this {prefix} output, Bitcoin nodes verify SHA-256(witnessScript) matches the 32-byte funding hash, then run OP_CHECKMULTISIG using the {m} of {n} signatures provided in the witness stack above."
                 )
+            } else if let Some(ref pat) = contract_pat {
+                pat.explain(&format!("This {prefix} witnessScript"))
             } else {
                 format!(
                     "To spend this {prefix} output, Bitcoin nodes verify SHA-256(witnessScript) matches the 32-byte funding hash, then execute these opcodes against the witness stack above. The spend succeeds if execution finishes with a single truthy value."
@@ -3331,6 +3900,8 @@ fn dissect_input(
                     format!("WitnessScript ({m}-of-{n} Multisig)")
                 } else if let Some(m) = pq_m {
                     format!("WitnessScript ({})", m.family.label())
+                } else if let Some(ref pat) = contract_pat {
+                    format!("WitnessScript ({})", pat.short_label())
                 } else {
                     "WitnessScript (P2WSH)".to_string()
                 },
@@ -3409,6 +3980,11 @@ fn dissect_input(
         if let Some(rs) = items.last() {
             let msig = detect_bare_or_redeem_multisig(rs);
             let pq_m = classify_pq_script(rs, false);
+            let contract_pat = if pq_m.is_none() && msig.is_none() {
+                classify_contract_script(rs)
+            } else {
+                None
+            };
             if let Some(m) = pq_m {
                 if detected_pq_family.is_none() {
                     *detected_pq_family = Some(m.family);
@@ -3421,6 +3997,8 @@ fn dissect_input(
                     *detected_multisig = Some((m, n));
                 }
                 badge = format!("P2SH · {m}-of-{n} Multisig");
+            } else if let Some(ref pat) = contract_pat {
+                badge = format!("P2SH · {}", pat.badge_suffix());
             } else {
                 badge = "P2SH · Script".to_string();
             }
@@ -3465,6 +4043,8 @@ fn dissect_input(
                 format!(
                     "To spend this P2SH output, nodes verify HASH160(redeemScript) matches the 20-byte address hash, then run OP_CHECKMULTISIG using the {m} of {n} signatures pushed in scriptSig above."
                 )
+            } else if let Some(ref pat) = contract_pat {
+                pat.explain("This P2SH redeemScript")
             } else {
                 "To spend this legacy P2SH output, nodes verify HASH160(redeemScript) matches the 20-byte address hash, then execute these opcodes against the unlocking arguments above."
                     .to_string()
@@ -3555,6 +4135,35 @@ fn dissect_input(
         pq_status = "danger";
         pq_note = "Bare multisig exposed raw public keys directly in the funding output at rest."
             .to_string();
+    } else if is_unknown_witness_kind(prev_type) {
+        let parsed_wu = prev
+            .and_then(|p| p.script_hex.as_deref())
+            .and_then(decode_hex)
+            .and_then(|b| parse_witness_unknown(&b));
+        badge = match parsed_wu {
+            Some((ver, _)) => format!("Witness v{ver} · Anyone-Can-Spend"),
+            None => "Witness Unknown · Anyone-Can-Spend".to_string(),
+        };
+        stack_total = wit_items.len();
+        for (wi, item) in wit_items.iter().take(6).enumerate() {
+            stack.push(StackItemNote::with_bytes(
+                wi,
+                format!("Witness Item #{wi}"),
+                format!("{} B", item.len()),
+                "Witness item attached to an undefined SegWit witness version (ignored under current consensus rules).",
+                item,
+            ));
+        }
+        sighash_label =
+            "No signature check (undefined witness version)".to_string();
+        script_explain = Some(match parsed_wu {
+            Some((ver, len)) => format!(
+                "Spends an undefined SegWit v{ver} witness program ({len} B). Under current Bitcoin consensus rules, unknown witness versions v2-v16 (and non-32B/non-P2A v1) succeed immediately without checking signatures (reserved for future soft forks; non-standard under default node relay policy)."
+            ),
+            None => "Spends an undefined SegWit witness program, which succeeds immediately without signature verification under current consensus rules (non-standard under default node relay policy).".to_string(),
+        });
+        pq_status = "danger";
+        pq_note = "Anyone-can-spend under current consensus rules (undefined SegWit witness version).".to_string();
     } else {
         // Legacy P2PKH or generic scriptSig
         badge = if prev_type == "P2PKH" {
@@ -3727,7 +4336,15 @@ fn dissect_output(
         .map(|v| (v * 100_000_000.0).round() as u64)
         .unwrap_or(0);
 
-    let kind = pretty_output_type(core_type, spk_hex);
+    let mut kind = pretty_output_type(core_type, spk_hex);
+    let bare_pq = if kind == "Non-Standard" {
+        classify_pq_script(&spk_bytes, false)
+    } else {
+        None
+    };
+    if let Some(ref m) = bare_pq {
+        kind = format!("Bare · {}", m.family.label());
+    }
     let badge = if is_reused {
         format!("{kind} · Reused")
     } else {
@@ -3814,31 +4431,44 @@ fn dissect_output(
                     ),
                 }
             }
+            _ if bare_pq.is_some() => (
+                "ok",
+                "Post-quantum hash-based locking script published directly in scriptPubKey (no elliptic-curve pubkey exposed).".to_string(),
+            ),
             _ => ("neutral", "Custom locking script.".to_string()),
         }
     };
 
-    let script_explain = match kind.as_str() {
-        "P2TR" => Some("Locks these funds to a 32-byte Taproot output key (OP_1 <32B>). Spending requires either a single Schnorr signature for this key (key-path) or revealing a script committed inside its Merkle tree (script-path).".to_string()),
-        "P2WPKH" => Some("Locks these funds to the 20-byte HASH160 of a public key (OP_0 <20B>). Spending requires supplying the matching public key and an ECDSA signature inside the SegWit witness.".to_string()),
-        "P2WSH" => Some("Locks these funds to the 32-byte SHA-256 hash of a hidden witnessScript (OP_0 <32B>). The spending rules stay completely private until the output is spent.".to_string()),
-        "P2SH" => Some("Locks these funds to the 20-byte HASH160 of a redeemScript. Spending requires revealing the redeemScript and satisfying its conditions in scriptSig.".to_string()),
-        "P2PKH" => Some("Legacy Pay-to-Public-Key-Hash script: duplicates the spender's public key, hashes it with HASH160, checks it matches this 20-byte hash, then verifies the ECDSA signature.".to_string()),
-        "P2PK" => Some("Early Bitcoin Pay-to-Public-Key script: embeds the raw public key directly in the output and checks a single ECDSA signature against it.".to_string()),
-        "Bare Multisig" => Some("Embeds raw public keys directly in the locking script and requires M valid ECDSA signatures via OP_CHECKMULTISIG.".to_string()),
-        "OP_RETURN · Runes" => Some("Provably unspendable Runes protocol Runestone (OP_RETURN OP_13 <payload>). OP_RETURN aborts script execution immediately so nodes prune it from the UTXO set.".to_string()),
-        "OP_RETURN" => Some("Provably unspendable data carrier (OP_RETURN immediately aborts script execution), so nodes prune this output from the UTXO set.".to_string()),
-        "P2A (Anchor)" => Some("BIP-431 keyless Pay-to-Anchor output (OP_1 0x4e73): anyone can spend it with an empty witness to attach a CPFP child transaction and bump the parent's fee.".to_string()),
-        k if is_unknown_witness_kind(k) => Some(match parse_witness_unknown(&spk_bytes) {
-            Some((1, len)) => format!(
-                "Undefined SegWit v1 witness program ({len} bytes; valid Taproot P2TR requires 32 bytes, P2A requires 2 bytes 0x4e73). Under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends of unknown witness versions unless mined directly."
-            ),
-            Some((ver, len)) => format!(
-                "Undefined SegWit v{ver} witness program ({len} bytes), reserved for future soft forks. Under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends unless mined directly."
-            ),
-            None => "Undefined SegWit witness program: under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends unless mined directly.".to_string(),
-        }),
-        _ => Some("Custom locking script (scriptPubKey) defining the spending conditions for this output.".to_string()),
+    let script_explain = if let Some(ref m) = bare_pq {
+        Some(format!(
+            "Bare {} locking script ({} B, {} ops) embedded directly in scriptPubKey rather than hashed behind P2WSH/P2SH.",
+            m.family.label(),
+            fmt_u64(m.script_bytes as u64),
+            fmt_u64(m.opcodes as u64)
+        ))
+    } else {
+        match kind.as_str() {
+            "P2TR" => Some("Locks these funds to a 32-byte Taproot output key (OP_1 <32B>). Spending requires either a single Schnorr signature for this key (key-path) or revealing a script committed inside its Merkle tree (script-path).".to_string()),
+            "P2WPKH" => Some("Locks these funds to the 20-byte HASH160 of a public key (OP_0 <20B>). Spending requires supplying the matching public key and an ECDSA signature inside the SegWit witness.".to_string()),
+            "P2WSH" => Some("Locks these funds to the 32-byte SHA-256 hash of a hidden witnessScript (OP_0 <32B>). The spending rules stay completely private until the output is spent.".to_string()),
+            "P2SH" => Some("Locks these funds to the 20-byte HASH160 of a redeemScript. Spending requires revealing the redeemScript and satisfying its conditions in scriptSig.".to_string()),
+            "P2PKH" => Some("Legacy Pay-to-Public-Key-Hash script: duplicates the spender's public key, hashes it with HASH160, checks it matches this 20-byte hash, then verifies the ECDSA signature.".to_string()),
+            "P2PK" => Some("Early Bitcoin Pay-to-Public-Key script: embeds the raw public key directly in the output and checks a single ECDSA signature against it.".to_string()),
+            "Bare Multisig" => Some("Embeds raw public keys directly in the locking script and requires M valid ECDSA signatures via OP_CHECKMULTISIG.".to_string()),
+            "OP_RETURN · Runes" => Some("Provably unspendable Runes protocol Runestone (OP_RETURN OP_13 <payload>). OP_RETURN aborts script execution immediately so nodes prune it from the UTXO set.".to_string()),
+            "OP_RETURN" => Some("Provably unspendable data carrier (OP_RETURN immediately aborts script execution), so nodes prune this output from the UTXO set.".to_string()),
+            "P2A (Anchor)" => Some("BIP-431 keyless Pay-to-Anchor output (OP_1 0x4e73): anyone can spend it with an empty witness to attach a CPFP child transaction and bump the parent's fee.".to_string()),
+            k if is_unknown_witness_kind(k) => Some(match parse_witness_unknown(&spk_bytes) {
+                Some((1, len)) => format!(
+                    "Undefined SegWit v1 witness program ({len} bytes; valid Taproot P2TR requires 32 bytes, P2A requires 2 bytes 0x4e73). Under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends of unknown witness versions unless mined directly."
+                ),
+                Some((ver, len)) => format!(
+                    "Undefined SegWit v{ver} witness program ({len} bytes), reserved for future soft forks. Under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends unless mined directly."
+                ),
+                None => "Undefined SegWit witness program: under current consensus rules anyone can spend this output with an empty witness, though default Bitcoin Core relay policy refuses to relay spends unless mined directly.".to_string(),
+            }),
+            _ => Some("Custom locking script (scriptPubKey) defining the spending conditions for this output.".to_string()),
+        }
     };
 
     let (asm, total_ops, truncated_ops) = disassemble_script(&spk_bytes, false);
@@ -3945,11 +4575,15 @@ fn summarize_spend_path(
     }
 }
 
+/// Bitcoin Genesis block timestamp (2009-01-03 18:15:05 UTC).
+const BITCOIN_GENESIS_TS: u64 = 1_231_006_505;
+
 fn summarize_locktime(
     locktime: u64,
     block_height: Option<u64>,
     is_coinbase: bool,
     all_final: bool,
+    bolt3_obscured: Option<u64>,
 ) -> (String, String) {
     if is_coinbase {
         return if locktime == 0 {
@@ -3973,6 +4607,12 @@ fn summarize_locktime(
     if locktime == 0 {
         return ("0 (None)".to_string(), "No anti-fee-sniping".to_string());
     }
+    if let Some(obscured) = bolt3_obscured {
+        return (
+            format!("0x{locktime:08x}"),
+            format!("BOLT #3 commitment pattern (0x{obscured:012x})"),
+        );
+    }
     if all_final {
         let lbl = if locktime < 500_000_000 {
             format!("#{}", fmt_u64(locktime))
@@ -3994,6 +4634,13 @@ fn summarize_locktime(
             _ => "Block height locktime".to_string(),
         };
         (lbl, sub)
+    } else if locktime < BITCOIN_GENESIS_TS {
+        let date_str =
+            format_unix_utc_date(locktime).unwrap_or_else(|| fmt_u64(locktime));
+        (
+            format!("0x{locktime:08x}"),
+            format!("Pre-Genesis timestamp / nonce ({date_str})"),
+        )
     } else {
         let date_str = format_unix_utc_date(locktime);
         (
@@ -4221,6 +4868,7 @@ fn build_audit_checks(
     locktime: u64,
     block_height: Option<u64>,
     all_final: bool,
+    bolt3_obscured: Option<u64>,
     any_rbf: bool,
     explicit_seq_rbf: bool,
     all_prevouts_present: bool,
@@ -4233,6 +4881,11 @@ fn build_audit_checks(
     has_p2tr_output: bool,
     has_p2pk_output: bool,
     has_bare_multisig_output: bool,
+    total_inputs: usize,
+    coinjoin_info: Option<(usize, u64)>,
+    custom_sighashes: &[String],
+    csv_block_locks: &[(usize, u32)],
+    csv_time_locks: &[(usize, u64)],
 ) -> Vec<AuditCheck> {
     let mut checks = Vec::new();
 
@@ -4296,8 +4949,16 @@ fn build_audit_checks(
         });
     }
 
-    // 3. LockTime / Anti-Fee-Sniping
-    if locktime > 0 && all_final {
+    // 3. LockTime / Anti-Fee-Sniping / BOLT #3 Lightning / Pre-Genesis Nonce
+    if let Some(obscured) = bolt3_obscured {
+        checks.push(AuditCheck {
+            level: "info",
+            tag: "Lightning Commitment".to_string(),
+            text: format!(
+                "Matches BOLT #3's obscured 48-bit Lightning commitment encoding (v2, 1 input, nLockTime 0x{locktime:08x} + nSequence 0x80xxxxxx = 0x{obscured:012x})."
+            ),
+        });
+    } else if locktime > 0 && all_final {
         checks.push(AuditCheck {
             level: "info",
             tag: "LockTime Ignored".to_string(),
@@ -4326,7 +4987,18 @@ fn build_audit_checks(
                 ),
             });
         }
-    } else if locktime >= 500_000_000 {
+    } else if (500_000_000..BITCOIN_GENESIS_TS).contains(&locktime) {
+        let date_str =
+            format_unix_utc_date(locktime).unwrap_or_else(|| fmt_u64(locktime));
+        checks.push(AuditCheck {
+            level: "info",
+            tag: "Pre-Genesis LockTime".to_string(),
+            text: format!(
+                "nLockTime is UNIX {} ({date_str} UTC), predating Bitcoin's Genesis block so it enforces no delay (often used as an extra nonce or custom metadata).",
+                fmt_u64(locktime)
+            ),
+        });
+    } else if locktime >= BITCOIN_GENESIS_TS {
         let time_text = if let Some(date_str) = format_unix_utc_date(locktime) {
             format!(
                 "Transaction is time-locked until {date_str} UTC (UNIX {}).",
@@ -4469,6 +5141,92 @@ fn build_audit_checks(
             text: format!(
                 "Weight {} WU exceeds Bitcoin Core's 400,000 WU default relay limit (mined out-of-band or via custom relay).",
                 fmt_u64(wb.weight)
+            ),
+        });
+    }
+
+    // 9. Collaborative CoinJoin heuristic (aligned with Sweep 16 & Heartbeat X-Ray)
+    if let Some((equal_count, denom_sats)) = coinjoin_info {
+        let denom_str = if denom_sats >= 100_000 {
+            format!("{:.8} BTC", denom_sats as f64 / 1e8)
+        } else {
+            format!("{} sats", fmt_u64(denom_sats))
+        };
+        checks.push(AuditCheck {
+            level: "info",
+            tag: "CoinJoin Pattern".to_string(),
+            text: format!(
+                "Matches our collaborative CoinJoin heuristic: {} equal outputs of {denom_str} across {} inputs with zero address reuse.",
+                fmt_u64(equal_count as u64),
+                fmt_u64(total_inputs as u64),
+            ),
+        });
+    }
+
+    // 10. Non-standard / custom sighash flags (anything other than SIGHASH_ALL / SIGHASH_DEFAULT)
+    if !custom_sighashes.is_empty() {
+        let has_uncommitted_out = custom_sighashes.iter().any(|s| {
+            s.contains("SIGHASH_NONE")
+                || s.contains("SIGHASH_SINGLE")
+                || s.contains("SIGHASH(0x")
+        });
+        let joined = custom_sighashes.join(", ");
+        let detail = if has_uncommitted_out {
+            "Leaves some or all outputs uncommitted by the signature (used in atomic swaps, coinjoins, or partially signed transactions)."
+        } else {
+            "ANYONECANPAY commits only to its own input, allowing additional inputs to be attached before broadcast."
+        };
+        checks.push(AuditCheck {
+            level: if has_uncommitted_out { "warn" } else { "info" },
+            tag: "Custom Sighash".to_string(),
+            text: format!("Uses {joined}. {detail}"),
+        });
+    }
+
+    // 11. Active BIP-68 CSV relative timelocks (v2+, bit 31 clear, non-zero delay)
+    if !csv_block_locks.is_empty() || !csv_time_locks.is_empty() {
+        let mut parts = Vec::new();
+        if let Some(&(_, max_blks)) =
+            csv_block_locks.iter().max_by_key(|&&(_, b)| b)
+        {
+            parts.push(format!(
+                "{} input{} locked for up to {} {}",
+                fmt_u64(csv_block_locks.len() as u64),
+                if csv_block_locks.len() == 1 { "" } else { "s" },
+                fmt_u64(max_blks as u64),
+                if max_blks == 1 { "block" } else { "blocks" },
+            ));
+        }
+        if let Some(&(_, max_secs)) =
+            csv_time_locks.iter().max_by_key(|&&(_, s)| s)
+        {
+            let dur = if max_secs >= 86_400 {
+                format!(
+                    "~{:.1}d ({}s)",
+                    max_secs as f64 / 86_400.0,
+                    fmt_u64(max_secs)
+                )
+            } else if max_secs >= 3600 {
+                format!(
+                    "~{:.1}h ({}s)",
+                    max_secs as f64 / 3600.0,
+                    fmt_u64(max_secs)
+                )
+            } else {
+                format!("{}s", fmt_u64(max_secs))
+            };
+            parts.push(format!(
+                "{} input{} time-locked for up to {dur}",
+                fmt_u64(csv_time_locks.len() as u64),
+                if csv_time_locks.len() == 1 { "" } else { "s" },
+            ));
+        }
+        checks.push(AuditCheck {
+            level: "info",
+            tag: "BIP-68 Relative Lock".to_string(),
+            text: format!(
+                "Enforces consensus BIP-68 relative confirmation delay ({}).",
+                parts.join("; ")
             ),
         });
     }
@@ -5044,11 +5802,11 @@ mod tests {
 
         // Coinbase locktime >= 500_000_000 must NOT get a '#' block-height prefix
         let (cb_lbl, cb_sub) =
-            summarize_locktime(1_076_559_540, Some(979_472), true, false);
+            summarize_locktime(1_076_559_540, Some(979_472), true, false, None);
         assert!(!cb_lbl.starts_with('#'));
         assert!(cb_sub.contains("Coinbase"));
         let (bip54_lbl, bip54_sub) =
-            summarize_locktime(979_471, Some(979_472), true, false);
+            summarize_locktime(979_471, Some(979_472), true, false, None);
         assert_eq!(bip54_lbl, "#979,471");
         assert!(bip54_sub.contains("BIP-54"));
     }
@@ -5728,5 +6486,388 @@ mod tests {
             "unexpected text: {}",
             acs.text
         );
+    }
+
+    #[test]
+    fn bolt3_commitment_and_pre_genesis_locktime_strict_guards() {
+        // Positive: v2, 1 input, locktime 0x20123456, seq 0x80abcdef -> BOLT #3 commitment
+        let obscured = detect_bolt3_commitment_tx(
+            2,
+            0x2012_3456,
+            1,
+            Some(0x80ab_cdef),
+            false,
+        );
+        assert_eq!(obscured, Some(0x0000_abcd_ef12_3456));
+        let (lbl, sub) = summarize_locktime(
+            0x2012_3456,
+            Some(979_676),
+            false,
+            false,
+            obscured,
+        );
+        assert_eq!(lbl, "0x20123456");
+        assert!(sub.contains("BOLT #3 commitment pattern"));
+        assert!(sub.contains("0xabcdef123456"));
+
+        // Negative: 2 inputs must NOT match BOLT #3 commitment
+        assert_eq!(
+            detect_bolt3_commitment_tx(
+                2,
+                0x2012_3456,
+                2,
+                Some(0x80ab_cdef),
+                false
+            ),
+            None
+        );
+        // Negative: version 1 must NOT match BOLT #3
+        assert_eq!(
+            detect_bolt3_commitment_tx(
+                1,
+                0x2012_3456,
+                1,
+                Some(0x80ab_cdef),
+                false
+            ),
+            None
+        );
+        // Negative: nSequence without 0x80 top byte must NOT match BOLT #3
+        assert_eq!(
+            detect_bolt3_commitment_tx(
+                2,
+                0x2012_3456,
+                1,
+                Some(0xffff_fffe),
+                false
+            ),
+            None
+        );
+
+        // Pre-Genesis UNIX timestamp (non-BOLT3) flagged honestly as Pre-Genesis
+        let (pg_lbl, pg_sub) =
+            summarize_locktime(900_000_000, Some(979_676), false, false, None);
+        assert_eq!(pg_lbl, "0x35a4e900");
+        assert!(pg_sub.contains("Pre-Genesis"));
+
+        // Post-Genesis UNIX timestamp stays normal Timestamp lock
+        let (ts_lbl, ts_sub) = summarize_locktime(
+            1_700_000_000,
+            Some(979_676),
+            false,
+            false,
+            None,
+        );
+        assert!(ts_lbl.contains("2023"));
+        assert!(ts_sub.starts_with("Timestamp lock"));
+    }
+
+    #[test]
+    fn contract_script_detectors_distinguish_bolt3_htlc_vault_and_guards() {
+        let pk_a = [0x02u8; 33];
+        let pk_b = [0x03u8; 33];
+
+        // 1. Exact BOLT #3 `to_local` with 144-block CSV delay (0x90 0x00 in CScriptNum)
+        let mut to_local = Vec::new();
+        to_local.push(0x63); // OP_IF
+        to_local.push(33);
+        to_local.extend_from_slice(&pk_a);
+        to_local.push(0x67); // OP_ELSE
+        to_local.push(2);
+        to_local.extend_from_slice(&[0x90, 0x00]); // 144
+        to_local.push(0xb2); // OP_CSV
+        to_local.push(0x75); // OP_DROP
+        to_local.push(33);
+        to_local.extend_from_slice(&pk_b);
+        to_local.push(0x68); // OP_ENDIF
+        to_local.push(0xac); // OP_CHECKSIG
+        assert_eq!(
+            classify_contract_script(&to_local),
+            Some(ContractPattern::LightningToLocal {
+                delay_blocks: Some(144)
+            })
+        );
+
+        // 2. Generic atomic-swap HTLC (OP_SHA256 + CLTV)
+        let mut swap_htlc = Vec::new();
+        swap_htlc.push(0x63); // OP_IF
+        swap_htlc.push(0xa8); // OP_SHA256
+        swap_htlc.push(32);
+        swap_htlc.extend_from_slice(&[0xaa; 32]);
+        swap_htlc.push(0x88); // OP_EQUALVERIFY
+        swap_htlc.push(33);
+        swap_htlc.extend_from_slice(&pk_a);
+        swap_htlc.push(0xac); // OP_CHECKSIG
+        swap_htlc.push(0x67); // OP_ELSE
+        swap_htlc.push(3);
+        swap_htlc.extend_from_slice(&[0x00, 0x35, 0x0c]); // 800,000
+        swap_htlc.push(0xb1); // OP_CLTV
+        swap_htlc.push(0x75); // OP_DROP
+        swap_htlc.push(33);
+        swap_htlc.extend_from_slice(&pk_b);
+        swap_htlc.push(0xac); // OP_CHECKSIG
+        swap_htlc.push(0x68); // OP_ENDIF
+        assert_eq!(
+            classify_contract_script(&swap_htlc),
+            Some(ContractPattern::Htlc {
+                hash_op: "OP_SHA256",
+                timelock_op: "CLTV",
+            })
+        );
+
+        // 3. CRITICAL GUARD: Timelocked P2PKH recovery script MUST NOT false-positive as HTLC!
+        let mut p2pkh_vault = Vec::new();
+        p2pkh_vault.push(0x63); // OP_IF
+        p2pkh_vault.push(33);
+        p2pkh_vault.extend_from_slice(&pk_a);
+        p2pkh_vault.push(0xac); // OP_CHECKSIG
+        p2pkh_vault.push(0x67); // OP_ELSE
+        p2pkh_vault.push(2);
+        p2pkh_vault.extend_from_slice(&[0x90, 0x00]); // 144
+        p2pkh_vault.push(0xb2); // OP_CSV
+        p2pkh_vault.push(0x75); // OP_DROP
+        p2pkh_vault.push(0x76); // OP_DUP
+        p2pkh_vault.push(0xa9); // OP_HASH160
+        p2pkh_vault.push(20);
+        p2pkh_vault.extend_from_slice(&[0x11; 20]);
+        p2pkh_vault.push(0x88); // OP_EQUALVERIFY
+        p2pkh_vault.push(0xac); // OP_CHECKSIG
+        p2pkh_vault.push(0x68); // OP_ENDIF
+        assert_eq!(
+            classify_contract_script(&p2pkh_vault),
+            Some(ContractPattern::Timelocked {
+                is_csv: true,
+                lock_value: Some(144),
+            })
+        );
+
+        // 4. CRITICAL GUARD: Dead OP_FALSE OP_IF ... OP_CSV ... OP_ENDIF envelope is skipped!
+        let mut dead_env = vec![
+            0x00, // OP_FALSE
+            0x63, // OP_IF
+            0x55, // OP_5
+            0xb2, // OP_CSV inside dead branch
+            0x68, // OP_ENDIF
+            32,
+        ];
+        dead_env.extend_from_slice(&[0x22; 32]);
+        dead_env.push(0xac); // OP_CHECKSIG
+        assert_eq!(classify_contract_script(&dead_env), None);
+    }
+
+    #[test]
+    fn disabled_legacy_opcodes_named_properly_vs_tapscript_op_success() {
+        for &(byte, legacy_name, tap_name) in &[
+            (0x7e, "OP_CAT", "OP_SUCCESS126"),
+            (0x84, "OP_AND", "OP_SUCCESS132"),
+            (0x8d, "OP_2MUL", "OP_SUCCESS141"),
+            (0x95, "OP_MUL", "OP_SUCCESS149"),
+            (0x98, "OP_LSHIFT", "OP_SUCCESS152"),
+        ] {
+            let (l_name, l_kind) = opcode_name_and_kind(byte, false);
+            assert_eq!(l_name, legacy_name);
+            assert_eq!(l_kind, "op-trunc");
+            let (t_name, t_kind) = opcode_name_and_kind(byte, true);
+            assert_eq!(t_name, tap_name);
+            assert_eq!(t_kind, "op-trunc");
+        }
+    }
+
+    #[test]
+    fn audit_chips_coinjoin_custom_sighash_and_bip68_csv_strict_conditions() {
+        // 1. Collaborative CoinJoin (5 inputs, 5 equal non-dust outputs to 5 distinct scripts)
+        let mut cj_vin = Vec::new();
+        let mut cj_vout = Vec::new();
+        for i in 0..5u8 {
+            cj_vin.push(json!({
+                "txid": format!("{:064x}", i + 1),
+                "vout": 0,
+                "sequence": 0xffff_fffd_u64,
+                "scriptSig": { "hex": "" },
+                "txinwitness": [encode_hex(&[0x11; 64])]
+            }));
+            let mut spk = vec![0x00, 0x14];
+            spk.extend_from_slice(&[i + 1; 20]);
+            cj_vout.push(json!({
+                "value": 0.005,
+                "n": i,
+                "scriptPubKey": {
+                    "type": "witness_v0_keyhash",
+                    "hex": encode_hex(&spk)
+                }
+            }));
+        }
+        let cj_tx = json!({
+            "version": 2,
+            "locktime": 0,
+            "size": 500,
+            "vsize": 300,
+            "weight": 1200,
+            "vin": cj_vin,
+            "vout": cj_vout
+        });
+        let cj_anat =
+            build_tx_anatomy(&cj_tx, &HashMap::new(), None, None, false);
+        assert!(
+            cj_anat.audit.iter().any(|c| c.tag == "CoinJoin Pattern"),
+            "5-input 5-equal-distinct-output tx must emit CoinJoin Pattern chip"
+        );
+        // Plain SIGHASH_DEFAULT must NOT emit Custom Sighash
+        assert!(!cj_anat.audit.iter().any(|c| c.tag == "Custom Sighash"));
+        // Sequence 0xfffffffd (bit 31 set) must NOT emit BIP-68 Relative Lock
+        assert!(!cj_anat
+            .audit
+            .iter()
+            .any(|c| c.tag == "BIP-68 Relative Lock"));
+
+        // 2. Same-script UTXO splitter (5 equal outputs to IDENTICAL script) must NOT emit CoinJoin!
+        let mut split_vout = Vec::new();
+        let mut same_spk = vec![0x00, 0x14];
+        same_spk.extend_from_slice(&[0xaa; 20]);
+        let same_spk_hex = encode_hex(&same_spk);
+        for i in 0..5u8 {
+            split_vout.push(json!({
+                "value": 0.005,
+                "n": i,
+                "scriptPubKey": {
+                    "type": "witness_v0_keyhash",
+                    "hex": same_spk_hex
+                }
+            }));
+        }
+        let split_tx = json!({
+            "version": 2,
+            "locktime": 0,
+            "size": 500,
+            "vsize": 300,
+            "weight": 1200,
+            "vin": cj_tx["vin"],
+            "vout": split_vout
+        });
+        let split_anat =
+            build_tx_anatomy(&split_tx, &HashMap::new(), None, None, false);
+        assert!(
+            !split_anat.audit.iter().any(|c| c.tag == "CoinJoin Pattern"),
+            "same-script splitter must NEVER emit CoinJoin Pattern chip"
+        );
+
+        // 3. Custom Sighash (SIGHASH_NONE | ANYONECANPAY) + Active BIP-68 CSV (v2, 144 blocks)
+        let mut sig65 = vec![0x22; 64];
+        sig65.push(0x82); // SIGHASH_NONE | ANYONECANPAY
+        let csv_tx = json!({
+            "version": 2,
+            "locktime": 0,
+            "size": 180,
+            "vsize": 120,
+            "weight": 480,
+            "vin": [{
+                "txid": "01".repeat(32),
+                "vout": 0,
+                "sequence": 144,
+                "scriptSig": { "hex": "" },
+                "txinwitness": [encode_hex(&sig65)]
+            }],
+            "vout": [{
+                "value": 0.01,
+                "n": 0,
+                "scriptPubKey": { "type": "witness_v1_taproot", "hex": format!("5120{}", "33".repeat(32)) }
+            }]
+        });
+        let mut prevs = HashMap::new();
+        prevs.insert(
+            ("01".repeat(32), 0),
+            PrevoutRef {
+                script_type: "P2TR".to_string(),
+                address: None,
+                script_hex: Some(format!("5120{}", "44".repeat(32))),
+                value_sats: Some(1_001_000),
+            },
+        );
+        let csv_anat = build_tx_anatomy(&csv_tx, &prevs, None, None, false);
+        let sh_chip = csv_anat
+            .audit
+            .iter()
+            .find(|c| c.tag == "Custom Sighash")
+            .expect("must emit Custom Sighash chip");
+        assert_eq!(sh_chip.level, "warn");
+        assert!(sh_chip.text.contains("SIGHASH_NONE | ANYONECANPAY"));
+        let csv_chip = csv_anat
+            .audit
+            .iter()
+            .find(|c| c.tag == "BIP-68 Relative Lock")
+            .expect("must emit BIP-68 Relative Lock chip");
+        assert!(csv_chip.text.contains("144 blocks"));
+
+        // 4. CRITICAL GUARD: sequence == 0 on v2 (0-block delay) and sequence == 144 on v1 MUST NOT emit BIP-68 chip!
+        let zero_seq_tx = json!({
+            "version": 2,
+            "locktime": 0,
+            "size": 180,
+            "vsize": 120,
+            "weight": 480,
+            "vin": [{ "txid": "01".repeat(32), "vout": 0, "sequence": 0, "scriptSig": { "hex": "" } }],
+            "vout": [{ "value": 0.01, "n": 0, "scriptPubKey": { "type": "witness_v1_taproot", "hex": format!("5120{}", "33".repeat(32)) } }]
+        });
+        let zero_anat =
+            build_tx_anatomy(&zero_seq_tx, &HashMap::new(), None, None, false);
+        assert!(!zero_anat
+            .audit
+            .iter()
+            .any(|c| c.tag == "BIP-68 Relative Lock"));
+
+        let v1_seq_tx = json!({
+            "version": 1,
+            "locktime": 0,
+            "size": 180,
+            "vsize": 120,
+            "weight": 480,
+            "vin": [{ "txid": "01".repeat(32), "vout": 0, "sequence": 144, "scriptSig": { "hex": "" } }],
+            "vout": [{ "value": 0.01, "n": 0, "scriptPubKey": { "type": "witness_v1_taproot", "hex": format!("5120{}", "33".repeat(32)) } }]
+        });
+        let v1_anat =
+            build_tx_anatomy(&v1_seq_tx, &HashMap::new(), None, None, false);
+        assert!(!v1_anat
+            .audit
+            .iter()
+            .any(|c| c.tag == "BIP-68 Relative Lock"));
+    }
+
+    #[test]
+    fn spending_unknown_witness_input_is_flagged_anyone_can_spend() {
+        let mut spk_v2 = vec![0x52, 0x14];
+        spk_v2.extend_from_slice(&[0x77; 20]);
+        let tx = json!({
+            "version": 2,
+            "locktime": 0,
+            "size": 120,
+            "vsize": 120,
+            "weight": 480,
+            "vin": [{
+                "txid": "09".repeat(32),
+                "vout": 0,
+                "sequence": 0xffff_ffff_u64,
+                "scriptSig": { "hex": "" },
+                "txinwitness": []
+            }],
+            "vout": [{
+                "value": 0.01,
+                "n": 0,
+                "scriptPubKey": { "type": "witness_v0_keyhash", "hex": format!("0014{}", "55".repeat(20)) }
+            }]
+        });
+        let mut prevs = HashMap::new();
+        prevs.insert(
+            ("09".repeat(32), 0),
+            PrevoutRef {
+                script_type: "Witness v2".to_string(),
+                address: None,
+                script_hex: Some(encode_hex(&spk_v2)),
+                value_sats: Some(1_001_000),
+            },
+        );
+        let anat = build_tx_anatomy(&tx, &prevs, None, None, false);
+        assert_eq!(anat.inputs[0].badge, "Witness v2 · Anyone-Can-Spend");
+        assert_eq!(anat.inputs[0].pq_status, "danger");
+        assert!(anat.inputs[0].sighash_label.contains("No signature check"));
     }
 }

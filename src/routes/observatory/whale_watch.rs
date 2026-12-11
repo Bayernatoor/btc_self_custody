@@ -503,6 +503,14 @@ pub fn WhaleWatchPage() -> impl IntoView {
     let (template_filter, set_template_filter) = signal(initial_template);
     let (view_mode, set_view_mode) = signal(initial_view);
     let (template_sort, set_template_sort) = signal(TemplateSort::Newest);
+    let (templates_page, set_templates_page) = signal(0u64);
+    Effect::new(move |_| {
+        let _ = active_filter.get();
+        let _ = template_sort.get();
+        if templates_page.get_untracked() != 0 {
+            set_templates_page.set(0);
+        }
+    });
     let (page, set_page) = signal(0u64);
     let (top_collapsed, set_top_collapsed) = signal(false);
     let (top_show_all, set_top_show_all) = signal(false);
@@ -680,10 +688,12 @@ pub fn WhaleWatchPage() -> impl IntoView {
     });
 
     // Unique structural script templates list (for `ViewMode::Templates`)
+    const TEMPLATES_PAGE_SIZE: u64 = 50;
     let templates_list = LocalResource::new(move || {
         let vm = view_mode.get();
         let filter = active_filter.get();
         let sort = template_sort.get();
+        let t_page = templates_page.get();
         async move {
             if vm != ViewMode::Templates {
                 return Ok(crate::stats::types::ScriptTemplatePage::default());
@@ -696,8 +706,8 @@ pub fn WhaleWatchPage() -> impl IntoView {
             fetch_script_templates(
                 type_arg,
                 Some(sort.slug().to_string()),
-                150,
-                0,
+                TEMPLATES_PAGE_SIZE,
+                t_page.saturating_mul(TEMPLATES_PAGE_SIZE),
             )
             .await
         }
@@ -1316,6 +1326,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
                 view! {
                     <ScriptTemplatesPanel
                         templates_list=templates_list
+                        page=templates_page
+                        set_page=set_templates_page
+                        page_size=TEMPLATES_PAGE_SIZE
                         on_select_template=on_select_template
                     />
                 }.into_any()
@@ -1497,6 +1510,9 @@ fn ScriptTemplatesPanel(
     templates_list: LocalResource<
         Result<crate::stats::types::ScriptTemplatePage, ServerFnError>,
     >,
+    page: ReadSignal<u64>,
+    set_page: WriteSignal<u64>,
+    page_size: u64,
     on_select_template: Callback<String>,
 ) -> impl IntoView {
     view! {
@@ -1698,6 +1714,61 @@ fn ScriptTemplatesPanel(
                 }.into_any(),
             })}
         </Suspense>
+
+        // Templates pagination (> 50 unique structural templates)
+        {move || {
+            let current_page = page.get();
+            let total = templates_list
+                .get()
+                .and_then(|r| r.ok())
+                .map(|p| p.total)
+                .unwrap_or(0);
+            let total_pages = total.div_ceil(page_size.max(1));
+            if total_pages <= 1 {
+                view! { <div></div> }.into_any()
+            } else {
+                let start_row = current_page.saturating_mul(page_size).saturating_add(1).min(total);
+                let end_row = current_page.saturating_add(1).saturating_mul(page_size).min(total);
+                view! {
+                    <div class="flex items-center justify-between px-4 py-3 border-t border-white/10">
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                if current_page > 0 { set_page.set(current_page - 1); }
+                            }
+                            disabled=move || page.get() == 0
+                            class="px-3.5 py-1.5 rounded-md text-xs font-medium bg-white/[0.06] text-white/85 border border-white/15 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed transition-all cursor-pointer"
+                        >
+                            "\u{2190} Prev"
+                        </button>
+                        <span class="text-xs font-mono tabular-nums text-white/75">
+                            {format!(
+                                "Page {} of {} ({}\u{2013}{} of {})",
+                                format_number(current_page + 1),
+                                format_number(total_pages),
+                                format_number(start_row),
+                                format_number(end_row),
+                                format_number(total),
+                            )}
+                        </span>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                let p = page.get_untracked();
+                                if p + 1 < total_pages { set_page.set(p + 1); }
+                            }
+                            disabled=move || {
+                                let p = page.get();
+                                p + 1 >= total_pages
+                            }
+                            class="px-3.5 py-1.5 rounded-md text-xs font-medium bg-white/[0.06] text-white/85 border border-white/15 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed transition-all cursor-pointer"
+                        >
+                            "Next \u{2192}"
+                        </button>
+                    </div>
+                }.into_any()
+            }
+        }}
     }
 }
 
@@ -2456,17 +2527,26 @@ fn TxMobileCard(
                     {tx.template_hash.clone().map(|tpl_hash| {
                         let short = format!("#{}", &tpl_hash[..8.min(tpl_hash.len())]);
                         let seen = tx.template_seen_count;
+                        let is_origin = tx.template_is_origin;
                         let (lbl, cls) = match seen {
                             Some(1) => (
                                 format!("{short} \u{00b7} 1\u{00d7} NEW"),
                                 "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 cursor-pointer",
                             ),
                             Some(c) if c <= 5 => (
-                                format!("{short} \u{00b7} {}\u{00d7} RARE", format_number(c)),
+                                format!(
+                                    "{short} \u{00b7} {}\u{00d7}{}",
+                                    format_number(c),
+                                    if is_origin { " 1ST" } else { " RARE" }
+                                ),
                                 "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/40 cursor-pointer",
                             ),
                             Some(c) => (
-                                format!("{short} \u{00b7} {}\u{00d7}", format_number(c)),
+                                format!(
+                                    "{short} \u{00b7} {}\u{00d7}{}",
+                                    format_number(c),
+                                    if is_origin { " 1ST" } else { "" }
+                                ),
                                 "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/[0.04] text-white/65 border border-white/10 cursor-pointer",
                             ),
                             None => (
