@@ -159,7 +159,7 @@ pub async fn init() -> Option<(
     );
     let range_summary_cache = cb.cache::<(u64, u64), types::RangeSummary>(
         "range_summary",
-        Duration::from_secs(60),
+        Duration::from_secs(3600),
         &[CacheTag::OnNewBlock],
     );
     // Same shape as the other range-keyed caches. `OnNewBlock` because a new
@@ -178,7 +178,7 @@ pub async fn init() -> Option<(
         );
     let extremes_cache = cb.cache::<(u64, u64), types::ExtremesData>(
         "extremes",
-        Duration::from_secs(60),
+        Duration::from_secs(3600),
         &[CacheTag::OnNewBlock],
     );
     let notable_stats_cache = cb.cache::<u64, types::NotableStatsInfo>(
@@ -188,8 +188,8 @@ pub async fn init() -> Option<(
     );
     let mining_price_cache = cb.cache::<(u64, u64), types::MiningPriceSummary>(
         "mining_price",
-        Duration::from_secs(600),
-        &[CacheTag::OnNewBlock],
+        Duration::from_secs(3600),
+        &[CacheTag::OnNewBlock, CacheTag::OnPriceRefresh],
     );
     let daily_price_table_cache = cb
         .cache_with_capacity::<(), super::daily_prices::PriceTable>(
@@ -339,6 +339,7 @@ pub async fn init() -> Option<(
         db_path: config.db_path.clone(),
         started_at: std::time::Instant::now(),
         shutdown_tx: tokio::sync::watch::channel(false).0,
+        logbook_all_warm_state: std::sync::atomic::AtomicU8::new(0),
     });
 
     let router = build_api_router(Arc::clone(&state));
@@ -386,6 +387,178 @@ pub(crate) fn build_api_router(state: Arc<StatsState>) -> Router {
         .route("/og/{file}", get(super::og::get_og_network_card))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .with_state(state)
+}
+
+/// Coalesced background warmer for the three Logbook `ALL` caches
+/// (`extremes_cache`, `range_summary_cache`, `mining_price_cache`) under
+/// [`super::api::ALL_RANGE_CACHE_KEY`].
+///
+/// Uses a per-`StatsState` 3-state `AtomicU8` (`IDLE=0`, `RUNNING=1`,
+/// `RERUN=2`) so back-to-back blocks coalesce with zero lost wakeups and no
+/// process-global state leaks across test instances. Each cache write is
+/// generation-checked via `insert_if_generation`, preventing a pre-invalidation
+/// snapshot from overwriting a freshly invalidated cache.
+fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
+    use std::sync::atomic::Ordering;
+
+    const IDLE: u8 = 0;
+    const RUNNING: u8 = 1;
+    const RERUN: u8 = 2;
+
+    loop {
+        match state.logbook_all_warm_state.load(Ordering::Acquire) {
+            IDLE => {
+                if state
+                    .logbook_all_warm_state
+                    .compare_exchange(
+                        IDLE,
+                        RUNNING,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            RUNNING => {
+                if state
+                    .logbook_all_warm_state
+                    .compare_exchange(
+                        RUNNING,
+                        RERUN,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+
+    // Panic-safe fallback: only resets to IDLE on abnormal unwind. Normal exit
+    // transitions RUNNING -> IDLE atomically before disarming this guard.
+    struct PanicResetGuard {
+        state: Arc<StatsState>,
+        armed: bool,
+    }
+    impl Drop for PanicResetGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                self.state
+                    .logbook_all_warm_state
+                    .store(IDLE, Ordering::Release);
+            }
+        }
+    }
+
+    tokio::spawn(async move {
+        let mut guard = PanicResetGuard {
+            state: Arc::clone(&state),
+            armed: true,
+        };
+        loop {
+            // Snapshot every cache generation BEFORE the blocking DB scans so
+            // any concurrent `OnNewBlock` or `OnPriceRefresh` invalidation
+            // prevents installing a superseded snapshot.
+            let ext_gen = state.extremes_cache.generation();
+            let sum_gen = state.range_summary_cache.generation();
+            let mp_gen = state.mining_price_cache.generation();
+            let price_gen = state.daily_price_table_cache.generation();
+            let cached_prices = state.daily_price_table_cache.get(&());
+            let loaded_fresh_prices = cached_prices.is_none();
+
+            let db = state.db.clone();
+            let warmed = tokio::task::spawn_blocking(move || {
+                let conn = db.get().ok()?;
+                let tip_ts =
+                    db::latest_block_timestamp(&conn).ok().flatten()?;
+                if tip_ts == 0 {
+                    return None;
+                }
+                let (k_from, k_to) = super::api::ALL_RANGE_CACHE_KEY;
+                let extremes =
+                    db::query_extremes_with_heights(&conn, k_from, k_to).ok();
+                let summary = db::query_range_summary(&conn, k_from, k_to).ok();
+                let miners =
+                    db::query_miner_dominance_daily(&conn, k_from, k_to).ok();
+                let prices = cached_prices.or_else(|| {
+                    super::daily_prices::PriceTable::load(&conn).ok()
+                });
+                let now_ts = chrono::Utc::now().timestamp().max(0) as u64;
+                // Only cache `mining_price` when local `daily_prices` is
+                // populated so an empty table never poisons `ALL` with `$0`
+                // for an hour (leaving `fetch_mining_price_summary` free to
+                // fall back to `fetch_price_history`).
+                let mining_price = match (miners.as_deref(), prices.as_ref()) {
+                    (Some(m), Some(pt)) if !pt.is_empty() => {
+                        Some(super::server_fns::assemble_mining_price_summary(
+                            m,
+                            pt,
+                            &[],
+                            0,
+                            tip_ts.max(now_ts),
+                        ))
+                    }
+                    _ => None,
+                };
+                Some((extremes, summary, mining_price, prices))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some((extremes, summary, mining_price, prices)) = warmed {
+                let key = super::api::ALL_RANGE_CACHE_KEY;
+                if let Some(ext) = extremes {
+                    state
+                        .extremes_cache
+                        .insert_if_generation(key, ext, ext_gen);
+                }
+                if let Some(sum) = summary {
+                    state
+                        .range_summary_cache
+                        .insert_if_generation(key, sum, sum_gen);
+                }
+                if let Some(mp) = mining_price {
+                    state
+                        .mining_price_cache
+                        .insert_if_generation(key, mp, mp_gen);
+                }
+                if loaded_fresh_prices {
+                    if let Some(pt) = prices {
+                        state.daily_price_table_cache.insert_if_generation(
+                            (),
+                            pt,
+                            price_gen,
+                        );
+                    }
+                }
+                tracing::debug!("Logbook ALL caches warmed");
+            }
+
+            // Atomically exit only if no rerun was requested while we worked.
+            match state.logbook_all_warm_state.compare_exchange(
+                RUNNING,
+                IDLE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    guard.armed = false;
+                    break;
+                }
+                Err(_) => {
+                    state
+                        .logbook_all_warm_state
+                        .store(RUNNING, Ordering::Release);
+                }
+            }
+        }
+    });
 }
 
 /// Spawn all background tasks. Must be called after the server starts listening
@@ -437,24 +610,15 @@ pub fn spawn_background_tasks(
                         );
                     }
                 }
-                let extremes =
-                    db::query_extremes_with_heights(&conn, 0, to_ts).ok();
-                let summary = db::query_range_summary(&conn, 0, to_ts).ok();
                 let notable = db::query_notable_stats(&conn, 0).ok();
                 let prices = super::daily_prices::PriceTable::load(&conn).ok();
-                Some((to_ts, extremes, summary, notable, prices))
+                Some((notable, prices))
             })
             .await
             .ok()
             .flatten();
 
-            if let Some((to_ts, extremes, summary, notable, prices)) = prewarm {
-                if let Some(ext) = extremes {
-                    state.extremes_cache.insert((0, to_ts), ext);
-                }
-                if let Some(sum) = summary {
-                    state.range_summary_cache.insert((0, to_ts), sum);
-                }
+            if let Some((notable, prices)) = prewarm {
                 if let Some(nstats) = notable {
                     state.notable_stats_cache.insert(
                         0,
@@ -468,8 +632,14 @@ pub fn spawn_background_tasks(
                     );
                 }
                 if let Some(pt) = prices {
-                    state.daily_price_table_cache.insert((), pt);
+                    if !pt.is_empty() {
+                        state.daily_price_table_cache.insert((), pt);
+                    }
                 }
+                // Delegate the 3 Logbook ALL caches to the single coalesced
+                // coordinator so startup and `OnNewBlock` never run concurrent
+                // 980k-row scans or overwrite a newer block.
+                spawn_all_logbook_cache_warm(Arc::clone(&state));
                 tracing::info!("Cache pre-warm complete");
             }
         });
@@ -581,7 +751,8 @@ pub fn spawn_background_tasks(
                     if ok {
                         last_price_upsert =
                             Some((today, std::time::Instant::now()));
-                        state.daily_price_table_cache.invalidate_key(&());
+                        state
+                            .invalidate(super::cache::CacheTag::OnPriceRefresh);
                     }
                 }
                 Err(e) => tracing::warn!("Initial price fetch failed: {e}"),
@@ -628,9 +799,9 @@ pub fn spawn_background_tasks(
                             if ok {
                                 last_price_upsert =
                                     Some((today, std::time::Instant::now()));
-                                state
-                                    .daily_price_table_cache
-                                    .invalidate_key(&());
+                                state.invalidate(
+                                    super::cache::CacheTag::OnPriceRefresh,
+                                );
                             }
                         }
                     }
@@ -734,6 +905,10 @@ pub fn spawn_background_tasks(
                     // OnNewBlock at construction (see startup builder
                     // above); the registry fans this out.
                     state.invalidate(super::cache::CacheTag::OnNewBlock);
+                    // Re-warm the heavy ALL-range Logbook caches in the
+                    // background so the next visitor clicking ALL hits RAM
+                    // immediately instead of triggering 980k-row scans.
+                    spawn_all_logbook_cache_warm(Arc::clone(&state));
                     // The daily rollup is refreshed by `db::insert_blocks`,
                     // keyed on each block's OWN timestamp. It used to be done
                     // here against the system clock's "today", which silently

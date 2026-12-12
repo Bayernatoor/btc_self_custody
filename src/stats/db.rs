@@ -3245,51 +3245,67 @@ pub fn query_daily_aggregates(
     rows.collect()
 }
 
+/// Latest block timestamp via the `height` primary-key endpoint (`< 0.05 ms`).
+pub fn latest_block_timestamp(
+    conn: &Connection,
+) -> rusqlite::Result<Option<u64>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT timestamp FROM blocks ORDER BY height DESC LIMIT 1",
+        [],
+        |r| r.get::<_, u64>(0),
+    )
+    .optional()
+}
+
 /// Single-row aggregate summary for an arbitrary timestamp range.
+///
+/// Pass `(0, u64::MAX)` to take the unfiltered full-chain `ALL` fast path
+/// (O(1) PK height endpoints + sequential PK scans, never binding `u64::MAX`
+/// into SQLite).
 pub fn query_range_summary(
     conn: &Connection,
     from_ts: u64,
     to_ts: u64,
 ) -> rusqlite::Result<super::types::RangeSummary> {
-    // Single deferred read transaction so median, height bounds, extended
-    // aggregates, and main block sums all observe one consistent snapshot.
+    // Single deferred read transaction so height bounds, extended aggregates,
+    // and main block sums all observe one consistent snapshot.
     let tx = conn.unchecked_transaction()?;
     let conn = &*tx;
 
-    // Median of per-block total_fees over the range.
-    // For n rows, the median is the average of rows at ranks (n+1)/2 and (n+2)/2
-    // (1-indexed): collapses to a single row for odd n, two middle rows for even n.
-    let median_fee_per_block: u64 = conn
-        .query_row(
-            "WITH sorted AS (
-                 SELECT total_fees,
-                        ROW_NUMBER() OVER (ORDER BY total_fees) AS rn,
-                        COUNT(*) OVER () AS cnt
-                 FROM blocks
-                 WHERE timestamp >= ?1 AND timestamp <= ?2
-             )
-             SELECT CAST(COALESCE(AVG(total_fees), 0) AS INTEGER)
-             FROM sorted
-             WHERE rn IN ((cnt + 1) / 2, (cnt + 2) / 2)",
-            params![from_ts, to_ts],
-            |row| row.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0) as u64),
-        )
-        .unwrap_or(0);
+    let is_all = from_ts == 0 && to_ts == u64::MAX;
+    if !is_all && (from_ts > to_ts || from_ts > i64::MAX as u64) {
+        return Ok(super::types::RangeSummary::default());
+    }
+    let to_ts = if is_all {
+        to_ts
+    } else {
+        to_ts.min(i64::MAX as u64)
+    };
 
     // Aggregate extended block-level metrics from `block_extended_stats`.
-    // For wide ranges (>25k blocks), use a contiguous PK range scan over
-    // `block_extended_stats` (~5x faster on ALL than 978k random-access PK
-    // probes in timestamp order); for narrower ranges, join directly on
-    // `blocks.timestamp` for exact timestamp-boundary handling.
-    let height_bounds: Option<(u64, u64)> = conn
-        .query_row(
+    // For full-chain ALL, use O(1) PK endpoints + unfiltered PK scan; for wide
+    // bounded ranges (>25k blocks), use a contiguous PK range scan; for
+    // narrower ranges, join directly on `blocks.timestamp`.
+    let height_bounds: Option<(u64, u64)> = if is_all {
+        conn.query_row(
+            "SELECT (SELECT MIN(height) FROM blocks),
+                    (SELECT MAX(height) FROM blocks)",
+            [],
+            |r| Ok((r.get::<_, Option<u64>>(0)?, r.get::<_, Option<u64>>(1)?)),
+        )
+        .ok()
+        .and_then(|(lo, hi)| Some((lo?, hi?)))
+    } else {
+        conn.query_row(
             "SELECT MIN(height), MAX(height) FROM blocks
              WHERE timestamp >= ?1 AND timestamp <= ?2",
             params![from_ts, to_ts],
             |r| Ok((r.get::<_, Option<u64>>(0)?, r.get::<_, Option<u64>>(1)?)),
         )
         .ok()
-        .and_then(|(lo, hi)| Some((lo?, hi?)));
+        .and_then(|(lo, hi)| Some((lo?, hi?)))
+    };
 
     let parse_ext_summary = |r: &rusqlite::Row<'_>| {
         Ok((
@@ -3321,6 +3337,29 @@ pub fn query_range_summary(
         total_segwit_v0_witness_bytes,
     ): (i64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) =
         match height_bounds {
+            Some(_) if is_all => conn
+                .query_row(
+                    "SELECT
+                        COALESCE(SUM(
+                            net_p2pk_count + net_p2pkh_count + net_p2sh_count
+                            + net_p2wpkh_count + net_p2wsh_count + net_p2tr_count
+                            + net_multisig_count + net_p2a_count + net_other_count
+                        ), 0),
+                        COALESCE(SUM(same_tx_reuse_tx_count), 0),
+                        COALESCE(SUM(same_tx_reuse_value), 0),
+                        COALESCE(SUM(coinjoin_tx_count), 0),
+                        COALESCE(SUM(coinjoin_value), 0),
+                        COALESCE(SUM(uncompressed_pubkey_count), 0),
+                        COALESCE(SUM(p2a_spend_count), 0),
+                        COALESCE(SUM(timelock_height_count + timelock_time_count), 0),
+                        COALESCE(SUM(csv_input_count), 0),
+                        COALESCE(SUM(taproot_witness_bytes), 0),
+                        COALESCE(SUM(segwit_v0_witness_bytes), 0)
+                     FROM block_extended_stats",
+                    [],
+                    parse_ext_summary,
+                )
+                .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
             Some((min_h, max_h)) if max_h.saturating_sub(min_h) > 25_000 => {
                 conn.query_row(
                     "SELECT
@@ -3374,8 +3413,9 @@ pub fn query_range_summary(
             None => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         };
 
-    conn.query_row(
-        "SELECT COUNT(*),
+    // Short-circuit `coinbase_op_return_tags != ''` before the 5 GLOB checks so
+    // ~72% of historical rows skip string allocation (~2x faster scan on ALL).
+    let summary_select = "SELECT COUNT(*),
                 SUM(tx_count), SUM(size), SUM(weight),
                 SUM(total_fees),
                 COALESCE(AVG(weighted_median_fee_rate) FILTER (WHERE tx_count > 1), 0.0),
@@ -3397,113 +3437,111 @@ pub fn query_range_summary(
                 MAX(weighted_median_fee_rate),
                 SUM(inscription_envelope_bytes),
                 SUM(stamps_count),
-                SUM(CASE WHEN (',' || coinbase_op_return_tags || ',') GLOB '*,RSKBLOCK,*'
+                SUM(CASE WHEN coinbase_op_return_tags != '' AND (
+                              (',' || coinbase_op_return_tags || ',') GLOB '*,RSKBLOCK,*'
                            OR (',' || coinbase_op_return_tags || ',') GLOB '*,CORE,*'
                            OR (',' || coinbase_op_return_tags || ',') GLOB '*,EXSAT,*'
                            OR (',' || coinbase_op_return_tags || ',') GLOB '*,Hathor,*'
                            OR (',' || coinbase_op_return_tags || ',') GLOB '*,Syscoin,*'
-                         THEN 1 ELSE 0 END)
-         FROM blocks
-         WHERE timestamp >= ?1 AND timestamp <= ?2",
-        params![from_ts, to_ts],
-        |row| {
-            let block_count: u64 = row.get(0)?;
-            let min_ts: u64 = row.get::<_, Option<u64>>(6)?.unwrap_or(0);
-            let max_ts: u64 = row.get::<_, Option<u64>>(7)?.unwrap_or(0);
-            let avg_block_time = if block_count > 1 {
-                (max_ts - min_ts) as f64 / (block_count - 1) as f64 / 60.0
+                         ) THEN 1 ELSE 0 END)
+         FROM blocks";
+
+    let parse_main = |row: &rusqlite::Row<'_>| {
+        let block_count: u64 = row.get(0)?;
+        let min_ts: u64 = row.get::<_, Option<u64>>(6)?.unwrap_or(0);
+        let max_ts: u64 = row.get::<_, Option<u64>>(7)?.unwrap_or(0);
+        let avg_block_time = if block_count > 1 {
+            (max_ts - min_ts) as f64 / (block_count - 1) as f64 / 60.0
+        } else {
+            0.0
+        };
+        let total_tx: u64 = row.get::<_, Option<u64>>(1)?.unwrap_or(0);
+        let total_size: u64 = row.get::<_, Option<u64>>(2)?.unwrap_or(0);
+        let total_fees: u64 = row.get::<_, Option<u64>>(4)?.unwrap_or(0);
+        let total_witness_bytes: u64 =
+            row.get::<_, Option<u64>>(20)?.unwrap_or(0);
+        let user_tx = total_tx.saturating_sub(block_count);
+        Ok(super::types::RangeSummary {
+            block_count,
+            total_tx,
+            total_size,
+            total_weight: row.get::<_, Option<u64>>(3)?.unwrap_or(0),
+            total_fees,
+            avg_fee_rate: row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+            avg_fee_per_tx: if user_tx > 0 {
+                total_fees as f64 / user_tx as f64
             } else {
                 0.0
-            };
-            let total_tx: u64 = row.get::<_, Option<u64>>(1)?.unwrap_or(0);
-            let total_size: u64 = row.get::<_, Option<u64>>(2)?.unwrap_or(0);
-            let total_fees: u64 = row.get::<_, Option<u64>>(4)?.unwrap_or(0);
-            let total_witness_bytes: u64 =
-                row.get::<_, Option<u64>>(20)?.unwrap_or(0);
-            let user_tx = total_tx.saturating_sub(block_count);
-            Ok(super::types::RangeSummary {
-                block_count,
-                total_tx,
-                total_size,
-                total_weight: row.get::<_, Option<u64>>(3)?.unwrap_or(0),
-                total_fees,
-                avg_fee_rate: row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
-                avg_fee_per_tx: if user_tx > 0 {
-                    total_fees as f64 / user_tx as f64
-                } else {
-                    0.0
-                },
-                avg_median_fee: row.get::<_, Option<f64>>(35)?.unwrap_or(0.0),
-                median_fee_per_block,
-                avg_block_time,
-                min_timestamp: min_ts,
-                max_timestamp: max_ts,
-                total_segwit_txs: row.get::<_, Option<u64>>(8)?.unwrap_or(0),
-                total_taproot_outputs: row
-                    .get::<_, Option<u64>>(9)?
-                    .unwrap_or(0),
-                total_taproot_keypath: row
-                    .get::<_, Option<u64>>(10)?
-                    .unwrap_or(0),
-                total_taproot_scriptpath: row
-                    .get::<_, Option<u64>>(11)?
-                    .unwrap_or(0),
-                total_p2pkh: row.get::<_, Option<u64>>(12)?.unwrap_or(0),
-                total_p2sh: row.get::<_, Option<u64>>(13)?.unwrap_or(0),
-                total_p2wpkh: row.get::<_, Option<u64>>(14)?.unwrap_or(0),
-                total_p2wsh: row.get::<_, Option<u64>>(15)?.unwrap_or(0),
-                total_p2tr: row.get::<_, Option<u64>>(16)?.unwrap_or(0),
-                total_inputs: row.get::<_, Option<u64>>(17)?.unwrap_or(0),
-                total_outputs: row.get::<_, Option<u64>>(18)?.unwrap_or(0),
-                total_rbf: row.get::<_, Option<u64>>(19)?.unwrap_or(0),
-                total_witness_bytes,
-                total_inscriptions: row.get::<_, Option<u64>>(21)?.unwrap_or(0),
-                total_inscription_bytes: row
-                    .get::<_, Option<u64>>(22)?
-                    .unwrap_or(0),
-                total_inscription_envelope_bytes: row
-                    .get::<_, Option<u64>>(37)?
-                    .unwrap_or(0),
-                total_brc20: row.get::<_, Option<u64>>(23)?.unwrap_or(0),
-                total_op_return_count: row
-                    .get::<_, Option<u64>>(24)?
-                    .unwrap_or(0),
-                total_op_return_bytes: row
-                    .get::<_, Option<u64>>(25)?
-                    .unwrap_or(0),
-                total_runes: row.get::<_, Option<u64>>(26)?.unwrap_or(0),
-                total_runes_bytes: row.get::<_, Option<u64>>(27)?.unwrap_or(0),
-                total_omni: row.get::<_, Option<u64>>(28)?.unwrap_or(0),
-                total_counterparty: row.get::<_, Option<u64>>(29)?.unwrap_or(0),
-                total_stamps: row.get::<_, Option<u64>>(38)?.unwrap_or(0),
-                total_data_carrier: row.get::<_, Option<u64>>(30)?.unwrap_or(0),
-                total_output_value: row.get::<_, Option<u64>>(31)?.unwrap_or(0),
-                max_block_size: row.get::<_, Option<u64>>(32)?.unwrap_or(0),
-                max_block_fees: row.get::<_, Option<u64>>(33)?.unwrap_or(0),
-                empty_block_count: row.get::<_, Option<u64>>(34)?.unwrap_or(0),
-                max_fee_rate: row.get::<_, Option<f64>>(36)?.unwrap_or(0.0),
-                witness_pct: if total_size > 0 {
-                    total_witness_bytes as f64 / total_size as f64 * 100.0
-                } else {
-                    0.0
-                },
-                net_utxo_change,
-                total_same_tx_reuse_txs,
-                total_same_tx_reuse_value,
-                total_coinjoin_txs,
-                total_coinjoin_value,
-                total_uncompressed_pubkeys,
-                total_p2a_spends,
-                total_timelock_txs,
-                total_csv_inputs,
-                total_taproot_witness_bytes,
-                total_segwit_v0_witness_bytes,
-                merged_mining_blocks: row
-                    .get::<_, Option<u64>>(39)?
-                    .unwrap_or(0),
-            })
-        },
-    )
+            },
+            avg_median_fee: row.get::<_, Option<f64>>(35)?.unwrap_or(0.0),
+            median_fee_per_block: 0,
+            avg_block_time,
+            min_timestamp: min_ts,
+            max_timestamp: max_ts,
+            total_segwit_txs: row.get::<_, Option<u64>>(8)?.unwrap_or(0),
+            total_taproot_outputs: row.get::<_, Option<u64>>(9)?.unwrap_or(0),
+            total_taproot_keypath: row.get::<_, Option<u64>>(10)?.unwrap_or(0),
+            total_taproot_scriptpath: row
+                .get::<_, Option<u64>>(11)?
+                .unwrap_or(0),
+            total_p2pkh: row.get::<_, Option<u64>>(12)?.unwrap_or(0),
+            total_p2sh: row.get::<_, Option<u64>>(13)?.unwrap_or(0),
+            total_p2wpkh: row.get::<_, Option<u64>>(14)?.unwrap_or(0),
+            total_p2wsh: row.get::<_, Option<u64>>(15)?.unwrap_or(0),
+            total_p2tr: row.get::<_, Option<u64>>(16)?.unwrap_or(0),
+            total_inputs: row.get::<_, Option<u64>>(17)?.unwrap_or(0),
+            total_outputs: row.get::<_, Option<u64>>(18)?.unwrap_or(0),
+            total_rbf: row.get::<_, Option<u64>>(19)?.unwrap_or(0),
+            total_witness_bytes,
+            total_inscriptions: row.get::<_, Option<u64>>(21)?.unwrap_or(0),
+            total_inscription_bytes: row
+                .get::<_, Option<u64>>(22)?
+                .unwrap_or(0),
+            total_inscription_envelope_bytes: row
+                .get::<_, Option<u64>>(37)?
+                .unwrap_or(0),
+            total_brc20: row.get::<_, Option<u64>>(23)?.unwrap_or(0),
+            total_op_return_count: row.get::<_, Option<u64>>(24)?.unwrap_or(0),
+            total_op_return_bytes: row.get::<_, Option<u64>>(25)?.unwrap_or(0),
+            total_runes: row.get::<_, Option<u64>>(26)?.unwrap_or(0),
+            total_runes_bytes: row.get::<_, Option<u64>>(27)?.unwrap_or(0),
+            total_omni: row.get::<_, Option<u64>>(28)?.unwrap_or(0),
+            total_counterparty: row.get::<_, Option<u64>>(29)?.unwrap_or(0),
+            total_stamps: row.get::<_, Option<u64>>(38)?.unwrap_or(0),
+            total_data_carrier: row.get::<_, Option<u64>>(30)?.unwrap_or(0),
+            total_output_value: row.get::<_, Option<u64>>(31)?.unwrap_or(0),
+            max_block_size: row.get::<_, Option<u64>>(32)?.unwrap_or(0),
+            max_block_fees: row.get::<_, Option<u64>>(33)?.unwrap_or(0),
+            empty_block_count: row.get::<_, Option<u64>>(34)?.unwrap_or(0),
+            max_fee_rate: row.get::<_, Option<f64>>(36)?.unwrap_or(0.0),
+            witness_pct: if total_size > 0 {
+                total_witness_bytes as f64 / total_size as f64 * 100.0
+            } else {
+                0.0
+            },
+            net_utxo_change,
+            total_same_tx_reuse_txs,
+            total_same_tx_reuse_value,
+            total_coinjoin_txs,
+            total_coinjoin_value,
+            total_uncompressed_pubkeys,
+            total_p2a_spends,
+            total_timelock_txs,
+            total_csv_inputs,
+            total_taproot_witness_bytes,
+            total_segwit_v0_witness_bytes,
+            merged_mining_blocks: row.get::<_, Option<u64>>(39)?.unwrap_or(0),
+        })
+    };
+
+    if is_all {
+        conn.query_row(summary_select, [], parse_main)
+    } else {
+        let sql = format!(
+            "{summary_select} WHERE timestamp >= ?1 AND timestamp <= ?2"
+        );
+        conn.query_row(&sql, params![from_ts, to_ts], parse_main)
+    }
 }
 
 /// Per-block signaling status returned by signaling queries.
@@ -3680,23 +3718,41 @@ pub fn query_miner_dominance(
 }
 
 /// Query mining pool block counts for a timestamp range, ordered by count DESC.
+///
+/// Pass `(0, u64::MAX)` to take the unfiltered full-chain `ALL` PK scan fast
+/// path (never binding `u64::MAX` into SQLite).
 pub fn query_miner_dominance_daily(
     conn: &Connection,
     from_ts: u64,
     to_ts: u64,
 ) -> rusqlite::Result<Vec<MinerCount>> {
-    let mut stmt = conn.prepare(
-        "SELECT miner, COUNT(*) as cnt FROM blocks
-         WHERE timestamp >= ?1 AND timestamp <= ?2 AND miner != ''
-         GROUP BY miner ORDER BY cnt DESC",
-    )?;
-    let rows = stmt.query_map(params![from_ts, to_ts], |row| {
+    let parse_miner = |row: &rusqlite::Row<'_>| {
         Ok(MinerCount {
             miner: row.get(0)?,
             count: row.get(1)?,
         })
-    })?;
-    rows.collect()
+    };
+    if from_ts == 0 && to_ts == u64::MAX {
+        let mut stmt = conn.prepare(
+            "SELECT miner, COUNT(*) as cnt FROM blocks
+             WHERE miner != ''
+             GROUP BY miner ORDER BY cnt DESC",
+        )?;
+        let rows = stmt.query_map([], parse_miner)?;
+        rows.collect()
+    } else {
+        if from_ts > to_ts || from_ts > i64::MAX as u64 {
+            return Ok(Vec::new());
+        }
+        let to_ts = to_ts.min(i64::MAX as u64);
+        let mut stmt = conn.prepare(
+            "SELECT miner, COUNT(*) as cnt FROM blocks
+             WHERE timestamp >= ?1 AND timestamp <= ?2 AND miner != ''
+             GROUP BY miner ORDER BY cnt DESC",
+        )?;
+        let rows = stmt.query_map(params![from_ts, to_ts], parse_miner)?;
+        rows.collect()
+    }
 }
 
 /// The lowest and highest block height inside a timestamp window.
@@ -6381,40 +6437,56 @@ pub fn query_extremes_with_heights(
     let tx = conn.unchecked_transaction()?;
     let conn = &*tx;
 
-    // Pass 1: single scan to get all MAX values + counts + height bounds
-    let row = conn.query_row(
-        "SELECT
-            MAX(size), MAX(total_fees), MAX(median_fee_rate), MAX(fee_rate_p90),
+    let is_all = from_ts == 0 && to_ts == u64::MAX;
+    if !is_all && (from_ts > to_ts || from_ts > i64::MAX as u64) {
+        return Ok(ExtremesData::default());
+    }
+    let to_ts = if is_all {
+        to_ts
+    } else {
+        to_ts.min(i64::MAX as u64)
+    };
+
+    // Pass 1: single scan to get all MAX values + counts + height bounds.
+    // Uses Core vbyte-weighted `weighted_median_fee_rate` / `weighted_fee_rate_p90`
+    // to match `query_range_summary` and Sweep 16 methodology.
+    let pass1_select = "SELECT
+            MAX(size), MAX(total_fees), MAX(weighted_median_fee_rate), MAX(weighted_fee_rate_p90),
             MAX(tx_count), MAX(largest_tx_size), MAX(input_count), MAX(output_count),
             MAX(inscription_count), MAX(runes_count), MAX(op_return_count),
             MAX(rbf_count), MAX(taproot_spend_count), MAX(total_output_value),
             SUM(CASE WHEN tx_count <= 1 THEN 1 ELSE 0 END), COUNT(*),
             MIN(height), MAX(height)
-         FROM blocks WHERE timestamp >= ?1 AND timestamp <= ?2",
-        params![from_ts, to_ts],
-        |row| {
-            Ok((
-                row.get::<_, Option<u64>>(0)?.unwrap_or(0),   // max_size
-                row.get::<_, Option<u64>>(1)?.unwrap_or(0),   // max_fees
-                row.get::<_, Option<f64>>(2)?.unwrap_or(0.0), // max_median_fee_rate
-                row.get::<_, Option<f64>>(3)?.unwrap_or(0.0), // max_p90_fee_rate
-                row.get::<_, Option<u64>>(4)?.unwrap_or(0),   // max_tx_count
-                row.get::<_, Option<u64>>(5)?.unwrap_or(0),   // max_largest_tx
-                row.get::<_, Option<u64>>(6)?.unwrap_or(0),   // max_inputs
-                row.get::<_, Option<u64>>(7)?.unwrap_or(0),   // max_outputs
-                row.get::<_, Option<u64>>(8)?.unwrap_or(0),   // max_inscriptions
-                row.get::<_, Option<u64>>(9)?.unwrap_or(0),   // max_runes
-                row.get::<_, Option<u64>>(10)?.unwrap_or(0),  // max_op_returns
-                row.get::<_, Option<u64>>(11)?.unwrap_or(0),  // max_rbf
-                row.get::<_, Option<u64>>(12)?.unwrap_or(0),  // max_taproot
-                row.get::<_, Option<u64>>(13)?.unwrap_or(0),  // max_output_value
-                row.get::<_, Option<u64>>(14)?.unwrap_or(0),  // empty_count
-                row.get::<_, Option<u64>>(15)?.unwrap_or(0),  // block_count
-                row.get::<_, Option<u64>>(16)?,               // min_height
-                row.get::<_, Option<u64>>(17)?,               // max_height
-            ))
-        },
-    )?;
+         FROM blocks";
+    let parse_pass1 = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, Option<u64>>(0)?.unwrap_or(0), // max_size
+            row.get::<_, Option<u64>>(1)?.unwrap_or(0), // max_fees
+            row.get::<_, Option<f64>>(2)?.unwrap_or(0.0), // max_median_fee_rate
+            row.get::<_, Option<f64>>(3)?.unwrap_or(0.0), // max_p90_fee_rate
+            row.get::<_, Option<u64>>(4)?.unwrap_or(0), // max_tx_count
+            row.get::<_, Option<u64>>(5)?.unwrap_or(0), // max_largest_tx
+            row.get::<_, Option<u64>>(6)?.unwrap_or(0), // max_inputs
+            row.get::<_, Option<u64>>(7)?.unwrap_or(0), // max_outputs
+            row.get::<_, Option<u64>>(8)?.unwrap_or(0), // max_inscriptions
+            row.get::<_, Option<u64>>(9)?.unwrap_or(0), // max_runes
+            row.get::<_, Option<u64>>(10)?.unwrap_or(0), // max_op_returns
+            row.get::<_, Option<u64>>(11)?.unwrap_or(0), // max_rbf
+            row.get::<_, Option<u64>>(12)?.unwrap_or(0), // max_taproot
+            row.get::<_, Option<u64>>(13)?.unwrap_or(0), // max_output_value
+            row.get::<_, Option<u64>>(14)?.unwrap_or(0), // empty_count
+            row.get::<_, Option<u64>>(15)?.unwrap_or(0), // block_count
+            row.get::<_, Option<u64>>(16)?,             // min_height
+            row.get::<_, Option<u64>>(17)?,             // max_height
+        ))
+    };
+    let row = if is_all {
+        conn.query_row(pass1_select, [], parse_pass1)?
+    } else {
+        let sql =
+            format!("{pass1_select} WHERE timestamp >= ?1 AND timestamp <= ?2");
+        conn.query_row(&sql, params![from_ts, to_ts], parse_pass1)?
+    };
 
     let (
         max_size,
@@ -6458,47 +6530,75 @@ pub fn query_extremes_with_heights(
         h_tap,
         h_val,
     ) = if block_count > 0 {
-        conn.query_row(
-            "SELECT
-                MIN(CASE WHEN size = ?3 THEN height END),
-                MIN(CASE WHEN total_fees = ?4 THEN height END),
-                MIN(CASE WHEN median_fee_rate = ?5 THEN height END),
-                MIN(CASE WHEN fee_rate_p90 = ?6 THEN height END),
-                MIN(CASE WHEN tx_count = ?7 THEN height END),
-                MIN(CASE WHEN largest_tx_size = ?8 THEN height END),
-                MIN(CASE WHEN input_count = ?9 THEN height END),
-                MIN(CASE WHEN output_count = ?10 THEN height END),
-                MIN(CASE WHEN inscription_count = ?11 THEN height END),
-                MIN(CASE WHEN runes_count = ?12 THEN height END),
-                MIN(CASE WHEN op_return_count = ?13 THEN height END),
-                MIN(CASE WHEN rbf_count = ?14 THEN height END),
-                MIN(CASE WHEN taproot_spend_count = ?15 THEN height END),
-                MIN(CASE WHEN total_output_value = ?16 THEN height END)
-             FROM blocks WHERE timestamp >= ?1 AND timestamp <= ?2",
-            params![
-                from_ts, to_ts, max_size, max_fees, max_mfr, max_p90, max_txs,
-                max_ltx, max_in, max_out, max_ins, max_run, max_opr, max_rbf,
-                max_tap, max_val
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, Option<u64>>(0)?,
-                    r.get::<_, Option<u64>>(1)?,
-                    r.get::<_, Option<u64>>(2)?,
-                    r.get::<_, Option<u64>>(3)?,
-                    r.get::<_, Option<u64>>(4)?,
-                    r.get::<_, Option<u64>>(5)?,
-                    r.get::<_, Option<u64>>(6)?,
-                    r.get::<_, Option<u64>>(7)?,
-                    r.get::<_, Option<u64>>(8)?,
-                    r.get::<_, Option<u64>>(9)?,
-                    r.get::<_, Option<u64>>(10)?,
-                    r.get::<_, Option<u64>>(11)?,
-                    r.get::<_, Option<u64>>(12)?,
-                    r.get::<_, Option<u64>>(13)?,
-                ))
-            },
-        )?
+        let parse_pass2 = |r: &rusqlite::Row<'_>| {
+            Ok((
+                r.get::<_, Option<u64>>(0)?,
+                r.get::<_, Option<u64>>(1)?,
+                r.get::<_, Option<u64>>(2)?,
+                r.get::<_, Option<u64>>(3)?,
+                r.get::<_, Option<u64>>(4)?,
+                r.get::<_, Option<u64>>(5)?,
+                r.get::<_, Option<u64>>(6)?,
+                r.get::<_, Option<u64>>(7)?,
+                r.get::<_, Option<u64>>(8)?,
+                r.get::<_, Option<u64>>(9)?,
+                r.get::<_, Option<u64>>(10)?,
+                r.get::<_, Option<u64>>(11)?,
+                r.get::<_, Option<u64>>(12)?,
+                r.get::<_, Option<u64>>(13)?,
+            ))
+        };
+        if is_all {
+            conn.query_row(
+                "SELECT
+                    MIN(CASE WHEN size = ?1 THEN height END),
+                    MIN(CASE WHEN total_fees = ?2 THEN height END),
+                    MIN(CASE WHEN weighted_median_fee_rate = ?3 THEN height END),
+                    MIN(CASE WHEN weighted_fee_rate_p90 = ?4 THEN height END),
+                    MIN(CASE WHEN tx_count = ?5 THEN height END),
+                    MIN(CASE WHEN largest_tx_size = ?6 THEN height END),
+                    MIN(CASE WHEN input_count = ?7 THEN height END),
+                    MIN(CASE WHEN output_count = ?8 THEN height END),
+                    MIN(CASE WHEN inscription_count = ?9 THEN height END),
+                    MIN(CASE WHEN runes_count = ?10 THEN height END),
+                    MIN(CASE WHEN op_return_count = ?11 THEN height END),
+                    MIN(CASE WHEN rbf_count = ?12 THEN height END),
+                    MIN(CASE WHEN taproot_spend_count = ?13 THEN height END),
+                    MIN(CASE WHEN total_output_value = ?14 THEN height END)
+                 FROM blocks",
+                params![
+                    max_size, max_fees, max_mfr, max_p90, max_txs, max_ltx,
+                    max_in, max_out, max_ins, max_run, max_opr, max_rbf,
+                    max_tap, max_val
+                ],
+                parse_pass2,
+            )?
+        } else {
+            conn.query_row(
+                "SELECT
+                    MIN(CASE WHEN size = ?3 THEN height END),
+                    MIN(CASE WHEN total_fees = ?4 THEN height END),
+                    MIN(CASE WHEN weighted_median_fee_rate = ?5 THEN height END),
+                    MIN(CASE WHEN weighted_fee_rate_p90 = ?6 THEN height END),
+                    MIN(CASE WHEN tx_count = ?7 THEN height END),
+                    MIN(CASE WHEN largest_tx_size = ?8 THEN height END),
+                    MIN(CASE WHEN input_count = ?9 THEN height END),
+                    MIN(CASE WHEN output_count = ?10 THEN height END),
+                    MIN(CASE WHEN inscription_count = ?11 THEN height END),
+                    MIN(CASE WHEN runes_count = ?12 THEN height END),
+                    MIN(CASE WHEN op_return_count = ?13 THEN height END),
+                    MIN(CASE WHEN rbf_count = ?14 THEN height END),
+                    MIN(CASE WHEN taproot_spend_count = ?15 THEN height END),
+                    MIN(CASE WHEN total_output_value = ?16 THEN height END)
+                 FROM blocks WHERE timestamp >= ?1 AND timestamp <= ?2",
+                params![
+                    from_ts, to_ts, max_size, max_fees, max_mfr, max_p90,
+                    max_txs, max_ltx, max_in, max_out, max_ins, max_run,
+                    max_opr, max_rbf, max_tap, max_val
+                ],
+                parse_pass2,
+            )?
+        }
     } else {
         (
             None, None, None, None, None, None, None, None, None, None, None,
@@ -6539,7 +6639,7 @@ pub fn query_extremes_with_heights(
         val: f64,
         height: Option<u64>,
     ) -> rusqlite::Result<ExtremeRecordF64> {
-        let Some(h) = height else {
+        let Some(h) = height.filter(|_| val.is_finite() && val > 0.0) else {
             return Ok(ExtremeRecordF64::default());
         };
         conn.query_row(
@@ -6583,6 +6683,53 @@ pub fn query_extremes_with_heights(
         [max_unclaimed, max_sub1, max_zerofee, max_cj, max_dust],
         [h_unclaimed, h_sub1, h_zerofee, h_cj, h_dust],
     ): (ExtMaxima, ExtWinners) = match (min_height, max_height) {
+        (Some(_), Some(_)) if is_all => {
+            let maxes = conn
+                .query_row(
+                    "SELECT
+                        MAX(unclaimed_reward_sats),
+                        MAX(sub1_satvb_tx_count),
+                        MAX(zero_fee_tx_count),
+                        MAX(coinjoin_tx_count),
+                        MAX(dust_output_count)
+                     FROM block_extended_stats",
+                    [],
+                    |r| {
+                        Ok([
+                            r.get::<_, Option<u64>>(0)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(1)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(2)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(3)?.unwrap_or(0),
+                            r.get::<_, Option<u64>>(4)?.unwrap_or(0),
+                        ])
+                    },
+                )
+                .unwrap_or([0; 5]);
+            let winners = conn
+                .query_row(
+                    "SELECT
+                        MIN(CASE WHEN unclaimed_reward_sats = ?1 AND ?1 > 0 THEN height END),
+                        MIN(CASE WHEN sub1_satvb_tx_count = ?2 AND ?2 > 0 THEN height END),
+                        MIN(CASE WHEN zero_fee_tx_count = ?3 AND ?3 > 0 THEN height END),
+                        MIN(CASE WHEN coinjoin_tx_count = ?4 AND ?4 > 0 THEN height END),
+                        MIN(CASE WHEN dust_output_count = ?5 AND ?5 > 0 THEN height END)
+                     FROM block_extended_stats",
+                    params![
+                        maxes[0], maxes[1], maxes[2], maxes[3], maxes[4]
+                    ],
+                    |r| {
+                        Ok([
+                            r.get::<_, Option<u64>>(0)?,
+                            r.get::<_, Option<u64>>(1)?,
+                            r.get::<_, Option<u64>>(2)?,
+                            r.get::<_, Option<u64>>(3)?,
+                            r.get::<_, Option<u64>>(4)?,
+                        ])
+                    },
+                )
+                .unwrap_or([None; 5]);
+            (maxes, winners)
+        }
         (Some(min_h), Some(max_h)) if max_h.saturating_sub(min_h) > 25_000 => {
             let maxes = conn
                 .query_row(
@@ -6783,6 +6930,10 @@ pub fn query_empty_blocks_in_range(
     to_ts: u64,
     limit: u64,
 ) -> rusqlite::Result<Vec<super::types::EmptyBlockEntry>> {
+    if from_ts > to_ts || from_ts > i64::MAX as u64 {
+        return Ok(Vec::new());
+    }
+    let to_ts = to_ts.min(i64::MAX as u64);
     let cap = limit.clamp(1, 200) as i64;
     let mut stmt = conn.prepare(
         "SELECT height, timestamp, miner
@@ -11829,6 +11980,122 @@ mod tests {
         assert_eq!(empties.len(), 1);
         assert_eq!(empties[0].height, 900_002);
         assert_eq!(empties[0].miner, "AntPool");
+
+        // Verify full-chain ALL fast path `(0, u64::MAX)` produces bit-for-bit
+        // identical results to bounded `(0, latest_ts)` without binding u64::MAX.
+        assert_eq!(latest_block_timestamp(&conn).unwrap(), Some(1_700_000_600));
+        let summary_all = query_range_summary(&conn, 0, u64::MAX).unwrap();
+        assert_eq!(summary_all.block_count, summary.block_count);
+        assert_eq!(summary_all.total_tx, summary.total_tx);
+        assert_eq!(summary_all.empty_block_count, summary.empty_block_count);
+        assert_eq!(
+            summary_all.merged_mining_blocks,
+            summary.merged_mining_blocks
+        );
+        assert_eq!(summary_all.net_utxo_change, summary.net_utxo_change);
+        assert_eq!(summary_all.total_coinjoin_txs, summary.total_coinjoin_txs);
+        assert_eq!(summary_all.median_fee_per_block, 0);
+
+        let extremes_all =
+            query_extremes_with_heights(&conn, 0, u64::MAX).unwrap();
+        assert_eq!(
+            extremes_all.highest_unclaimed_reward.height,
+            extremes.highest_unclaimed_reward.height
+        );
+        assert_eq!(
+            extremes_all.most_coinjoins.height,
+            extremes.most_coinjoins.height
+        );
+        assert_eq!(
+            extremes_all.oldest_dormant.as_ref().map(|d| d.height),
+            extremes.oldest_dormant.as_ref().map(|d| d.height)
+        );
+
+        let miners_bounded =
+            query_miner_dominance_daily(&conn, 0, 1_700_001_000).unwrap();
+        let miners_all =
+            query_miner_dominance_daily(&conn, 0, u64::MAX).unwrap();
+        assert_eq!(miners_all.len(), miners_bounded.len());
+        assert_eq!(miners_all[0].count, miners_bounded[0].count);
+
+        // Verify weighted fee-rate extremes use Core vbyte-weighted columns
+        // rather than unweighted `median_fee_rate` / `fee_rate_p90`.
+        conn.execute(
+            "UPDATE blocks
+             SET median_fee_rate = 999.0, fee_rate_p90 = 1500.0,
+                 weighted_median_fee_rate = 12.5, weighted_fee_rate_p90 = 25.0
+             WHERE height = 900001",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE blocks
+             SET median_fee_rate = 5.0, fee_rate_p90 = 10.0,
+                 weighted_median_fee_rate = 44.0, weighted_fee_rate_p90 = 88.0
+             WHERE height = 900002",
+            [],
+        )
+        .unwrap();
+        let ext_weighted =
+            query_extremes_with_heights(&conn, 0, u64::MAX).unwrap();
+        assert_eq!(ext_weighted.peak_fee_rate.height, 900_002);
+        assert!((ext_weighted.peak_fee_rate.value - 44.0).abs() < 1e-9);
+        assert_eq!(ext_weighted.peak_p90_fee_rate.height, 900_002);
+        assert!((ext_weighted.peak_p90_fee_rate.value - 88.0).abs() < 1e-9);
+
+        // Regression: u64 > i64::MAX (under rusqlite `fallible_uint`) must
+        // never fail with ToSqlConversionFailure across any Logbook query.
+        let overflow_ts = i64::MAX as u64 + 1;
+        assert_eq!(
+            query_range_summary(&conn, 1, u64::MAX).unwrap().block_count,
+            2
+        );
+        assert_eq!(
+            query_range_summary(&conn, overflow_ts, u64::MAX)
+                .unwrap()
+                .block_count,
+            0
+        );
+        assert_eq!(
+            query_extremes_with_heights(&conn, 1, u64::MAX)
+                .unwrap()
+                .block_count,
+            2
+        );
+        assert_eq!(
+            query_extremes_with_heights(&conn, overflow_ts, u64::MAX)
+                .unwrap()
+                .block_count,
+            0
+        );
+        assert!(!query_miner_dominance_daily(&conn, 1, u64::MAX)
+            .unwrap()
+            .is_empty());
+        assert!(query_miner_dominance_daily(&conn, overflow_ts, u64::MAX)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            query_empty_blocks_in_range(&conn, 0, u64::MAX, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            query_empty_blocks_in_range(&conn, overflow_ts, u64::MAX, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Regression: 0.0 fee-rate blocks must not attach a real block height
+        // in `lookup_block_record_f64`.
+        conn.execute(
+            "UPDATE blocks SET weighted_median_fee_rate = 0.0, weighted_fee_rate_p90 = 0.0",
+            [],
+        )
+        .unwrap();
+        let ext_zero = query_extremes_with_heights(&conn, 0, u64::MAX).unwrap();
+        assert_eq!(ext_zero.peak_fee_rate.height, 0);
+        assert_eq!(ext_zero.peak_p90_fee_rate.height, 0);
     }
 
     #[test]

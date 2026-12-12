@@ -132,12 +132,12 @@ impl TestApp {
         );
         let range_summary_cache = cb.cache::<(u64, u64), types::RangeSummary>(
             "range_summary",
-            Duration::from_secs(60),
+            Duration::from_secs(3600),
             &[CacheTag::OnNewBlock],
         );
         let extremes_cache = cb.cache::<(u64, u64), types::ExtremesData>(
             "extremes",
-            Duration::from_secs(60),
+            Duration::from_secs(3600),
             &[CacheTag::OnNewBlock],
         );
         let notable_stats_cache = cb.cache::<u64, types::NotableStatsInfo>(
@@ -148,8 +148,8 @@ impl TestApp {
         let mining_price_cache = cb
             .cache::<(u64, u64), types::MiningPriceSummary>(
                 "mining_price",
-                Duration::from_secs(600),
-                &[CacheTag::OnNewBlock],
+                Duration::from_secs(3600),
+                &[CacheTag::OnNewBlock, CacheTag::OnPriceRefresh],
             );
         let daily_price_table_cache = cb
             .cache_with_capacity::<(), super::daily_prices::PriceTable>(
@@ -293,6 +293,7 @@ impl TestApp {
             db_path,
             started_at: std::time::Instant::now(),
             shutdown_tx: tokio::sync::watch::channel(false).0,
+            logbook_all_warm_state: std::sync::atomic::AtomicU8::new(0),
         });
 
         let router = build_api_router(Arc::clone(&state));

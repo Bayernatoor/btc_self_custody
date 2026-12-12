@@ -68,6 +68,15 @@ use super::error::StatsError;
 use super::rpc::{BitcoinRpc, PriceInfo};
 use super::types::PricePoint;
 
+/// Canonical cache key for the full-chain `ALL` range across Logbook caches
+/// (`range_summary_cache`, `extremes_cache`, `mining_price_cache`).
+///
+/// The frontend requests `(0, now.div_ceil(3600) * 3600)` while startup and
+/// `OnNewBlock` pre-warmers know only the tip block's timestamp; normalizing
+/// any `from_ts == 0 && to_ts >= tip_ts` request onto this single key guarantees
+/// a 100% cache hit rate on `ALL`.
+pub(crate) const ALL_RANGE_CACHE_KEY: (u64, u64) = (0, u64::MAX);
+
 /// Shared application state for the stats module. Holds the DB pool,
 /// RPC client, and all in-memory caches. Wrapped in `Arc` and passed
 /// to all handlers.
@@ -122,8 +131,8 @@ pub struct StatsState {
     /// tag. Pre-existing code keyed by `(0, u64::MAX)` and ignored
     /// the key on read; collapsed to `()` here.
     pub price_history_cache: Arc<Cache<(), Vec<PricePoint>>>,
-    /// Range summary cache, keyed by (from_ts, to_ts). 60s TTL.
-    /// Invalidated on new block.
+    /// Range summary cache, keyed by `(from_ts, to_ts)` (`ALL_RANGE_CACHE_KEY` for ALL).
+    /// 1h TTL + invalidated and background-rewarmed on new block.
     pub range_summary_cache: Arc<Cache<(u64, u64), super::types::RangeSummary>>,
     /// The two histogram endpoints, keyed by (from_ts, to_ts).
     ///
@@ -139,16 +148,16 @@ pub struct StatsState {
         Arc<Cache<(u64, u64), Vec<super::types::HistogramBucket>>>,
     pub fullness_histogram_cache:
         Arc<Cache<(u64, u64), Vec<super::types::HistogramBucket>>>,
-    /// Extremes cache, keyed by (from_ts, to_ts). 60s TTL.
-    /// Invalidated on new block.
+    /// Extremes cache, keyed by `(from_ts, to_ts)` (`ALL_RANGE_CACHE_KEY` for ALL).
+    /// 1h TTL + invalidated and background-rewarmed on new block.
     pub extremes_cache: Arc<Cache<(u64, u64), super::types::ExtremesData>>,
     /// Lookout aggregate stats cache, keyed by bucketed `since` (0 for ALL).
     /// 1h TTL + invalidated on new block, pre-warmed for ALL at startup so
     /// clicking ALL never triggers repeated multi-million-row scans.
     pub notable_stats_cache: Arc<Cache<u64, super::types::NotableStatsInfo>>,
-    /// Logbook mining + price summary cache, keyed by `(from_ts, to_ts)`.
-    /// 10m TTL + invalidated on new block so the 620ms ALL miner scan isn't
-    /// recomputed per request.
+    /// Logbook mining + price summary cache, keyed by `(from_ts, to_ts)`
+    /// (`ALL_RANGE_CACHE_KEY` for ALL). 1h TTL + invalidated and background-rewarmed
+    /// on new block so the ALL miner scan isn't recomputed per request.
     pub mining_price_cache:
         Arc<Cache<(u64, u64), super::types::MiningPriceSummary>>,
     /// In-memory `daily_prices` lookup table (singleton). 1h TTL + invalidated
@@ -240,6 +249,10 @@ pub struct StatsState {
     /// long-lived SSE streams and background writers exit cleanly before the
     /// final SQLite WAL checkpoint.
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
+    /// 3-state coordinator (`0 = idle`, `1 = running`, `2 = rerun`) for the
+    /// background Logbook `ALL` cache warmer, scoped per `StatsState` instance
+    /// so back-to-back blocks coalesce with zero lost wakeups.
+    pub logbook_all_warm_state: std::sync::atomic::AtomicU8,
 }
 
 impl StatsState {

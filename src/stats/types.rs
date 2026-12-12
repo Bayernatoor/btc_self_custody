@@ -385,7 +385,7 @@ pub struct DailyAggregate {
 /// Single-row aggregate summary for an arbitrary timestamp range, used by the
 /// Stats Dashboard overview cards. All `total_` fields are sums across every
 /// block in the range; `avg_` fields are averages.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RangeSummary {
     /// Number of blocks in the range.
     pub block_count: u64,
@@ -403,7 +403,8 @@ pub struct RangeSummary {
     pub avg_fee_per_tx: f64,
     /// Average median fee in satoshis per block.
     pub avg_median_fee: f64,
-    /// Median of per-block total fees in satoshis across blocks in range.
+    /// Legacy median-per-block-fee slot (deprecated; unindexed 980k-row sort removed).
+    #[serde(default)]
     pub median_fee_per_block: u64,
     /// Average time between blocks in minutes.
     pub avg_block_time: f64,

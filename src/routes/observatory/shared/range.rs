@@ -51,7 +51,12 @@ pub fn validate_custom_range(
 
 /// Range selector bar (1D through ALL + YTD)
 #[component]
-pub fn RangeSelector() -> impl IntoView {
+pub fn RangeSelector(
+    /// Hide the per-block / daily cadence indicator on pages (such as The
+    /// Logbook) that compute whole-range aggregates rather than plotted points.
+    #[prop(optional)]
+    hide_cadence: bool,
+) -> impl IntoView {
     let state = expect_context::<ObservatoryState>();
     let range = state.range;
     let set_range = state.set_range;
@@ -76,9 +81,9 @@ pub fn RangeSelector() -> impl IntoView {
         } else {
             let n = range_to_blocks(&r);
             if uses_daily_aggregates(n) {
-                "daily averages"
+                "1 point = 1 day"
             } else {
-                "per block"
+                "1 point = 1 block"
             }
         }
     };
@@ -160,7 +165,9 @@ pub fn RangeSelector() -> impl IntoView {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
                     </svg>
                 </div>
-                <span class="text-xs text-white/65 whitespace-nowrap">{range_label}</span>
+                {(!hide_cadence).then(|| view! {
+                    <span class="text-xs text-white/65 whitespace-nowrap">{range_label}</span>
+                })}
             </div>
             // Desktop: button grid + label
             <div class="hidden lg:flex items-center">
@@ -202,7 +209,9 @@ pub fn RangeSelector() -> impl IntoView {
                         "Custom"
                     </button>
                 </div>
-                <span class="ml-3 text-xs text-white/65 self-center">{range_label}</span>
+                {(!hide_cadence).then(|| view! {
+                    <span class="ml-3 text-xs text-white/65 self-center">{range_label}</span>
+                })}
             </div>
             // Date picker (shown when Custom is active/clicked)
             <Show when=move || picker_open.get()>

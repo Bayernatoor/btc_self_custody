@@ -20,7 +20,7 @@
 //! - `fetch_daily_aggregates`: 120s TTL (keyed by from/to range)
 //! - `fetch_signaling` / `fetch_signaling_periods`: 60s TTL (keyed by method+range)
 //! - `fetch_price_history`: 1 hour TTL (full dataset cached)
-//! - `fetch_range_summary` / `fetch_extremes`: 60s TTL (keyed by from/to range)
+//! - `fetch_range_summary` / `fetch_extremes` / `fetch_mining_price_summary`: 1h TTL + `OnNewBlock` (and `OnPriceRefresh` for mining/price), with full-chain `ALL` canonicalized onto `ALL_RANGE_CACHE_KEY` and pre-warmed in background
 //! - `fetch_block_timestamp`: cached forever (block timestamps are immutable)
 
 use leptos::prelude::*;
@@ -952,6 +952,124 @@ async fn cached_daily_prices(
         .unwrap_or_default()
 }
 
+/// Assemble [`MiningPriceSummary`] from raw pool block counts and a daily price
+/// lookup table. Shared between [`fetch_mining_price_summary`] and the startup /
+/// `OnNewBlock` `ALL`-range pre-warmer so both produce identical values.
+#[cfg(feature = "ssr")]
+pub(crate) fn assemble_mining_price_summary(
+    miners: &[super::db::MinerCount],
+    local_prices: &super::daily_prices::PriceTable,
+    fallback_prices: &[PricePoint],
+    from_ts: u64,
+    price_to_ts: u64,
+) -> MiningPriceSummary {
+    // Mining dominance: fold OCEAN sub-tags into "OCEAN" and exclude "Unknown"
+    // from named-pool leadership / pool count, matching `miner-dominance` & `diversity`.
+    let total_mined: u64 = miners.iter().map(|m| m.count).sum();
+    let mut named_pools: std::collections::HashMap<String, u64> =
+        std::collections::HashMap::new();
+    for m in miners {
+        if m.miner.is_empty() || m.miner == "Unknown" {
+            continue;
+        }
+        let key = if m.miner.starts_with("OCEAN") {
+            "OCEAN".to_string()
+        } else {
+            m.miner.clone()
+        };
+        *named_pools.entry(key).or_insert(0) += m.count;
+    }
+    let pool_count = named_pools.len() as u64;
+    let (top_name, top_blocks) = named_pools
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
+        .unwrap_or_else(|| ("Unknown".to_string(), 0));
+    let top_pct = if total_mined > 0 {
+        top_blocks as f64 / total_mined as f64 * 100.0
+    } else {
+        0.0
+    };
+
+    let (price_start, price_end) = if !local_prices.is_empty() {
+        (
+            local_prices.start_price_for_range(from_ts, price_to_ts),
+            local_prices.price_at(price_to_ts),
+        )
+    } else {
+        let from_ms = from_ts.saturating_mul(1000);
+        let to_ms = price_to_ts.saturating_mul(1000);
+        let p_start = fallback_prices
+            .iter()
+            .filter(|p| p.timestamp_ms >= from_ms && p.price_usd > 0.0)
+            .map(|p| p.price_usd)
+            .next()
+            .unwrap_or(0.0);
+        let p_end = fallback_prices
+            .iter()
+            .rev()
+            .filter(|p| p.timestamp_ms <= to_ms)
+            .map(|p| p.price_usd)
+            .next()
+            .unwrap_or(0.0);
+        (p_start, p_end)
+    };
+    let price_change_pct = if price_start > 0.0 {
+        (price_end - price_start) / price_start * 100.0
+    } else {
+        0.0
+    };
+
+    MiningPriceSummary {
+        top_pool_name: top_name,
+        top_pool_blocks: top_blocks,
+        top_pool_pct: top_pct,
+        pool_count,
+        price_start,
+        price_end,
+        price_change_pct,
+    }
+}
+
+/// Normalize full-chain `ALL` requests (`from_ts == 0` with `to_ts` at or past
+/// the chain tip) onto [`super::api::ALL_RANGE_CACHE_KEY`] (`(0, u64::MAX)`),
+/// returning `(cache_and_query_key, safe_price_to_ts)`.
+///
+/// This bridges the frontend's hour-snapped `(0, now_rounded)` key and the
+/// startup/`OnNewBlock` pre-warmer so `ALL` hits RAM in <5 ms instead of
+/// running cold 980k-row scans.
+#[cfg(feature = "ssr")]
+async fn canonicalize_logbook_range(
+    state: &super::api::StatsState,
+    from_ts: u64,
+    to_ts: u64,
+) -> Result<((u64, u64), u64), ServerFnError> {
+    let now_ts = chrono::Utc::now().timestamp().max(0) as u64;
+    if from_ts != 0 {
+        let clamped_to = to_ts.min(i64::MAX as u64);
+        let price_to = clamped_to.min(now_ts.saturating_add(86_400));
+        return Ok(((from_ts, clamped_to), price_to));
+    }
+    let tip_ts = if let Some(summary) = state.stats_summary_cache.get(&()) {
+        summary.latest_timestamp
+    } else {
+        let db = state.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
+            super::db::latest_block_timestamp(&conn)
+                .map_err(|e| internal_err("DB query", e))
+        })
+        .await
+        .map_err(|e| internal_err("Task join", e))??
+        .unwrap_or(0)
+    };
+    if to_ts == u64::MAX || (tip_ts > 0 && to_ts >= tip_ts) {
+        Ok((super::api::ALL_RANGE_CACHE_KEY, tip_ts.max(now_ts)))
+    } else {
+        let clamped_to = to_ts.min(i64::MAX as u64);
+        Ok(((from_ts, clamped_to), clamped_to))
+    }
+}
+
 #[server(prefix = "/api", endpoint = "mining_price_summary")]
 pub async fn fetch_mining_price_summary(
     from_ts: u64,
@@ -961,93 +1079,42 @@ pub async fn fetch_mining_price_summary(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
+    let ((q_from, q_to), price_to_ts) =
+        canonicalize_logbook_range(&state, from_ts, to_ts).await?;
     let state_for_compute = std::sync::Arc::clone(&state);
 
     state
         .mining_price_cache
         .clone()
-        .get_or_compute((from_ts, to_ts), || async move {
+        .get_or_compute((q_from, q_to), || async move {
             let db = state_for_compute.db.clone();
             let miners = tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-                super::db::query_miner_dominance_daily(&conn, from_ts, to_ts)
+                super::db::query_miner_dominance_daily(&conn, q_from, q_to)
                     .map_err(|e| internal_err("DB query", e))
             })
             .await
             .map_err(|e| internal_err("Task join", e))??;
 
-            // Mining dominance: fold OCEAN sub-tags into "OCEAN" and exclude "Unknown"
-            // from named-pool leadership / pool count, matching `miner-dominance` & `diversity`.
-            let total_mined: u64 = miners.iter().map(|m| m.count).sum();
-            let mut named_pools: std::collections::HashMap<String, u64> =
-                std::collections::HashMap::new();
-            for m in &miners {
-                if m.miner.is_empty() || m.miner == "Unknown" {
-                    continue;
-                }
-                let key = if m.miner.starts_with("OCEAN") {
-                    "OCEAN".to_string()
-                } else {
-                    m.miner.clone()
-                };
-                *named_pools.entry(key).or_insert(0) += m.count;
-            }
-            let pool_count = named_pools.len() as u64;
-            let (top_name, top_blocks) = named_pools
-                .into_iter()
-                .max_by_key(|(_, c)| *c)
-                .unwrap_or_else(|| ("Unknown".to_string(), 0));
-            let top_pct = if total_mined > 0 {
-                top_blocks as f64 / total_mined as f64 * 100.0
-            } else {
-                0.0
-            };
-
             // Price context: use cached local `daily_prices` (starting at earliest
             // recorded market price ~$0.07 for pre-2010 ranges like ALL), falling
             // back to `fetch_price_history` only if empty.
             let local_prices = cached_daily_prices(&state_for_compute).await;
-            let (price_start, price_end) = if !local_prices.is_empty() {
-                let p_start =
-                    local_prices.start_price_for_range(from_ts, to_ts);
-                let p_end = local_prices.price_at(to_ts);
-                (p_start, p_end)
-            } else {
-                let prices = fetch_price_history(0, 4_000_000_000)
+            let fallback_prices = if local_prices.is_empty() {
+                fetch_price_history(0, 4_000_000_000)
                     .await
-                    .unwrap_or_default();
-                let from_ms = from_ts * 1000;
-                let to_ms = to_ts * 1000;
-                let p_start = prices
-                    .iter()
-                    .filter(|p| p.timestamp_ms >= from_ms && p.price_usd > 0.0)
-                    .map(|p| p.price_usd)
-                    .next()
-                    .unwrap_or(0.0);
-                let p_end = prices
-                    .iter()
-                    .rev()
-                    .filter(|p| p.timestamp_ms <= to_ms)
-                    .map(|p| p.price_usd)
-                    .next()
-                    .unwrap_or(0.0);
-                (p_start, p_end)
-            };
-            let price_change_pct = if price_start > 0.0 {
-                (price_end - price_start) / price_start * 100.0
+                    .unwrap_or_default()
             } else {
-                0.0
+                Vec::new()
             };
 
-            Ok::<_, ServerFnError>(MiningPriceSummary {
-                top_pool_name: top_name,
-                top_pool_blocks: top_blocks,
-                top_pool_pct: top_pct,
-                pool_count,
-                price_start,
-                price_end,
-                price_change_pct,
-            })
+            Ok::<_, ServerFnError>(assemble_mining_price_summary(
+                &miners,
+                &local_prices,
+                &fallback_prices,
+                q_from,
+                price_to_ts,
+            ))
         })
         .await
 }
@@ -1399,15 +1466,17 @@ pub async fn fetch_range_summary(
     }
 
     let state = state().await?;
+    let ((q_from, q_to), _) =
+        canonicalize_logbook_range(&state, from_ts, to_ts).await?;
     let db = state.db.clone();
 
     state
         .range_summary_cache
         .clone()
-        .get_or_compute((from_ts, to_ts), || async move {
+        .get_or_compute((q_from, q_to), || async move {
             tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-                super::db::query_range_summary(&conn, from_ts, to_ts)
+                super::db::query_range_summary(&conn, q_from, q_to)
                     .map_err(|e| internal_err("DB query", e))
             })
             .await
@@ -1426,15 +1495,17 @@ pub async fn fetch_extremes(
     }
 
     let state = state().await?;
+    let ((q_from, q_to), _) =
+        canonicalize_logbook_range(&state, from_ts, to_ts).await?;
     let db = state.db.clone();
 
     state
         .extremes_cache
         .clone()
-        .get_or_compute((from_ts, to_ts), || async move {
+        .get_or_compute((q_from, q_to), || async move {
             tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-                super::db::query_extremes_with_heights(&conn, from_ts, to_ts)
+                super::db::query_extremes_with_heights(&conn, q_from, q_to)
                     .map_err(|e| internal_err("DB query", e))
             })
             .await
@@ -1452,12 +1523,16 @@ pub async fn fetch_empty_blocks(
     if from_ts > to_ts {
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
+    if from_ts > i64::MAX as u64 {
+        return Ok(Vec::new());
+    }
     let cap = limit.clamp(1, 200);
+    let safe_to = to_ts.min(i64::MAX as u64);
     let state = state().await?;
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-        super::db::query_empty_blocks_in_range(&conn, from_ts, to_ts, cap)
+        super::db::query_empty_blocks_in_range(&conn, from_ts, safe_to, cap)
             .map_err(|e| internal_err("DB query", e))
     })
     .await

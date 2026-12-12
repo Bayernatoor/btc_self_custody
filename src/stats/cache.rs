@@ -41,8 +41,8 @@ pub enum CacheTag {
     /// Chain tip advanced. Invalidates anything keyed by current
     /// height/timestamp or anything that includes today's daily bucket.
     OnNewBlock,
-    /// Price refresh task wrote a new value. Currently no cache other
-    /// than `price_cache` itself cares; reserved for future fan-out.
+    /// Price refresh task upserted a daily BTC/USD close. Invalidates
+    /// `daily_price_table_cache` and `mining_price_cache`.
     OnPriceRefresh,
 }
 
@@ -341,6 +341,32 @@ where
         guard.insert(key, (value, Instant::now()));
         Self::evict_if_over_capacity(&mut guard, self.capacity);
         self.refreshes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Current invalidation generation counter. Pair with
+    /// [`Self::insert_if_generation`] for background warmers so an in-flight
+    /// computation cannot install a pre-invalidation value after `invalidate()`.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Conditional raw write: inserts `value` only if no invalidation occurred
+    /// since `expected_gen` was snapshotted. Atomic with `invalidate()` because
+    /// both hold `self.inner`.
+    pub fn insert_if_generation(
+        &self,
+        key: K,
+        value: V,
+        expected_gen: u64,
+    ) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if self.generation.load(Ordering::Acquire) != expected_gen {
+            return false;
+        }
+        guard.insert(key, (value, Instant::now()));
+        Self::evict_if_over_capacity(&mut guard, self.capacity);
+        self.refreshes.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Raw write with an explicit stored-at timestamp, so a test can place an
@@ -1196,5 +1222,26 @@ mod tests {
             0,
             "dropping a get_or_compute future mid-flight must not leak inflight entries"
         );
+    }
+
+    #[test]
+    fn insert_if_generation_rejects_stale_writes_after_invalidation() {
+        let cache: Cache<&str, i32> =
+            Cache::new("gen-insert", Duration::from_secs(60));
+        let g0 = cache.generation();
+        assert!(cache.insert_if_generation("all", 10, g0));
+        assert_eq!(cache.get(&"all"), Some(10));
+
+        // Simulate an invalidation landing while a background warm computed `20`.
+        cache.invalidate();
+        assert!(
+            !cache.insert_if_generation("all", 20, g0),
+            "stale generation write must be dropped after invalidate()"
+        );
+        assert_eq!(cache.get(&"all"), None);
+
+        let g1 = cache.generation();
+        assert!(cache.insert_if_generation("all", 30, g1));
+        assert_eq!(cache.get(&"all"), Some(30));
     }
 }
