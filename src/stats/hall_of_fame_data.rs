@@ -31,6 +31,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-transaction",
@@ -44,6 +46,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("f4184fc596403b9d638783cf57adfe4c75c605f6356fbc91338530e9831e9e16"),
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "pizza-day",
@@ -57,6 +61,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("a1075db55d416d3ca199f55b6084e2115b9345e16c5cf302fc80e9d5fbf5d48d"),
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "mt-gox-opens",
@@ -70,6 +76,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "satoshi-last-post",
@@ -83,6 +91,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("BitcoinTalk Post", "https://bitcointalk.org/index.php?topic=2228.msg29479#msg29479")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-reaches-1",
@@ -96,6 +106,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-halving",
@@ -109,6 +121,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-1b-market-cap",
@@ -122,6 +136,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-reaches-1000",
@@ -138,6 +154,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "second-halving",
@@ -151,6 +169,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-reaches-10000",
@@ -164,6 +184,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-reaches-20000",
@@ -177,6 +199,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "third-halving",
@@ -190,6 +214,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "el-salvador-legal-tender",
@@ -203,6 +229,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-ath-69k",
@@ -216,6 +244,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-spot-etfs",
@@ -229,6 +259,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: Some("US Spot ETFs Approved"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "fourth-halving",
@@ -242,6 +274,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-reaches-100k",
@@ -255,6 +289,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
 
     // =====================================================================
@@ -273,6 +309,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "highest-fee-block",
@@ -287,6 +325,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("cc455ae816e6cdafdb58d54e35d4f46d860047458eacf1c7405dc634631c570d"),
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "most-transactions-block",
@@ -301,6 +341,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "largest-transaction",
@@ -315,6 +357,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "utxo-cleanup-20k",
@@ -329,6 +373,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("30b3b19b4d14fae79b5d55516e93f7399e7eccd87403b8dc048ea4f49130595a"),
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "most-outputs-block",
@@ -349,6 +395,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "most-inscriptions-block",
@@ -363,6 +411,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "most-taproot-spends",
@@ -385,6 +435,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "fat-finger-200btc",
@@ -399,6 +451,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("4ed20e0768124bc67dc684d57941be1482ccdaa45dadb64be12afba8c8554537"),
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
 
     // =====================================================================
@@ -418,6 +472,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("Bitcoin Wiki: CVE-2010-5139", "https://en.bitcoin.it/wiki/CVE-2010-5139")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "mt-gox-hack",
@@ -431,6 +487,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "mt-gox-bankruptcy",
@@ -444,6 +502,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: Some("Mt. Gox halts withdrawals"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "2015-flood-attack",
@@ -458,6 +518,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("Bitcoin Wiki: July 2015 Flood Attack", "https://en.bitcoin.it/wiki/July_2015_flood_attack")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "black-thursday",
@@ -471,6 +533,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "china-mining-ban",
@@ -484,6 +548,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: Some("China Mining Ban (State Council)"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "tesla-btc",
@@ -497,6 +563,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "ftx-collapse",
@@ -510,6 +578,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: Some("FTX Bankruptcy"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "inscription-fee-wave",
@@ -524,6 +594,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "runes-fee-spike",
@@ -538,6 +610,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
 
     // =====================================================================
@@ -556,6 +630,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-16", "https://github.com/bitcoin/bips/blob/master/bip-0016.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "strict-der-activation",
@@ -570,6 +646,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-66", "https://github.com/bitcoin/bips/blob/master/bip-0066.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bip66-chain-split",
@@ -584,6 +662,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-9", "https://github.com/bitcoin/bips/blob/master/bip-0009.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "cltv-activation",
@@ -598,6 +678,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-65", "https://github.com/bitcoin/bips/blob/master/bip-0065.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "csv-activation",
@@ -612,6 +694,23 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-112", "https://github.com/bitcoin/bips/blob/master/bip-0112.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
+    },
+    HallOfFameEntry {
+        slug: "segwit2x-nya",
+        title: "New York Agreement (SegWit2x)",
+        description: "A coalition of mining pools and Bitcoin businesses signed the New York Agreement, pledging to activate SegWit first and follow it with a 2 MB base block size hard fork six months later. The effort sparked the UASF movement and collapsed in November 2017.",
+        short_context: Some("Miners and businesses signed the New York Agreement proposing SegWit followed by a 2 MB hard fork"),
+        almanac: true,
+        category: Protocol,
+        date: "2017-05-23",
+        block: None,
+        txid: None,
+        highlight: false,
+        source: None,
+        chart_marker: Some("SegWit2x (NYA)"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bitcoin-cash-fork",
@@ -625,6 +724,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: Some("BCH Fork"),
+        marker_ts: Some(1_501_593_374),
     },
     HallOfFameEntry {
         slug: "uasf-bip148",
@@ -638,6 +739,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-148", "https://github.com/bitcoin/bips/blob/master/bip-0148.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "segwit-activation",
@@ -652,6 +755,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("BIP-141", "https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "segwit2x-cancelled",
@@ -665,6 +770,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: Some("SegWit2x Cancelled"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "taproot-activation",
@@ -679,6 +786,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("BIP-341", "https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-taproot-spend",
@@ -694,6 +803,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("0bf67b1f05326afbd613e11631a2b86466ac7e255499f6286e31b9d7d889cee7"),
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-ordinals",
@@ -708,6 +819,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("6fb976ab49dcec017f1e201e84395983204ae1a7c2abf7ced0a85d692e442799"),
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-brc20",
@@ -721,6 +834,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("b61b0172d95e266c18aea0c624db987e971a5d6d4ebc2aaed85da4642d635735"),
         highlight: false,
         source: None,
+        chart_marker: Some("BRC-20 Launch"),
+        marker_ts: Some(1_678_248_991),
     },
     HallOfFameEntry {
         slug: "first-runes",
@@ -735,6 +850,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: Some("Runes Launch"),
+        marker_ts: Some(1_713_571_767),
     },
 
     // =====================================================================
@@ -753,6 +870,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("BIP-30", "https://github.com/bitcoin/bips/blob/master/bip-0030.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "genesis-unspendable",
@@ -766,6 +885,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "overflow-fix-block",
@@ -780,6 +901,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-op-return",
@@ -807,6 +930,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "2015-utxo-dust",
@@ -820,6 +945,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "sighash-single-bug",
@@ -833,6 +960,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("Bitcoin Wiki: OP_CHECKSIG", "https://en.bitcoin.it/wiki/OP_CHECKSIG#Procedure_for_Hashtype_SIGHASH_SINGLE")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "coldcard-seed-entropy-flaw",
@@ -849,6 +978,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
             "Block Engineering Report",
             "https://engineering.block.xyz/blog/predictable-rng-fallback-and-32-bit-reseed-in-coldcard-firmware",
         )),
+        chart_marker: None,
+        marker_ts: None,
     },
     // ── Added 2026-09-10 while reconciling the Archives against the Almanac ──
     HallOfFameEntry {
@@ -865,6 +996,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "ordinals-launch",
@@ -880,6 +1013,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: Some("Ordinals Launch"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-reaches-73k",
@@ -893,6 +1028,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "btc-ath-126k",
@@ -906,6 +1043,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "largest-difficulty-drop",
@@ -925,6 +1064,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bip110-chain-split",
@@ -943,6 +1084,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: Some("BIP-110 chain split"),
+        marker_ts: Some(1_786_217_755),
     },
     // =====================================================================
     // CLASSIC HISTORY & 2023-2026 MILESTONES
@@ -961,6 +1104,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("BIP-50 Post-Mortem", "https://github.com/bitcoin/bips/blob/master/bip-0050.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bip34-activation",
@@ -975,6 +1120,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("BIP-34", "https://github.com/bitcoin/bips/blob/master/bip-0034.mediawiki")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "silk-road-shutdown",
@@ -988,6 +1135,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bitfinex-hack",
@@ -1001,6 +1150,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "lightning-mainnet-beta",
@@ -1014,6 +1165,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("Lightning Labs", "https://lightning.engineering/posts/2018-03-15-lnd-beta/")),
+        chart_marker: Some("Lightning Mainnet"),
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "cve-2018-17144",
@@ -1027,6 +1180,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("Bitcoin Core Disclosure", "https://bitcoincore.org/en/2018/09/20/notice/")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "paxos-19-8-btc-fee",
@@ -1042,6 +1197,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("d5392d474b4c436e1c9d1f4ff4be5f5f9bb0eb2e26b61d2781751474b7e870fd"),
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "antpool-83-65-btc-fee",
@@ -1057,6 +1214,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("b5a2af5845a8d3796308ff9840e567b14cf6bb158ff26c999e6f9a1f5448f9aa"),
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bitcoin-core-28",
@@ -1071,6 +1230,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: Some(("Core 28.0 Release", "https://bitcoincore.org/en/releases/28.0/")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-taproot-annex",
@@ -1086,6 +1247,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("b78748f2ee3222d9bf4b23ab917136c745531ccc5ef8097235d11e16483e466f"),
         highlight: false,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "bitcoin-core-30",
@@ -1100,6 +1263,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: false,
         source: Some(("Core 30.0 Release", "https://bitcoincore.org/en/releases/30.0/")),
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "twenty-million-btc",
@@ -1118,6 +1283,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: None,
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
     HallOfFameEntry {
         slug: "first-grind-pq-p2wsh",
@@ -1133,6 +1300,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
         txid: Some("aa73b4816285c47069c989753a756c0afe24924a7140fd4456d8c1459e3bc8b7"),
         highlight: true,
         source: None,
+        chart_marker: None,
+        marker_ts: None,
     },
 ];
 
@@ -1323,6 +1492,46 @@ mod tests {
                     h < 2_000_000,
                     "entry {:?} block height {h} is beyond any plausible tip",
                     e.slug
+                );
+            }
+        }
+    }
+
+    /// Chart Events overlay markers derive directly from `HALL_OF_FAME`, so
+    /// the curated set stays bounded, clean, and date-consistent with any
+    /// block-anchored Unix timestamp override.
+    #[test]
+    fn curated_chart_markers_are_bounded_and_date_consistent() {
+        let curated: Vec<&HallOfFameEntry> = HALL_OF_FAME
+            .iter()
+            .filter(|e| e.chart_marker.is_some())
+            .collect();
+        assert!(
+            !curated.is_empty() && curated.len() <= 16,
+            "curated chart_marker count {} must be within 1..=16",
+            curated.len()
+        );
+        for e in curated {
+            let label = e.chart_marker.unwrap();
+            assert!(
+                !label.trim().is_empty(),
+                "empty chart_marker on {}",
+                e.slug
+            );
+            assert!(
+                !label.contains('\u{2014}') && !label.contains('\u{2013}'),
+                "emdash/endash in chart_marker for {}: {label}",
+                e.slug
+            );
+            if let Some(ts) = e.marker_ts {
+                let utc = chrono::DateTime::from_timestamp(ts as i64, 0)
+                    .expect("valid timestamp")
+                    .format("%Y-%m-%d")
+                    .to_string();
+                assert_eq!(
+                    utc, e.date,
+                    "marker_ts ({ts} -> {utc}) disagrees with date {} on {}",
+                    e.date, e.slug
                 );
             }
         }

@@ -53,7 +53,7 @@ impl ZoomWindow {
     pub fn is_active(self) -> bool {
         let s = self.start_pct.clamp(0.0, 100.0);
         let e = self.end_pct.clamp(0.0, 100.0);
-        (s > 0.05 || e < 99.95) && e > s
+        (s > 0.05 || e < 99.95) && e >= s
     }
 }
 

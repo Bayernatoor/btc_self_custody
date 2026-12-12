@@ -592,9 +592,7 @@ pub fn apply_moving_average(
                     }
                 }
                 let val = if count > 0 {
-                    let avg =
-                        (sum / count as f64 * 10_000.0).round() / 10_000.0;
-                    json!(avg)
+                    json!(round_plot(sum / count as f64))
                 } else {
                     serde_json::Value::Null
                 };
@@ -637,6 +635,13 @@ pub fn apply_moving_average(
                 "itemStyle": { "color": "#ffffff" },
                 "z": 4
             }));
+            // Ensure the legend is visible when an explicit MA line is added
+            // (short per-block 1D ranges and non-MA builders start with legend hidden).
+            if let Some(legend) =
+                opt.get_mut("legend").and_then(|l| l.as_object_mut())
+            {
+                legend.insert("show".into(), json!(true));
+            }
         }
     }
 }
@@ -1687,7 +1692,65 @@ pub(crate) fn build_option(extra: serde_json::Value) -> serde_json::Value {
         }
     }
     fit_value_axis(&mut base);
+    suppress_zero_stacked_areas(&mut base);
     base
+}
+
+/// Remove `areaStyle` from any stacked band whose values are all zero (or
+/// non-positive / null) across the active window.
+///
+/// ECharts draws a stacked area polygon between the stack baseline and
+/// `baseline + value`. When `value == 0` across the entire window the two
+/// edges coincide, so canvas antialiasing paints thousands of colored phantom
+/// pixels along a spiky neighbor's silhouette (e.g. P2WPKH/P2WSH/P2TR in
+/// pre-SegWit 2012 or Runes/Counterparty in 2016). Omitting `areaStyle` on
+/// all-zero stacked bands removes 100% of phantom ink while keeping the band
+/// in the legend and tooltip.
+fn suppress_zero_stacked_areas(option: &mut serde_json::Value) {
+    let Some(series) = option.get_mut("series").and_then(|s| s.as_array_mut())
+    else {
+        return;
+    };
+    for s in series {
+        let Some(obj) = s.as_object_mut() else {
+            continue;
+        };
+        if !obj.contains_key("stack") || !obj.contains_key("areaStyle") {
+            continue;
+        }
+        let has_positive = obj
+            .get("data")
+            .and_then(|d| d.as_array())
+            .is_some_and(|arr| {
+                arr.iter().any(|pt| {
+                    let y = match pt {
+                        serde_json::Value::Number(n) => n.as_f64(),
+                        serde_json::Value::Array(a) => {
+                            a.get(1).and_then(|v| v.as_f64())
+                        }
+                        serde_json::Value::Object(m) => {
+                            m.get("value").and_then(|v| match v {
+                                serde_json::Value::Number(n) => n.as_f64(),
+                                serde_json::Value::Array(a) => {
+                                    a.get(1).and_then(|x| x.as_f64())
+                                }
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    };
+                    y.is_some_and(|v| v.is_finite() && v > 0.0)
+                })
+            });
+        if !has_positive {
+            obj.remove("areaStyle");
+            if let Some(ls) =
+                obj.get_mut("lineStyle").and_then(|l| l.as_object_mut())
+            {
+                ls.insert("width".into(), json!(0));
+            }
+        }
+    }
 }
 
 /// Let the left value axis fit its data instead of always reaching zero.
@@ -1758,10 +1821,16 @@ pub(crate) fn format_num(n: u64) -> String {
         .join(",")
 }
 
-/// Halving dates as UTC calendar dates, newest first. Paired with
-/// [`halving_era_for_date`]; per-block code should use height instead.
-const HALVING_DATE_BOUNDARIES: &[&str] =
-    &["2024-04-20", "2020-05-11", "2016-07-09", "2012-11-28"];
+/// Halving UTC boundary dates, derived newest-first directly from [`HALVINGS`]
+/// so halving dates live in a single source of truth and can never drift.
+static HALVING_DATE_BOUNDARIES: std::sync::LazyLock<Vec<String>> =
+    std::sync::LazyLock::new(|| {
+        HALVINGS
+            .iter()
+            .rev()
+            .map(|&(_, ts, _)| utc_date(ts))
+            .collect()
+    });
 
 /// Halving era (0 = 50 BTC era) for a UTC date string, `YYYY-MM-DD`.
 ///
@@ -1776,11 +1845,12 @@ pub(crate) fn halving_era_for_date(date: &str) -> u32 {
     // subtracting these from the total leaves the number of halvings that had
     // already happened, which is the era. Dates are `YYYY-MM-DD`, so a string
     // compare is a chronological compare.
-    let not_yet_reached = HALVING_DATE_BOUNDARIES
+    let boundaries = &*HALVING_DATE_BOUNDARIES;
+    let not_yet_reached = boundaries
         .iter()
-        .filter(|boundary| date < **boundary)
+        .filter(|boundary| date < boundary.as_str())
         .count();
-    (HALVING_DATE_BOUNDARIES.len() - not_yet_reached) as u32
+    (boundaries.len() - not_yet_reached) as u32
 }
 
 /// Block subsidy in BTC for a UTC date string. Kept test-only now that daily
@@ -1892,66 +1962,62 @@ const BIP_ACTIVATIONS: &[(u64, u64, &str)] = &[
 /// does not reach back that far. Corroborating them needs the bitcoin-dev
 /// announcements.
 const CORE_RELEASES: &[(u64, &str)] = &[
-    (1231444060, "v0.1"),
-    (1316736000, "v0.4"),
-    (1321884081, "v0.5"),
-    (1333065600, "v0.6"),
-    (1347840000, "v0.7"),
-    (1361232000, "v0.8"),
-    (1395187200, "v0.9"),
-    (1424044800, "v0.10"),
-    (1436659200, "v0.11"),
-    (1456185600, "v0.12"),
-    (1471910400, "v0.13"),
-    (1488931200, "v0.14"),
-    (1505347200, "v0.15"),
-    (1519603200, "v0.16"),
-    (1538438400, "v0.17"),
-    (1556755200, "v0.18"),
-    (1574553600, "v0.19"),
-    (1591142400, "v0.20"),
-    (1610582400, "v0.21"),
-    (1631491200, "v22"),
-    (1650844800, "v23"),
-    (1670803200, "v24"),
-    (1685059200, "v25"),
-    (1701820800, "v26"),
-    (1713225600, "v27"),
-    (1727827200, "v28"),
-    (1744588800, "v29"),
-    (1760054400, "v30"),
+    (1231444060, "v0.1 announced"),
+    (1316736000, "v0.4 announced"),
+    (1321884081, "v0.5 announced"),
+    (1333065600, "v0.6 announced"),
+    (1347840000, "v0.7 announced"),
+    (1361232000, "v0.8 announced"),
+    (1395187200, "v0.9 announced"),
+    (1424044800, "v0.10 announced"),
+    (1436659200, "v0.11 announced"),
+    (1456185600, "v0.12 announced"),
+    (1471910400, "v0.13 announced"),
+    (1488931200, "v0.14 announced"),
+    (1505347200, "v0.15 announced"),
+    (1519603200, "v0.16 announced"),
+    (1538438400, "v0.17 announced"),
+    (1556755200, "v0.18 announced"),
+    (1574553600, "v0.19 announced"),
+    (1591142400, "v0.20 announced"),
+    (1610582400, "v0.21 announced"),
+    (1631491200, "v22.0 announced"),
+    (1650844800, "v23.0 announced"),
+    (1670803200, "v24.0 announced"),
+    (1685059200, "v25.0 announced"),
+    (1701820800, "v26.0 announced"),
+    (1713225600, "v27.0 announced"),
+    (1727827200, "v28.0 announced"),
+    (1744588800, "v29.0 announced"),
+    (1760054400, "v30.0 announced"),
     // v31.0, announced 2026-04-19. Displayed `published` date, which agrees
     // with the permalink here; v31.1 (2026-07-08) is a patch release and this
     // list tracks majors only.
-    (1776556800, "v31"),
+    (1776556800, "v31.0 announced"),
 ];
 
-/// Notable Bitcoin events (timestamp unix seconds, label).
-const EVENTS: &[(u64, &str)] = &[
-    (1392163200, "Mt. Gox Collapse"),
-    (1495756800, "SegWit2x (NYA)"),
-    (1501545600, "BCH Fork"),
-    (1510358400, "SegWit2x Cancelled"),
-    (1521072000, "Lightning Mainnet"),
-    (1621900800, "China Mining Ban"),
-    (1674259200, "Ordinals Launch"),
-    (1678838400, "BRC-20 Launch"),
-    (1713571767, "Runes Launch"),
-    // The BIP-110 chain split, at block 961,632 on 2026-08-08 19:35:55 UTC.
-    //
-    // BIP-110 capped data field sizes with no FAILED state, only mandatory
-    // signalling: blocks from 961,632 had to set version bit 4 or enforcing
-    // nodes would reject them. AntPool mined 961,632 without the bit, this
-    // chain accepted it, and the enforcing nodes forked onto a minority chain.
-    // Support peaked at 51 blocks in period 476 (~2.53%) and no block at or
-    // after 961,632 has set bit 4, read from this node on 2026-09-25.
-    //
-    // **The marker is the split, not the fork's later flag day.** The minority
-    // chain's BLAKE2b hard fork is at *its* block 961,640, a different block
-    // from this chain's. After 961,632 the two share a numbering and nothing
-    // else, so do not plot that height against this timeline.
-    (1786217755, "BIP-110 chain split"),
-];
+/// Notable Bitcoin chart event markers, derived directly from
+/// [`crate::stats::hall_of_fame_data::HALL_OF_FAME`] entries carrying
+/// `chart_marker: Some(...)` so Archives, Almanac, and chart overlays share
+/// one single curated source of truth and can never drift.
+fn chart_event_markers() -> Vec<(u64, &'static str)> {
+    let mut out: Vec<(u64, &'static str)> =
+        crate::stats::hall_of_fame_data::HALL_OF_FAME
+            .iter()
+            .filter_map(|e| {
+                let label = e.chart_marker?;
+                let ts = e.marker_ts.or_else(|| {
+                    chrono::NaiveDate::parse_from_str(e.date, "%Y-%m-%d")
+                        .ok()
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .map(|dt| dt.and_utc().timestamp() as u64)
+                })?;
+                Some((ts, label))
+            })
+            .collect();
+    out.sort_by_key(|&(ts, _)| ts);
+    out
+}
 /// Overlay flags: which overlays to merge into a chart option.
 #[derive(Clone, Debug, Default)]
 pub struct OverlayFlags {
@@ -2042,58 +2108,88 @@ struct MarkLineStyle {
     color: &'static str,
     line_type: &'static str,
     width: f64,
+    opacity: f64,
     font_size: u32,
     font_weight: &'static str,
     rotate: Option<u32>,
     bg_alpha: &'static str,
     padding: [u32; 2],
     border_radius: u32,
+    /// Horizontal collision-thinning priority in `assets/js/stats.js`
+    /// (higher wins when two markers land within 32px on screen):
+    /// Halvings (4) > Events (3) > BIPs (2) > Core Releases (1).
+    priority: u8,
+    category: &'static str,
 }
 
 /// Create mark line entries for a given overlay type.
-/// `daily_data` is used for category-axis charts, `ts_data` for time-axis charts.
+/// `is_daily` emits `YYYY-MM-DD` category coordinates; per-block emits Unix ms.
+/// Each datum carries `(short_label, full_label)` plus metadata (`_priority`,
+/// `_category`, `_fullLabel`, `_date`) used by `assets/js/stats.js` for
+/// render/zoom-time horizontal label collision thinning and hover tooltips.
 fn make_mark_lines(
     is_daily: bool,
     ts_data: &[(u64, &str)],
     style: &MarkLineStyle,
 ) -> Vec<serde_json::Value> {
-    if is_daily {
-        ts_data
+    make_mark_lines_with_full_labels(
+        is_daily,
+        &ts_data
             .iter()
-            .map(|&(ts, name)| {
-                json!({
-                    "xAxis": utc_date(ts),
-                    "lineStyle": { "color": style.color, "type": style.line_type, "width": style.width },
-                    "label": {
-                        "show": true, "formatter": name, "color": style.color,
-                        "fontSize": style.font_size, "fontWeight": style.font_weight,
-                        "position": "insideEndTop",
-                        "rotate": style.rotate.unwrap_or(0),
-                        "backgroundColor": format!("rgba(10,25,41,{})", style.bg_alpha),
-                        "padding": style.padding, "borderRadius": style.border_radius
-                    }
-                })
+            .map(|&(ts, label)| (ts, label, label))
+            .collect::<Vec<_>>(),
+        style,
+    )
+}
+
+fn make_mark_lines_with_full_labels(
+    is_daily: bool,
+    ts_data: &[(u64, &str, &str)],
+    style: &MarkLineStyle,
+) -> Vec<serde_json::Value> {
+    ts_data
+        .iter()
+        .map(|&(ts, name, full_name)| {
+            let date_str = utc_date(ts);
+            let x_val = if is_daily {
+                json!(date_str)
+            } else {
+                json!(ts * 1000)
+            };
+            // ECharts places unrotated vertical-line labels with `insideEndTop`
+            // *above* `grid.top` (colliding with the centered legend row),
+            // whereas `insideEndBottom` tucks them right inside the top of the
+            // plot area (aligned with the top edge of `rotate: 90` labels).
+            let rotate = style.rotate.unwrap_or(0);
+            let label_position = if rotate == 0 {
+                "insideEndBottom"
+            } else {
+                "insideEndTop"
+            };
+            json!({
+                "xAxis": x_val,
+                "name": full_name,
+                "_priority": style.priority,
+                "_category": style.category,
+                "_fullLabel": full_name,
+                "_date": date_str,
+                "lineStyle": {
+                    "color": style.color,
+                    "type": style.line_type,
+                    "width": style.width,
+                    "opacity": style.opacity
+                },
+                "label": {
+                    "show": true, "formatter": name, "color": style.color,
+                    "fontSize": style.font_size, "fontWeight": style.font_weight,
+                    "position": label_position,
+                    "rotate": rotate,
+                    "backgroundColor": format!("rgba(10,25,41,{})", style.bg_alpha),
+                    "padding": style.padding, "borderRadius": style.border_radius
+                }
             })
-            .collect()
-    } else {
-        ts_data
-            .iter()
-            .map(|&(ts, name)| {
-                json!({
-                    "xAxis": ts * 1000,
-                    "lineStyle": { "color": style.color, "type": style.line_type, "width": style.width },
-                    "label": {
-                        "show": true, "formatter": name, "color": style.color,
-                        "fontSize": style.font_size, "fontWeight": style.font_weight,
-                        "position": "insideEndTop",
-                        "rotate": style.rotate.unwrap_or(0),
-                        "backgroundColor": format!("rgba(10,25,41,{})", style.bg_alpha),
-                        "padding": style.padding, "borderRadius": style.border_radius
-                    }
-                })
-            })
-            .collect()
-    }
+        })
+        .collect()
 }
 
 /// Extract the visible time range (in milliseconds) from a chart option.
@@ -2695,25 +2791,28 @@ pub fn apply_overlays(
         !overlays.price_data.is_empty() || !overlays.chain_size_data.is_empty();
 
     // --- Mark lines ---
+    // Emit in ascending priority order (Core 1 -> BIPs 2 -> Events 3 -> Halvings 4)
+    // so ECharts paints higher-priority lines on top when two markers share the
+    // exact same date (e.g. Halving #4 and Runes Launch on 2024-04-20).
     let mut mark_lines: Vec<serde_json::Value> = Vec::new();
 
-    if overlays.halvings {
-        // Halvings use a special label ("½") instead of the name
-        let halving_ts: Vec<(u64, &str)> =
-            HALVINGS.iter().map(|&(_, ts, _)| (ts, "½")).collect();
+    if overlays.core_releases {
         mark_lines.extend(make_mark_lines(
             is_daily,
-            &halving_ts,
+            CORE_RELEASES,
             &MarkLineStyle {
-                color: "#f7931a",
-                line_type: "dashed",
-                width: 1.5,
-                font_size: 13,
-                font_weight: "bold",
-                rotate: None,
-                bg_alpha: "0.8",
-                padding: [2, 4],
+                color: "#c084fc",
+                line_type: "dotted",
+                width: 1.0,
+                opacity: 0.65,
+                font_size: 10,
+                font_weight: "normal",
+                rotate: Some(90),
+                bg_alpha: "0.82",
+                padding: [2, 3],
                 border_radius: 2,
+                priority: 1,
+                category: "Bitcoin Core",
             },
         ));
     }
@@ -2724,49 +2823,65 @@ pub fn apply_overlays(
             is_daily,
             &ts_data,
             &MarkLineStyle {
-                color: "#4ecdc4",
+                color: "#38bdf8",
                 line_type: "dotted",
                 width: 1.0,
+                opacity: 0.82,
                 font_size: 11,
                 font_weight: "normal",
                 rotate: Some(90),
-                bg_alpha: "0.8",
+                bg_alpha: "0.85",
                 padding: [2, 4],
                 border_radius: 2,
-            },
-        ));
-    }
-    if overlays.core_releases {
-        mark_lines.extend(make_mark_lines(
-            is_daily,
-            CORE_RELEASES,
-            &MarkLineStyle {
-                color: "#a855f7",
-                line_type: "dotted",
-                width: 1.0,
-                font_size: 10,
-                font_weight: "normal",
-                rotate: Some(90),
-                bg_alpha: "0.8",
-                padding: [2, 3],
-                border_radius: 2,
+                priority: 2,
+                category: "BIP Activation",
             },
         ));
     }
     if overlays.events {
+        let event_markers = chart_event_markers();
         mark_lines.extend(make_mark_lines(
             is_daily,
-            EVENTS,
+            &event_markers,
             &MarkLineStyle {
-                color: "#ef4444",
-                line_type: "solid",
-                width: 2.0,
+                color: "#fb7185",
+                line_type: "dashed",
+                width: 1.5,
+                opacity: 0.85,
                 font_size: 11,
                 font_weight: "bold",
                 rotate: Some(90),
                 bg_alpha: "0.85",
                 padding: [3, 5],
                 border_radius: 3,
+                priority: 3,
+                category: "Event",
+            },
+        ));
+    }
+    if overlays.halvings {
+        // Halvings use a compact horizontal "½" badge inside the top of the plot
+        // area while keeping the full "Halving #N" label for hover tooltips.
+        let halving_ts: Vec<(u64, &str, &str)> = HALVINGS
+            .iter()
+            .map(|&(_, ts, full)| (ts, "½", full))
+            .collect();
+        mark_lines.extend(make_mark_lines_with_full_labels(
+            is_daily,
+            &halving_ts,
+            &MarkLineStyle {
+                color: "#f7931a",
+                line_type: "dashed",
+                width: 1.5,
+                opacity: 1.0,
+                font_size: 13,
+                font_weight: "bold",
+                rotate: None,
+                bg_alpha: "0.85",
+                padding: [2, 5],
+                border_radius: 3,
+                priority: 4,
+                category: "Halving",
             },
         ));
     }
@@ -2857,12 +2972,13 @@ pub fn apply_overlays(
                 "name": MARKER_SERIES,
                 "type": "line",
                 "data": [],
-                "silent": true,
+                "silent": false,
                 "symbol": "none",
                 "tooltip": { "show": false },
                 "markLine": {
-                    "silent": true,
+                    "silent": false,
                     "symbol": "none",
+                    "tooltip": { "show": true, "trigger": "item" },
                     "data": mark_lines,
                 },
             }));
@@ -5301,13 +5417,16 @@ mod tests {
         // twelve hours and once by four days, and nothing failed.
         const BLOCK_ANCHORED_EVENTS: &[(u64, &str)] =
             &[(840_000, "Runes Launch"), (961_632, "BIP-110 chain split")];
+        let event_markers = chart_event_markers();
         let anchored: Vec<(u64, u64, &str)> = BLOCK_ANCHORED_EVENTS
             .iter()
             .map(|&(h, label)| {
-                let ts = EVENTS
+                let ts = event_markers
                     .iter()
                     .find(|&&(_, l)| l == label)
-                    .unwrap_or_else(|| panic!("{label} is no longer in EVENTS"))
+                    .unwrap_or_else(|| {
+                        panic!("{label} is no longer in chart_event_markers()")
+                    })
                     .0;
                 (h, ts, label)
             })
@@ -5347,20 +5466,24 @@ mod tests {
             color: "#fff",
             line_type: "solid",
             width: 1.0,
+            opacity: 0.9,
             font_size: 10,
             font_weight: "normal",
             rotate: None,
             bg_alpha: "0.8",
             padding: [2, 4],
             border_radius: 2,
+            priority: 1,
+            category: "Test",
         };
+        let event_markers = chart_event_markers();
         for list in [
             &BIP_ACTIVATIONS
                 .iter()
                 .map(|&(_, ts, n)| (ts, n))
                 .collect::<Vec<_>>()[..],
             CORE_RELEASES,
-            EVENTS,
+            &event_markers[..],
         ] {
             let per_block = make_mark_lines(false, list, &style);
             let daily = make_mark_lines(true, list, &style);
@@ -5437,5 +5560,116 @@ mod tests {
         let series = opt["series"].as_array().unwrap();
         assert_eq!(series.len(), 1);
         assert_eq!(series[0]["name"], "Avg Tx Count");
+    }
+
+    #[test]
+    fn suppress_zero_stacked_areas_omits_fill_only_on_all_zero_stacked_bands() {
+        let mut opt = json!({
+            "series": [
+                { "name": "P2PKH", "type": "line", "stack": "addr", "areaStyle": { "opacity": 0.6 }, "data": [[1000, 120], [2000, 150]] },
+                { "name": "P2TR", "type": "line", "stack": "addr", "areaStyle": { "opacity": 0.6 }, "data": [[1000, 0], [2000, 0]] },
+                { "name": "P2WSH", "type": "line", "stack": "addr", "areaStyle": { "opacity": 0.6 }, "data": [0.0, null, 0.0] },
+                { "name": "SoloZero", "type": "line", "areaStyle": { "opacity": 0.15 }, "data": [0.0, 0.0] }
+            ]
+        });
+        suppress_zero_stacked_areas(&mut opt);
+        let s = opt["series"].as_array().unwrap();
+        assert!(
+            s[0].get("areaStyle").is_some(),
+            "positive stacked band keeps areaStyle"
+        );
+        assert!(
+            s[1].get("areaStyle").is_none(),
+            "all-zero stacked time band omits areaStyle"
+        );
+        assert!(
+            s[2].get("areaStyle").is_none(),
+            "all-zero stacked category band omits areaStyle"
+        );
+        assert!(
+            s[3].get("areaStyle").is_some(),
+            "non-stacked line keeps areaStyle"
+        );
+    }
+
+    #[test]
+    fn chart_event_markers_match_hall_of_fame_dates() {
+        let markers = chart_event_markers();
+        let by_label = |want: &str| {
+            let (ts, _) = markers
+                .iter()
+                .find(|&&(_, l)| l == want)
+                .unwrap_or_else(|| panic!("missing event marker {want}"));
+            utc_date(*ts)
+        };
+        assert_eq!(by_label("Mt. Gox halts withdrawals"), "2014-02-07");
+        assert_eq!(by_label("SegWit2x Cancelled"), "2017-11-08");
+        assert_eq!(by_label("China Mining Ban (State Council)"), "2021-05-21");
+        assert_eq!(by_label("BRC-20 Launch"), "2023-03-08");
+        assert_eq!(by_label("Runes Launch"), "2024-04-20");
+        assert_eq!(by_label("BIP-110 chain split"), "2026-08-08");
+        assert!(
+            markers.windows(2).all(|w| w[0].0 <= w[1].0),
+            "event markers must be sorted chronologically"
+        );
+    }
+
+    #[test]
+    fn halving_era_for_date_derives_directly_from_halvings_constant() {
+        assert_eq!(halving_era_for_date("2012-11-27"), 0);
+        assert_eq!(halving_era_for_date("2012-11-28"), 1);
+        assert_eq!(halving_era_for_date("2016-07-08"), 1);
+        assert_eq!(halving_era_for_date("2016-07-09"), 2);
+        assert_eq!(halving_era_for_date("2020-05-10"), 2);
+        assert_eq!(halving_era_for_date("2020-05-11"), 3);
+        assert_eq!(halving_era_for_date("2024-04-19"), 3);
+        assert_eq!(halving_era_for_date("2024-04-20"), 4);
+    }
+
+    #[test]
+    fn halving_marklines_clear_legend_and_draw_above_same_day_events() {
+        let mut opt = json!({
+            "xAxis": { "type": "category", "data": ["2024-04-19", "2024-04-20", "2024-04-21"] },
+            "yAxis": { "type": "value", "name": "bytes" },
+            "series": [{ "name": "Avg Tx Size", "type": "line", "data": [400, 500, 450] }]
+        });
+        let overlays = OverlayFlags {
+            halvings: true,
+            events: true,
+            bip_activations: true,
+            core_releases: true,
+            ..Default::default()
+        };
+        apply_overlays(&mut opt, &overlays, true);
+        let markers = opt["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "Event markers")
+            .expect("Event markers series")["markLine"]["data"]
+            .as_array()
+            .expect("markLine.data array");
+
+        let mut last_priority = 0u64;
+        let mut saw_halving = false;
+        let mut saw_event = false;
+        for m in markers {
+            let p = m["_priority"].as_u64().unwrap();
+            assert!(
+                p >= last_priority,
+                "markLines must be emitted in ascending priority order so higher-priority lines draw on top"
+            );
+            last_priority = p;
+            if m["_category"] == "Halving" {
+                saw_halving = true;
+                assert_eq!(m["label"]["rotate"], 0);
+                assert_eq!(m["label"]["position"], "insideEndBottom");
+            } else if m["_category"] == "Event" {
+                saw_event = true;
+                assert_eq!(m["label"]["rotate"], 90);
+                assert_eq!(m["label"]["position"], "insideEndTop");
+            }
+        }
+        assert!(saw_halving && saw_event);
     }
 }

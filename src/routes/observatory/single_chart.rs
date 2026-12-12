@@ -928,14 +928,23 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         }
     });
 
-    // Reset zoom when the underlying range or resolution changes, and reset
-    // custom MA window when crossing the daily/per-block boundary so a 7-day
-    // window is never silently applied as 7 blocks.
+    // Reset zoom whenever any control rebuilds `option` with a fresh 0..100
+    // DataZoom (range, custom dates, resolution, MA, scale, overlays, compare),
+    // so HeroStatReadout, Key Facts, and PNG exports never stay pinned to a
+    // stale slice after the canvas snaps back to the full window.
     Effect::new(move |_| {
         let _ = range.get();
         let _ = state.custom_from.get();
         let _ = state.custom_to.get();
         let _ = resolved_daily.get();
+        let _ = ma_mode.get();
+        let _ = log_scale.get();
+        let _ = right_log_scale.get();
+        let _ = compare.get();
+        let _ = overlay_flags.get();
+        let _ = pct_mode.get();
+        let _ = fee_sats.get();
+        let _ = fee_weighted.get();
         set_zoom_window.set(None);
     });
     Effect::new(move |prev: Option<bool>| {
@@ -2355,13 +2364,21 @@ fn FormulaCitationDrawer(
     let (cite_mode, set_cite_mode) = signal("md");
 
     let build_citation = move |fmt: &str| -> String {
-        let r = range.get().to_uppercase();
+        let state = expect_context::<ObservatoryState>();
+        let range_val = range.get();
+        let r = range_val.to_uppercase();
         let cmp = compare.get();
         let mut url = format!(
-            "https://www.wehodlbtc.com/observatory/chart/{}?range={}",
+            "https://www.wehodlbtc.com/observatory/chart/{}?range={range_val}",
             meta.slug,
-            range.get()
         );
+        if range_val == "custom" {
+            if let (Some(f), Some(t)) =
+                (state.custom_from.get(), state.custom_to.get())
+            {
+                url.push_str(&format!("&from={f}&to={t}"));
+            }
+        }
         if !cmp.is_empty() {
             url.push_str(&format!("&compare={cmp}"));
         }
@@ -2813,7 +2830,7 @@ fn KeyFacts(
                                 <Fact label="average total" value=u.qualify(&fmt_num(a)) note=None/>
                             })}
                             <Fact label="latest total" value=u.qualify(&fmt_num(total_latest)) note=None/>
-                            <Fact label="largest band" value=dominant note=Some(share_note(dominant_share_pct, dominant_over_range))/>
+                            <Fact label="largest band" value=dominant note=Some(share_note(dominant_share_pct, dominant_over_range)) split_unit=false/>
                             <Fact label="bands" value=band_count.to_string() note=None/>
                             <Fact label="observations" value=fmt_usize_commas(observations) note=None/>
                         </div>
@@ -2823,7 +2840,7 @@ fn KeyFacts(
             Kpis::Categorical { top_name, top_value, top_share_pct, entries } => {
                 view! {
                     <div class=FACT_GRID>
-                        <Fact label="largest" value=top_name note=Some(format!("{top_share_pct:.1}% of total"))/>
+                        <Fact label="largest" value=top_name note=Some(format!("{top_share_pct:.1}% of total")) split_unit=false/>
                         <Fact label="its value" value=fmt_num(top_value) note=None/>
                         <Fact label="entries" value=entries.to_string() note=None/>
                     </div>
@@ -2884,6 +2901,10 @@ fn Fact(
     /// Compact single-line footer layout (used for observations row).
     #[prop(default = false)]
     inline: bool,
+    /// Split trailing unit suffixes (`"67.59 sat/vB"`) into smaller secondary
+    /// typography. Disabled for categorical names like pool or band labels.
+    #[prop(default = true)]
+    split_unit: bool,
 ) -> impl IntoView {
     let hint = fact_hint(label);
     let label_view = if hint.is_empty() {
@@ -2901,9 +2922,13 @@ fn Fact(
         .into_any();
     }
     let value_title = value.clone();
-    let (main_val, unit_suffix) = match split_numeric_unit(&value) {
-        (num, Some(u)) => (num.to_string(), Some(u.to_string())),
-        (all, None) => (all.to_string(), None),
+    let (main_val, unit_suffix) = if split_unit {
+        match split_numeric_unit(&value) {
+            (num, Some(u)) => (num.to_string(), Some(u.to_string())),
+            (all, None) => (all.to_string(), None),
+        }
+    } else {
+        (value, None)
     };
     view! {
         <div class="bg-[#091726] border border-white/10 rounded-xl px-2.5 py-2.5 min-w-0 flex flex-col gap-0.5">

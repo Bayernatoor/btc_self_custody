@@ -704,6 +704,15 @@ pub struct HallOfFameEntry {
     pub highlight: bool,
     /// Optional (label, url) for an external reference article or source.
     pub source: Option<(&'static str, &'static str)>,
+    /// Short chart-overlay label when this entry is curated for the chart
+    /// Events overlay (`None` for non-marker entries). Keeping this flag on
+    /// `HALL_OF_FAME` ensures Archives, Almanac, and chart markers share one
+    /// source of truth and cannot drift.
+    pub chart_marker: Option<&'static str>,
+    /// Optional exact Unix timestamp (seconds) for block-anchored chart
+    /// markers (such as Runes Launch at block 840,000 or BIP-110 at 961,632).
+    /// When `None`, chart markers use `00:00:00 UTC` of [`Self::date`].
+    pub marker_ts: Option<u64>,
 }
 
 /// A notable event with title, context, optional block height, and optional txid.

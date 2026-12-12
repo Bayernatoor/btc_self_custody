@@ -375,6 +375,21 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
     }
 }
 
+/// Validate that a `MM-DD` string is a real calendar month/day (using leap year 2024).
+fn is_valid_month_day(md: &str) -> bool {
+    let b = md.as_bytes();
+    if b.len() != 5 || b[2] != b'-' {
+        return false;
+    }
+    let Ok(m) = md[0..2].parse::<u32>() else {
+        return false;
+    };
+    let Ok(d) = md[3..5].parse::<u32>() else {
+        return false;
+    };
+    chrono::NaiveDate::from_ymd_opt(2024, m, d).is_some()
+}
+
 /// Parse `?date=` (either `MM-DD` or ISO `YYYY-MM-DD`) and optional `?year=YYYY`.
 fn parse_almanac_query(
     date_param: Option<String>,
@@ -389,18 +404,13 @@ fn parse_almanac_query(
             && b[4] == b'-'
             && b[7] == b'-'
             && b[0..4].iter().all(u8::is_ascii_digit)
-            && b[5..7].iter().all(u8::is_ascii_digit)
-            && b[8..10].iter().all(u8::is_ascii_digit)
+            && is_valid_month_day(&raw[5..10])
         {
             let yr = explicit_year.or_else(|| raw[0..4].parse::<u32>().ok());
             return (raw[5..10].to_string(), yr);
         }
         // Canonical MM-DD
-        if b.len() == 5
-            && b[2] == b'-'
-            && b[0..2].iter().all(u8::is_ascii_digit)
-            && b[3..5].iter().all(u8::is_ascii_digit)
-        {
+        if is_valid_month_day(&raw) {
             return (raw, explicit_year);
         }
     }
@@ -488,6 +498,7 @@ pub fn OnThisDayPage() -> impl IntoView {
 
     // Reset the Notable Dates dropdown to placeholder
     let reset_notable = move || {
+        set_pending_scroll_year.set(None);
         #[cfg(feature = "hydrate")]
         if let Some(el) = notable_select_ref.get() {
             el.set_value("");

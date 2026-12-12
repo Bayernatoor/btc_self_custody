@@ -4981,4 +4981,88 @@ mod inventory {
             fixed.join("\n  ")
         );
     }
+
+    /// Every chart's declared `ChartMeta.unit` must agree with the `yAxis.name`
+    /// emitted by both its per-block and daily builders.
+    ///
+    /// Catches per-resolution unit drift (such as declaring `Unit::Kilobytes`
+    /// while a per-block builder still labels its axis `"Bytes"` and plots raw
+    /// bytes, which previously caused 1,000x KPI overstatements).
+    #[test]
+    fn every_chart_unit_matches_its_emitted_y_axis_name() {
+        let mut checked = 0usize;
+        let mut mismatches = Vec::new();
+        for (meta, daily, opt) in built_charts() {
+            if matches!(
+                meta.shape,
+                Shape::Donut | Shape::Gauge | Shape::Histogram
+            ) || matches!(meta.unit, Unit::Count | Unit::Mixed | Unit::Ratio)
+            {
+                continue;
+            }
+            let axis_name = match opt.get("yAxis") {
+                Some(serde_json::Value::Array(arr)) => arr
+                    .first()
+                    .and_then(|a| a.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or(""),
+                Some(v) => v.get("name").and_then(|n| n.as_str()).unwrap_or(""),
+                None => "",
+            };
+            let lower = axis_name.to_ascii_lowercase();
+            let ok = match meta.unit {
+                Unit::Btc => lower.contains("btc"),
+                Unit::Sats => {
+                    lower.contains("sat") && !lower.contains("sat/vb")
+                }
+                Unit::SatVb => lower.contains("sat/vb"),
+                Unit::Bytes => {
+                    lower.contains("byte")
+                        && !lower.contains("kb")
+                        && !lower.contains("mb")
+                        && !lower.contains("gb")
+                }
+                Unit::Kilobytes => lower.contains("kb"),
+                Unit::Megabytes => lower.contains("mb"),
+                Unit::Gigabytes => lower.contains("gb"),
+                Unit::Percent => lower.contains('%'),
+                Unit::PercentagePoints => {
+                    lower.contains("pp") || lower.contains("pts")
+                }
+                Unit::TxPerSec => {
+                    lower.contains("tx/s") || lower.contains("tps")
+                }
+                Unit::HashesPerSecond => {
+                    lower.contains("hash") || lower.contains("h/s")
+                }
+                Unit::Minutes => lower.contains("min"),
+                Unit::Seconds => {
+                    lower.contains("sec")
+                        || lower == "s"
+                        || lower.ends_with(" (s)")
+                }
+                Unit::Difficulty => lower.contains("diff"),
+                Unit::Count | Unit::Mixed | Unit::Ratio => true,
+            };
+            checked += 1;
+            if !ok {
+                mismatches.push(format!(
+                    "{} ({}): declared {:?}, emitted yAxis.name {:?}",
+                    meta.slug,
+                    if daily { "daily" } else { "per block" },
+                    meta.unit,
+                    axis_name
+                ));
+            }
+        }
+        assert!(
+            checked >= 50,
+            "expected >= 50 chart arms checked for unit parity, got {checked}"
+        );
+        assert!(
+            mismatches.is_empty(),
+            "ChartMeta.unit disagrees with emitted yAxis.name:\n  {}",
+            mismatches.join("\n  ")
+        );
+    }
 }

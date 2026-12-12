@@ -588,8 +588,15 @@ impl ChartMeta {
     ///
     /// Note ECharts drops non-positive points on a log axis rather than
     /// erroring, so the toggle is opt-in per view and never the default.
+    /// Percentage charts whose series span multiple orders of magnitude (e.g.
+    /// `0.001%` to `35%`) and omit the `max: 100` bound so an opt-in log axis
+    /// reveals early adoption without compressing the upper decade.
+    const LOG_ALLOWED_PERCENT: &'static [&'static str] =
+        &["inscription-share", "op-block-share"];
+
     pub fn supports_log(&self) -> bool {
-        self.unit != Unit::Percent
+        (self.unit != Unit::Percent
+            || Self::LOG_ALLOWED_PERCENT.contains(&self.slug))
             && self.unit != Unit::Mixed
             && !matches!(
                 self.shape,
@@ -1666,7 +1673,7 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::Calculated,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "Per block, coinbase-only blocks leave a gap because they have no user transactions to take a median of. Daily, the pre-aggregated mean averages across non-empty blocks only (tx_count > 1) so coinbase-only blocks do not dilute the day's fee rate.",
+                population: "Per block, coinbase-only blocks leave a gap because they have no user transactions to take a median of. Daily, the pre-aggregated mean averages across non-empty blocks only (blocks with at least one user transaction) so coinbase-only blocks do not dilute the day's fee rate.",
             },
         ],
         about: Some(About {
@@ -1919,7 +1926,7 @@ pub const CHARTS: &[ChartMeta] = &[
             method_daily: Method::Measured,
             per_block: Aggregation::GroupedSummary,
             daily: Aggregation::GroupedSummary,
-            population: "Counted where tx_count is one, grouped by calendar month. An empty block is a valid block; the count does not establish why it was empty.",
+            population: "Counted where a block contains only the coinbase transaction, grouped by calendar month. An empty block is a valid block; the count does not establish why it was empty.",
         }],
         about: Some(About {
             definition: Some("Blocks containing only the miner's coinbase transaction (no user transactions and zero fees collected). Close to 90,000 empty blocks exist across the whole chain: 78,800 are from before 2011 and 91.6% are from before 2012.\n\nIn 2009, 99% of blocks were empty simply because very few people were transacting. Today empty blocks are rare and usually happen right after another block: since 2022, empty blocks have arrived under a minute after the previous block on average (compared to about ten minutes for normal blocks), with two in three arriving within thirty seconds.\n\nWhen a new block arrives, pools immediately send miners a temporary coinbase-only job while validating the new block and building a full template. How quickly a pool switches to a full template varies widely across operators; see [Empty Blocks by Pool](/observatory/chart/empty-by-pool)."),
@@ -2547,7 +2554,7 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::MeanOfPerBlockValues,
-                population: "P2TR outputs, coinbase outputs included. Reads p2tr_count; the identically-valued taproot_spend_count column is misnamed and no longer read here.",
+                population: "Every Pay-to-Taproot (P2TR) output created in each block, coinbase outputs included.",
             },
         ],
         about: Some(About {
@@ -3344,7 +3351,7 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::Measured,
                 per_block: Aggregation::CumulativeInWindow,
                 daily: Aggregation::CumulativeInWindow,
-                population: "Sum of max(0, scheduled_subsidy + exact_block_fees - coinbase_output_value) across all blocks up to each point. Excludes the unspendable genesis coinbase and overwritten BIP-30 duplicate coinbases.",
+                population: "Running sum of any positive shortfall between permitted block reward (scheduled subsidy plus block fees) and the total value actually claimed by the coinbase outputs. Excludes the unspendable genesis coinbase and overwritten BIP-30 duplicate coinbases.",
             },
         ],
         about: Some(About {

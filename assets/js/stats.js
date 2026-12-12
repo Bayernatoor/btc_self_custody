@@ -67,6 +67,7 @@
                         if (el._lazyVisible || !el._chart) return;
                         if (el._resizeObs) { el._resizeObs.disconnect(); el._resizeObs = null; }
                         if (el._zoomTimer) { clearTimeout(el._zoomTimer); el._zoomTimer = null; }
+                        if (el._polishRaf) { cancelAnimationFrame(el._polishRaf); el._polishRaf = null; }
                         el._chart.dispose();
                         el._chart = null;
                         el._lastOptionJson = null;
@@ -535,7 +536,12 @@
             el._chart = echarts.init(el, null, { renderer: 'canvas' });
             el._lastOptionJson = null; // reset dedup on fresh init
             if (el._resizeObs) el._resizeObs.disconnect();
-            el._resizeObs = new ResizeObserver(function() { if (el._chart) el._chart.resize(); });
+            el._resizeObs = new ResizeObserver(function() {
+                if (el._chart) {
+                    el._chart.resize();
+                    _scheduleChartVisualPolish(el);
+                }
+            });
             el._resizeObs.observe(el);
         }
         // Skip if option JSON unchanged (prevents zoom/pan reset)
@@ -761,7 +767,15 @@
             applyAxisSentinels(opts);
             applyTooltipSentinel(opts);
             applyMobileAdjustments(opts);
+            _prepareOverlayAndStackPolish(el, opts);
             el._chart.setOption(opts, { notMerge: true, lazyUpdate: true });
+            // Because `notMerge: true` resets ECharts' DataZoom to 0..100% without
+            // emitting a `datazoom` event (including after lazy scroll-dispose re-init),
+            // notify any registered single-chart zoom handler so KPIs stay synced.
+            if (typeof chartZoomHandlers[el.id] === 'function') {
+                try { chartZoomHandlers[el.id](0, 100, NaN, NaN); } catch (_) {}
+            }
+            _scheduleChartVisualPolish(el);
             // Activate the toolbox dataZoom brush by default on desktop so a
             // drag on the chart area immediately box-selects a zoom range,
             // no need to click the toolbox icon first (Glassnode-style UX).
@@ -817,21 +831,30 @@
                 // can't-zoom state until the user clicks the toolbox zoom icon.
                 el._chart.on('restore', function() {
                     activateZoomBrush();
+                    _scheduleChartVisualPolish(el);
                     var h = chartZoomHandlers[el.id];
                     if (typeof h === 'function') {
                         try { h(0, 100, NaN, NaN); } catch (_) {}
                     }
                 });
 
-                // Throttled ECharts dataZoom -> WASM bridge so single-chart
-                // Key Facts and Hero stat readout follow the zoomed window live.
+                // Re-evaluate sub-pixel stacked band fill when the user toggles
+                // or isolates bands in the legend (e.g. isolating Taproot in
+                // Dec 2019 rescales the y-axis and restores its fill).
+                el._chart.on('legendselectchanged', function() {
+                    _scheduleChartVisualPolish(el);
+                });
+
+                // Throttled ECharts dataZoom -> WASM bridge + overlay/stack
+                // visual polish (collision thinning & sub-pixel sliver check).
                 el._chart.on('datazoom', function() {
-                    if (typeof chartZoomHandlers[el.id] !== 'function') return;
                     if (el._zoomTimer) clearTimeout(el._zoomTimer);
                     el._zoomTimer = setTimeout(function() {
                         el._zoomTimer = null;
+                        if (!el._chart) return;
+                        _scheduleChartVisualPolish(el);
                         var h = chartZoomHandlers[el.id];
-                        if (typeof h !== 'function' || !el._chart) return;
+                        if (typeof h !== 'function') return;
                         try {
                             var opt = el._chart.getOption();
                             var dz = opt && opt.dataZoom && opt.dataZoom[0];
@@ -932,11 +955,295 @@
         }
     };
 
+    function _escapeChartHtml(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function _extractSeriesMaxPositive(data, startPct, endPct) {
+        if (!Array.isArray(data) || data.length === 0) return 0;
+        var sPct = typeof startPct === 'number' && isFinite(startPct) ? Math.max(0, Math.min(100, startPct)) : 0;
+        var ePct = typeof endPct === 'number' && isFinite(endPct) ? Math.max(0, Math.min(100, endPct)) : 100;
+        var lo = Math.floor((sPct / 100) * (data.length - 1));
+        var hi = Math.ceil((ePct / 100) * (data.length - 1));
+        if (hi < lo) { var tmp = lo; lo = hi; hi = tmp; }
+        var maxV = 0;
+        for (var i = lo; i <= hi && i < data.length; i++) {
+            var pt = data[i];
+            var v = null;
+            if (typeof pt === 'number') {
+                v = pt;
+            } else if (Array.isArray(pt) && typeof pt[1] === 'number') {
+                v = pt[1];
+            } else if (pt && typeof pt === 'object') {
+                if (typeof pt.value === 'number') v = pt.value;
+                else if (Array.isArray(pt.value) && typeof pt.value[1] === 'number') v = pt.value[1];
+            }
+            if (typeof v === 'number' && isFinite(v) && v > maxV) maxV = v;
+        }
+        return maxV;
+    }
+
+    function _resolveGridHorizontalBounds(chart, totalWidth) {
+        var left = 0;
+        var right = totalWidth;
+        try {
+            var opt = chart.getOption();
+            var g = opt && Array.isArray(opt.grid) ? opt.grid[0] : (opt && opt.grid);
+            if (g) {
+                var parseDim = function(val, fallback) {
+                    if (typeof val === 'number' && isFinite(val)) return val;
+                    if (typeof val === 'string' && val.endsWith('%')) {
+                        var pct = parseFloat(val);
+                        if (isFinite(pct)) return (pct / 100) * totalWidth;
+                    }
+                    return fallback;
+                };
+                left = parseDim(g.left, 0);
+                right = totalWidth - parseDim(g.right, 0);
+            }
+        } catch (_) {}
+        return [Math.max(0, left), Math.min(totalWidth, Math.max(left, right))];
+    }
+
+    function _prepareOverlayAndStackPolish(el, opts) {
+        el._rawMarkLineData = null;
+        el._lastMarkLineVisKey = null;
+        el._stackedBaseMeta = [];
+        el._lastStackSuppressKey = null;
+
+        if (!opts || !Array.isArray(opts.series)) return;
+
+        for (var i = 0; i < opts.series.length; i++) {
+            var s = opts.series[i];
+            if (!s) continue;
+            // Interactive hover tooltip + collision-thinning snapshot for event markers.
+            // `trigger: 'item'` is required so ECharts invokes markLine tooltips even
+            // when the parent chart uses `tooltip: { trigger: 'axis' }`.
+            if (s.name === 'Event markers' && s.markLine && Array.isArray(s.markLine.data)) {
+                s.markLine.tooltip = {
+                    show: true,
+                    trigger: 'item',
+                    backgroundColor: 'rgba(10,25,41,0.96)',
+                    borderColor: 'rgba(255,255,255,0.18)',
+                    textStyle: { color: '#fff', fontSize: 12 },
+                    formatter: function(params) {
+                        var d = (params && params.data) || {};
+                        var rawDate = d._date || '';
+                        // Combine co-located same-day markers (e.g. Halving #4 + Runes Launch
+                        // on 2024-04-20) into one tooltip card sorted by priority descending.
+                        var group = [];
+                        if (rawDate && el._rawMarkLineData && el._rawMarkLineData.length) {
+                            for (var gi = 0; gi < el._rawMarkLineData.length; gi++) {
+                                var m = el._rawMarkLineData[gi];
+                                if (m && m._date === rawDate) group.push(m);
+                            }
+                            group.sort(function(left, right) {
+                                return (right._priority || 0) - (left._priority || 0);
+                            });
+                        }
+                        if (!group.length) group = [d];
+
+                        var html = '<div style="line-height:1.45">';
+                        for (var mi = 0; mi < group.length; mi++) {
+                            var item = group[mi];
+                            var color = (item.lineStyle && item.lineStyle.color) || '#f7931a';
+                            var cat = _escapeChartHtml(item._category || 'Marker');
+                            var label = _escapeChartHtml(item._fullLabel || item.name || '');
+                            var marginTop = mi > 0 ? 'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.12);' : '';
+                            html += '<div style="' + marginTop + '">';
+                            html += '<div style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:' + _escapeChartHtml(color) + ';font-weight:600">' + cat + '</div>';
+                            html += '<div style="font-size:12px;font-weight:600;color:#fff;margin-top:1px">' + label + '</div>';
+                            html += '</div>';
+                        }
+                        if (rawDate) {
+                            html += '<div style="font-size:11px;color:rgba(255,255,255,0.75);font-family:monospace;margin-top:4px">' + _escapeChartHtml(rawDate) + ' UTC</div>';
+                        }
+                        html += '</div>';
+                        return html;
+                    }
+                };
+                el._rawMarkLineData = s.markLine.data.map(function(item) {
+                    return Object.assign({}, item, {
+                        label: item.label ? Object.assign({}, item.label) : { show: true }
+                    });
+                });
+            }
+            // Snapshot stacked bands with areaStyle for zoomed & sub-pixel sliver suppression.
+            // Default `opacity: 1` explicitly so `notMerge: false` restore never leaves
+            // `opacity: 0` sticky on builders like `Subsidy vs Fees` that omit `opacity`.
+            if (s.stack && s.areaStyle && Array.isArray(s.data)) {
+                var maxV = _extractSeriesMaxPositive(s.data, 0, 100);
+                if (maxV > 0) {
+                    el._stackedBaseMeta.push({
+                        name: s.name,
+                        stack: s.stack,
+                        yAxisIndex: s.yAxisIndex || 0,
+                        data: s.data,
+                        origAreaStyle: Object.assign({ opacity: 1 }, s.areaStyle),
+                        origLineWidth: (s.lineStyle && typeof s.lineStyle.width === 'number') ? s.lineStyle.width : 0
+                    });
+                }
+            }
+        }
+    }
+
+    function _thinMarkLineLabels(el) {
+        if (!el._chart || !el._rawMarkLineData || !el._rawMarkLineData.length) return;
+        var chart = el._chart;
+        var width = chart.getWidth ? chart.getWidth() : (el.clientWidth || 0);
+        if (width <= 0) return;
+
+        var bounds = _resolveGridHorizontalBounds(chart, width);
+        var gridLeft = bounds[0];
+        var gridRight = bounds[1];
+
+        var items = el._rawMarkLineData;
+        var visible = [];
+        var shown = new Array(items.length);
+        for (var i = 0; i < items.length; i++) {
+            shown[i] = false;
+            var px = NaN;
+            try {
+                px = chart.convertToPixel({ xAxisIndex: 0 }, items[i].xAxis);
+            } catch (_) {}
+            if (typeof px === 'number' && isFinite(px) && px >= gridLeft && px <= gridRight) {
+                visible.push({
+                    idx: i,
+                    px: px,
+                    priority: typeof items[i]._priority === 'number' ? items[i]._priority : 1
+                });
+            }
+        }
+        // Highest priority wins collisions (Halvings 4 > Events 3 > BIPs 2 > Core 1)
+        visible.sort(function(left, right) {
+            if (right.priority !== left.priority) return right.priority - left.priority;
+            return left.px - right.px;
+        });
+
+        var MIN_GAP_PX = 32;
+        var placed = [];
+        for (var j = 0; j < visible.length; j++) {
+            var cand = visible[j];
+            var collides = false;
+            for (var k = 0; k < placed.length; k++) {
+                if (Math.abs(cand.px - placed[k]) < MIN_GAP_PX) {
+                    collides = true;
+                    break;
+                }
+            }
+            if (!collides) {
+                placed.push(cand.px);
+                shown[cand.idx] = true;
+            }
+        }
+
+        var visKey = shown.map(function(b) { return b ? '1' : '0'; }).join('');
+        if (visKey === el._lastMarkLineVisKey) return;
+        el._lastMarkLineVisKey = visKey;
+
+        var updated = items.map(function(item, idx) {
+            var lbl = Object.assign({}, item.label, { show: shown[idx] });
+            return Object.assign({}, item, { label: lbl });
+        });
+        try {
+            chart.setOption(
+                { series: [{ name: 'Event markers', markLine: { data: updated } }] },
+                { notMerge: false, lazyUpdate: true }
+            );
+        } catch (_) {}
+    }
+
+    function _suppressSubpixelStackedAreas(el) {
+        if (!el._chart || !el._stackedBaseMeta || el._stackedBaseMeta.length < 2) return;
+        var chart = el._chart;
+        var selected = {};
+        var sPct = 0;
+        var ePct = 100;
+        try {
+            var opt = chart.getOption();
+            if (opt && opt.legend && opt.legend[0] && opt.legend[0].selected) {
+                selected = opt.legend[0].selected;
+            }
+            var dz = opt && opt.dataZoom && opt.dataZoom[0];
+            if (dz) {
+                if (typeof dz.start === 'number' && isFinite(dz.start)) sPct = dz.start;
+                if (typeof dz.end === 'number' && isFinite(dz.end)) ePct = dz.end;
+            }
+        } catch (_) {}
+
+        // Count how many bands in each stack are currently visible
+        var visiblePerStack = Object.create(null);
+        for (var i = 0; i < el._stackedBaseMeta.length; i++) {
+            var m = el._stackedBaseMeta[i];
+            if (selected[m.name] !== false) {
+                visiblePerStack[m.stack] = (visiblePerStack[m.stack] || 0) + 1;
+            }
+        }
+
+        var flags = [];
+        var patches = [];
+        for (var j = 0; j < el._stackedBaseMeta.length; j++) {
+            var meta = el._stackedBaseMeta[j];
+            var suppress = false;
+            if (selected[meta.name] !== false && (visiblePerStack[meta.stack] || 0) > 1) {
+                var winMax = _extractSeriesMaxPositive(meta.data, sPct, ePct);
+                if (winMax <= 0) {
+                    suppress = true;
+                } else {
+                    try {
+                        var y0 = chart.convertToPixel({ yAxisIndex: meta.yAxisIndex }, 0);
+                        var yMax = chart.convertToPixel({ yAxisIndex: meta.yAxisIndex }, winMax);
+                        if (typeof y0 === 'number' && typeof yMax === 'number' && isFinite(y0) && isFinite(yMax)) {
+                            if (Math.abs(y0 - yMax) < 1.0) {
+                                suppress = true;
+                            }
+                        }
+                    } catch (_) {}
+                }
+            }
+            flags.push(suppress ? '1' : '0');
+            patches.push({
+                name: meta.name,
+                areaStyle: suppress ? { opacity: 0 } : meta.origAreaStyle,
+                lineStyle: { width: suppress ? 0 : meta.origLineWidth }
+            });
+        }
+
+        var key = flags.join('');
+        if (key === el._lastStackSuppressKey) return;
+        el._lastStackSuppressKey = key;
+
+        try {
+            chart.setOption({ series: patches }, { notMerge: false, lazyUpdate: true });
+        } catch (_) {}
+    }
+
+    function _scheduleChartVisualPolish(el) {
+        if (!el || !el._chart) return;
+        if ((!el._rawMarkLineData || !el._rawMarkLineData.length) &&
+            (!el._stackedBaseMeta || el._stackedBaseMeta.length < 2)) {
+            return;
+        }
+        if (el._polishRaf) cancelAnimationFrame(el._polishRaf);
+        el._polishRaf = requestAnimationFrame(function() {
+            el._polishRaf = null;
+            if (!el._chart || !el.isConnected) return;
+            _thinMarkLineLabels(el);
+            _suppressSubpixelStackedAreas(el);
+        });
+    }
+
     window.disposeChartElement = function(el) {
         if (!el) return;
         _pendingChartUpdates.delete(el);
         if (el._resizeObs) { el._resizeObs.disconnect(); el._resizeObs = null; }
         if (el._zoomTimer) { clearTimeout(el._zoomTimer); el._zoomTimer = null; }
+        if (el._polishRaf) { cancelAnimationFrame(el._polishRaf); el._polishRaf = null; }
         if (el._chart) { el._chart.dispose(); el._chart = null; }
         if (_enterObserver) _enterObserver.unobserve(el);
         if (_exitObserver) _exitObserver.unobserve(el);
@@ -946,6 +1253,8 @@
         el._lastOptionJson = null;
         el._storedOptionJson = null;
         el._pendingJson = null;
+        el._rawMarkLineData = null;
+        el._stackedBaseMeta = null;
     };
 
     window.disposeChart = function(elementId) {
@@ -3931,13 +4240,33 @@
                 ctx.fillStyle = '#f7931a';
                 ctx.fillRect(0, 0, 8, headerH);
 
+                // Measure right context pill first so title and stat readout never
+                // collide with or clip under the pill on narrow canvases or Compare mode.
+                var parts = [];
+                if (meta.range) parts.push(String(meta.range));
+                if (meta.resolution) parts.push(String(meta.resolution));
+                if (meta.scale) parts.push(String(meta.scale));
+                if (meta.ma) parts.push(String(meta.ma));
+                if (meta.compare) parts.push('+ ' + String(meta.compare));
+                var pillText = parts.join('  ·  ');
+                var maxPillW = Math.floor(W * 0.46);
+                var pillW = 0;
+                var pillX = W - padX;
+                if (pillText) {
+                    ctx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+                    var tw = ctx.measureText(pillText).width;
+                    pillW = Math.min(tw + 32, maxPillW);
+                    pillX = W - padX - pillW;
+                }
+                var maxLeftW = Math.max(160, pillX - padX - 20);
+
                 // Chart title
                 ctx.fillStyle = '#f8fafc';
                 ctx.font = '600 32px Inter, system-ui, -apple-system, sans-serif';
                 ctx.textBaseline = 'middle';
                 var titleText = String(title || 'Bitcoin Chart');
                 var hasLatest = meta.latest && String(meta.latest).length > 0;
-                ctx.fillText(titleText, padX, hasLatest ? 42 : headerH / 2);
+                ctx.fillText(titleText, padX, hasLatest ? 42 : headerH / 2, maxLeftW);
 
                 // Optional latest hero reading + delta under title
                 if (hasLatest) {
@@ -3946,23 +4275,12 @@
                     if (meta.zoomed) statLine += '  ·  Zoomed window';
                     ctx.fillStyle = '#f7931a';
                     ctx.font = '600 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-                    ctx.fillText(statLine, padX, 82);
+                    ctx.fillText(statLine, padX, 82, maxLeftW);
                 }
 
-                // Right context pill (range · resolution · scale · MA · compare)
-                var parts = [];
-                if (meta.range) parts.push(String(meta.range));
-                if (meta.resolution) parts.push(String(meta.resolution));
-                if (meta.scale) parts.push(String(meta.scale));
-                if (meta.ma) parts.push(String(meta.ma));
-                if (meta.compare) parts.push('+ ' + String(meta.compare));
-                var pillText = parts.join('  ·  ');
-                if (pillText) {
+                if (pillText && pillW > 0) {
                     ctx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
-                    var tw = ctx.measureText(pillText).width;
-                    var pillW = tw + 32;
                     var pillH = 40;
-                    var pillX = Math.max(padX + 240, W - padX - pillW);
                     var pillY = (headerH - pillH) / 2;
                     ctx.fillStyle = 'rgba(255,255,255,0.06)';
                     ctx.strokeStyle = 'rgba(255,255,255,0.18)';
@@ -3976,7 +4294,7 @@
                     ctx.fill();
                     ctx.stroke();
                     ctx.fillStyle = 'rgba(248,250,252,0.88)';
-                    ctx.fillText(pillText, pillX + 16, headerH / 2 + 1);
+                    ctx.fillText(pillText, pillX + 16, headerH / 2 + 1, pillW - 32);
                 }
 
                 // Chart bitmap
