@@ -3434,3 +3434,120 @@ async fn private_ops_router_enforces_auth_headers_metrics_and_no_path_leak() {
         .unwrap();
     assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn og_social_proof_cards_serve_valid_png_svg_and_404_for_unknown() {
+    use axum::body::to_bytes;
+    use axum::http::header;
+
+    let app = TestApp::new();
+    // Seed a handful of blocks so chart, network, and block cards render real data.
+    for i in 0..5u64 {
+        seed_block(
+            &app,
+            840_000 + i,
+            &format!("{:064x}", 0x840000 + i),
+            1_713_571_767 + i * 600,
+        );
+    }
+
+    // 1. Valid chart PNG -> 200, image/png, 1200x630 IHDR
+    let resp = app
+        .send(
+            Request::builder()
+                .uri("/og/chart/txcount.png?range=1m")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    assert_eq!(
+        resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    let png = to_bytes(resp.into_body(), 2 * 1024 * 1024).await.unwrap();
+    assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+    let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+    assert_eq!((w, h), (super::og::OG_WIDTH, super::og::OG_HEIGHT));
+
+    // 2. Valid chart SVG -> 200, image/svg+xml, contains chart title and path
+    let svg_resp = app
+        .send(
+            Request::builder()
+                .uri("/og/chart/txcount.svg?range=1m")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(svg_resp.status(), StatusCode::OK);
+    assert!(svg_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("image/svg+xml"));
+    let svg = String::from_utf8(
+        to_bytes(svg_resp.into_body(), 512 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(svg.contains("Transaction Count"));
+    assert!(svg.contains("<path "));
+
+    // 3. Unknown chart slug -> 404
+    let miss = app
+        .send(
+            Request::builder()
+                .uri("/og/chart/not-a-real-chart.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(miss.status(), StatusCode::NOT_FOUND);
+
+    // 4. Network overview PNG -> 200, valid 1200x630 PNG
+    let net_resp = app
+        .send(
+            Request::builder()
+                .uri("/og/network.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(net_resp.status(), StatusCode::OK);
+    let net_png = to_bytes(net_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&net_png[0..8], b"\x89PNG\r\n\x1a\n");
+
+    // 5. Block proof card PNG -> 200 for indexed block, 404 for missing block
+    let blk_ok = app
+        .send(
+            Request::builder()
+                .uri("/og/block/840000.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(blk_ok.status(), StatusCode::OK);
+    let blk_png = to_bytes(blk_ok.into_body(), 2 * 1024 * 1024).await.unwrap();
+    assert_eq!(&blk_png[0..8], b"\x89PNG\r\n\x1a\n");
+
+    let blk_miss = app
+        .send(
+            Request::builder()
+                .uri("/og/block/99999999.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(blk_miss.status(), StatusCode::NOT_FOUND);
+}

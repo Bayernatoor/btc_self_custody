@@ -1147,6 +1147,11 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         &desc_tag,
     );
 
+    let og_image = format!(
+        "https://www.wehodlbtc.com/api/stats/og/chart/{}.png",
+        meta.slug
+    );
+
     view! {
         <Title text=title_tag.clone()/>
         <Meta name="description" content=desc_tag.clone()/>
@@ -1154,6 +1159,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             title=title_tag
             description=desc_tag
             url=canonical.clone()
+            image=og_image
         />
         <Link rel="canonical" href=canonical/>
         <crate::extras::schema::JsonLd data=dataset_ld/>
