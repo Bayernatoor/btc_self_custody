@@ -16,7 +16,7 @@ jobs:
     # ships glibc 2.43 and links libm symbols (`GLIBC_2.43`) missing on the
     # Debian 12 droplet (glibc 2.36).
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
