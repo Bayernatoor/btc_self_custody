@@ -34,13 +34,6 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
             title="Embedded Data"
             description="OP_RETURN protocols, Ordinals inscriptions, protocol fee analysis, and miner coinbase messages"
             seo_text="Analyze protocol data and inscription content embedded in Bitcoin transactions. OP_RETURN protocols like Runes, Omni Layer, and Counterparty use dedicated outputs for on-chain data. Ordinals inscriptions and BRC-20 tokens store data in witness fields. Track each protocol's count, volume, block share, fee revenue, and encoding overhead. Miner coinbase messages reveal pool identity and signaling activity."
-            header=move || view! {
-                <a href="/observatory/learn/protocols"
-                    class="text-xs text-white/30 hover:text-[#f7931a] transition-colors flex items-center gap-1.5"
-                >
-                    "Protocol guide \u{2192}"
-                </a>
-            }
         >
             // Error overlay
             {move || match dashboard_data.get() {

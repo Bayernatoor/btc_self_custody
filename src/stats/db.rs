@@ -2473,6 +2473,52 @@ pub fn query_on_this_day(
     rows.collect()
 }
 
+/// Single UTC calendar day aggregate for Almanac OG card rendering.
+/// Queries `[day_start_ts, day_end_ts)` directly on `idx_blocks_timestamp`
+/// (~144 rows) rather than scanning every year on that `MM-DD`.
+pub fn query_almanac_day(
+    conn: &Connection,
+    day_start_ts: u64,
+    day_end_ts: u64,
+    year: u32,
+) -> rusqlite::Result<Option<OnThisDayRow>> {
+    let start = day_start_ts.min(i64::MAX as u64) as i64;
+    let end = day_end_ts.min(i64::MAX as u64) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT COUNT(*) as block_count,
+                COALESCE(SUM(tx_count), 0), COALESCE(SUM(total_fees), 0),
+                COALESCE(AVG(size), 0.0), COALESCE(AVG(weight), 0.0),
+                COALESCE(SUM(inscription_count), 0), COALESCE(SUM(runes_count), 0),
+                COALESCE(SUM(segwit_spend_count), 0), COALESCE(SUM(taproot_spend_count), 0),
+                MIN(height), MAX(height),
+                COALESCE(SUM(counterparty_count), 0), COALESCE(SUM(stamps_count), 0)
+         FROM blocks
+         WHERE timestamp >= ?1 AND timestamp < ?2",
+    )?;
+    stmt.query_row(params![start, end], |row| {
+        let block_count = row.get::<_, u64>(0)?;
+        if block_count == 0 {
+            return Ok(None);
+        }
+        Ok(Some((
+            year,
+            block_count,
+            row.get::<_, u64>(1)?,
+            row.get::<_, u64>(2)?,
+            row.get::<_, f64>(3)?,
+            row.get::<_, f64>(4)?,
+            row.get::<_, u64>(5)?,
+            row.get::<_, u64>(6)?,
+            row.get::<_, u64>(7)?,
+            row.get::<_, u64>(8)?,
+            row.get::<_, u64>(9)?,
+            row.get::<_, u64>(10)?,
+            row.get::<_, u64>(11)?,
+            row.get::<_, u64>(12)?,
+        )))
+    })
+}
+
 /// Query top notable transactions confirmed inside a single Almanac day's
 /// block height range `[first_block, last_block]` (uses `idx_notable_confirmed_height`).
 pub fn query_almanac_notable_txs(
@@ -5567,10 +5613,33 @@ pub fn query_notable_top(
         format!("WHERE {}", conditions.join(" AND "))
     };
     let limit_idx = param_idx;
+    // For bounded windows (`since > 0`), prefix indexed sort columns with unary
+    // `+` so SQLite ALWAYS seeks `idx_notable_first_seen (first_seen >= ?1)`
+    // instead of scanning millions of historical rows down `idx_notable_eff_value_usd`
+    // or `idx_notable_dormant_age` looking for recent matches.
+    // Also force `+effective_value_usd DESC` on rare partial-indexed categories
+    // (`quantum_safe`, `tapscript_vm`) even when `since == 0`, so SQLite scans
+    // the tiny partial index instead of 4.5M rows on `idx_notable_eff_value_usd`.
+    let force_partial_index =
+        matches!(notable_type, Some("quantum_safe" | "tapscript_vm"));
+    let effective_order = if since > 0 || force_partial_index {
+        match order_by {
+            "effective_value_usd DESC" => "+effective_value_usd DESC",
+            "effective_value_usd DESC, first_seen DESC" => {
+                "+effective_value_usd DESC, first_seen DESC"
+            }
+            "coin_age_blocks DESC, first_seen DESC" => {
+                "+coin_age_blocks DESC, first_seen DESC"
+            }
+            other => other,
+        }
+    } else {
+        order_by
+    };
     let sql = format!(
         "SELECT {NOTABLE_SELECT_COLS}
          FROM notable_txs {where_clause}
-         ORDER BY {order_by}
+         ORDER BY {effective_order}
          LIMIT ?{limit_idx}"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -5692,7 +5761,7 @@ pub fn query_notable_stats(
         conn.query_row(
             "SELECT txid, effective_value_usd FROM notable_txs
              WHERE first_seen >= ?1
-             ORDER BY effective_value_usd DESC LIMIT 1",
+             ORDER BY +effective_value_usd DESC LIMIT 1",
             params![since as i64],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
         )
@@ -6935,10 +7004,13 @@ pub fn query_empty_blocks_in_range(
     }
     let to_ts = to_ts.min(i64::MAX as u64);
     let cap = limit.clamp(1, 200) as i64;
+    // Prefix timestamp bounds with unary `+` so SQLite ALWAYS uses the partial
+    // index `idx_blocks_empty_height` (ordered by height) instead of scanning
+    // up to 980k rows down `idx_blocks_timestamp` on wide/ALL windows.
     let mut stmt = conn.prepare(
         "SELECT height, timestamp, miner
          FROM blocks
-         WHERE tx_count <= 1 AND timestamp >= ?1 AND timestamp <= ?2
+         WHERE tx_count <= 1 AND +timestamp >= ?1 AND +timestamp <= ?2
          ORDER BY height DESC
          LIMIT ?3",
     )?;
@@ -8470,27 +8542,46 @@ pub fn query_fullness_histogram(
     from_ts: u64,
     to_ts: u64,
 ) -> rusqlite::Result<Vec<(String, u64)>> {
-    let mut stmt = conn.prepare(
-        "SELECT CAST(CASE
-            WHEN weight * 100.0 / 4000000.0 >= 100 THEN 9
-            ELSE weight * 100.0 / 4000000.0 / 10
-         END AS INT) AS bucket, COUNT(*)
-         FROM blocks
-         WHERE timestamp >= ?1 AND timestamp <= ?2
-         GROUP BY bucket
-         ORDER BY bucket ASC",
-    )?;
     let labels = [
         "0-10%", "10-20%", "20-30%", "30-40%", "40-50%", "50-60%", "60-70%",
         "70-80%", "80-90%", "90-100%",
     ];
     let mut result = [0u64; 10];
-    let rows = stmt.query_map(params![from_ts, to_ts], |row| {
+    let full_chain = from_ts == 0 && to_ts >= i64::MAX as u64;
+    let map_row = |row: &rusqlite::Row<'_>| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, u64>(1)?))
-    })?;
-    for (bucket, count) in rows.flatten() {
-        let idx = (bucket as usize).min(9);
-        result[idx] = count;
+    };
+    if full_chain {
+        let mut stmt = conn.prepare(
+            "SELECT CAST(CASE
+                WHEN weight * 100.0 / 4000000.0 >= 100 THEN 9
+                ELSE weight * 100.0 / 4000000.0 / 10
+             END AS INT) AS bucket, COUNT(*)
+             FROM blocks
+             GROUP BY bucket
+             ORDER BY bucket ASC",
+        )?;
+        let rows = stmt.query_map([], map_row)?;
+        for (bucket, count) in rows.flatten() {
+            let idx = (bucket as usize).min(9);
+            result[idx] = count;
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT CAST(CASE
+                WHEN weight * 100.0 / 4000000.0 >= 100 THEN 9
+                ELSE weight * 100.0 / 4000000.0 / 10
+             END AS INT) AS bucket, COUNT(*)
+             FROM blocks
+             WHERE timestamp >= ?1 AND timestamp <= ?2
+             GROUP BY bucket
+             ORDER BY bucket ASC",
+        )?;
+        let rows = stmt.query_map(params![from_ts, to_ts], map_row)?;
+        for (bucket, count) in rows.flatten() {
+            let idx = (bucket as usize).min(9);
+            result[idx] = count;
+        }
     }
     Ok(labels
         .iter()
@@ -8506,33 +8597,61 @@ pub fn query_block_time_histogram(
     from_ts: u64,
     to_ts: u64,
 ) -> rusqlite::Result<Vec<(String, u64)>> {
-    let mut stmt = conn.prepare(
-        "WITH intervals AS (
-            SELECT timestamp - LAG(timestamp) OVER (ORDER BY height) AS gap
-            FROM blocks
-            WHERE timestamp >= ?1 AND timestamp <= ?2
-        )
-        SELECT CAST(CASE
-            WHEN gap IS NULL THEN -1
-            WHEN gap / 60 >= 60 THEN 60
-            ELSE gap / 60
-        END AS INT) AS bucket, COUNT(*)
-        FROM intervals
-        WHERE gap IS NOT NULL AND gap >= 0
-        GROUP BY bucket
-        ORDER BY bucket ASC",
-    )?;
     let mut labels: Vec<String> =
         (0..60).map(|i| format!("{}-{}", i, i + 1)).collect();
     labels.push("60+".to_string());
     let mut result = vec![0u64; 61];
-    let rows = stmt.query_map(params![from_ts, to_ts], |row| {
+    let full_chain = from_ts == 0 && to_ts >= i64::MAX as u64;
+    let map_row = |row: &rusqlite::Row<'_>| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, u64>(1)?))
-    })?;
-    for (bucket, count) in rows.flatten() {
-        if bucket >= 0 {
-            let idx = (bucket as usize).min(60);
-            result[idx] = count;
+    };
+    if full_chain {
+        let mut stmt = conn.prepare(
+            "WITH intervals AS (
+                SELECT timestamp - LAG(timestamp) OVER (ORDER BY height) AS gap
+                FROM blocks
+            )
+            SELECT CAST(CASE
+                WHEN gap IS NULL THEN -1
+                WHEN gap / 60 >= 60 THEN 60
+                ELSE gap / 60
+            END AS INT) AS bucket, COUNT(*)
+            FROM intervals
+            WHERE gap IS NOT NULL AND gap >= 0
+            GROUP BY bucket
+            ORDER BY bucket ASC",
+        )?;
+        let rows = stmt.query_map([], map_row)?;
+        for (bucket, count) in rows.flatten() {
+            if bucket >= 0 {
+                let idx = (bucket as usize).min(60);
+                result[idx] = count;
+            }
+        }
+    } else {
+        let clamped_to = to_ts.min(i64::MAX as u64);
+        let mut stmt = conn.prepare(
+            "WITH intervals AS (
+                SELECT timestamp - LAG(timestamp) OVER (ORDER BY height) AS gap
+                FROM blocks
+                WHERE timestamp >= ?1 AND timestamp <= ?2
+            )
+            SELECT CAST(CASE
+                WHEN gap IS NULL THEN -1
+                WHEN gap / 60 >= 60 THEN 60
+                ELSE gap / 60
+            END AS INT) AS bucket, COUNT(*)
+            FROM intervals
+            WHERE gap IS NOT NULL AND gap >= 0
+            GROUP BY bucket
+            ORDER BY bucket ASC",
+        )?;
+        let rows = stmt.query_map(params![from_ts, clamped_to], map_row)?;
+        for (bucket, count) in rows.flatten() {
+            if bucket >= 0 {
+                let idx = (bucket as usize).min(60);
+                result[idx] = count;
+            }
         }
     }
     Ok(labels.into_iter().zip(result).collect())
@@ -12814,6 +12933,125 @@ mod tests {
             assert!(
                 !joined.contains("SCAN notable_txs"),
                 "template filter must not full-scan notable_txs:\n{joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn almanac_day_and_bounded_lookout_queries_use_targeted_indexes() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let day_start = 1_713_571_200u64; // 2024-04-20T00:00:00Z
+        let day_end = day_start + 86_400;
+        conn.execute(
+            "INSERT INTO blocks (height, hash, timestamp, size, weight, tx_count, total_fees, total_output_value, median_fee_rate, miner, difficulty)
+             VALUES (840000, 'h840000', ?1, 2000000, 3990000, 3050, 3762560000, 500000000000, 1200.0, 'ViaBTC', 86000000000000.0)",
+            params![day_start + 300],
+        )
+        .unwrap();
+
+        let day = query_almanac_day(&conn, day_start, day_end, 2024)
+            .unwrap()
+            .expect("2024-04-20 row");
+        assert_eq!(day.0, 2024);
+        assert_eq!(day.1, 1);
+        assert_eq!(day.2, 3050);
+        assert_eq!(day.10, 840_000);
+        assert_eq!(day.11, 840_000);
+
+        // Verify bounded Almanac query hits idx_blocks_timestamp, never SCAN blocks.
+        let almanac_plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT COUNT(*) FROM blocks WHERE timestamp >= ?1 AND timestamp < ?2",
+            )
+            .unwrap()
+            .query_map(params![day_start as i64, day_end as i64], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let almanac_joined = almanac_plan.join("\n");
+        assert!(
+            almanac_joined.contains("idx_blocks_timestamp"),
+            "almanac day query must use idx_blocks_timestamp:\n{almanac_joined}"
+        );
+
+        // Verify bounded Lookout stats & leaderboard seek idx_notable_first_seen
+        // instead of scanning idx_notable_eff_value_usd across all history.
+        for sql in [
+            "EXPLAIN QUERY PLAN
+             SELECT txid, effective_value_usd FROM notable_txs
+             WHERE first_seen >= 1700000000
+             ORDER BY +effective_value_usd DESC LIMIT 1",
+            "EXPLAIN QUERY PLAN
+             SELECT txid FROM notable_txs
+             WHERE (flags & ~32) != 0 AND first_seen >= 1700000000
+             ORDER BY +effective_value_usd DESC LIMIT 10",
+            "EXPLAIN QUERY PLAN
+             SELECT txid FROM notable_txs
+             WHERE (flags & 1048576) != 0 AND first_seen >= 1700000000
+             ORDER BY +coin_age_blocks DESC, first_seen DESC LIMIT 10",
+        ] {
+            let lines: Vec<String> = conn
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let joined = lines.join("\n");
+            assert!(
+                joined.contains("idx_notable_first_seen")
+                    || joined.contains("idx_notable_flag_dormant"),
+                "bounded Lookout query must seek a first_seen index:\n{joined}"
+            );
+            assert!(
+                !joined.contains("idx_notable_eff_value_usd")
+                    && !joined.contains("idx_notable_dormant_age"),
+                "bounded Lookout query must not scan historical value/age index:\n{joined}"
+            );
+        }
+
+        // Verify rare partial-indexed Lookout ALL queries & Empty Blocks range
+        // queries use their tiny partial indexes rather than scanning millions
+        // of rows down idx_notable_eff_value_usd or idx_blocks_timestamp.
+        for (sql, expected_idx) in [
+            (
+                "EXPLAIN QUERY PLAN
+                 SELECT txid FROM notable_txs
+                 WHERE (flags & 4194304) != 0
+                 ORDER BY +effective_value_usd DESC, first_seen DESC LIMIT 10",
+                "idx_notable_flag_quantum_safe",
+            ),
+            (
+                "EXPLAIN QUERY PLAN
+                 SELECT txid FROM notable_txs
+                 WHERE (flags & 67108864) != 0
+                 ORDER BY +effective_value_usd DESC, first_seen DESC LIMIT 10",
+                "idx_notable_flag_tapscript_vm",
+            ),
+            (
+                "EXPLAIN QUERY PLAN
+                 SELECT height, timestamp, miner FROM blocks
+                 WHERE tx_count <= 1 AND +timestamp >= 0 AND +timestamp <= 4000000000
+                 ORDER BY height DESC LIMIT 50",
+                "idx_blocks_empty_height",
+            ),
+        ] {
+            let lines: Vec<String> = conn
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let joined = lines.join("\n");
+            assert!(
+                joined.contains(expected_idx),
+                "expected partial index {expected_idx}:\n{joined}"
             );
         }
     }

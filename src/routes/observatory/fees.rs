@@ -172,12 +172,31 @@ pub fn FeeChartsPage() -> impl IntoView {
             description="Transaction fees earned by miners and the block reward breakdown"
             seo_text="Track how Bitcoin miners are compensated. Total fees per block show the demand for block space in real time, while the subsidy versus fees breakdown reveals the long-term transition from block reward to fee-based security as each halving cuts the subsidy in half."
         >
-            // Error overlay
-            {move || match dashboard_data.get() {
-                Some((_, Err(_))) => Some(view! {
-                    <DataLoadError on_retry=Callback::new(move |_| dashboard_data.refetch())/>
-                }),
-                _ => None,
+            // Error overlay (only for the active window)
+            {move || {
+                let want = (
+                    range.get(),
+                    state.custom_from.get(),
+                    state.custom_to.get(),
+                );
+                let dash_err = matches!(
+                    dashboard_data.get(),
+                    Some((ref stamp, Err(_))) if *stamp == want
+                );
+                let ext_err = matches!(
+                    extended_res.get(),
+                    Some((ref stamp, Err(ref msg))) if *stamp == want && !msg.is_empty()
+                );
+                (dash_err || ext_err).then(|| view! {
+                    <DataLoadError on_retry=Callback::new(move |_| {
+                        if dash_err {
+                            dashboard_data.refetch();
+                        }
+                        if ext_err {
+                            extended_res.refetch();
+                        }
+                    })/>
+                })
             }}
 
             <div class="space-y-10">

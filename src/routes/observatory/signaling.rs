@@ -306,7 +306,6 @@ pub fn SignalingPage() -> impl IntoView {
         }
     });
 
-    let (bip_method, set_bip_method) = signal("locktime".to_string());
     let (period_offset, set_period_offset) = signal(0u64);
     let (selected_history_id, set_selected_history_id) =
         signal("taproot".to_string());
@@ -322,25 +321,24 @@ pub fn SignalingPage() -> impl IntoView {
     });
 
     let signaling_data = LocalResource::new(move || {
-        let method = bip_method.get();
         let offset = period_offset.get();
         async move {
             let stats = super::helpers::fetch_stats_summary_cached().await?;
             let bit = 0u32;
+            let method = "locktime".to_string();
 
             let current_period = stats.max_height / 2016;
             let target_period = current_period.saturating_sub(offset);
             let period_start = target_period * 2016;
             let period_end = (period_start + 2015).min(stats.max_height);
 
-            let blocks_result =
-                fetch_signaling(bit, method.clone(), period_start, period_end)
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-            let periods = fetch_signaling_periods(bit, method.clone())
-                .await
-                .map_err(|e| e.to_string())?;
+            let (blocks_res, periods_res) = super::helpers::join2(
+                fetch_signaling(bit, method.clone(), period_start, period_end),
+                fetch_signaling_periods(bit, method),
+            )
+            .await;
+            let blocks_result = blocks_res.map_err(|e| e.to_string())?;
+            let periods = periods_res.map_err(|e| e.to_string())?;
 
             Ok::<_, String>((
                 blocks_result,
@@ -349,7 +347,6 @@ pub fn SignalingPage() -> impl IntoView {
                 period_end,
                 current_period,
                 target_period,
-                method,
             ))
         }
     });
@@ -369,12 +366,20 @@ pub fn SignalingPage() -> impl IntoView {
             .unwrap_or_default()
     });
 
+    let proposal_count = PROPOSALS.len();
+    let meta_desc = format!(
+        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361)."
+    );
+    let social_desc = format!(
+        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to {proposal_count} active consensus proposals."
+    );
+
     view! {
         <Title text="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"/>
-        <Meta name="description" content="Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to 9 active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361)."/>
+        <Meta name="description" content=meta_desc/>
         <crate::extras::schema::SocialMeta
             title="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"
-            description="Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to 9 active consensus proposals."
+            description=social_desc
             url="https://www.wehodlbtc.com/observatory/horizon"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/horizon"/>
@@ -442,7 +447,16 @@ pub fn SignalingPage() -> impl IntoView {
                     }
                 >
                     "Activation History"
-                    <span class="text-[11px] font-mono text-white/60">"8"</span>
+                    <span class="text-[11px] font-mono text-white/60">
+                        {move || {
+                            history_res.with(|opt| {
+                                opt.as_ref()
+                                    .and_then(|r| r.as_ref().ok())
+                                    .map(|v| v.len().to_string())
+                                    .unwrap_or_else(|| "8".to_string())
+                            })
+                        }}
+                    </span>
                 </button>
                 <button
                     id="horizon-tab-proposals"
@@ -568,28 +582,11 @@ pub fn SignalingPage() -> impl IntoView {
                 </Suspense>
             </div>
 
-            // BIP-54 selector + Period navigator
+            // BIP-54 tracker header + Period navigator
             <div class="flex flex-col sm:flex-row items-center justify-between gap-4 mb-5">
-                <div class="relative inline-block">
-                    <select
-                        aria-label="Live compatibility tracker"
-                        class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-sm border border-white/15 rounded-xl pl-3 pr-8 py-2 cursor-pointer focus:outline-none focus:border-[#f7931a]/50 transition-colors"
-                        prop:value=move || bip_method.get()
-                        on:change=move |ev| {
-                            use wasm_bindgen::JsCast;
-                            if let Some(t) = ev.target() {
-                                if let Ok(s) = t.dyn_into::<leptos::web_sys::HtmlSelectElement>() {
-                                    set_bip_method.set(s.value());
-                                    set_period_offset.set(0);
-                                }
-                            }
-                        }
-                    >
-                        <option class="bg-[#0a1a2e] text-white" value="locktime" selected>"BIP-54: Consensus Cleanup (Coinbase Locktime)"</option>
-                    </select>
-                    <svg class="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
-                    </svg>
+                <div class="inline-flex items-center gap-2 bg-[#0a1a2e] text-white/90 text-sm font-medium border border-white/15 rounded-xl px-3.5 py-2">
+                    <span class="w-2 h-2 rounded-full bg-[#f7931a]"></span>
+                    <span>"BIP-54: Consensus Cleanup (Coinbase Locktime)"</span>
                 </div>
 
                 <div class="flex items-center gap-3">
@@ -644,11 +641,7 @@ pub fn SignalingPage() -> impl IntoView {
                 {move || {
                     signaling_data.get().map(|result| {
                         match result {
-                            Ok(((ref blocks, ref period_stats), ref periods, p_start, p_end, _current_p, _target_p, ref data_method)) => {
-                                if bip_method.get() != *data_method {
-                                    return view! { <SignalingSkeleton/> }.into_any();
-                                }
-                                let is_locktime = data_method == "locktime";
+                            Ok(((ref blocks, ref period_stats), ref periods, p_start, p_end, _current_p, _target_p)) => {
                                 let threshold = 95.0;
                                 let mined = period_stats.total_blocks;
                                 let is_current = period_offset.get() == 0;
@@ -685,7 +678,7 @@ pub fn SignalingPage() -> impl IntoView {
                                     let signaled = b.signaled;
                                     let color = if signaled { "bg-green-500/75" } else { "bg-red-500/35" };
                                     let marker = if signaled { "\u{2713}" } else { "\u{2717}" };
-                                    let sig_label = if is_locktime { if signaled { "compatible" } else { "not compatible" } } else if signaled { "signaled" } else { "not signaled" };
+                                    let sig_label = if signaled { "compatible" } else { "not compatible" };
                                     let label = format!("Block {} by {}, {}", b.height, b.miner, sig_label);
                                     let title = format!("#{} | {}{}", b.height, b.miner, if signaled { " \u{2713}" } else { "" });
                                     let h = b.height;
@@ -726,7 +719,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                     </div>
                                                     <div class="mb-2">
                                                         <div class="flex items-center justify-between mb-1">
-                                                            <span class="text-[11px] text-white/70">{if is_locktime { "Compatibility" } else { "Signaling" }}</span>
+                                                            <span class="text-[11px] text-white/70">"Compatibility"</span>
                                                             <span class="text-[11px] text-white/75 font-mono">{format!("{} / {} blocks", format_number(period_stats.signaled_count), format_number(mined))}</span>
                                                         </div>
                                                         <div class="h-2.5 bg-white/10 rounded-full overflow-hidden">
@@ -819,8 +812,8 @@ pub fn SignalingPage() -> impl IntoView {
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                                                 <h3 class="text-sm text-white font-semibold">"Block Grid (click any block to inspect)"</h3>
                                                 <div class="flex items-center gap-3 text-[11px] text-white/75">
-                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-green-500/75"></span>{if is_locktime { "Compatible" } else { "Signaled" }}</span>
-                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-red-500/35"></span>{if is_locktime { "Not compatible" } else { "Not signaled" }}</span>
+                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-green-500/75"></span>"Compatible"</span>
+                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-red-500/35"></span>"Not compatible"</span>
                                                 </div>
                                             </div>
                                             <div class="flex flex-wrap gap-1">

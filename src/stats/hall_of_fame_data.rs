@@ -315,8 +315,8 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
     HallOfFameEntry {
         slug: "highest-fee-block",
         title: "Highest Fee Block (291.5 BTC)",
-        // DB: height 409008, total_fees 29,153,275,103 sats, 1,962 txs, miner CKPool
-        description: "Block 409,008 collected 291.5 BTC in fees, by far the highest ever. This was caused by a single transaction paying 29.1 billion sats (14.8 million sat/vB), almost certainly an accidental fat-finger fee. Mined by CKPool.",
+        // DB: height 409008, total_fees 29,153,275,103 sats, 1,962 txs, miner BitClub
+        description: "Block 409,008 collected 291.5 BTC in fees, by far the highest ever. This was caused by a single transaction paying 29.1 billion sats (14.8 million sat/vB), almost certainly an accidental fat-finger fee. Mined by BitClub.",
         short_context: Some("Block 409,008 collected 291.5 BTC in fees, almost all of it from one transaction paying 14.8 million sat/vB by mistake"),
         almanac: true,
         category: Records,
@@ -1033,9 +1033,9 @@ pub const HALL_OF_FAME: &[HallOfFameEntry] = &[
     },
     HallOfFameEntry {
         slug: "btc-ath-126k",
-        title: "BTC ATH ~$126,000",
-        description: "The current all-time high. Bitcoin's market capitalisation passed $2.5 trillion.",
-        short_context: Some("The current all-time high. Bitcoin's market cap surpassed $2.5 trillion"),
+        title: "BTC Reaches ~$126,000",
+        description: "Bitcoin reached a new high near $126,000, pushing total market capitalization past $2.5 trillion.",
+        short_context: Some("Bitcoin reached a new high near $126,000 as total market cap surpassed $2.5 trillion"),
         almanac: true,
         category: Milestones,
         date: "2025-10-06",

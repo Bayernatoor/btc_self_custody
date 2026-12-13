@@ -145,6 +145,12 @@ impl TestApp {
             Duration::from_secs(3600),
             &[CacheTag::OnNewBlock],
         );
+        let cumulative_size_cache = cb.cache_with_capacity::<(bool, u64), u64>(
+            "cumulative_size",
+            Duration::from_secs(3600),
+            &[CacheTag::OnNewBlock],
+            Some(256),
+        );
         let mining_price_cache = cb
             .cache::<(u64, u64), types::MiningPriceSummary>(
                 "mining_price",
@@ -267,6 +273,7 @@ impl TestApp {
             empty_blocks_monthly_cache,
             empty_blocks_by_pool_cache,
             quantum_safe_count_cache,
+            cumulative_size_cache,
             heartbeat_tx,
             heartbeat_store,
             heartbeat_blocks: Default::default(),
@@ -3551,4 +3558,91 @@ async fn og_social_proof_cards_serve_valid_png_svg_and_404_for_unknown() {
         )
         .await;
     assert_eq!(blk_miss.status(), StatusCode::NOT_FOUND);
+
+    // 6. Almanac year proof card -> 200 PNG & SVG for seeded date, 404 for empty year, 400 for invalid date
+    let alm_ok = app
+        .send(
+            Request::builder()
+                .uri("/og/almanac/04-20-2024.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(alm_ok.status(), StatusCode::OK);
+    let alm_png = to_bytes(alm_ok.into_body(), 2 * 1024 * 1024).await.unwrap();
+    assert_eq!(&alm_png[0..8], b"\x89PNG\r\n\x1a\n");
+
+    let alm_svg_resp = app
+        .send(
+            Request::builder()
+                .uri("/og/almanac/04-20-2024.svg")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(alm_svg_resp.status(), StatusCode::OK);
+    let alm_svg = String::from_utf8(
+        to_bytes(alm_svg_resp.into_body(), 512 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(alm_svg.contains("April 20, 2024"));
+    assert!(alm_svg.contains("Fourth Halving"));
+
+    let alm_miss = app
+        .send(
+            Request::builder()
+                .uri("/og/almanac/04-20-2009.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(alm_miss.status(), StatusCode::NOT_FOUND);
+
+    let alm_bad = app
+        .send(
+            Request::builder()
+                .uri("/og/almanac/not-a-date.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(alm_bad.status(), StatusCode::BAD_REQUEST);
+
+    // 7. Early-2010 Almanac card (Pizza Day, before Aug 2010 price table) uses historical fallback price
+    {
+        let conn = app.state.db.get().unwrap();
+        let pizza_ts = chrono::NaiveDate::from_ymd_opt(2010, 5, 22)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp() as u64;
+        conn.execute(
+            "INSERT INTO blocks (height, hash, timestamp, size, weight, tx_count, total_fees, total_output_value, median_fee_rate, miner, difficulty)
+             VALUES (57043, 'pizza57043', ?1, 2000, 8000, 12, 0, 1000000000000, 0.0, 'Unknown', 1.0)",
+            rusqlite::params![pizza_ts],
+        )
+        .unwrap();
+    }
+    let pizza_svg_resp = app
+        .send(
+            Request::builder()
+                .uri("/og/almanac/05-22-2010.svg")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(pizza_svg_resp.status(), StatusCode::OK);
+    let pizza_svg = String::from_utf8(
+        to_bytes(pizza_svg_resp.into_body(), 512 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(pizza_svg.contains("May 22, 2010"));
+    assert!(pizza_svg.contains("$0.0040"));
 }

@@ -2552,7 +2552,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 class="group block bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-2xl p-3.5 xl:p-5 transition-colors"
             >
                 <div class="flex items-center justify-between text-sm font-semibold text-white group-hover:text-[#f7931a] transition-colors mb-1.5">
-                    <span>"77 Charts & Archives"</span>
+                    <span>{format!("{} Charts & Archives", crate::stats::charts::registry::CHARTS.len())}</span>
                     <span class="text-xs text-white/65 group-hover:text-[#f7931a]">"\u{2192}"</span>
                 </div>
                 <p class="text-xs text-white/75 leading-relaxed">

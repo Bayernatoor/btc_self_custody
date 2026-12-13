@@ -213,8 +213,8 @@ pub fn ObservatoryPage() -> impl IntoView {
                                 href="/observatory/charts/network"
                                 class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-[#f7931a]/15 border border-white/15 hover:border-[#f7931a]/55 text-xs font-medium text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors whitespace-nowrap"
                             >
-                                <span class="sm:hidden">"75+ Charts \u{2192}"</span>
-                                <span class="hidden sm:inline">"Explore 75+ Charts \u{2192}"</span>
+                                <span class="sm:hidden">{format!("{} Charts \u{2192}", crate::stats::charts::registry::CHARTS.len())}</span>
+                                <span class="hidden sm:inline">{format!("Explore {} Charts \u{2192}", crate::stats::charts::registry::CHARTS.len())}</span>
                             </a>
                             <a
                                 href="/observatory/almanac"

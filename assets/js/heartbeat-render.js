@@ -902,10 +902,11 @@ function runIntro(_hb, dt, now, w) {
     var elapsed = now - it.start;
     if (it.phase === 'hold') {
         // Keep the whole mempool framed while bricks stream in; wait until both
-        // INTRO_HOLD_SECS has elapsed and any chunked snapshot placement has
-        // finished on slower mobile devices before starting the zoom glide.
+        // INTRO_HOLD_SECS has elapsed, any chunked snapshot placement has
+        // finished, and the right-edge raining cascade has settled on mobile.
         _hb.viewOffset = _hb.virtualX - (w * HEAD_POSITION_FRAC) / _hb.zoom;
-        if (elapsed >= INTRO_HOLD_SECS && !_hb._pendingSnapshot) {
+        var minZoomStart = _hb._introMinZoomStart || 0;
+        if (elapsed >= INTRO_HOLD_SECS && !_hb._pendingSnapshot && now >= minZoomStart) {
             it.phase = 'zoom';
             it.start = now;
             it.fromZoom = _hb.zoom;
@@ -2004,9 +2005,13 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     var revealEnd = typeof seg._revealLineEnd === 'number' ? seg._revealLineEnd : Infinity;
 
     resetColorPool(_poolDimmed);
+    resetColorPool(_poolLow);
+    resetColorPool(_poolMid);
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
     _poolSpotHalos.len = 0;
+
+    var baseDropLod = Math.min(145, Math.max(105, baseline * 0.36));
 
     if (rf > 0) {
         if (seg._colBlips && seg._colBlips.size > 0) {
@@ -2023,26 +2028,15 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var summary = getColumnLodSummary(col);
                 if (summary.h <= 0) continue;
 
-                // Staggered first-load / carry cascade: only apply whole-column
-                // sky-drop while the ENTIRE column is newly entering (no settled
-                // `isDrop === false` bricks and earliest drop brick still within 0.6s).
-                var colFade = 1;
-                if (!summary.hasSettled && summary.minDropTs > 0 && nowSec < summary.minDropTs + 0.6) {
-                    var anyVisible = false;
-                    var visH = 0;
-                    for (var ci = 0; ci < col.length; ci++) {
-                        var cb = col[ci];
-                        if (!cb || cb._removed || cb.fadeStart > 0) continue;
-                        var cAge = nowSec - (cb.timestamp || 0);
-                        if (cb.isDrop !== false && cAge < 0) continue;
-                        anyVisible = true;
-                        var cfi = (cb.isDrop === false || cAge >= 0.6) ? 1 : (cAge / 0.6);
-                        var cTop = (cb.height || cb.brickH || 4) * cfi;
-                        if (cTop > visH) visH = cTop;
-                    }
-                    if (!anyVisible) continue;
-                    colFade = summary.h > 0 ? Math.min(1, visH / summary.h) : 1;
-                }
+                // Staggered left-to-right raining cascade matching desktop's
+                // drawFlatlineBricksBatched: columns stay hidden until their
+                // minDropTs wave arrives, then each fee-band run feathers down
+                // smoothly over 1.15s with soft 2-tier opacity fade-in and zero
+                // mid-flight snap (max stagger 0.60s + 1.15s fall < 1.85s window).
+                var isEntering = !summary.hasSettled
+                    && summary.minDropTs > 0
+                    && nowSec < summary.minDropTs + 1.85;
+                if (isEntering && nowSec < summary.minDropTs) continue;
 
                 var cx = (vgx - viewOffset) * zoom;
                 var pxInt = Math.floor(cx);
@@ -2090,30 +2084,92 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 }
 
                 var runs = summary.runs;
-                var targetPool = dimModeLod
-                    ? (colSpotMatch ? _poolNotable : _poolDimmed)
-                    : _poolSettled;
-                // Entering columns drop down from above instead of extruding upward
-                // from the baseline, matching the falling-brick intro & reveal aesthetic.
-                var dropY = colFade < 1
-                    ? (1 - colFade) * (1 - colFade) * Math.min(140, Math.max(85, baseline * 0.34))
-                    : 0;
-                for (var ri = 0; ri < runs.length; ri += 3) {
-                    var y0 = runs[ri];
-                    var y1 = runs[ri + 1];
-                    var rh = Math.max(1.0, y1 - y0);
-                    pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1 - dropY, colW, rh);
-                }
-                if (spotActive && colSpotMatch) {
-                    pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h - dropY, colW, Math.max(2.0, summary.h));
-                }
-                if (!dimModeLod && hasNotable) {
-                    var nRuns = summary.notableRuns;
-                    for (var ni = 0; ni < nRuns.length; ni += 3) {
-                        var ny0 = nRuns[ni];
-                        var ny1 = nRuns[ni + 1];
-                        var nrh = Math.max(2.0, ny1 - ny0);
-                        pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1 - dropY, colW, nrh);
+                var colHash = ((vgx * 2654435761) >>> 0);
+                var colJitter = (colHash % 100) * 0.0018;
+                var heightVar = 0.72 + ((colHash >>> 8) % 100) * 0.0056;
+                var invSummaryH = 1 / Math.max(1, summary.h);
+
+                if (!isEntering) {
+                    var targetPool = dimModeLod
+                        ? (colSpotMatch ? _poolNotable : _poolDimmed)
+                        : _poolSettled;
+                    for (var ri = 0; ri < runs.length; ri += 3) {
+                        var y0 = runs[ri];
+                        var y1 = runs[ri + 1];
+                        var rh = Math.max(1.0, y1 - y0);
+                        pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1, colW, rh);
+                    }
+                    if (spotActive && colSpotMatch) {
+                        pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h, colW, Math.max(2.0, summary.h));
+                    }
+                    if (!dimModeLod && hasNotable) {
+                        var nRuns = summary.notableRuns;
+                        for (var ni = 0; ni < nRuns.length; ni += 3) {
+                            var ny0 = nRuns[ni];
+                            var ny1 = nRuns[ni + 1];
+                            var nrh = Math.max(2.0, ny1 - ny0);
+                            pushColorRect(_poolNotable, nRuns[ni + 2], cx - colW * 0.5, baseline - ny1, colW, nrh);
+                        }
+                    }
+                } else {
+                    var dropHeightCol = baseDropLod * heightVar;
+                    var maxVisDropY = 0;
+                    var anyRunShown = false;
+                    for (var eri = 0; eri < runs.length; eri += 3) {
+                        var ey0 = runs[eri];
+                        var ey1 = runs[eri + 1];
+                        var runDelay = (ey0 * invSummaryH) * 0.42 + colJitter;
+                        var runAge = nowSec - (summary.minDropTs + runDelay);
+                        if (runAge < 0) continue;
+                        anyRunShown = true;
+                        var runDropY = 0;
+                        var runPool;
+                        if (runAge < 1.15) {
+                            var rFade = runAge / 1.15;
+                            var rInv = 1 - rFade;
+                            var rEase = Math.pow(rInv, 2.2);
+                            var rBounce = rFade > 0.80
+                                ? Math.sin((rFade - 0.80) * (Math.PI / 0.20)) * 0.07 * 0.05
+                                : 0;
+                            runDropY = (rEase + rBounce) * dropHeightCol;
+                            if (dimModeLod) {
+                                runPool = colSpotMatch ? _poolNotable : _poolDimmed;
+                            } else if (rFade < 0.16) {
+                                runPool = _poolLow;
+                            } else if (rFade < 0.38) {
+                                runPool = _poolMid;
+                            } else {
+                                runPool = _poolSettled;
+                            }
+                        } else {
+                            runPool = dimModeLod
+                                ? (colSpotMatch ? _poolNotable : _poolDimmed)
+                                : _poolSettled;
+                        }
+                        if (runDropY > maxVisDropY) maxVisDropY = runDropY;
+                        var erh = Math.max(1.0, ey1 - ey0);
+                        pushColorRect(runPool, runs[eri + 2], cx - colW * 0.5, baseline - ey1 - runDropY, colW, erh);
+                    }
+                    if (anyRunShown && spotActive && colSpotMatch) {
+                        pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h - maxVisDropY, colW, Math.max(2.0, summary.h));
+                    }
+                    if (!dimModeLod && hasNotable) {
+                        var enRuns = summary.notableRuns;
+                        for (var eni = 0; eni < enRuns.length; eni += 3) {
+                            var eny0 = enRuns[eni];
+                            var eny1 = enRuns[eni + 1];
+                            var nDelay = (eny0 * invSummaryH) * 0.42 + colJitter;
+                            var nAge = nowSec - (summary.minDropTs + nDelay);
+                            if (nAge < 0) continue;
+                            var nDropY = 0;
+                            if (nAge < 1.45) {
+                                var nFade = nAge / 1.45;
+                                var nInv = 1 - nFade;
+                                nDropY = Math.pow(nInv, 2.2) * dropHeightCol * 1.15;
+                            }
+                            var enrh = Math.max(2.0, eny1 - eny0);
+                            pushColorRect(_poolNotable, enRuns[eni + 2], cx - colW * 0.5, baseline - eny1 - nDropY, colW, enrh);
+                        }
                     }
                 }
             }
@@ -2164,6 +2220,8 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         if (dimModeLod) {
             flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
         } else {
+            flushColorPool(ctx, _poolLow, (0.20 * rf).toFixed(2));
+            flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
             flushColorPool(ctx, _poolSettled, (SEAMLESS_SETTLED_ALPHA * rf).toFixed(2));
         }
         flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));

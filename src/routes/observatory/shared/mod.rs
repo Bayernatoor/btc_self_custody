@@ -235,18 +235,7 @@ pub fn ChartSettingsPanel() -> impl IntoView {
     let location = use_location();
     let hide = Signal::derive(move || {
         let path = location.pathname.get();
-        path == "/observatory"
-            || path == "/observatory/logbook"
-            || path == "/observatory/almanac"
-            || path == "/observatory/archives"
-            || path == "/observatory/heartbeat"
-            || path == "/observatory/lookout"
-            || path == "/observatory/horizon"
-            || path == "/observatory/signaling"
-            || path == "/observatory/learn"
-            || path == "/observatory/learn/methodology"
-            || path == "/observatory/learn/protocols"
-            || path.starts_with("/observatory/chart/")
+        !path.starts_with("/observatory/charts/")
     });
 
     view! {
@@ -558,13 +547,14 @@ pub fn ObservatoryNav() -> impl IntoView {
 
     let location = use_location();
 
-    // Check if any chart category tab is active (shows the left-aligned Row 2 sub-bar).
+    // Check if any chart category or solo chart page is active (shows the Row 2 sub-bar).
     let on_charts = Signal::derive({
         let chart_prefixes: Vec<String> =
             charts.iter().map(|(h, _)| h.to_string()).collect();
         move || {
             let path = location.pathname.get();
             chart_prefixes.iter().any(|p| path.starts_with(p))
+                || path.starts_with("/observatory/chart/")
         }
     });
 
@@ -906,7 +896,16 @@ pub fn ObservatoryNav() -> impl IntoView {
                                 href=href
                                 class=move || {
                                     let path = location.pathname.get();
-                                    let active = path.starts_with(&href_str);
+                                    let active = path.starts_with(&href_str)
+                                        || path
+                                            .strip_prefix("/observatory/chart/")
+                                            .map(|s| s.trim_end_matches('/'))
+                                            .and_then(|slug| {
+                                                crate::stats::charts::registry::find(slug)
+                                            })
+                                            .is_some_and(|meta| {
+                                                meta.category.page_path() == href_str
+                                            });
                                     if active {
                                         "text-[13px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a]/75 pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
                                     } else {

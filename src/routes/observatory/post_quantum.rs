@@ -490,7 +490,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                     option=pq_stock_option
                 />
 
-                <div class="rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
+                <div id="card-chart-snapshot-era" class="rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
                     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <h3 class="text-base sm:text-lg font-semibold text-white">
                             "Exposed Bitcoin by the Year It Was Created"
@@ -508,7 +508,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                     </ChartNote>
                 </div>
 
-                <div class="rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
+                <div id="card-chart-snapshot-composition" class="rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
                     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <h3 class="text-base sm:text-lg font-semibold text-white">
                             "The UTXO Set by Output Type"

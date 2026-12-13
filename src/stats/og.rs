@@ -840,6 +840,284 @@ pub fn render_block_card_svg(b: &db::FullBlockRow) -> String {
     )
 }
 
+/// Strip simple inline HTML tags (such as `<a href=...>` links in curated
+/// Archives `short_context`) while preserving bare `<` comparisons like `< 1 sat/vB`.
+pub fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let next = bytes.get(i + 1).copied();
+            if next.is_some_and(|c| c.is_ascii_alphabetic() || c == b'/') {
+                if let Some(rel_end) = input[i + 1..].find('>') {
+                    i = i + 1 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Format BTC with thousands commas on the integer part and 4 decimal places.
+fn fmt_btc_commas_4(btc: f64) -> String {
+    let rounded = (btc * 10_000.0).round() as u64;
+    let whole = rounded / 10_000;
+    let frac = rounded % 10_000;
+    format!("{}.{:04} BTC", fmt_int_commas(whole), frac)
+}
+
+/// Parse an Almanac OG card stem `"MM-DD-YYYY"` (e.g. `"12-12-2010"`) into
+/// validated `(month, day, year)` with `2009-01-03 <= date <= today` and
+/// strictly ASCII digits (rejecting `+`-prefixed numbers and far-future dates).
+pub fn parse_almanac_og_stem(stem: &str) -> Option<(u32, u32, u32)> {
+    let b = stem.as_bytes();
+    if b.len() != 10
+        || b[2] != b'-'
+        || b[5] != b'-'
+        || !b[0..2].iter().all(u8::is_ascii_digit)
+        || !b[3..5].iter().all(u8::is_ascii_digit)
+        || !b[6..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let month: u32 = stem[0..2].parse().ok()?;
+    let day: u32 = stem[3..5].parse().ok()?;
+    let year: u32 = stem[6..10].parse().ok()?;
+    let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
+    let genesis = chrono::NaiveDate::from_ymd_opt(2009, 1, 3)?;
+    let today = chrono::Utc::now().date_naive();
+    if date < genesis || date > today {
+        return None;
+    }
+    Some((month, day, year))
+}
+
+/// Data assembled for rendering a single-year Almanac Social Proof Card.
+pub struct AlmanacCardData {
+    pub month: u32,
+    pub day: u32,
+    pub year: u32,
+    pub block_count: u64,
+    pub total_tx: u64,
+    pub total_fees: u64,
+    pub avg_weight_util: f64,
+    pub first_block: u64,
+    pub last_block: u64,
+    pub price_usd: f64,
+    pub event_title: Option<String>,
+    pub event_context: Option<String>,
+}
+
+/// Render a 1200x630 dark Observatory SVG social proof card for a specific
+/// Almanac year card (`/observatory/almanac?date=MM-DD&year=YYYY`).
+pub fn render_almanac_card_svg(d: &AlmanacCardData) -> String {
+    let date_label =
+        chrono::NaiveDate::from_ymd_opt(d.year as i32, d.month, d.day)
+            .map(|dt| dt.format("%B %-d, %Y").to_string())
+            .unwrap_or_else(|| {
+                format!("{:02}-{:02}-{}", d.month, d.day, d.year)
+            });
+    let date_pill =
+        chrono::NaiveDate::from_ymd_opt(d.year as i32, d.month, d.day)
+            .map(|dt| dt.format("%b %-d, %Y").to_string().to_ascii_uppercase())
+            .unwrap_or_else(|| format!("{}", d.year));
+
+    let bitcoin_age = d.year.saturating_sub(2009);
+    let age_pill = if bitcoin_age == 0 {
+        "GENESIS YEAR".to_string()
+    } else {
+        format!("YEAR {bitcoin_age}")
+    };
+
+    let block_range = if d.first_block == d.last_block {
+        format!("Block #{}", fmt_int_commas(d.first_block))
+    } else {
+        format!(
+            "Blocks #{} - #{}",
+            fmt_int_commas(d.first_block),
+            fmt_int_commas(d.last_block)
+        )
+    };
+
+    let fees_btc = d.total_fees as f64 / 100_000_000.0;
+    let fees_str = fmt_btc_commas_4(fees_btc);
+    let price_str = if d.price_usd >= 1.0 {
+        format!("${}", fmt_int_commas(d.price_usd.round() as u64))
+    } else if d.price_usd > 0.0 {
+        format!("${:.4}", d.price_usd)
+    } else {
+        "Pre-market".to_string()
+    };
+
+    let supply = super::types::calc_supply(d.last_block);
+    let supply_str = format!("{} BTC", fmt_int_commas(supply.round() as u64));
+    let mcap_sub = if d.price_usd > 0.0 {
+        let mcap = supply * d.price_usd;
+        if mcap >= 1e12 {
+            format!("${:.2}T market cap", mcap / 1e12)
+        } else if mcap >= 1e9 {
+            format!("${:.1}B market cap", mcap / 1e9)
+        } else if mcap >= 1e6 {
+            format!("${:.0}M market cap", mcap / 1e6)
+        } else {
+            format!("${} market cap", fmt_int_commas(mcap.round() as u64))
+        }
+    } else {
+        "Before exchange pricing".to_string()
+    };
+
+    let era = d.last_block / 210_000;
+    let subsidy_sats = if era >= 64 {
+        0u64
+    } else {
+        5_000_000_000u64 >> era
+    };
+    let subsidy = subsidy_sats as f64 / 1e8;
+    let subsidy_fmt = format!("{subsidy:.8}");
+    let subsidy_trimmed =
+        subsidy_fmt.trim_end_matches('0').trim_end_matches('.');
+    let subsidy_str = format!("{subsidy_trimmed} BTC");
+    let fullness_sub = format!("{:.0}% avg block fullness", d.avg_weight_util);
+
+    let blocks_val = xml_escape(&fmt_int_commas(d.block_count));
+    let txs_val = xml_escape(&fmt_int_commas(d.total_tx));
+    let fees_val = xml_escape(&fees_str);
+    let price_val = xml_escape(&price_str);
+    let mcap_val = xml_escape(&mcap_sub);
+    let supply_val = xml_escape(&supply_str);
+    let subsidy_val = xml_escape(&subsidy_str);
+    let fullness_val = xml_escape(&fullness_sub);
+
+    let title_esc = xml_escape(&date_label);
+    let range_esc = xml_escape(&block_range);
+    let age_esc = xml_escape(&age_pill);
+    let date_pill_esc = xml_escape(&date_pill);
+    let footer_left = xml_escape(&format!(
+        "wehodlbtc.com/observatory/almanac?date={:02}-{:02}&year={}",
+        d.month, d.day, d.year
+    ));
+
+    let age_w = (age_pill.chars().count() as u32 * 10 + 30).max(96);
+    let date_w = (date_pill.chars().count() as u32 * 10 + 30).max(116);
+    let date_x = 1136 - date_w;
+    let age_x = date_x - age_w - 12;
+
+    // Event banner when this date/year has a curated Archives milestone.
+    let (event_svg, row1_y, row2_y, tile_h) = if let Some(ref ev_title) =
+        d.event_title
+    {
+        let ev_t = xml_escape(&truncate_chars(ev_title, 62));
+        let ev_c = d
+            .event_context
+            .as_deref()
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        let ev_c_esc = xml_escape(&truncate_chars(&ev_c, 108));
+        let banner = format!(
+            r##"<rect x="64" y="190" width="1072" height="86" rx="14" fill="rgba(247,147,26,0.12)" stroke="rgba(247,147,26,0.42)" stroke-width="1.2"/>
+<circle cx="92" cy="222" r="6" fill="#f7931a"/>
+<text x="110" y="229" fill="#f7931a" font-size="23" font-family="Questrial">{ev_t}</text>
+<text x="110" y="259" fill="rgba(255,255,255,0.85)" font-size="16" font-family="Questrial">{ev_c_esc}</text>"##
+        );
+        (banner, 294u32, 418u32, 110u32)
+    } else {
+        (String::new(), 218u32, 376u32, 138u32)
+    };
+
+    let lbl1_y = row1_y + 30;
+    let val1_y = row1_y + if tile_h > 120 { 82 } else { 74 };
+    let sub1_y = row1_y + if tile_h > 120 { 114 } else { 98 };
+
+    let lbl2_y = row2_y + 30;
+    let val2_y = row2_y + if tile_h > 120 { 82 } else { 74 };
+    let sub2_y = row2_y + if tile_h > 120 { 114 } else { 98 };
+
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<defs>
+  <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#071422"/>
+    <stop offset="100%" stop-color="#0c243d"/>
+  </linearGradient>
+  <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#f7931a"/>
+    <stop offset="65%" stop-color="#f7931a" stop-opacity="0.55"/>
+    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+  </linearGradient>
+  <clipPath id="cardClip">
+    <rect x="28" y="24" width="1144" height="582" rx="22"/>
+  </clipPath>
+</defs>
+<rect width="1200" height="630" fill="url(#bgGrad)"/>
+<rect x="28" y="24" width="1144" height="582" rx="22" fill="#0d2137"/>
+<rect x="28" y="24" width="1144" height="4" fill="url(#topAccent)" clip-path="url(#cardClip)"/>
+<rect x="28" y="24" width="1144" height="582" rx="22" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+
+<!-- Brand Header -->
+<circle cx="72" cy="70" r="6" fill="#f7931a"/>
+<text x="90" y="76" fill="#f7931a" font-size="18" font-family="Questrial" letter-spacing="2">WE HODL BTC</text>
+<text x="235" y="76" fill="rgba(255,255,255,0.45)" font-size="18" font-family="Questrial">/</text>
+<text x="255" y="76" fill="rgba(255,255,255,0.88)" font-size="18" font-family="Questrial" letter-spacing="1.2">THE BITCOIN ALMANAC</text>
+
+<!-- Pills -->
+<rect x="{age_x}" y="52" width="{age_w}" height="32" rx="16" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+<text x="{}" y="73" fill="rgba(255,255,255,0.90)" font-size="13" font-family="Questrial" text-anchor="middle">{age_esc}</text>
+<rect x="{date_x}" y="52" width="{date_w}" height="32" rx="16" fill="rgba(247,147,26,0.16)" stroke="rgba(247,147,26,0.50)" stroke-width="1"/>
+<text x="{}" y="73" fill="#f7931a" font-size="13" font-family="Questrial" text-anchor="middle">{date_pill_esc}</text>
+
+<!-- Date Title & Block Range -->
+<text x="64" y="142" fill="#ffffff" font-size="46" font-family="Questrial">{title_esc}</text>
+<text x="64" y="174" fill="rgba(255,255,255,0.72)" font-size="18" font-family="Questrial">{range_esc}  |  UTC calendar day</text>
+
+{event_svg}
+
+<!-- Row 1: Blocks, Transactions, Fees -->
+<rect x="64" y="{row1_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="86" y="{lbl1_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">BLOCKS MINED</text>
+<text x="86" y="{val1_y}" fill="#ffffff" font-size="34" font-family="Questrial">{blocks_val}</text>
+<text x="86" y="{sub1_y}" fill="rgba(255,255,255,0.55)" font-size="13" font-family="Questrial">Confirmed on this UTC day</text>
+
+<rect x="428" y="{row1_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="450" y="{lbl1_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">TRANSACTIONS</text>
+<text x="450" y="{val1_y}" fill="#ffffff" font-size="34" font-family="Questrial">{txs_val}</text>
+<text x="450" y="{sub1_y}" fill="rgba(255,255,255,0.55)" font-size="13" font-family="Questrial">Including coinbase txs</text>
+
+<rect x="792" y="{row1_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="814" y="{lbl1_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">TOTAL FEES</text>
+<text x="814" y="{val1_y}" fill="#38bdf8" font-size="34" font-family="Questrial">{fees_val}</text>
+<text x="814" y="{sub1_y}" fill="rgba(255,255,255,0.55)" font-size="13" font-family="Questrial">Paid to miners on this day</text>
+
+<!-- Row 2: Price, Supply, Subsidy -->
+<rect x="64" y="{row2_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="86" y="{lbl2_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">BTC PRICE (UTC CLOSE)</text>
+<text x="86" y="{val2_y}" fill="#f7931a" font-size="34" font-family="Questrial">{price_val}</text>
+<text x="86" y="{sub2_y}" fill="rgba(255,255,255,0.58)" font-size="13" font-family="Questrial">{mcap_val}</text>
+
+<rect x="428" y="{row2_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="450" y="{lbl2_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">CIRCULATING SUPPLY</text>
+<text x="450" y="{val2_y}" fill="#ffffff" font-size="30" font-family="Questrial">{supply_val}</text>
+<text x="450" y="{sub2_y}" fill="rgba(255,255,255,0.55)" font-size="13" font-family="Questrial">Mined through end of day</text>
+
+<rect x="792" y="{row2_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="814" y="{lbl2_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">BLOCK SUBSIDY</text>
+<text x="814" y="{val2_y}" fill="#6ee7b7" font-size="34" font-family="Questrial">{subsidy_val}</text>
+<text x="814" y="{sub2_y}" fill="rgba(255,255,255,0.58)" font-size="13" font-family="Questrial">{fullness_val}</text>
+
+<!-- Footer -->
+<line x1="64" y1="552" x2="1136" y2="552" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
+<text x="64" y="582" fill="#f7931a" font-size="15" font-family="Questrial">{footer_left}</text>
+<text x="1136" y="582" fill="rgba(255,255,255,0.78)" font-size="15" font-family="Questrial" text-anchor="end">Verified from my own Bitcoin node</text>
+</svg>"##,
+        age_x + age_w / 2,
+        date_x + date_w / 2,
+    )
+}
+
 fn build_chart_option_from_db(
     conn: &rusqlite::Connection,
     meta: &'static ChartMeta,
@@ -1286,6 +1564,145 @@ pub async fn get_og_block_card(
     Ok(respond_card(bytes, fmt))
 }
 
+/// `GET /api/stats/og/almanac/{file}` where `file` is `MM-DD-YYYY.png` or `MM-DD-YYYY.svg`.
+pub async fn get_og_almanac_card(
+    State(state): State<SharedStatsState>,
+    Path(file): Path<String>,
+) -> Result<Response, StatsError> {
+    let Some((stem, fmt)) = split_slug_and_format(&file) else {
+        return Err(StatsError::NotFound(
+            "Unknown Almanac OG card format".into(),
+        ));
+    };
+    let Some((month, day, year)) = parse_almanac_og_stem(stem) else {
+        return Err(StatsError::BadRequest(
+            "Invalid Almanac date (expected MM-DD-YYYY)".into(),
+        ));
+    };
+
+    let cache_key = format!("almanac:{month:02}-{day:02}-{year}:{fmt:?}");
+    if let Some(hit) = cache_get(&cache_key) {
+        return Ok(respond_card(hit, fmt));
+    }
+
+    let db_pool = state.db.clone();
+    let price_cache = state.daily_price_table_cache.clone();
+    let price_db = state.db.clone();
+    let price_table = price_cache
+        .get_or_compute((), || async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = price_db
+                    .get()
+                    .map_err(|e| format!("Price DB pool: {e}"))?;
+                super::daily_prices::PriceTable::load(&conn)
+                    .map_err(|e| format!("Price DB load: {e}"))
+            })
+            .await
+            .map_err(|e| format!("Price table task: {e}"))?
+        })
+        .await
+        .ok()
+        .unwrap_or_default();
+
+    let day_start_ts = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc().timestamp().max(0) as u64)
+        .ok_or_else(|| StatsError::BadRequest("Invalid Almanac date".into()))?;
+    let day_end_ts = day_start_ts.saturating_add(86_400);
+
+    let row_opt = tokio::task::spawn_blocking(move || {
+        let conn = db_pool
+            .get()
+            .map_err(|e| StatsError::Rpc(format!("DB pool: {e}")))?;
+        db::query_almanac_day(&conn, day_start_ts, day_end_ts, year)
+            .map_err(StatsError::Db)
+    })
+    .await
+    .map_err(|e| StatsError::Rpc(format!("OG almanac task failed: {e}")))??;
+
+    let Some(row) = row_opt else {
+        return Err(StatsError::NotFound(format!(
+            "No Bitcoin blocks recorded on {month:02}-{day:02}-{year}"
+        )));
+    };
+
+    let (
+        _y,
+        block_count,
+        total_tx,
+        total_fees,
+        _avg_size,
+        avg_weight,
+        _inscriptions,
+        _runes,
+        _segwit_txs,
+        _taproot_outputs,
+        first_block,
+        last_block,
+        _counterparty,
+        _stamps,
+    ) = row;
+
+    let mut price_usd = price_table.price_at(day_start_ts + 43_200);
+    if price_usd <= 0.0 {
+        price_usd = super::server_fns::early_price_for(year, month);
+    }
+
+    let iso_date = format!("{year:04}-{month:02}-{day:02}");
+    let first_event = super::hall_of_fame_data::HALL_OF_FAME
+        .iter()
+        .find(|e| e.almanac && e.date == iso_date && e.short_context.is_some());
+
+    let card = AlmanacCardData {
+        month,
+        day,
+        year,
+        block_count,
+        total_tx,
+        total_fees,
+        avg_weight_util: (avg_weight / 4_000_000.0 * 100.0).clamp(0.0, 100.0),
+        first_block,
+        last_block,
+        price_usd,
+        event_title: first_event.map(|e| e.title.to_string()),
+        event_context: first_event
+            .and_then(|e| e.short_context)
+            .map(str::to_string),
+    };
+
+    let bytes =
+        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let svg = render_almanac_card_svg(&card);
+            match fmt {
+                CardFormat::Svg => Ok(svg.into_bytes()),
+                CardFormat::Png => rasterize_svg_to_png(&svg),
+            }
+        })
+        .await
+        .map_err(|e| StatsError::Rpc(format!("OG almanac render failed: {e}")))?
+        .map_err(StatsError::Rpc)?;
+
+    // Avoid poisoning OG_CACHE or CDN caches with "Pre-market" if daily_prices
+    // failed to load for a post-Aug-2010 market-era date.
+    let market_era_missing_price =
+        price_table.is_empty() && (year > 2010 || (year == 2010 && month >= 8));
+    if market_era_missing_price {
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, fmt.content_type()),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
+
+    cache_put(cache_key, bytes.clone());
+    Ok(respond_card(bytes, fmt))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1378,5 +1795,66 @@ mod tests {
         assert_eq!(first.as_deref(), Some("2026-01-01"));
         assert_eq!(last.as_deref(), Some("2026-01-03"));
         assert_eq!(band.as_deref(), Some("P2WPKH"));
+    }
+
+    #[test]
+    fn parse_almanac_og_stem_validates_dates_and_rejects_bad_input() {
+        assert_eq!(parse_almanac_og_stem("12-12-2010"), Some((12, 12, 2010)));
+        assert_eq!(parse_almanac_og_stem("01-03-2009"), Some((1, 3, 2009)));
+        assert_eq!(parse_almanac_og_stem("01-02-2009"), None);
+        assert_eq!(parse_almanac_og_stem("02-29-2024"), Some((2, 29, 2024)));
+        assert_eq!(parse_almanac_og_stem("02-29-2023"), None);
+        assert_eq!(parse_almanac_og_stem("12-12-2008"), None);
+        assert_eq!(parse_almanac_og_stem("01-01-2099"), None);
+        assert_eq!(parse_almanac_og_stem("+1-03-2010"), None);
+        assert_eq!(parse_almanac_og_stem("2010-12-12"), None);
+        assert_eq!(parse_almanac_og_stem("bad"), None);
+    }
+
+    #[test]
+    fn strip_html_tags_removes_anchor_markup_and_preserves_bare_lt() {
+        let raw = "Under <a href='https://example.com' class='x'>BIP-148</a>, fees dropped < 1 sat/vB.";
+        assert_eq!(
+            strip_html_tags(raw),
+            "Under BIP-148, fees dropped < 1 sat/vB."
+        );
+    }
+
+    #[test]
+    fn fmt_btc_commas_4_formats_small_and_large_amounts() {
+        assert_eq!(fmt_btc_commas_4(0.1486), "0.1486 BTC");
+        assert_eq!(fmt_btc_commas_4(1_234.567_8), "1,234.5678 BTC");
+        assert_eq!(fmt_btc_commas_4(999.99999), "1,000.0000 BTC");
+        assert_eq!(fmt_btc_commas_4(0.0), "0.0000 BTC");
+    }
+
+    #[test]
+    fn rasterize_almanac_card_produces_valid_1200x630_png() {
+        let card = AlmanacCardData {
+            month: 12,
+            day: 12,
+            year: 2010,
+            block_count: 171,
+            total_tx: 643,
+            total_fees: 14_860_000,
+            avg_weight_util: 0.4,
+            first_block: 97_098,
+            last_block: 97_268,
+            price_usd: 0.23,
+            event_title: Some("Satoshi's Last Public Post".into()),
+            event_context: Some(
+                "Satoshi's final message on BitcoinTalk discussed DoS attack prevention. He was never heard from publicly again.".into(),
+            ),
+        };
+        let svg = render_almanac_card_svg(&card);
+        assert!(svg.contains("Satoshi&#39;s Last Public Post"));
+        assert!(svg.contains(
+            "wehodlbtc.com/observatory/almanac?date=12-12&amp;year=2010"
+        ));
+        let png = rasterize_svg_to_png(&svg).expect("PNG rasterization");
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert_eq!((w, h), (OG_WIDTH, OG_HEIGHT));
     }
 }

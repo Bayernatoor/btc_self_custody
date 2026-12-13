@@ -122,7 +122,54 @@ export function getHeartbeatVitals() {
     });
 }
 
-// ── 24-Hour Rhythm Strip ─────────────────────────────────
+// ── Last 144 Blocks Rhythm Strip ─────────────────────────
+
+function formatRhythmElapsed(blocks) {
+    if (!Array.isArray(blocks) || blocks.length === 0) return '';
+    if (blocks.length === 1) return '1 block';
+    var first = blocks[0] || {};
+    var last = blocks[blocks.length - 1] || {};
+    var t0 = Number(first.timestamp);
+    var t1 = Number(last.timestamp);
+    var firstGap = Number(first.inter_block_seconds);
+    if (!Number.isFinite(t0) || !Number.isFinite(t1) || t0 <= 0) {
+        return blocks.length + ' blocks';
+    }
+    if (t1 < t0) {
+        var minTs = Infinity;
+        var maxTs = -Infinity;
+        for (var i = 0; i < blocks.length; i++) {
+            var ts = Number((blocks[i] || {}).timestamp);
+            if (Number.isFinite(ts) && ts > 0) {
+                if (ts < minTs) minTs = ts;
+                if (ts > maxTs) maxTs = ts;
+            }
+        }
+        if (!Number.isFinite(minTs) || !Number.isFinite(maxTs) || maxTs <= minTs) {
+            return blocks.length + ' blocks';
+        }
+        t0 = minTs;
+        t1 = maxTs;
+        firstGap = NaN;
+    }
+    var hasParentGap = Number.isFinite(firstGap) && firstGap > 0 && firstGap < 14400;
+    var spanSec = (t1 - t0) + (hasParentGap ? firstGap : 0);
+    var intervals = hasParentGap ? blocks.length : (blocks.length - 1);
+    var totalMins = Math.max(1, Math.round(spanSec / 60));
+    var hrs = Math.floor(totalMins / 60);
+    var mins = totalMins % 60;
+    var elapsedStr = hrs > 0
+        ? ('Mined over ' + hrs + 'h ' + (mins < 10 ? '0' : '') + mins + 'm')
+        : ('Mined over ' + mins + 'm');
+    var avgSec = Math.max(1, Math.round(spanSec / Math.max(1, intervals)));
+    var avgMin = Math.floor(avgSec / 60);
+    var avgRem = avgSec % 60;
+    var avgStr = avgMin + 'm ' + (avgRem < 10 ? '0' : '') + avgRem + 's avg';
+    if (blocks.length !== 144) {
+        return blocks.length + ' blocks \u00b7 ' + elapsedStr + ' \u00b7 ' + avgStr;
+    }
+    return elapsedStr + ' \u00b7 ' + avgStr;
+}
 
 function clearNodeChildren(el) {
     if (!el) return;
@@ -205,6 +252,16 @@ export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
     // Always store the latest blocks array on the canvas so slider/touch handlers
     // never close over a stale initial-load snapshot.
     canvas._rhythmBlocks = blocks;
+
+    if (!_skipSliderSync) {
+        var elapsedEl = document.getElementById('rhythm-strip-elapsed');
+        if (elapsedEl) {
+            var elapsedText = formatRhythmElapsed(blocks);
+            if (elapsedText && elapsedEl.textContent !== elapsedText) {
+                elapsedEl.textContent = elapsedText;
+            }
+        }
+    }
 
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
     var firstBlk = blocks[0] || {};

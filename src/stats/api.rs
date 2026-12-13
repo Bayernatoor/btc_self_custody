@@ -202,6 +202,10 @@ pub struct StatsState {
         Arc<Cache<(u64, u64), Vec<super::types::HistogramBucket>>>,
     /// Observed post-quantum spend count cache (5m TTL + OnNewBlock).
     pub quantum_safe_count_cache: Arc<Cache<(), u64>>,
+    /// Cumulative chain size cache keyed by `(is_timestamp, cutoff)` (1h TTL +
+    /// OnNewBlock, pre-warmed for whole-chain total & 1Y cutoff so every chart
+    /// route avoids two uncached 980k-row scans on initial load).
+    pub cumulative_size_cache: Arc<Cache<(bool, u64), u64>>,
     /// Broadcast channel for real-time heartbeat events (ZMQ → SSE).
     pub heartbeat_tx: broadcast::Sender<super::zmq_subscriber::HeartbeatEvent>,
     /// Authoritative in-memory state owner for Heartbeat Phase 2 sync.

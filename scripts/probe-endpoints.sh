@@ -63,9 +63,11 @@ probe 200 "/heartbeat/snapshot"    "$BASE/api/stats/heartbeat/snapshot"
 probe 200 "/heartbeat/tx absent"   "$BASE/api/stats/heartbeat/tx/0000000000000000000000000000000000000000000000000000000000000000"
 probe 200 "/heartbeat/block/{h}"   "$BASE/api/stats/heartbeat/block/840000?radius=5"
 probe 200 "/heartbeat/blocks"      "$BASE/api/stats/heartbeat/blocks?from=$((TIP-20))&to=$TIP"
+probe 200 "/og/almanac valid"      "$BASE/api/stats/og/almanac/04-20-2024.png"
 
 echo
 echo "== axum error paths =="
+probe 400 "/og/almanac bad date"   "$BASE/api/stats/og/almanac/not-a-date.png"
 probe 400 "/op-returns over-wide"  "$BASE/api/stats/op-returns?from=0&to=$TIP"
 probe 400 "/daily reversed range"  "$BASE/api/stats/aggregates/daily?from=1710000000&to=1700000000"
 probe 400 "/tx bad txid"           "$BASE/api/stats/tx/nothex"

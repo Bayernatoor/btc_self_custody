@@ -622,7 +622,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
         let _ = status_filter.get();
         let _ = active_search.get();
         let _ = template_filter.get();
-        set_page.set(0);
+        if page.get_untracked() != 0 {
+            set_page.set(0);
+        }
     });
 
     // Main tx list resource
@@ -2737,14 +2739,30 @@ fn format_detail_cell(
     }
 
     if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0 {
+        let size_label = if tx.inscription_bytes >= 1_000_000 {
+            format!("{:.2} MB", tx.inscription_bytes as f64 / 1_000_000.0)
+        } else {
+            format!("{:.1} KB", tx.inscription_bytes as f64 / 1_000.0)
+        };
         (
-            format!("{:.1} KB", tx.inscription_bytes as f64 / 1024.0),
+            size_label,
             format!("{} bytes payload", format_number(tx.inscription_bytes)),
             tx.inscription_mime.clone(),
             None,
         )
     } else {
         (fmt_btc(disp_sats), title, tx.inscription_mime.clone(), None)
+    }
+}
+
+fn format_fee_rate_short(rate: f64) -> String {
+    if !rate.is_finite() || rate <= 0.0 {
+        return "0".to_string();
+    }
+    if rate >= 100.0 {
+        format_number(rate.round() as u64)
+    } else {
+        format!("{rate:.1}")
     }
 }
 
@@ -2761,13 +2779,13 @@ fn format_fee_cell(tx: &NotableTxInfo) -> String {
             0.0
         };
         format!(
-            "{} ({:.0}% \u{00b7} {:.0} sat/vB)",
+            "{} ({:.0}% \u{00b7} {} sat/vB)",
             fmt_btc(tx.fee),
             pct,
-            rate
+            format_fee_rate_short(rate)
         )
     } else {
-        format!("{:.1} sat/vB", rate)
+        format!("{} sat/vB", format_fee_rate_short(rate))
     }
 }
 
@@ -2808,7 +2826,29 @@ fn secondary_tags(flags: u32, primary: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Format BTC with enough precision to avoid rounding artifacts.
+/// Add thousands commas to the integer part of a formatted decimal string
+/// (e.g. `"52000.25"` -> `"52,000.25"`).
+fn add_commas_to_decimal(s: &str) -> String {
+    match s.split_once('.') {
+        Some((int_part, frac_part)) => {
+            if let Ok(n) = int_part.parse::<u64>() {
+                format!("{}.{frac_part}", format_number(n))
+            } else {
+                s.to_string()
+            }
+        }
+        None => int_part_with_commas(s),
+    }
+}
+
+fn int_part_with_commas(s: &str) -> String {
+    s.parse::<u64>()
+        .map(format_number)
+        .unwrap_or_else(|_| s.to_string())
+}
+
+/// Format BTC with enough precision to avoid rounding artifacts and with
+/// thousands commas on large whole-BTC amounts.
 /// 99.99998 BTC should NOT display as "100.0000 BTC".
 fn fmt_btc(sats: u64) -> String {
     let btc = sats as f64 / 1e8;
@@ -2821,12 +2861,13 @@ fn fmt_btc(sats: u64) -> String {
             trimmed
         };
         let dot_pos = trimmed.find('.').unwrap_or(trimmed.len());
-        let decimals = trimmed.len() - dot_pos - 1;
-        if decimals < 2 {
-            format!("{:.2} BTC", btc)
+        let decimals = trimmed.len().saturating_sub(dot_pos + 1);
+        let raw = if decimals < 2 {
+            format!("{:.2}", btc)
         } else {
-            format!("{trimmed} BTC")
-        }
+            trimmed.to_string()
+        };
+        format!("{} BTC", add_commas_to_decimal(&raw))
     } else if btc >= 1.0 {
         format!("{:.4} BTC", btc)
     } else if btc >= 0.01 {
@@ -2861,7 +2902,12 @@ fn pretty_type(t: &str) -> String {
 }
 
 fn fmt_usd_short(v: f64) -> String {
-    if v >= 1_000_000_000.0 {
+    if !v.is_finite() || v <= 0.0 {
+        return "0".to_string();
+    }
+    if v >= 1_000_000_000_000.0 {
+        format!("{:.2}T", v / 1_000_000_000_000.0)
+    } else if v >= 1_000_000_000.0 {
         format!("{:.2}B", v / 1_000_000_000.0)
     } else if v >= 1_000_000.0 {
         format!("{:.2}M", v / 1_000_000.0)
@@ -3135,5 +3181,44 @@ mod tests {
         assert_eq!(parse_search("abc"), ParsedSearch::Invalid);
         assert_eq!(parse_search("not-hex"), ParsedSearch::Invalid);
         assert_eq!(parse_search("#abc"), ParsedSearch::Invalid);
+    }
+
+    #[test]
+    fn lookout_metric_formatters_handle_trillions_commas_and_payloads() {
+        assert_eq!(fmt_usd_short(13_896_628_577_738.0), "13.90T");
+        assert_eq!(fmt_usd_short(1_520_000_000.0), "1.52B");
+        assert_eq!(fmt_usd_short(42_350_000.0), "42.35M");
+        assert_eq!(fmt_usd_short(8_450.0), "8.4K");
+        assert_eq!(fmt_usd_short(0.0), "0");
+
+        assert_eq!(fmt_btc(5_200_000_000_000), "52,000.00 BTC");
+        assert_eq!(fmt_btc(123_456_789_000), "1,234.56789 BTC");
+        assert_eq!(fmt_btc(10_000_000_000), "100.00 BTC");
+        assert_eq!(fmt_btc(9_950_000_000), "99.5000 BTC");
+
+        let mut fee_tx = NotableTxInfo {
+            notable_type: "fee_outlier".to_string(),
+            fee: 14_800_000 * 100,
+            vsize: 100,
+            value: 100_000_000,
+            ..Default::default()
+        };
+        assert!(format_fee_cell(&fee_tx).contains("14,800,000 sat/vB"));
+        fee_tx.notable_type = "whale".to_string();
+        fee_tx.fee = 2_873 * 200;
+        fee_tx.vsize = 200;
+        assert_eq!(format_fee_cell(&fee_tx), "2,873 sat/vB");
+        fee_tx.fee = 1_550;
+        fee_tx.vsize = 100;
+        assert_eq!(format_fee_cell(&fee_tx), "15.5 sat/vB");
+
+        let insc_tx = NotableTxInfo {
+            notable_type: "large_inscription".to_string(),
+            inscription_bytes: 3_992_800,
+            ..Default::default()
+        };
+        let (main, hover, _, _) = format_detail_cell(&insc_tx);
+        assert_eq!(main, "3.99 MB");
+        assert_eq!(hover, "3,992,800 bytes payload");
     }
 }

@@ -148,16 +148,155 @@ fn fullness_bar(pct: f64) -> String {
     format!("{}{}", "\u{2588}".repeat(filled), "\u{2591}".repeat(empty))
 }
 
+/// Curated landmark slugs for the Notable Dates dropdown, in chronological
+/// order. Dates and titles are resolved directly from [`HALL_OF_FAME`] so the
+/// dropdown can never drift from the Archives source of truth.
+const NOTABLE_ALMANAC_SLUGS: &[(&str, &str)] = &[
+    ("genesis-block", "Genesis Block"),
+    ("first-transaction", "First Transaction"),
+    ("pizza-day", "Pizza Day"),
+    ("satoshi-last-post", "Satoshi\u{2019}s Last Post"),
+    ("btc-reaches-1", "BTC Reaches $1"),
+    ("mt-gox-hack", "Mt. Gox Hack"),
+    ("first-halving", "First Halving"),
+    ("berkeleydb-chain-split", "BerkeleyDB Split"),
+    ("btc-1b-market-cap", "$1B Market Cap"),
+    ("silk-road-shutdown", "Silk Road Shutdown"),
+    ("second-halving", "Second Halving"),
+    ("bitfinex-hack", "Bitfinex Hack"),
+    ("bitcoin-cash-fork", "BCH Fork"),
+    ("segwit-activation", "SegWit Activates"),
+    ("segwit2x-cancelled", "SegWit2x Cancelled"),
+    ("btc-reaches-20000", "BTC $20K"),
+    ("lightning-mainnet-beta", "Lightning Mainnet Beta"),
+    ("cve-2018-17144", "CVE-2018-17144 Patched"),
+    ("black-thursday", "Black Thursday"),
+    ("third-halving", "Third Halving"),
+    ("china-mining-ban", "China Mining Ban"),
+    ("btc-ath-69k", "BTC ATH $69K"),
+    ("taproot-activation", "Taproot Activates"),
+    ("ftx-collapse", "FTX Bankruptcy"),
+    ("first-spot-etfs", "Spot ETFs Approved"),
+    ("fourth-halving", "Fourth Halving + Runes"),
+    ("bitcoin-core-28", "Bitcoin Core 28.0"),
+    ("btc-reaches-100k", "BTC $100K"),
+    ("first-taproot-annex", "First Taproot Annex"),
+    ("btc-ath-126k", "BTC $126K"),
+    ("twenty-million-btc", "20M BTC Mined"),
+    ("first-grind-pq-p2wsh", "First Grind-PQ P2WSH"),
+];
+
+/// Build `(option_value "MM-DD:YYYY", display_label)` pairs for the Notable
+/// Dates dropdown directly from [`HALL_OF_FAME`].
+fn notable_almanac_options() -> Vec<(String, String)> {
+    const SHORT_MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+        "Nov", "Dec",
+    ];
+    NOTABLE_ALMANAC_SLUGS
+        .iter()
+        .filter_map(|&(slug, short_label)| {
+            let entry = HALL_OF_FAME.iter().find(|e| e.slug == slug)?;
+            if entry.date.len() != 10 {
+                return None;
+            }
+            let year = &entry.date[0..4];
+            let month: usize = entry.date[5..7].parse().ok()?;
+            let day: u32 = entry.date[8..10].parse().ok()?;
+            let month_name = SHORT_MONTHS.get(month.checked_sub(1)?)?;
+            let value = format!("{}:{}", &entry.date[5..10], year);
+            let label =
+                format!("{month_name} {day} \u{2013} {short_label} ({year})");
+            Some((value, label))
+        })
+        .collect()
+}
+
+/// Strip simple inline HTML tags (such as `<a>` links in `short_context`) for
+/// plain-text social meta descriptions while preserving bare `<` comparisons.
+fn strip_inline_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after = &rest[lt + 1..];
+        let looks_like_tag = after
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/');
+        if looks_like_tag {
+            if let Some(gt) = after.find('>') {
+                rest = &after[gt + 1..];
+                continue;
+            }
+        }
+        out.push('<');
+        rest = after;
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Year card showing one year's data for the selected date. Displays block range,
-/// key metrics, event badges, and extra adoption/embedded data metrics.
+/// key metrics, event badges, direct share link, and extra adoption/embedded data metrics.
 #[component]
-fn YearCard(year: OnThisDayYear) -> impl IntoView {
+fn YearCard(
+    year: OnThisDayYear,
+    month_day: String,
+    highlighted_year: ReadSignal<Option<u32>>,
+    set_highlighted_year: WriteSignal<Option<u32>>,
+) -> impl IntoView {
     let color = fee_color(year.total_fees, year.block_count);
+    let card_year = year.year;
     let bitcoin_age = year.year - 2009;
     let age_label = if bitcoin_age == 0 {
         "Genesis year".to_string()
     } else {
         format!("Year {bitcoin_age}")
+    };
+
+    #[allow(unused_variables)]
+    let (copied, set_copied) = signal(false);
+
+    let copy_card_link = {
+        #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+        let md = month_day.clone();
+        move |_| {
+            set_highlighted_year.set(Some(card_year));
+            #[cfg(feature = "hydrate")]
+            {
+                let window = leptos::prelude::window();
+                let origin = window.location().origin().unwrap_or_else(|_| {
+                    "https://www.wehodlbtc.com".to_string()
+                });
+                let rel =
+                    format!("/observatory/almanac?date={md}&year={card_year}");
+                let url = format!("{origin}{rel}");
+                let _ =
+                    window.history().expect("history").replace_state_with_url(
+                        &wasm_bindgen::JsValue::NULL,
+                        "",
+                        Some(&rel),
+                    );
+                let nav = window.navigator();
+                let has_clipboard = leptos::web_sys::js_sys::Reflect::get(
+                    &nav,
+                    &wasm_bindgen::JsValue::from_str("clipboard"),
+                )
+                .ok()
+                .is_some_and(|v| !v.is_undefined() && !v.is_null());
+                if has_clipboard {
+                    let _ = nav.clipboard().write_text(&url);
+                    let _ = set_copied.try_set(true);
+                    leptos::prelude::set_timeout(
+                        move || {
+                            let _ = set_copied.try_set(false);
+                        },
+                        std::time::Duration::from_millis(1600),
+                    );
+                }
+            }
+        }
     };
 
     let fees_btc = year.total_fees as f64 / 100_000_000.0;
@@ -190,40 +329,58 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
     };
 
     let has_events = !year.events.is_empty();
+    let is_highlighted = move || highlighted_year.get() == Some(card_year);
 
     view! {
         <div
-            id=format!("year-{}", year.year)
-            class="bg-[#0d2137] border border-white/10 rounded-xl transition-all hover:border-white/20"
+            id=format!("year-{card_year}")
+            class=move || if is_highlighted() {
+                "bg-[#102945] border border-[#f7931a]/65 ring-2 ring-[#f7931a]/55 rounded-xl transition-all"
+            } else {
+                "bg-[#0d2137] border border-white/10 rounded-xl transition-all hover:border-white/20"
+            }
             style=format!("border-left: 4px solid {color}")
         >
             <div class="p-3 sm:p-5">
                 // Year header
-                <div class="flex items-center justify-between gap-2 mb-2 sm:mb-3">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-2 sm:mb-3">
                     <div class="flex items-center gap-2 sm:gap-3">
-                        <span class="text-xl sm:text-3xl font-title text-white font-bold">{year.year}</span>
+                        <span class="text-xl sm:text-3xl font-title text-white font-bold">{card_year}</span>
                         <span class="text-xs text-white/75 bg-white/10 rounded-full px-2.5 py-0.5">{age_label}</span>
                     </div>
-                    <div class="flex items-center gap-1 text-xs text-white/75 font-mono">
-                        <button
-                            type="button"
-                            class="hover:text-[#f7931a] underline decoration-white/25 hover:decoration-[#f7931a] underline-offset-2 cursor-pointer transition-colors"
-                            title=format!("Inspect block #{}", format_number(year.first_block))
-                            on:click=move |_| super::components::show_block_detail(year.first_block)
-                        >
-                            {format!("#{}", format_number(year.first_block))}
-                        </button>
-                        {(year.last_block != year.first_block).then(|| view! {
-                            <span class="text-white/45">"\u{2013}"</span>
+                    <div class="flex items-center gap-2.5 text-xs text-white/75">
+                        <div class="flex items-center gap-1 font-mono">
                             <button
                                 type="button"
                                 class="hover:text-[#f7931a] underline decoration-white/25 hover:decoration-[#f7931a] underline-offset-2 cursor-pointer transition-colors"
-                                title=format!("Inspect block #{}", format_number(year.last_block))
-                                on:click=move |_| super::components::show_block_detail(year.last_block)
+                                title=format!("Inspect block #{}", format_number(year.first_block))
+                                on:click=move |_| super::components::show_block_detail(year.first_block)
                             >
-                                {format!("#{}", format_number(year.last_block))}
+                                {format!("#{}", format_number(year.first_block))}
                             </button>
-                        })}
+                            {(year.last_block != year.first_block).then(|| view! {
+                                <span class="text-white/45">"\u{2013}"</span>
+                                <button
+                                    type="button"
+                                    class="hover:text-[#f7931a] underline decoration-white/25 hover:decoration-[#f7931a] underline-offset-2 cursor-pointer transition-colors"
+                                    title=format!("Inspect block #{}", format_number(year.last_block))
+                                    on:click=move |_| super::components::show_block_detail(year.last_block)
+                                >
+                                    {format!("#{}", format_number(year.last_block))}
+                                </button>
+                            })}
+                        </div>
+                        <button
+                            type="button"
+                            on:click=copy_card_link
+                            data-tip=format!("Copy direct link to {card_year} card")
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-white/[0.05] hover:bg-white/[0.12] text-white/75 hover:text-[#f7931a] border border-white/12 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                        >
+                            <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+                            </svg>
+                            {move || if copied.get() { "Copied!" } else { "Link" }}
+                        </button>
                     </div>
                 </div>
 
@@ -378,7 +535,11 @@ fn YearCard(year: OnThisDayYear) -> impl IntoView {
 /// Validate that a `MM-DD` string is a real calendar month/day (using leap year 2024).
 fn is_valid_month_day(md: &str) -> bool {
     let b = md.as_bytes();
-    if b.len() != 5 || b[2] != b'-' {
+    if b.len() != 5
+        || b[2] != b'-'
+        || !b[0..2].iter().all(u8::is_ascii_digit)
+        || !b[3..5].iter().all(u8::is_ascii_digit)
+    {
         return false;
     }
     let Ok(m) = md[0..2].parse::<u32>() else {
@@ -432,12 +593,75 @@ pub fn OnThisDayPage() -> impl IntoView {
         parse_almanac_query(q.get("date"), q.get("year"), default_date)
     };
 
+    // Build SSR-ready social metadata so direct year-card links
+    // (`/observatory/almanac?date=MM-DD&year=YYYY`) unfurl with that year's
+    // live pure-Rust OG image and milestone title on Nostr/X.
+    let today_utc = now.date_naive();
+    let genesis_date =
+        chrono::NaiveDate::from_ymd_opt(2009, 1, 3).expect("valid genesis");
+    let valid_social_date = initial_year.and_then(|yr| {
+        let parts: Vec<&str> = initial_date.split('-').collect();
+        if parts.len() != 2 {
+            return None;
+        }
+        let m = parts[0].parse::<u32>().ok()?;
+        let d = parts[1].parse::<u32>().ok()?;
+        let dt = chrono::NaiveDate::from_ymd_opt(yr as i32, m, d)?;
+        (dt >= genesis_date && dt <= today_utc).then_some((yr, m, d, dt))
+    });
+    let (social_title, social_desc, social_url, social_image) = if let Some((
+        yr,
+        m,
+        d,
+        dt,
+    )) =
+        valid_social_date
+    {
+        let pretty_date = dt.format("%B %-d, %Y").to_string();
+        let canon_md = format!("{m:02}-{d:02}");
+        let iso = format!("{yr:04}-{m:02}-{d:02}");
+        let event = HALL_OF_FAME
+            .iter()
+            .find(|e| e.almanac && e.date == iso && e.short_context.is_some());
+        let title = match event {
+            Some(e) => {
+                format!("{pretty_date}: {} | Bitcoin Almanac", e.title)
+            }
+            None => {
+                format!("{pretty_date} | The Bitcoin Almanac | We Hodl BTC")
+            }
+        };
+        let desc = match event.and_then(|e| e.short_context) {
+                Some(ctx) => strip_inline_html(ctx),
+                None => format!(
+                    "Bitcoin on {pretty_date}: blocks mined, transactions, fees, price, and supply verified from my own node."
+                ),
+            };
+        let url = format!(
+                "https://www.wehodlbtc.com/observatory/almanac?date={canon_md}&year={yr:04}"
+            );
+        let img = format!(
+                "https://www.wehodlbtc.com/api/stats/og/almanac/{canon_md}-{yr:04}.png"
+            );
+        (title, desc, url, Some(img))
+    } else {
+        (
+                "The Bitcoin Almanac: On This Day in Bitcoin History | We Hodl BTC"
+                    .to_string(),
+                "What happened on any calendar date across every year of Bitcoin's existence. Compare blocks, fees, prices, and milestones from 2009 to present."
+                    .to_string(),
+                "https://www.wehodlbtc.com/observatory/almanac".to_string(),
+                None,
+            )
+    };
+
     let (selected_date, set_selected_date) = signal(initial_date);
     let (sort_by, set_sort_by) = signal("year_desc".to_string());
     #[allow(unused_variables)]
     let (link_copied, set_link_copied) = signal(false);
     #[allow(unused_variables)]
     let (pending_scroll_year, set_pending_scroll_year) = signal(initial_year);
+    let (highlighted_year, set_highlighted_year) = signal(initial_year);
 
     let month_day = Signal::derive(move || {
         let d = selected_date.get();
@@ -457,14 +681,19 @@ pub fn OnThisDayPage() -> impl IntoView {
         async move { fetch_on_this_day(m, d).await.map_err(|e| e.to_string()) }
     });
 
-    // Scroll to the requested year card as soon as the year list finishes
-    // rendering (works reliably whether the API responds in 50ms or 2s).
+    // Scroll to the requested year card as soon as the matching date's year
+    // list finishes rendering (works reliably whether the API responds in 50ms
+    // or 2s, and never fires early on a previous date's stale payload).
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         let Some(yr) = pending_scroll_year.get() else {
             return;
         };
-        if !matches!(data.get(), Some(Ok(_))) {
+        let (m, d) = month_day.get();
+        let Some(Ok(otd)) = data.get() else {
+            return;
+        };
+        if otd.month != m || otd.day != d {
             return;
         }
         set_pending_scroll_year.set(None);
@@ -496,9 +725,10 @@ pub fn OnThisDayPage() -> impl IntoView {
 
     let notable_select_ref: NodeRef<leptos::html::Select> = NodeRef::new();
 
-    // Reset the Notable Dates dropdown to placeholder
+    // Reset the Notable Dates dropdown to placeholder and clear year highlight
     let reset_notable = move || {
         set_pending_scroll_year.set(None);
+        set_highlighted_year.set(None);
         #[cfg(feature = "hydrate")]
         if let Some(el) = notable_select_ref.get() {
             el.set_value("");
@@ -587,11 +817,13 @@ pub fn OnThisDayPage() -> impl IntoView {
         #[cfg(not(feature = "hydrate"))]
         let idx = 0usize;
 
-        #[allow(unused_variables)]
         let (md, yr) = candidates[idx];
         let new_date = md.to_string();
+        let target_yr = yr.parse::<u32>().ok();
         set_selected_date.set(new_date.clone());
         reset_notable();
+        set_highlighted_year.set(target_yr);
+        set_pending_scroll_year.set(target_yr);
         #[cfg(feature = "hydrate")]
         {
             let window = leptos::prelude::window();
@@ -601,23 +833,6 @@ pub fn OnThisDayPage() -> impl IntoView {
                 &wasm_bindgen::JsValue::NULL,
                 "",
                 Some(&url),
-            );
-            let target_id = format!("year-{yr}");
-            leptos::prelude::set_timeout(
-                move || {
-                    if let Some(el) = leptos::prelude::document()
-                        .get_element_by_id(&target_id)
-                    {
-                        let rect = el.get_bounding_client_rect();
-                        let offset =
-                            leptos::prelude::window().scroll_y().unwrap_or(0.0)
-                                + rect.top()
-                                - 80.0;
-                        leptos::prelude::window()
-                            .scroll_to_with_x_and_y(0.0, offset);
-                    }
-                },
-                std::time::Duration::from_millis(550),
             );
         }
     };
@@ -655,14 +870,41 @@ pub fn OnThisDayPage() -> impl IntoView {
 
     use chrono::Datelike;
 
+    let page_title = Signal::derive(move || {
+        let d = display_date.get();
+        if let Some(yr) = highlighted_year.get().filter(|&y| y >= 2009) {
+            let (m, day) = month_day.get();
+            let iso = format!("{yr:04}-{m:02}-{day:02}");
+            if let Some(ev) = HALL_OF_FAME.iter().find(|e| {
+                e.almanac && e.date == iso && e.short_context.is_some()
+            }) {
+                return format!("{d}, {yr}: {} | Bitcoin Almanac", ev.title);
+            }
+            return format!("{d}, {yr} | The Bitcoin Almanac | We Hodl BTC");
+        }
+        format!("The Bitcoin Almanac: {d} | We Hodl BTC")
+    });
+
     view! {
-        <Title text=move || format!("The Bitcoin Almanac: {} | We Hodl BTC", display_date.get())/>
-        <Meta name="description" content="The Bitcoin Almanac: what happened on any calendar date across every year of Bitcoin's existence. Compare blocks, fees, prices, and milestones from 2009 to present."/>
-        <crate::extras::schema::SocialMeta
-            title="The Bitcoin Almanac: On This Day in Bitcoin History | We Hodl BTC"
-            description="What happened on any calendar date across every year of Bitcoin's existence. Compare blocks, fees, prices, and milestones from 2009 to present."
-            url="https://www.wehodlbtc.com/observatory/almanac"
-        />
+        <Title text=move || page_title.get()/>
+        <Meta name="description" content=social_desc.clone()/>
+        {match social_image {
+            Some(img) => view! {
+                <crate::extras::schema::SocialMeta
+                    title=social_title
+                    description=social_desc
+                    url=social_url
+                    image=img
+                />
+            }.into_any(),
+            None => view! {
+                <crate::extras::schema::SocialMeta
+                    title=social_title
+                    description=social_desc
+                    url=social_url
+                />
+            }.into_any(),
+        }}
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/almanac"/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
@@ -861,28 +1103,21 @@ pub fn OnThisDayPage() -> impl IntoView {
                                         // Format: "MM-DD:YYYY": date + target year for scrolling
                                         let parts: Vec<&str> = val.split(':').collect();
                                         let date = parts[0].to_string();
-                                        #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
-                                        let scroll_year = parts.get(1).unwrap_or(&"").to_string();
+                                        let target_yr = parts.get(1).and_then(|y| y.parse::<u32>().ok());
                                         set_selected_date.set(date.clone());
+                                        set_highlighted_year.set(target_yr);
+                                        set_pending_scroll_year.set(target_yr);
                                         #[cfg(feature = "hydrate")]
                                         {
                                             let window = leptos::prelude::window();
                                             let pathname = window.location().pathname().unwrap_or_default();
-                                            let url = format!("{pathname}?date={date}");
+                                            let url = match target_yr {
+                                                Some(y) => format!("{pathname}?date={date}&year={y}"),
+                                                None => format!("{pathname}?date={date}"),
+                                            };
                                             let _ = window.history().expect("history").replace_state_with_url(
                                                 &wasm_bindgen::JsValue::NULL, "", Some(&url),
                                             );
-                                            // Scroll to the event's year after data loads
-                                            if !scroll_year.is_empty() {
-                                                let target_id = format!("year-{scroll_year}");
-                                                leptos::prelude::set_timeout(move || {
-                                                    if let Some(el) = leptos::prelude::document().get_element_by_id(&target_id) {
-                                                        let rect = el.get_bounding_client_rect();
-                                                        let offset = leptos::prelude::window().scroll_y().unwrap_or(0.0) + rect.top() - 80.0;
-                                                        leptos::prelude::window().scroll_to_with_x_and_y(0.0, offset);
-                                                    }
-                                                }, std::time::Duration::from_millis(500));
-                                            }
                                         }
                                         // Keep selection visible (don't reset to placeholder)
                                     }
@@ -891,38 +1126,9 @@ pub fn OnThisDayPage() -> impl IntoView {
                         }
                     >
                         <option class="bg-[#0a1a2e] text-white/60" value="" disabled selected>"Notable Dates"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="01-03:2009">"Jan 3 \u{2013} Genesis Block (2009)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="01-12:2009">"Jan 12 \u{2013} First Transaction (2009)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="05-22:2010">"May 22 \u{2013} Pizza Day (2010)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="12-12:2010">"Dec 12 \u{2013} Satoshi\u{2019}s Last Post (2010)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="02-09:2011">"Feb 9 \u{2013} BTC Reaches $1 (2011)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="06-19:2011">"Jun 19 \u{2013} Mt. Gox Hack (2011)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="11-28:2012">"Nov 28 \u{2013} First Halving (2012)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="03-11:2013">"Mar 11 \u{2013} BerkeleyDB Split (2013)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="03-28:2013">"Mar 28 \u{2013} $1B Market Cap (2013)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="10-02:2013">"Oct 2 \u{2013} Silk Road Shutdown (2013)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="07-09:2016">"Jul 9 \u{2013} Second Halving (2016)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="08-02:2016">"Aug 2 \u{2013} Bitfinex Hack (2016)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="08-01:2017">"Aug 1 \u{2013} BCH Fork (2017)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="08-24:2017">"Aug 24 \u{2013} SegWit Activates (2017)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="11-08:2017">"Nov 8 \u{2013} SegWit2x Cancelled (2017)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="12-17:2017">"Dec 17 \u{2013} BTC $20K (2017)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="03-15:2018">"Mar 15 \u{2013} Lightning Mainnet Beta (2018)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="09-18:2018">"Sep 18 \u{2013} CVE-2018-17144 Patched (2018)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="03-12:2020">"Mar 12 \u{2013} Black Thursday (2020)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="05-11:2020">"May 11 \u{2013} Third Halving (2020)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="05-19:2021">"May 19 \u{2013} China Mining Ban (2021)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="11-10:2021">"Nov 10 \u{2013} BTC ATH $69K (2021)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="11-14:2021">"Nov 14 \u{2013} Taproot Activates (2021)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="11-11:2022">"Nov 11 \u{2013} FTX Bankruptcy (2022)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="01-10:2024">"Jan 10 \u{2013} Spot ETFs Approved (2024)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="04-20:2024">"Apr 20 \u{2013} Fourth Halving + Runes (2024)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="10-02:2024">"Oct 2 \u{2013} Bitcoin Core 28.0 (2024)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="12-05:2024">"Dec 5 \u{2013} BTC $100K (2024)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="05-10:2025">"May 10 \u{2013} First Taproot Annex (2025)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="10-06:2025">"Oct 6 \u{2013} BTC ATH $126K (2025)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="03-09:2026">"Mar 9 \u{2013} 20M BTC Mined (2026)"</option>
-                        <option class="bg-[#0a1a2e] text-white" value="12-02:2026">"Dec 2 \u{2013} First Grind-PQ P2WSH (2026)"</option>
+                        {notable_almanac_options().into_iter().map(|(val, lbl)| view! {
+                            <option class="bg-[#0a1a2e] text-white" value=val>{lbl}</option>
+                        }).collect::<Vec<_>>()}
                     </select>
                     <svg class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3.5 h-3.5 text-white/65" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
@@ -964,10 +1170,11 @@ pub fn OnThisDayPage() -> impl IntoView {
                         view! {
                             <div class="text-center text-white/65 py-20">
                                 <p class="text-lg text-white/85">"No blocks mined on this date"</p>
-                                <p class="text-sm mt-1">"Bitcoin didn\u{2019}t exist yet \u{2014} the genesis block was mined on January 3, 2009."</p>
+                                <p class="text-sm mt-1">"Bitcoin didn\u{2019}t exist yet; the genesis block was mined on January 3, 2009."</p>
                             </div>
                         }.into_any()
                     } else {
+                        let md_str = format!("{:02}-{:02}", otd.month, otd.day);
                         let mut years = otd.years;
                         let sort = sort_by.get();
                         match sort.as_str() {
@@ -979,7 +1186,14 @@ pub fn OnThisDayPage() -> impl IntoView {
                             _ => {} // year_desc is default from server
                         }
                         let mut cards: Vec<leptos::tachys::view::any_view::AnyView> = years.into_iter().map(|year| {
-                            view! { <YearCard year=year/> }.into_any()
+                            view! {
+                                <YearCard
+                                    year=year
+                                    month_day=md_str.clone()
+                                    highlighted_year=highlighted_year
+                                    set_highlighted_year=set_highlighted_year
+                                />
+                            }.into_any()
                         }).collect();
 
                         // Append a 2009 placeholder if date is after genesis but no 2009 data
@@ -1018,7 +1232,10 @@ pub fn OnThisDayPage() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_almanac_query;
+    use super::{
+        notable_almanac_options, parse_almanac_query, NOTABLE_ALMANAC_SLUGS,
+    };
+    use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 
     #[test]
     fn parse_almanac_query_handles_month_day_and_full_iso_dates() {
@@ -1042,5 +1259,30 @@ mod tests {
             parse_almanac_query(Some("invalid".into()), None, "12-11".into(),),
             ("12-11".to_string(), None)
         );
+    }
+
+    #[test]
+    fn notable_almanac_options_resolve_from_hall_of_fame_in_order() {
+        let opts = notable_almanac_options();
+        assert_eq!(opts.len(), NOTABLE_ALMANAC_SLUGS.len());
+        let mut prev_iso = "";
+        for &(slug, _) in NOTABLE_ALMANAC_SLUGS {
+            let entry = HALL_OF_FAME
+                .iter()
+                .find(|e| e.slug == slug)
+                .unwrap_or_else(|| panic!("missing HALL_OF_FAME slug: {slug}"));
+            assert!(
+                entry.almanac && entry.short_context.is_some(),
+                "notable dropdown slug {slug} must appear on Almanac cards"
+            );
+            assert!(
+                entry.date >= prev_iso,
+                "notable dropdown out of chronological order at {slug} ({} < {prev_iso})",
+                entry.date
+            );
+            prev_iso = entry.date;
+        }
+        // China Mining Ban must resolve to May 21, 2021 (not May 19).
+        assert!(opts.iter().any(|(v, _)| v == "05-21:2021"));
     }
 }

@@ -267,11 +267,18 @@ pub async fn fetch_cumulative_size(
     below_height: u64,
 ) -> Result<u64, ServerFnError> {
     let state = state().await?;
-    run_db_query(&state.db, move |conn| {
-        super::db::query_cumulative_size(conn, below_height)
-            .map_err(|e| internal_err("DB query", e))
-    })
-    .await
+    let db = state.db.clone();
+    state
+        .cumulative_size_cache
+        .clone()
+        .get_or_compute((false, below_height), || async move {
+            run_db_query(&db, move |conn| {
+                super::db::query_cumulative_size(conn, below_height)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+        })
+        .await
 }
 
 /// Total block data size (bytes) for all blocks before a given timestamp.
@@ -281,11 +288,25 @@ pub async fn fetch_cumulative_size_before_ts(
     before_ts: u64,
 ) -> Result<u64, ServerFnError> {
     let state = state().await?;
-    run_db_query(&state.db, move |conn| {
-        super::db::query_cumulative_size_before_ts(conn, before_ts)
-            .map_err(|e| internal_err("DB query", e))
-    })
-    .await
+    // Normalize sentinel whole-chain timestamps (>= 4e9) onto one shared key
+    // that startup/`OnNewBlock` pre-warms.
+    let key_ts = if before_ts >= 4_000_000_000 {
+        4_000_000_000
+    } else {
+        before_ts
+    };
+    let db = state.db.clone();
+    state
+        .cumulative_size_cache
+        .clone()
+        .get_or_compute((true, key_ts), || async move {
+            run_db_query(&db, move |conn| {
+                super::db::query_cumulative_size_before_ts(conn, key_ts)
+                    .map_err(|e| internal_err("DB query", e))
+            })
+            .await
+        })
+        .await
 }
 
 #[server(prefix = "/api", endpoint = "stats_live")]
@@ -743,17 +764,18 @@ pub async fn fetch_miner_dominance_daily(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
+    let ((q_from, q_to), _) =
+        canonicalize_logbook_range(&state, from_ts, to_ts).await?;
     let db = state.db.clone();
     state
         .miner_dominance_cache
         .clone()
-        .get_or_compute((true, from_ts, to_ts), || async move {
+        .get_or_compute((true, q_from, q_to), || async move {
             tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-                let rows = super::db::query_miner_dominance_daily(
-                    &conn, from_ts, to_ts,
-                )
-                .map_err(|e| internal_err("DB query", e))?;
+                let rows =
+                    super::db::query_miner_dominance_daily(&conn, q_from, q_to)
+                        .map_err(|e| internal_err("DB query", e))?;
                 let total: u64 = rows.iter().map(|r| r.count).sum();
                 Ok::<_, ServerFnError>(
                     rows.into_iter()
@@ -1130,15 +1152,17 @@ pub async fn fetch_fullness_histogram(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
+    let ((q_from, q_to), _) =
+        canonicalize_logbook_range(&state, from_ts, to_ts).await?;
     let db = state.db.clone();
     state
         .fullness_histogram_cache
         .clone()
-        .get_or_compute((from_ts, to_ts), || async move {
+        .get_or_compute((q_from, q_to), || async move {
             tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
                 let buckets =
-                    super::db::query_fullness_histogram(&conn, from_ts, to_ts)
+                    super::db::query_fullness_histogram(&conn, q_from, q_to)
                         .map_err(|e| internal_err("DB query", e))?;
                 Ok::<_, ServerFnError>(
                     buckets
@@ -1163,17 +1187,18 @@ pub async fn fetch_block_time_histogram(
         return Err(bad_request("from_ts must not exceed to_ts"));
     }
     let state = state().await?;
+    let ((q_from, q_to), _) =
+        canonicalize_logbook_range(&state, from_ts, to_ts).await?;
     let db = state.db.clone();
     state
         .time_histogram_cache
         .clone()
-        .get_or_compute((from_ts, to_ts), || async move {
+        .get_or_compute((q_from, q_to), || async move {
             tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-                let buckets = super::db::query_block_time_histogram(
-                    &conn, from_ts, to_ts,
-                )
-                .map_err(|e| internal_err("DB query", e))?;
+                let buckets =
+                    super::db::query_block_time_histogram(&conn, q_from, q_to)
+                        .map_err(|e| internal_err("DB query", e))?;
                 Ok::<_, ServerFnError>(
                     buckets
                         .into_iter()
@@ -1223,7 +1248,7 @@ const EARLY_PRICES: &[(&str, f64)] = &[
 /// Filling months after it would mean publishing a guess, and 2011 alone moved
 /// far enough that the February figure does not describe the rest of it.
 #[cfg(feature = "ssr")]
-fn early_price_for(year: u32, month: u32) -> f64 {
+pub(crate) fn early_price_for(year: u32, month: u32) -> f64 {
     let year_month = format!("{}-{:02}", year, month);
     let Some((last_documented, _)) = EARLY_PRICES.last() else {
         return 0.0;
@@ -1591,13 +1616,51 @@ pub async fn fetch_notable_txs(
         template_hash: norm_template_hash,
     };
 
+    // On plain ALL-time browsing/pagination (no extra time/value/status/search
+    // filters), reuse the pre-warmed `notable_stats_cache(0)` count in O(1) so
+    // page flips and category tabs skip a 240-1,076 ms `COUNT(*)` scan.
+    let is_plain_all_browse = db_filter.since.is_none()
+        && db_filter.until.is_none()
+        && db_filter.min_value_usd.is_none()
+        && !db_filter.confirmed_only
+        && !db_filter.unconfirmed_only
+        && db_filter.txid_prefix.is_none()
+        && db_filter.block_height.is_none()
+        && db_filter.template_hash.is_none();
+    let cached_all_total = if is_plain_all_browse {
+        state.notable_stats_cache.get(&0).and_then(|stats| {
+            match db_filter.notable_type.as_deref() {
+                None => Some(stats.total_count),
+                Some(
+                    slug @ ("whale" | "fee_outlier" | "consolidation"
+                    | "fan_out" | "large_inscription" | "op_return_msg"
+                    | "dormant_coin" | "non_standard" | "quantum_safe"
+                    | "tapscript_vm"),
+                ) => Some(
+                    stats
+                        .by_type
+                        .iter()
+                        .find(|(s, _, _)| s == slug)
+                        .map(|(_, c, _)| *c)
+                        .unwrap_or(0),
+                ),
+                Some(_) => None,
+            }
+        })
+    } else {
+        None
+    };
+
     let (rows, total) = tokio::task::spawn_blocking(move || {
         let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
         let rows =
             super::db::query_notable_txs(&conn, &db_filter, limit, offset)
                 .map_err(|e| internal_err("DB query", e))?;
-        let total = super::db::count_notable_txs(&conn, &db_filter)
-            .map_err(|e| internal_err("DB count", e))?;
+        let total = match cached_all_total {
+            Some(c) => c,
+            None => super::db::count_notable_txs(&conn, &db_filter)
+                .map_err(|e| internal_err("DB count", e))?,
+        };
         Ok::<_, ServerFnError>((rows, total))
     })
     .await

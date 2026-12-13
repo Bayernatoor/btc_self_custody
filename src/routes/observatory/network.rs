@@ -174,7 +174,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 let res = async move {
                     let n =
                         crate::routes::observatory::helpers::range_to_blocks(&r);
-                    if !uses_daily_aggregates(n) {
+                    if r != "custom" && !uses_daily_aggregates(n) {
                         return None;
                     }
                     let stats = crate::routes::observatory::helpers::fetch_stats_summary_cached()
@@ -188,6 +188,11 @@ pub fn NetworkChartsPage() -> impl IntoView {
                         .ok()?;
                     if from > to || from_ts > to_ts {
                         return Some((Some(Vec::new()), Some(Vec::new())));
+                    }
+                    // Short custom windows use PerBlock dashboard data and
+                    // build histograms client-side without server bucket queries.
+                    if !uses_daily_aggregates(to.saturating_sub(from) + 1) {
+                        return None;
                     }
                     let (fullness_res, time_res) =
                         crate::routes::observatory::helpers::join2(
@@ -545,12 +550,27 @@ pub fn NetworkChartsPage() -> impl IntoView {
             description="Block size, weight, intervals, adoption trends, and transaction metrics"
             seo_text="Explore Bitcoin's network fundamentals from the genesis block to the latest tip. Block size and weight utilization show how full blocks are relative to the 4 million weight unit consensus limit. Transaction counts and block intervals reveal network throughput and how widely block intervals scatter around their ten-minute average. Chain size growth charts the cumulative blockchain footprint since 2009. Adoption and transaction charts track the shift from legacy P2PKH to SegWit and Taproot, continuous UTXO set value across every script type, SegWit v0 versus Taproot witness bytes, CoinJoin activity, timelocks, and RBF signaling."
         >
-            // Error overlay (only on actual errors, not during refetch)
-            {move || match dashboard_data.get() {
-                Some((_, Err(_))) => Some(view! {
-                    <DataLoadError on_retry=Callback::new(move |_| dashboard_data.refetch())/>
-                }),
-                _ => None,
+            // Error overlay (only on actual errors for the active window, not during refetch)
+            {move || {
+                let want = (range.get(), custom_from.get(), custom_to.get());
+                let dash_err = matches!(
+                    dashboard_data.get(),
+                    Some((ref stamp, Err(_))) if *stamp == want
+                );
+                let ext_err = matches!(
+                    extended_res.get(),
+                    Some((ref stamp, Err(ref msg))) if *stamp == want && !msg.is_empty()
+                );
+                (dash_err || ext_err).then(|| view! {
+                    <DataLoadError on_retry=Callback::new(move |_| {
+                        if dash_err {
+                            dashboard_data.refetch();
+                        }
+                        if ext_err {
+                            extended_res.refetch();
+                        }
+                    })/>
+                })
             }}
 
             <div class="space-y-10">

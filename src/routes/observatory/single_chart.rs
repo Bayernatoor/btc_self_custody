@@ -296,6 +296,7 @@ fn UnknownChart(slug: Signal<String>) -> impl IntoView {
                 <a href="/observatory/charts/fees" class="text-sm px-3 py-1.5 rounded-lg bg-white/5 text-white/85 hover:text-[#f7931a] transition-colors">"Fees"</a>
                 <a href="/observatory/charts/mining" class="text-sm px-3 py-1.5 rounded-lg bg-white/5 text-white/85 hover:text-[#f7931a] transition-colors">"Mining"</a>
                 <a href="/observatory/charts/embedded" class="text-sm px-3 py-1.5 rounded-lg bg-white/5 text-white/85 hover:text-[#f7931a] transition-colors">"Embedded Data"</a>
+                <a href="/observatory/charts/post-quantum" class="text-sm px-3 py-1.5 rounded-lg bg-white/5 text-white/85 hover:text-[#f7931a] transition-colors">"Post-Quantum"</a>
             </div>
         </div>
     }
@@ -435,7 +436,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         }
     });
     let has_right_axis = Signal::derive(move || {
-        overlay_flags.get().has_right_axis() || compare_holds_axis.get()
+        (meta.supports_overlays() && overlay_flags.get().has_right_axis())
+            || compare_holds_axis.get()
     });
 
     let needs_mining = matches!(meta.source, Source::Mining(_));
@@ -491,26 +493,28 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         Vec::new(),
                     ));
                 }
-                let empty_monthly = fetch_empty_blocks_monthly(from, to)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let empty_by_pool = fetch_empty_blocks_by_pool(from, to)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 // Which resolution, from the window that is actually being
                 // fetched rather than from the range name. `range_to_blocks` maps
                 // "custom" to 999,999, so this always read as daily even for a
                 // two-day window.
                 let span = to.saturating_sub(from) + 1;
-                let miners = if uses_daily_aggregates(span) {
-                    fetch_miner_dominance_daily(from_ts, to_ts)
-                        .await
-                        .map_err(|e| e.to_string())?
-                } else {
-                    fetch_miner_dominance(from, to)
-                        .await
-                        .map_err(|e| e.to_string())?
+                let miners_fut = async move {
+                    if uses_daily_aggregates(span) {
+                        fetch_miner_dominance_daily(from_ts, to_ts).await
+                    } else {
+                        fetch_miner_dominance(from, to).await
+                    }
                 };
+                let (miners_res, monthly_res, by_pool_res) =
+                    super::helpers::join3(
+                        miners_fut,
+                        fetch_empty_blocks_monthly(from, to),
+                        fetch_empty_blocks_by_pool(from, to),
+                    )
+                    .await;
+                let miners = miners_res.map_err(|e| e.to_string())?;
+                let empty_monthly = monthly_res.map_err(|e| e.to_string())?;
+                let empty_by_pool = by_pool_res.map_err(|e| e.to_string())?;
                 Ok::<MiningPayload, String>((
                     miners,
                     empty_monthly,
@@ -537,19 +541,34 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         async move {
             let out = async move {
                 let n = range_to_blocks(&r);
-                if !needs_buckets || !uses_daily_aggregates(n) {
+                if !needs_buckets
+                    || (r != "custom" && !uses_daily_aggregates(n))
+                {
                     return None;
                 }
                 let stats =
                     super::helpers::fetch_stats_summary_cached().await.ok()?;
-                let (_, _, from_ts, to_ts) = super::helpers::resolve_window(
-                    &r,
-                    cf.clone(),
-                    ct.clone(),
-                    &stats,
-                )
-                .await
-                .ok()?;
+                let (from, to, from_ts, to_ts) =
+                    super::helpers::resolve_window(
+                        &r,
+                        cf.clone(),
+                        ct.clone(),
+                        &stats,
+                    )
+                    .await
+                    .ok()?;
+                if from > to {
+                    return match which_buckets {
+                        Buckets::Fullness => {
+                            Some(Histogram::Fullness(Vec::new()))
+                        }
+                        Buckets::Time => Some(Histogram::Time(Vec::new())),
+                        Buckets::None => None,
+                    };
+                }
+                if !uses_daily_aggregates(to.saturating_sub(from) + 1) {
+                    return None;
+                }
                 // Which histogram depends on the chart. Fetching only the
                 // fullness one left time-dist with nothing to read, so its daily
                 // arm returned empty and the page showed a loading state that
@@ -618,7 +637,9 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 return String::new();
             }
             crate::stats::charts::apply_moving_average(&mut v, ma, is_daily);
-            crate::stats::charts::apply_overlays(&mut v, &flags, is_daily);
+            if meta.supports_overlays() {
+                crate::stats::charts::apply_overlays(&mut v, &flags, is_daily);
+            }
             // After the overlays, because `apply_overlays` sets grid.right to
             // a fixed width for its mark-line labels, and adding an axis has
             // to be the last thing that widens the plot or the axis ends up
@@ -1000,6 +1021,10 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
 
     // True when the active data fetch for this chart came back an error.
     let load_failed = Memo::new(move |_| match meta.source {
+        Source::Mining(_) => mining_data.with(|v| {
+            v.as_ref()
+                .is_some_and(|(_, r)| matches!(r, Err(msg) if !msg.is_empty()))
+        }),
         Source::Extended(_) => extended_data.with(|v| {
             v.as_ref()
                 .is_some_and(|(_, r)| matches!(r, Err(msg) if !msg.is_empty()))
@@ -1041,9 +1066,34 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         register_chart_zoom_handler(&cid_reg, cb.as_ref().unchecked_ref());
         let holder = StoredValue::new_local(Some(cb));
         let cid_unreg = cid.clone();
+        // Close the category chart switcher on Escape.
+        let esc_cb = Closure::<dyn Fn(leptos::ev::KeyboardEvent)>::new(
+            move |ev: leptos::ev::KeyboardEvent| {
+                if ev.key() == "Escape" && switcher_open.get_untracked() {
+                    let _ = set_switcher_open.try_set(false);
+                }
+            },
+        );
+        if let Some(doc) = leptos::prelude::window().document() {
+            let _ = doc.add_event_listener_with_callback(
+                "keydown",
+                esc_cb.as_ref().unchecked_ref(),
+            );
+        }
+        let esc_holder = StoredValue::new_local(Some(esc_cb));
         on_cleanup(move || {
             unregister_chart_zoom_handler(&cid_unreg);
             let _ = holder.try_update_value(|slot| slot.take());
+            let _ = esc_holder.try_update_value(|slot| {
+                if let Some(cb) = slot.take() {
+                    if let Some(doc) = leptos::prelude::window().document() {
+                        let _ = doc.remove_event_listener_with_callback(
+                            "keydown",
+                            cb.as_ref().unchecked_ref(),
+                        );
+                    }
+                }
+            });
         });
     }
 
@@ -1208,18 +1258,18 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                         on:click=move |_| set_switcher_open.set(false)
                                     >
                                         <span class="truncate">{c.title}</span>
-                                        {(!is_cur).then(|| view! { <span class="text-white/55 ml-2 shrink-0">"->"</span> })}
+                                        {(!is_cur).then(|| view! { <span class="text-white/55 ml-2 shrink-0">"\u{2192}"</span> })}
                                     </a>
                                 }
                             }).collect_view()}
                             <div class="mt-1 pt-1 border-t border-white/10">
                                 <a
-                                    href="/observatory/charts"
+                                    href="/observatory/charts/network"
                                     class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#f7931a] hover:bg-white/[0.06] transition-colors"
                                     on:click=move |_| set_switcher_open.set(false)
                                 >
                                     <span>"Browse all charts"</span>
-                                    <span>"->"</span>
+                                    <span>"\u{2192}"</span>
                                 </a>
                             </div>
                         </div>
@@ -1233,7 +1283,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 title=format!("Previous: {}", p.title)
                                 class="px-2.5 py-1 text-white/90 hover:text-[#f7931a] hover:bg-white/[0.07] transition-colors"
                             >
-                                "<- Prev"
+                                "\u{2190} Prev"
                             </a>
                         })}
                         {next_chart.map(|n| view! {
@@ -1242,7 +1292,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 title=format!("Next: {}", n.title)
                                 class="px-2.5 py-1 border-l border-white/15 text-white/90 hover:text-[#f7931a] hover:bg-white/[0.07] transition-colors"
                             >
-                                "Next ->"
+                                "Next \u{2192}"
                             </a>
                         })}
                     </div>
@@ -1353,9 +1403,20 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl px-6">
                             <div class="text-center max-w-sm">
                                 <p class="text-white text-sm font-medium mb-1">"Not available at this range"</p>
-                                <p class="text-white/80 text-xs">
+                                <p class="text-white/80 text-xs mb-3">
                                     "This chart is computed per block. Pick 1M or shorter."
                                 </p>
+                                <button
+                                    type="button"
+                                    on:click=move |_| {
+                                        set_custom_from.set(None);
+                                        set_custom_to.set(None);
+                                        set_range.set("1m".to_string());
+                                    }
+                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] border border-[#f7931a]/45 hover:border-[#f7931a]/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                >
+                                    "Switch to 1M"
+                                </button>
                             </div>
                         </div>
                     </Show>
@@ -1363,6 +1424,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl">
                             <DataLoadError on_retry=Callback::new(move |_| {
                                 match meta.source {
+                                    Source::Mining(_) => mining_data.refetch(),
                                     Source::Extended(_) => extended_data.refetch(),
                                     Source::MergedMining => merged_data.refetch(),
                                     _ => state.dashboard_data.refetch(),
@@ -1637,19 +1699,21 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     })}
                 </RailSection>
 
-                <RailSection
-                    title="Overlays"
-                    explain="Extra context drawn on top of the chart. Event markers are vertical lines at dated moments; a comparison series is a second set of numbers on its own axis at the right."
-                >
-                    <OverlayToggles
-                        meta=meta
-                        compare=compare
-                        set_compare=set_compare
-                        compare_meta=compare_meta
-                        compare_holds_axis=compare_holds_axis
-                        daily=resolved_daily
-                    />
-                </RailSection>
+                {meta.supports_overlays().then(|| view! {
+                    <RailSection
+                        title="Overlays"
+                        explain="Extra context drawn on top of the chart. Event markers are vertical lines at dated moments; a comparison series is a second set of numbers on its own axis at the right."
+                    >
+                        <OverlayToggles
+                            meta=meta
+                            compare=compare
+                            set_compare=set_compare
+                            compare_meta=compare_meta
+                            compare_holds_axis=compare_holds_axis
+                            daily=resolved_daily
+                        />
+                    </RailSection>
+                })}
 
                 {
                     let rel = registry::related(meta, 4);
@@ -1666,7 +1730,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                             class="flex items-center justify-between px-2 py-1.5 -mx-2 rounded-lg text-sm text-white/90 hover:text-[#f7931a] hover:bg-white/[0.06] transition-colors"
                                         >
                                             <span class="truncate">{r.title}</span>
-                                            <span class="text-white/55 text-xs ml-2 shrink-0">"->"</span>
+                                            <span class="text-white/55 text-xs ml-2 shrink-0">"\u{2192}"</span>
                                         </a>
                                     }).collect_view()}
                                 </div>
@@ -2954,7 +3018,7 @@ fn Fact(
                         title="Open this date in The Almanac"
                         class="block text-xs font-mono font-medium text-sky-300 hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
                     >
-                        {n} " ->"
+                        {n} " \u{2192}"
                     </a>
                 }.into_any(),
                 None => view! {

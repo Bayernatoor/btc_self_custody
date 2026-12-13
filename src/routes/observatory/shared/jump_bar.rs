@@ -145,7 +145,7 @@ const WINGS: &[StaticWing] = &[
     StaticWing {
         href: "/observatory/archives",
         title: "The Archives",
-        subtitle: "77 searchable landmark Bitcoin blocks & historic transactions",
+        subtitle: "Searchable landmark Bitcoin blocks & historic transactions",
         keywords: "hall of fame milestones genesis pizza taproot archives",
     },
     StaticWing {
@@ -157,7 +157,7 @@ const WINGS: &[StaticWing] = &[
     StaticWing {
         href: "/observatory/horizon",
         title: "Horizon",
-        subtitle: "Live BIP-9 & BIP-54 signaling, soft-fork history & 9 consensus proposals",
+        subtitle: "Live BIP-9 & BIP-54 signaling, soft-fork history & consensus proposals",
         keywords: "signaling consensus soft fork bip54 ctv op_cat bip360 horizon",
     },
     StaticWing {
@@ -802,7 +802,7 @@ pub fn ObservatoryJumpBar() -> impl IntoView {
                                 <span>"\u{21b5} open"</span>
                                 <span>"esc close"</span>
                             </div>
-                            <span>"77 charts · 77 archives · 9 proposals · instant client search"</span>
+                            <span>{format!("{} charts \u{b7} {} archives \u{b7} {} proposals \u{b7} instant client search", CHARTS.len(), HALL_OF_FAME.len(), PROPOSALS.len())}</span>
                         </div>
                     </div>
                 </div>

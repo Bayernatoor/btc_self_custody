@@ -1479,6 +1479,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
         if (_hb.zoom < 1.5) {
             _hb._intro = { phase: 'hold', start: nowSec, fromZoom: _hb.zoom };
+            _hb._introMinZoomStart = 0;
         }
     }
 
@@ -1714,7 +1715,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         ensureSegMaps(destSeg);
         var isDrainAll = drainAll === true;
         var chunkStartMs = nowPerfMs();
-        var budgetMs = (s.width && s.width < 640) ? 5 : 10;
+        var chunkNowSec = Date.now() / 1000;
+        var budgetMs = (s.width && s.width < 640) ? (isResync ? 5 : 8) : 10;
         // Finish synchronously when draining explicitly, when the tab is hidden
         // (browsers pause rAF while hidden), or when the resync is small (<= CHUNK_SIZE).
         // Heavy visible-tab resyncs (> 4,000 bricks) yield across rAF frames via budgetMs
@@ -1749,9 +1751,21 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             // Use an uncorrelated per-brick delay (from txidSkylineOffset) plus a
             // gentle stackY offset so blue bricks rain down feathered like the
             // notables instead of launching in lockstep as one solid curved sheet.
+            // On slower mobile CPUs where chunked placement catches up to the
+            // scheduled left-to-right wave, clamp baseDropTs ahead of chunkNowSec
+            // so right-half columns still sweep in smoothly instead of popping settled.
             var rainJitter = ((txidSkylineOffset(tx.txid) + 1) * 0.5) * 0.50;
             var stackDelay = DROP_DURATION > 0 ? (sy * 0.0025 + rainJitter) : 0;
-            var dropTs = dropOrigin + (DROP_DURATION > 0 ? xFrac * DROP_DURATION + stackDelay : 0);
+            var baseDropTs = DROP_DURATION > 0
+                ? Math.max(dropOrigin + xFrac * DROP_DURATION, chunkNowSec + 0.03)
+                : dropOrigin;
+            if (DROP_DURATION > 0 && s._intro && s._intro.phase === 'hold') {
+                var targetEnd = Math.min(dropOrigin + DROP_DURATION + 2.2, baseDropTs + 1.25);
+                if (targetEnd > (s._introMinZoomStart || 0)) {
+                    s._introMinZoomStart = targetEnd;
+                }
+            }
+            var dropTs = baseDropTs + stackDelay;
             var blip = buildBlip(tx, gx, gx, sy, dropTs, !isResync);
 
             if (sy > 0 && sy + blip.brickH > softMaxStack) {

@@ -44,10 +44,13 @@ pub fn MiningChartsPage() -> impl IntoView {
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (mining_data, set_mining_data) =
         signal(Option::<(WindowStamp, Result<MiningPayload, String>)>::None);
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (mining_retry, set_mining_retry) = signal(0u32);
     #[cfg(feature = "hydrate")]
     {
         let req_gen: StoredValue<u64> = StoredValue::new(0);
         Effect::new(move |_| {
+            let _retry = mining_retry.get();
             let r = range.get();
             let cf = custom_from.get();
             let ct = custom_to.get();
@@ -57,7 +60,6 @@ pub fn MiningChartsPage() -> impl IntoView {
             leptos::task::spawn_local(async move {
                 let out = async move {
                     let stats = fetch_stats_summary_cached().await?;
-                    let is_daily = uses_daily_aggregates(range_to_blocks(&r));
                     let (from, to, from_ts, to_ts) =
                         resolve_window(&r, cf, ct, &stats).await?;
 
@@ -71,6 +73,12 @@ pub fn MiningChartsPage() -> impl IntoView {
                             Vec::new(),
                         ));
                     }
+
+                    // Derive daily vs per-block resolution from the actual
+                    // resolved block span so short custom windows (e.g. 2 days)
+                    // query per-block dominance rather than daily aggregates.
+                    let is_daily =
+                        uses_daily_aggregates(to.saturating_sub(from) + 1);
 
                     // Both empty-block charts are groupings, so they are aggregated
                     // server-side regardless of mode. Only pool dominance differs
@@ -118,12 +126,35 @@ pub fn MiningChartsPage() -> impl IntoView {
             description="Difficulty adjustments and mining pool distribution"
             seo_text="Monitor Bitcoin's mining landscape. The difficulty chart tracks the network's computational security as it adjusts every 2,016 blocks. Pool distribution shows which mining pools are producing blocks, with OCEAN template miners identified individually. Empty blocks are tracked historically: 78,800 of the 89,929 coinbase-only blocks in the chain are from 2009 and 2010, and they are rare today. This data shows that a block carried no user transactions, not why."
         >
-            // Error overlays
-            {move || match dashboard_data.get() {
-                Some((_, Err(_))) => Some(view! {
-                    <DataLoadError on_retry=Callback::new(move |_| dashboard_data.refetch())/>
-                }),
-                _ => None,
+            // Error overlay when any primary or secondary mining fetch fails
+            {move || {
+                let want = (range.get(), custom_from.get(), custom_to.get());
+                let dash_err = matches!(
+                    dashboard_data.get(),
+                    Some((ref stamp, Err(_))) if *stamp == want
+                );
+                let mining_err = matches!(
+                    mining_data.get(),
+                    Some((ref stamp, Err(_))) if *stamp == want
+                );
+                let merged_err = matches!(
+                    merged_mining_res.get(),
+                    Some((ref stamp, Err(ref msg))) if *stamp == want && !msg.is_empty()
+                );
+                (dash_err || mining_err || merged_err).then(|| view! {
+                    <DataLoadError on_retry=Callback::new(move |_| {
+                        if dash_err {
+                            dashboard_data.refetch();
+                        }
+                        if merged_err {
+                            merged_mining_res.refetch();
+                        }
+                        if mining_err {
+                            set_mining_data.set(None);
+                            set_mining_retry.update(|n| *n = n.wrapping_add(1));
+                        }
+                    })/>
+                })
             }}
 
             {

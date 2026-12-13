@@ -6,13 +6,37 @@ use leptos::prelude::*;
 
 /// Create a reactive chart description that changes based on whether
 /// the current range shows per-block or daily-averaged data.
+///
+/// For `"custom"` ranges, reads the resolved `DashboardData` variant from
+/// [`super::shared::ObservatoryState`] so short custom windows (e.g. 2 days)
+/// display their per-block description rather than the daily one.
 pub fn chart_desc(
     range: ReadSignal<String>,
     per_block: &'static str,
     daily: &'static str,
 ) -> Signal<String> {
+    let dashboard_data = use_context::<super::shared::ObservatoryState>()
+        .map(|s| s.dashboard_data);
     Signal::derive(move || {
-        if uses_daily_aggregates(range_to_blocks(&range.get())) {
+        let r = range.get();
+        let is_daily = if r == "custom" {
+            dashboard_data
+                .map(|dd| {
+                    dd.with(|v| {
+                        !matches!(
+                            v,
+                            Some((
+                                _,
+                                Ok(super::shared::DashboardData::PerBlock(_))
+                            ))
+                        )
+                    })
+                })
+                .unwrap_or(true)
+        } else {
+            uses_daily_aggregates(range_to_blocks(&r))
+        };
+        if is_daily {
             daily.to_string()
         } else {
             per_block.to_string()

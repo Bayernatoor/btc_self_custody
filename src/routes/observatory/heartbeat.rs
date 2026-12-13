@@ -81,10 +81,6 @@ extern "C" {
     #[wasm_bindgen(js_name = renderRhythmStrip)]
     fn render_rhythm_strip(canvas_id: &str, blocks_json: &str);
 
-    // Capture
-    #[wasm_bindgen(js_name = heartbeatDownloadCapture)]
-    fn heartbeat_download_capture(vitals_json: &str);
-
     // Freshest block on the SSE/ZMQ-driven timeline (JSON {height, timestamp})
     #[wasm_bindgen(js_name = getHeartbeatLatestBlock)]
     fn get_heartbeat_latest_block() -> String;
@@ -122,9 +118,6 @@ fn get_heartbeat_vitals() -> String {
 }
 #[cfg(not(feature = "hydrate"))]
 fn render_rhythm_strip(_: &str, _: &str) {}
-#[cfg(not(feature = "hydrate"))]
-#[allow(dead_code)] // used only by the commented-out Capture Moment button (kept for later)
-fn heartbeat_download_capture(_: &str) {}
 #[cfg(not(feature = "hydrate"))]
 #[allow(dead_code)]
 fn get_heartbeat_latest_block() -> String {
@@ -1610,7 +1603,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         id="heartbeat-pinned-tx-panel"
                                         class=move || {
                                             let height_cls = if tx_panel_collapsed.get() {
-                                                "max-h-14"
+                                                "max-h-40"
                                             } else if io_expanded.get() {
                                                 "max-h-[72%] sm:max-h-[66%] xl:max-h-[74%] 2xl:max-h-[78%]"
                                             } else {
@@ -1622,7 +1615,16 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         }
                                     >
                                         // Slim Top Bar: status + inline TXID + quiet flags + actions + collapse/close
-                                        <div class="hb-pinned-header shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 py-2.5 bg-white/[0.025] border-b border-white/[0.08]">
+                                        <div class=move || {
+                                            let border_cls = if tx_panel_collapsed.get() {
+                                                ""
+                                            } else {
+                                                " border-b border-white/[0.08]"
+                                            };
+                                            format!(
+                                                "hb-pinned-header shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 py-2.5 bg-white/[0.025]{border_cls}"
+                                            )
+                                        }>
                                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                                                 {match status_for_badge {
                                                     PinnedTxStatus::Unconfirmed => view! {
@@ -3750,11 +3752,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                 />
             </div>
 
-            // ── Phase 3: 24-Hour Rhythm Strip ─────────────────
+            // ── Phase 3: Last 144 Blocks Rhythm Strip ─────────────────
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between px-3 sm:px-4 py-2 gap-0.5 sm:gap-0 border-b border-white/5">
-                    <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"24-Hour Rhythm Strip"</span>
-                    <span class="text-[11px] sm:text-xs text-white/70">"Last 144 blocks \u{00b7} one full difficulty day"</span>
+                    <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"Last 144 Blocks"</span>
+                    <span id="rhythm-strip-elapsed" class="text-[11px] sm:text-xs text-white/70 font-mono tabular-nums">"Rhythm strip \u{00b7} loading window..."</span>
                 </div>
                 <canvas
                     id="rhythm-strip-canvas"
@@ -3917,6 +3919,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         ("Taproot", 709_632, "#709,632", "Taproot activation block (Nov 14, 2021)"),
                                         ("Largest", 836_964, "#836,964", "Largest block by raw size (3.99 MB, Mar 30, 2024)"),
                                         ("4th Halving", 840_000, "#840,000", "4th Halving & Runes launch (37.63 BTC fees, Apr 20, 2024)"),
+                                        ("20M BTC", 940_000, "#940,000", "20 millionth Bitcoin mined (Mar 9, 2026)"),
+                                        ("Grind-PQ", 978_456, "#978,456", "First mainnet Grind-PQ P2WSH post-quantum spend (Dec 2, 2026)"),
                                     ]
                                     .into_iter()
                                     .map(|(name, height, tag, tip)| {

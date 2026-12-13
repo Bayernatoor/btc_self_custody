@@ -755,6 +755,24 @@ impl ChartMeta {
         ) && self.shape.accepts_second_series()
             && !self.unit.occupies_both_axes()
     }
+
+    /// Whether time-axis overlays (event markers, BTC price, chain size) can
+    /// be drawn on this chart. Non-time-series charts (donuts, gauges,
+    /// histograms, pool breakdowns, scatter/era plots) ignore overlays.
+    pub fn supports_overlays(&self) -> bool {
+        !matches!(
+            self.source,
+            Source::Mining(
+                MiningChart::Dominance
+                    | MiningChart::Diversity
+                    | MiningChart::EmptyByPool
+            ) | Source::FullnessDist
+                | Source::TimeDist
+        ) && !matches!(
+            self.shape,
+            Shape::Donut | Shape::Gauge | Shape::Histogram
+        ) && !NON_TIME_X_AXIS.contains(&self.slug)
+    }
 }
 
 /// Every chart with a single-chart view, sorted by category then slug.
@@ -1424,7 +1442,7 @@ pub const CHARTS: &[ChartMeta] = &[
                 method_daily: Method::Measured,
                 per_block: Aggregation::PerBlockObservation,
                 daily: Aggregation::Unsupported,
-                population: "Stored per-block percentile, drawn as its own line. Percentiles are not additive, so these were stacked until 2026-09-15 and the top of the plot was their sum rather than p90.",
+                population: "Stored per-block percentile, drawn as its own line rather than stacked because percentiles are not additive.",
             },
             Measurement {
                 series: "p25",
@@ -7513,6 +7531,35 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn supports_overlays_excludes_non_time_and_non_cartesian_charts() {
+        for slug in [
+            "miner-dominance",
+            "diversity",
+            "empty-blocks",
+            "empty-by-pool",
+            "fullness-dist",
+            "time-dist",
+            "fee-pressure",
+            "halving-era",
+        ] {
+            let meta = find(slug)
+                .unwrap_or_else(|| panic!("expected chart slug `{slug}`"));
+            assert!(
+                !meta.supports_overlays(),
+                "{slug} should not advertise time-axis overlays"
+            );
+        }
+        for slug in ["txcount", "median-rate", "difficulty", "chain-size"] {
+            let meta = find(slug)
+                .unwrap_or_else(|| panic!("expected chart slug `{slug}`"));
+            assert!(
+                meta.supports_overlays(),
+                "{slug} should support time-axis overlays"
+            );
         }
     }
 }

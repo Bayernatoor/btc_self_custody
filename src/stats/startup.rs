@@ -149,8 +149,8 @@ pub async fn init() -> Option<(
     let signaling_periods_cache = cb
         .cache::<String, Vec<super::db::SignalingPeriod>>(
             "signaling_periods",
-            Duration::from_secs(60),
-            &[],
+            Duration::from_secs(1800),
+            &[CacheTag::OnNewBlock],
         );
     let price_history_cache = cb.cache::<(), Vec<types::PricePoint>>(
         "price_history",
@@ -167,13 +167,13 @@ pub async fn init() -> Option<(
     let time_histogram_cache = cb
         .cache::<(u64, u64), Vec<types::HistogramBucket>>(
             "time_histogram",
-            Duration::from_secs(120),
+            Duration::from_secs(1800),
             &[CacheTag::OnNewBlock],
         );
     let fullness_histogram_cache = cb
         .cache::<(u64, u64), Vec<types::HistogramBucket>>(
             "fullness_histogram",
-            Duration::from_secs(120),
+            Duration::from_secs(1800),
             &[CacheTag::OnNewBlock],
         );
     let extremes_cache = cb.cache::<(u64, u64), types::ExtremesData>(
@@ -229,11 +229,13 @@ pub async fn init() -> Option<(
             &[CacheTag::OnNewBlock],
             Some(2),
         );
+    // All 8 historical soft-fork activation curves cover finalized heights
+    // <= #965,663 (immutable history), so do not evict on every new block.
     let horizon_history_cache = cb
         .cache_with_capacity::<(), Vec<types::HorizonActivationCurve>>(
             "horizon_history",
-            Duration::from_secs(3600),
-            &[CacheTag::OnNewBlock],
+            Duration::from_secs(86_400),
+            &[],
             Some(2),
         );
     let readings_snapshot_cache = cb
@@ -253,19 +255,19 @@ pub async fn init() -> Option<(
     let miner_dominance_cache = cb
         .cache::<(bool, u64, u64), Vec<types::MinerShare>>(
             "miner_dominance",
-            Duration::from_secs(300),
+            Duration::from_secs(1800),
             &[CacheTag::OnNewBlock],
         );
     let empty_blocks_monthly_cache = cb
         .cache::<(u64, u64), Vec<types::HistogramBucket>>(
             "empty_blocks_monthly",
-            Duration::from_secs(300),
+            Duration::from_secs(1800),
             &[CacheTag::OnNewBlock],
         );
     let empty_blocks_by_pool_cache = cb
         .cache::<(u64, u64), Vec<types::HistogramBucket>>(
             "empty_blocks_by_pool",
-            Duration::from_secs(300),
+            Duration::from_secs(1800),
             &[CacheTag::OnNewBlock],
         );
     let quantum_safe_count_cache = cb.cache_with_capacity::<(), u64>(
@@ -273,6 +275,12 @@ pub async fn init() -> Option<(
         Duration::from_secs(300),
         &[CacheTag::OnNewBlock],
         Some(2),
+    );
+    let cumulative_size_cache = cb.cache_with_capacity::<(bool, u64), u64>(
+        "cumulative_size",
+        Duration::from_secs(3600),
+        &[CacheTag::OnNewBlock],
+        Some(256),
     );
 
     let template_registry = Arc::new(std::sync::RwLock::new(
@@ -315,6 +323,7 @@ pub async fn init() -> Option<(
         empty_blocks_monthly_cache,
         empty_blocks_by_pool_cache,
         quantum_safe_count_cache,
+        cumulative_size_cache,
         time_histogram_cache,
         fullness_histogram_cache,
         heartbeat_tx,
@@ -384,6 +393,7 @@ pub(crate) fn build_api_router(state: Arc<StatsState>) -> Router {
         .route("/tx/{txid}/stack", get(api::get_tx_stack_page))
         .route("/og/chart/{file}", get(super::og::get_og_chart_card))
         .route("/og/block/{file}", get(super::og::get_og_block_card))
+        .route("/og/almanac/{file}", get(super::og::get_og_almanac_card))
         .route("/og/{file}", get(super::og::get_og_network_card))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .with_state(state)
@@ -467,12 +477,24 @@ fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
             let ext_gen = state.extremes_cache.generation();
             let sum_gen = state.range_summary_cache.generation();
             let mp_gen = state.mining_price_cache.generation();
+            let md_gen = state.miner_dominance_cache.generation();
+            let cs_gen = state.cumulative_size_cache.generation();
+            let sp_gen = state.signaling_periods_cache.generation();
+            let th_gen = state.time_histogram_cache.generation();
+            let fh_gen = state.fullness_histogram_cache.generation();
+            let hh_gen = state.horizon_history_cache.generation();
+            let notable_gen = state.notable_stats_cache.generation();
             let price_gen = state.daily_price_table_cache.generation();
             let cached_prices = state.daily_price_table_cache.get(&());
             let loaded_fresh_prices = cached_prices.is_none();
+            let need_horizon_history =
+                state.horizon_history_cache.get(&()).is_none();
 
+            // Stage 1: Fast Observatory caches (Charts cumulative size, Horizon,
+            // Logbook ALL, Mining ALL, Histograms ALL) — installed immediately
+            // before starting the longer Lookout ALL scan.
             let db = state.db.clone();
-            let warmed = tokio::task::spawn_blocking(move || {
+            let stage1 = tokio::task::spawn_blocking(move || {
                 let conn = db.get().ok()?;
                 let tip_ts =
                     db::latest_block_timestamp(&conn).ok().flatten()?;
@@ -480,11 +502,37 @@ fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
                     return None;
                 }
                 let (k_from, k_to) = super::api::ALL_RANGE_CACHE_KEY;
+                // Default 1Y chart offset (52,560 blocks = 1Y, snapped to UTC midnight).
+                let one_yr_day_ts = (tip_ts
+                    .saturating_sub(52_560u64.saturating_mul(600))
+                    / 86_400)
+                    * 86_400;
+                let cum_total =
+                    db::query_cumulative_size_before_ts(&conn, 4_000_000_000)
+                        .ok();
+                let cum_1y = if one_yr_day_ts > 0 {
+                    db::query_cumulative_size_before_ts(&conn, one_yr_day_ts)
+                        .ok()
+                        .map(|bytes| (one_yr_day_ts, bytes))
+                } else {
+                    None
+                };
+                let horizon_hist = if need_horizon_history {
+                    db::query_horizon_activation_curves(&conn).ok()
+                } else {
+                    None
+                };
+                let locktime_periods =
+                    db::query_signaling_periods_locktime(&conn).ok();
                 let extremes =
                     db::query_extremes_with_heights(&conn, k_from, k_to).ok();
                 let summary = db::query_range_summary(&conn, k_from, k_to).ok();
                 let miners =
                     db::query_miner_dominance_daily(&conn, k_from, k_to).ok();
+                let time_hist =
+                    db::query_block_time_histogram(&conn, k_from, k_to).ok();
+                let full_hist =
+                    db::query_fullness_histogram(&conn, k_from, k_to).ok();
                 let prices = cached_prices.or_else(|| {
                     super::daily_prices::PriceTable::load(&conn).ok()
                 });
@@ -505,14 +553,83 @@ fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
                     }
                     _ => None,
                 };
-                Some((extremes, summary, mining_price, prices))
+                let miner_shares = miners.map(|rows| {
+                    let total: u64 = rows.iter().map(|r| r.count).sum();
+                    rows.into_iter()
+                        .map(|r| super::types::MinerShare {
+                            miner: r.miner,
+                            count: r.count,
+                            percentage: if total > 0 {
+                                (r.count as f64 / total as f64 * 100.0 * 100.0)
+                                    .round()
+                                    / 100.0
+                            } else {
+                                0.0
+                            },
+                        })
+                        .collect::<Vec<_>>()
+                });
+                Some((
+                    cum_total,
+                    cum_1y,
+                    horizon_hist,
+                    locktime_periods,
+                    extremes,
+                    summary,
+                    mining_price,
+                    miner_shares,
+                    time_hist,
+                    full_hist,
+                    prices,
+                ))
             })
             .await
             .ok()
             .flatten();
 
-            if let Some((extremes, summary, mining_price, prices)) = warmed {
+            if let Some((
+                cum_total,
+                cum_1y,
+                horizon_hist,
+                locktime_periods,
+                extremes,
+                summary,
+                mining_price,
+                miner_shares,
+                time_hist,
+                full_hist,
+                prices,
+            )) = stage1
+            {
                 let key = super::api::ALL_RANGE_CACHE_KEY;
+                if let Some(total_bytes) = cum_total {
+                    state.cumulative_size_cache.insert_if_generation(
+                        (true, 4_000_000_000),
+                        total_bytes,
+                        cs_gen,
+                    );
+                }
+                if let Some((day_ts, bytes)) = cum_1y {
+                    state.cumulative_size_cache.insert_if_generation(
+                        (true, day_ts),
+                        bytes,
+                        cs_gen,
+                    );
+                }
+                if let Some(curves) = horizon_hist {
+                    state.horizon_history_cache.insert_if_generation(
+                        (),
+                        curves,
+                        hh_gen,
+                    );
+                }
+                if let Some(periods) = locktime_periods {
+                    state.signaling_periods_cache.insert_if_generation(
+                        "locktime".to_string(),
+                        periods,
+                        sp_gen,
+                    );
+                }
                 if let Some(ext) = extremes {
                     state
                         .extremes_cache
@@ -528,16 +645,76 @@ fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
                         .mining_price_cache
                         .insert_if_generation(key, mp, mp_gen);
                 }
+                if let Some(shares) = miner_shares {
+                    state.miner_dominance_cache.insert_if_generation(
+                        (true, key.0, key.1),
+                        shares,
+                        md_gen,
+                    );
+                }
+                if let Some(buckets) = time_hist {
+                    state.time_histogram_cache.insert_if_generation(
+                        key,
+                        buckets
+                            .into_iter()
+                            .map(|(label, count)| {
+                                super::types::HistogramBucket { label, count }
+                            })
+                            .collect(),
+                        th_gen,
+                    );
+                }
+                if let Some(buckets) = full_hist {
+                    state.fullness_histogram_cache.insert_if_generation(
+                        key,
+                        buckets
+                            .into_iter()
+                            .map(|(label, count)| {
+                                super::types::HistogramBucket { label, count }
+                            })
+                            .collect(),
+                        fh_gen,
+                    );
+                }
                 if loaded_fresh_prices {
                     if let Some(pt) = prices {
-                        state.daily_price_table_cache.insert_if_generation(
-                            (),
-                            pt,
-                            price_gen,
-                        );
+                        if !pt.is_empty() {
+                            state.daily_price_table_cache.insert_if_generation(
+                                (),
+                                pt,
+                                price_gen,
+                            );
+                        }
                     }
                 }
-                tracing::debug!("Logbook ALL caches warmed");
+                tracing::debug!(
+                    "Observatory Stage 1 caches warmed (Charts/Logbook/Horizon/Mining)"
+                );
+            }
+
+            // Stage 2: Lookout ALL aggregate scan (~4.5M rows), run after Stage 1
+            // is already live in RAM so Charts/Logbook/Horizon never wait on it.
+            let db2 = state.db.clone();
+            let notable = tokio::task::spawn_blocking(move || {
+                let conn = db2.get().ok()?;
+                db::query_notable_stats(&conn, 0).ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(nstats) = notable {
+                state.notable_stats_cache.insert_if_generation(
+                    0,
+                    super::types::NotableStatsInfo {
+                        total_count: nstats.total_count,
+                        total_value_usd: nstats.total_value_usd,
+                        by_type: nstats.by_type,
+                        top_value_usd: nstats.top_value_usd,
+                        top_txid: nstats.top_txid,
+                    },
+                    notable_gen,
+                );
+                tracing::debug!("Observatory Stage 2 Lookout ALL cache warmed");
             }
 
             // Atomically exit only if no rerun was requested while we worked.
@@ -610,35 +787,22 @@ pub fn spawn_background_tasks(
                         );
                     }
                 }
-                let notable = db::query_notable_stats(&conn, 0).ok();
                 let prices = super::daily_prices::PriceTable::load(&conn).ok();
-                Some((notable, prices))
+                Some(prices)
             })
             .await
             .ok()
             .flatten();
 
-            if let Some((notable, prices)) = prewarm {
-                if let Some(nstats) = notable {
-                    state.notable_stats_cache.insert(
-                        0,
-                        super::types::NotableStatsInfo {
-                            total_count: nstats.total_count,
-                            total_value_usd: nstats.total_value_usd,
-                            by_type: nstats.by_type,
-                            top_value_usd: nstats.top_value_usd,
-                            top_txid: nstats.top_txid,
-                        },
-                    );
-                }
+            if let Some(prices) = prewarm {
                 if let Some(pt) = prices {
                     if !pt.is_empty() {
                         state.daily_price_table_cache.insert((), pt);
                     }
                 }
-                // Delegate the 3 Logbook ALL caches to the single coalesced
-                // coordinator so startup and `OnNewBlock` never run concurrent
-                // 980k-row scans or overwrite a newer block.
+                // Delegate the Logbook & Lookout ALL caches to the single
+                // coalesced coordinator so startup and `OnNewBlock` never run
+                // concurrent full scans or overwrite a newer block.
                 spawn_all_logbook_cache_warm(Arc::clone(&state));
                 tracing::info!("Cache pre-warm complete");
             }
