@@ -5355,6 +5355,43 @@ pub fn count_notable_txs(
     conn: &Connection,
     filter: &NotableFilter,
 ) -> rusqlite::Result<u64> {
+    if filter.confirmed_only && filter.unconfirmed_only {
+        return Ok(0);
+    }
+    let effective_since = filter.since.filter(|&s| s > 0);
+    // Avoid SQLite's `idx_notable_confirmed_height (confirmed_height>?)` trap
+    // on ALL-time confirmed category counts (which scans 4.56M table rows and
+    // takes ~6.5s for Consolidations): compute `all_in_category - unconfirmed_in_category`,
+    // which scans only the category's partial index minus a <0.2ms NULL seek.
+    if filter.confirmed_only
+        && !filter.unconfirmed_only
+        && filter.notable_type.is_some()
+        && effective_since.is_none()
+        && filter.until.is_none()
+        && filter.min_value_usd.is_none()
+        && filter.txid_prefix.is_none()
+        && filter.block_height.is_none()
+        && filter.template_hash.is_none()
+    {
+        let Some(flag_pred) = filter
+            .notable_type
+            .as_deref()
+            .and_then(notable_type_predicate)
+        else {
+            return Ok(0);
+        };
+        let all_sql =
+            format!("SELECT COUNT(*) FROM notable_txs WHERE {flag_pred}");
+        let unconf_sql = format!(
+            "SELECT COUNT(*) FROM notable_txs WHERE {flag_pred} AND confirmed_height IS NULL"
+        );
+        let all_count: i64 = conn.query_row(&all_sql, [], |r| r.get(0))?;
+        let unconf_count: i64 =
+            conn.query_row(&unconf_sql, [], |r| r.get(0))?;
+        return Ok((all_count.max(0) as u64)
+            .saturating_sub(unconf_count.max(0) as u64));
+    }
+
     let mut conditions: Vec<String> = Vec::new();
     let mut idx = 1usize;
 
@@ -5365,7 +5402,6 @@ pub fn count_notable_txs(
             return Ok(0);
         }
     }
-    let effective_since = filter.since.filter(|&s| s > 0);
     if effective_since.is_some() {
         conditions.push(format!("first_seen >= ?{idx}"));
         idx += 1;

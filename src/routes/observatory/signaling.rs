@@ -178,13 +178,26 @@ fn SignalingSkeleton() -> impl IntoView {
 fn ProposalCard(
     proposal: &'static ConsensusProposal,
     default_open: bool,
+    focused_slug: ReadSignal<Option<String>>,
     on_jump_live: Callback<()>,
 ) -> impl IntoView {
     let (expanded, set_expanded) = signal(default_open);
+    let slug = proposal.slug;
+    Effect::new(move |_| {
+        if focused_slug.get().as_deref() == Some(slug) {
+            set_expanded.set(true);
+        }
+    });
     view! {
         <article
             id=proposal.slug
-            class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 transition-colors hover:border-white/25"
+            class=move || {
+                if focused_slug.get().as_deref() == Some(slug) {
+                    "bg-[#0d2137] border border-[#f7931a]/60 ring-1 ring-[#f7931a]/30 rounded-2xl p-5 lg:p-6 transition-colors"
+                } else {
+                    "bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6 transition-colors hover:border-white/25"
+                }
+            }
         >
             <div class="flex flex-wrap items-center gap-2 mb-2.5">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/40">
@@ -194,7 +207,11 @@ fn ProposalCard(
                     {proposal.category}
                 </span>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-400/30">
-                    {format!("BIP status: {}", proposal.status)}
+                    {if proposal.status.starts_with("Pre-BIP") {
+                        format!("Status: {}", proposal.status)
+                    } else {
+                        format!("BIP status: {}", proposal.status)
+                    }}
                 </span>
                 {proposal.has_live_tracker.then(|| view! {
                     <button
@@ -273,10 +290,29 @@ pub fn SignalingPage() -> impl IntoView {
     let location = leptos_router::hooks::use_location();
     let initial_tab = HorizonTab::from_search(&location.search.get_untracked());
     let (active_tab, set_active_tab) = signal(initial_tab);
+    let (focused_proposal, set_focused_proposal) =
+        signal(Option::<String>::None);
     let select_tab = move |tab: HorizonTab| {
         set_active_tab.set(tab);
         #[cfg(feature = "hydrate")]
         tab.sync_url();
+    };
+    let jump_to_proposal = move |slug: &'static str| {
+        set_focused_proposal.set(Some(slug.to_string()));
+        select_tab(HorizonTab::Proposals);
+        #[cfg(feature = "hydrate")]
+        {
+            leptos::prelude::set_timeout(
+                move || {
+                    if let Some(doc) = leptos::prelude::window().document() {
+                        if let Some(el) = doc.get_element_by_id(slug) {
+                            el.scroll_into_view();
+                        }
+                    }
+                },
+                std::time::Duration::from_millis(60),
+            );
+        }
     };
 
     // React to hash navigation (e.g. `#bip-54` or `#section-activation-history`)
@@ -286,6 +322,10 @@ pub fn SignalingPage() -> impl IntoView {
         if let Some(target) = HorizonTab::from_hash(&h) {
             if target != active_tab.get_untracked() {
                 set_active_tab.set(target);
+            }
+            let slug = h.trim_start_matches('#');
+            if PROPOSALS.iter().any(|p| p.slug == slug) {
+                set_focused_proposal.set(Some(slug.to_string()));
             }
             #[cfg(feature = "hydrate")]
             {
@@ -368,7 +408,7 @@ pub fn SignalingPage() -> impl IntoView {
 
     let proposal_count = PROPOSALS.len();
     let meta_desc = format!(
-        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361)."
+        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361, Delving #3338 SHRINCS/P-521/Tripwire, and Hashcover)."
     );
     let social_desc = format!(
         "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to {proposal_count} active consensus proposals."
@@ -389,6 +429,150 @@ pub fn SignalingPage() -> impl IntoView {
             title="Horizon"
             description="Live on-chain signaling telemetry, soft-fork activation history, and consensus proposals"
         />
+
+        // Active Discussion Spotlight: surfaces the highest-priority protocol
+        // debates right at the top of Horizon above live signaling & BIP-54.
+        <section
+            aria-label="Active protocol discussion spotlight"
+            class="bg-[#0d2137] border border-[#f7931a]/30 rounded-2xl p-4 sm:p-5 mb-5 sm:mb-6"
+        >
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/40">
+                        <span class="w-1.5 h-1.5 rounded-full bg-[#f7931a] animate-pulse"></span>
+                        "Active Protocol Debate"
+                    </span>
+                    <span class="text-xs font-semibold text-white">
+                        "Post-Quantum & Cryptography Upgrade Proposals"
+                    </span>
+                    <span class="text-[11px] font-mono text-white/55">"Dec 2026"</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                    <a
+                        href="/observatory/charts/post-quantum"
+                        class="text-[#f7931a] hover:text-[#fbbf24] font-medium transition-colors"
+                    >
+                        "Live PQ Exposure Charts \u{2192}"
+                    </a>
+                    <a
+                        href="/observatory/lookout?type=quantum_safe"
+                        class="text-white/75 hover:text-white transition-colors"
+                    >
+                        "Observed PQ Spends \u{2192}"
+                    </a>
+                </div>
+            </div>
+
+            <p class="text-xs text-white/75 leading-relaxed mb-3.5 max-w-4xl">
+                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing Pay-to-Merkle-Root outputs (BIP-360) with SHA-256 hash-based SHRINCS signatures while debating whether to add NIST P-521 and a consensus tripwire."
+            </p>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                // Card 1: Delving #3338 (10-dev Core Cryptography Upgrade)
+                <div class="bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors">
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
+                                "Delving #3338"
+                            </span>
+                            <span class="text-[10px] text-sky-300 font-medium">"Pre-BIP"</span>
+                        </div>
+                        <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
+                            "Core Cryptography Upgrade"
+                        </h2>
+                        <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
+                            "P2MR + SHRINCS + NIST P-521 + Tripwire. Ten developers proposing a coordinated transition with mandatory SHRINCS fallback leaves."
+                        </p>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
+                        <button
+                            type="button"
+                            on:click=move |_| jump_to_proposal("crypto-upgrade-shrincs-p521")
+                            class="font-semibold text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                        >
+                            "Read full brief \u{2192}"
+                        </button>
+                        <a
+                            href="https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338"
+                            target="_blank"
+                            rel="noopener"
+                            class="text-emerald-300 hover:text-emerald-200 transition-colors"
+                        >
+                            "Delving \u{2197}"
+                        </a>
+                    </div>
+                </div>
+
+                // Card 2: Hashcover (Minimalist P2MR + SHRINCS)
+                <div class="bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors">
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
+                                "Hashcover"
+                            </span>
+                            <span class="text-[10px] text-emerald-300 font-medium">"Signet Impl"</span>
+                        </div>
+                        <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
+                            "Minimalist P2MR + SHRINCS"
+                        </h2>
+                        <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
+                            "Opt-in subset keeping secp256k1 directly alongside SHA-256 SHRINCS. Drops P-521 and the tripwire for a smaller, faster-to-review soft fork."
+                        </p>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
+                        <button
+                            type="button"
+                            on:click=move |_| jump_to_proposal("hashcover")
+                            class="font-semibold text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                        >
+                            "Read full brief \u{2192}"
+                        </button>
+                        <a
+                            href="https://hashcover.org/"
+                            target="_blank"
+                            rel="noopener"
+                            class="text-emerald-300 hover:text-emerald-200 transition-colors"
+                        >
+                            "hashcover.org \u{2197}"
+                        </a>
+                    </div>
+                </div>
+
+                // Card 3: Foundational BIPs (BIP-360 P2MR & BIP-361 Sunset)
+                <div class="bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors">
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/10 text-white/90 border border-white/15">
+                                "BIP-360 & BIP-361"
+                            </span>
+                            <span class="text-[10px] text-white/60 font-medium">"Draft BIPs"</span>
+                        </div>
+                        <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
+                            "P2MR Foundation & Legacy Sunset"
+                        </h2>
+                        <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
+                            "BIP-360 defines the hash-committed SegWit v2 output (bc1z...) both designs build on. BIP-361 outlines the debated legacy signature sunset."
+                        </p>
+                    </div>
+                    <div class="flex items-center gap-3 pt-2 border-t border-white/10 text-[11px]">
+                        <button
+                            type="button"
+                            on:click=move |_| jump_to_proposal("bip-360")
+                            class="font-semibold text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                        >
+                            "BIP-360 \u{2192}"
+                        </button>
+                        <button
+                            type="button"
+                            on:click=move |_| jump_to_proposal("bip-361")
+                            class="font-semibold text-white/80 hover:text-[#f7931a] cursor-pointer transition-colors"
+                        >
+                            "BIP-361 \u{2192}"
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
 
         // Sleek underline tab bar (matches ObservatoryNav) + provenance note
         <div class="relative flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-white/10 mb-5 sm:mb-6">
@@ -1044,6 +1228,7 @@ pub fn SignalingPage() -> impl IntoView {
                     <ProposalCard
                         proposal=p
                         default_open=i == 0
+                        focused_slug=focused_proposal
                         on_jump_live=Callback::new(move |_| select_tab(HorizonTab::Live))
                     />
                 }).collect::<Vec<_>>()}

@@ -9,9 +9,9 @@
 //! each proposal does and summarize what supporters and critics argue without
 //! advocating for or against activation.
 
-/// Date when all editorial BIP-3 statuses below were last checked against the
-/// `bitcoin/bips` repository.
-pub const LAST_REVIEWED: &str = "2026-12-06";
+/// Date when all editorial BIP-3 and Delving Bitcoin proposal statuses below
+/// were last checked.
+pub const LAST_REVIEWED: &str = "2026-12-13";
 
 /// One consensus proposal entry rendered in Horizon's Proposals Reference.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +52,62 @@ pub const PROPOSALS: &[ConsensusProposal] = &[
         spec_link: ("BIP-54 Spec", "https://github.com/bitcoin/bips/blob/master/bip-0054.md"),
         related_link: Some(("BIP-30 Duplicate TXIDs in The Archives", "/observatory/archives?category=all#duplicate-txids")),
         has_live_tracker: true,
+    },
+    ConsensusProposal {
+        slug: "crypto-upgrade-shrincs-p521",
+        bip: "Delving #3338",
+        title: "Bitcoin Cryptography Upgrade (P2MR + SHRINCS + P-521 + Tripwire)",
+        status: "Pre-BIP (Delving)",
+        category: "Post-Quantum Preparedness",
+        eli5: "A high-level upgrade architecture published in December 2026 by ten Bitcoin developers (Andrew Poelstra, Antoine Poinsot, Cory Fields, Greg Sanders, Jonas Nick, Mark \"Murch\" Erhardt, Matt Corallo, Michael Ford, Pieter Wuille, and Tim Ruffing). It proposes a Pay-to-Merkle-Root output with two leaf versions: a permanent SHA-256 hash-based signature branch (SHRINCS) and a transitional elliptic-curve branch (P-521, optionally combined with secp256k1) paired with a consensus Tripwire.",
+        enables: "Gives wallets a quantum-resistant SHA-256 signature foundation (SHRINCS: 548-byte stateful fast path, 5,777-byte stateless fallback) alongside NIST P-521 to keep everyday signatures compact and preserve BIP-32 hierarchical deterministic (HD) xpubs while elliptic curves remain secure. The Tripwire acts as a forcing mechanism: by making ECC disabling an explicit consensus expectation from day one, it compels wallet developers to actually implement and test SHRINCS backup leaves so a later ECC-disabling soft fork is expected rather than confiscatory.",
+        tradeoffs: "Supporters (including Pieter Wuille and Greg Maxwell) argue that without a P-521 bridge, migrating coins on stateless SHRINCS alone would be roughly 20x slower due to witness size and would lose native HD xpubs, and that without a Tripwire forcing mechanism many wallets would ship ECC-only outputs and skip SHRINCS until a crisis hits. Critics counter that P-521 is still vulnerable to quantum computers, adds a new NIST curve to consensus and hardware signers, and turns Tripwire into a complex consensus trigger that risks premature ECC disabling and years of activation delay.",
+        technical: "Proposes a P2MR-style Merkle tree output with two leaf versions: PQC leaves supporting SHRINCS, SHRINCS+P-521, or SHRINCS+P-521+secp256k1, and ECC leaves supporting P-521 or P-521+secp256k1 (plain secp256k1 alone is excluded from ECC leaves). As Pieter Wuille clarified in Delving #3485, the P-521 NUMS-point Tripwire is not meant to be an active security switch against an attacker; it is an incentive-alignment commitment removing any doubt that ECC leaves will be disabled if P-521 breaks. High-level pre-BIP design with formal BIP drafts and code planned; no mainnet signaling.",
+        spec_link: ("Delving Bitcoin #3338", "https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338"),
+        related_link: Some(("Post-Quantum Exposure Charts", "/observatory/charts/post-quantum")),
+        has_live_tracker: false,
+    },
+    ConsensusProposal {
+        slug: "hashcover",
+        bip: "Hashcover",
+        title: "Hashcover (Minimalist P2MR + SHRINCS)",
+        status: "Pre-BIP (Draft Impl)",
+        category: "Post-Quantum Preparedness",
+        eli5: "A minimalist counter-proposal by James O'Beirne, Brandon Black, Jon Atack, Rijndael, and co-authors designed as a strict subset of Delving #3338. It adds Pay-to-Merkle-Root outputs and SHRINCS hash-based signatures while keeping Bitcoin's existing secp256k1 curve directly, omitting both P-521 and the Tripwire.",
+        enables: "Lets users opt into quantum-resistant SHA-256 signatures (SHRINCS) inside P2MR script trees while continuing to spend normally with battle-tested secp256k1 keys, MuSig2, and existing BIP-32 hardware wallets. By adding zero new elliptic-curve assumptions and avoiding contentious disabling rules, it aims for a smaller, rebaseable soft fork already running on the SHRINCSnet test signet.",
+        tradeoffs: "Proponents argue that Tripwire is a motivational tool that risks being abused to disable secp256k1 for P2MR coins even when weakened ECC remains usable, blurs into a freeze/burn debate, and that P-521 is unnecessary now (suggesting a larger Koblitz curve be studied later if a classical upgrade is ever needed). Critics (including Pieter Wuille and Greg Maxwell) warn that omitting a Tripwire leaves wallets with no strong forcing function to implement SHRINCS backups, and omitting P-521 leaves no compact classical bridge if 256-bit curves weaken before quantum computers arrive.",
+        technical: "Combines BIP-360 Pay-to-Merkle-Root (P2MR) with SHRINCS hash-based signature verification (exact opcode format and execution semantics TBD) alongside existing secp256k1 Schnorr signatures, relying solely on SHA-256 and secp256k1. SHRINCS uses a single 32-byte public key committing to an unbalanced stateful WOTS+C tree (548-byte first spend) paired with a stateless SLH-DSA fallback (5,777 bytes) for seed-phrase recovery. Draft BIPs and prototype Bitcoin Core (p2mr-checkshrincs), rbitcoin, and libbitcoin branches are active on SHRINCSnet; no mainnet activation bit is assigned.",
+        spec_link: ("Hashcover Spec", "https://hashcover.org/"),
+        related_link: Some(("Post-Quantum Exposure Charts", "/observatory/charts/post-quantum")),
+        has_live_tracker: false,
+    },
+    ConsensusProposal {
+        slug: "bip-360",
+        bip: "BIP-360",
+        title: "Pay-to-Merkle-Root (P2MR)",
+        status: "Draft",
+        category: "Post-Quantum Preparedness",
+        eli5: "Adds a Taproot-like output type (SegWit v2) that commits only to a script tree hash and removes Taproot's direct elliptic-curve key-path spend. Coins held in P2MR outputs keep Tapscript features without exposing a raw public key on chain before they are spent.",
+        enables: "Hash-protected Tapscript outputs that cannot be targeted by long-exposure quantum attacks while sitting unspent (matching the hash protection of P2WSH while keeping Taproot's script-tree privacy), plus an address format ready to host future post-quantum signature opcodes inside Tapscript.",
+        tradeoffs: "P2MR is a conservative first step: it relies only on SHA-256 instead of rushing to standardize new post-quantum signature algorithms whose signatures can be kilobytes long. However, P2MR does not protect a public key during the short window while a spend waits unconfirmed in the mempool, and because every spend must use the script path, it adds at least 37 witness bytes (plus 32 bytes per level of the script tree) compared to a Taproot key-path spend.",
+        technical: "Defines SegWit version 2 (OP_2 <32-byte Merkle root>, Bech32m bc1z... addresses) committing directly to the Tapscript Merkle root instead of a tweaked public key. Every spend uses a script-path control block of 1 + 32*m bytes (dropping Taproot's 32-byte internal key), keeping public keys behind SHA-256 until spend time. Pair this with the Post-Quantum charts to see how much unspent BTC sits in key-exposed outputs (P2PK, P2TR, bare multisig).",
+        spec_link: ("BIP-360 Draft", "https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki"),
+        related_link: Some(("Post-Quantum Exposure Charts", "/observatory/charts/post-quantum")),
+        has_live_tracker: false,
+    },
+    ConsensusProposal {
+        slug: "bip-361",
+        bip: "BIP-361",
+        title: "Post-Quantum Migration & Legacy Signature Sunset",
+        status: "Draft (Informational)",
+        category: "Post-Quantum Preparedness",
+        eli5: "A two-phase roadmap for phasing out quantum-vulnerable ECDSA and Schnorr outputs once Bitcoin adds a post-quantum signature scheme: first blocking new payments to vulnerable addresses, then setting a deadline after which unmigrated coins require a quantum-safe recovery proof to spend.",
+        enables: "Gives users, exchanges, and custodians a fixed migration schedule: Phase A bans sending new funds to quantum-vulnerable scripts 160,000 blocks (~3 years) after activation, and Phase B follows two years later (~5 years after activation) by restricting raw ECDSA and Schnorr spends to a quantum-safe rescue protocol so a quantum attacker cannot drain dormant exposed coins.",
+        tradeoffs: "Without a sunset, millions of BTC in exposed outputs (including lost early P2PK coins) could eventually be stolen by a quantum computer and dumped onto the market. Critics strongly oppose restricting existing keys on principle, arguing that disabling dormant UTXOs breaks Bitcoin's core property-rights guarantee and risks locking out legitimate long-term holders.",
+        technical: "Informational Draft BIP that depends on a separate post-quantum signature soft fork being deployed first. Phase A activates 160,000 blocks (~3 years) after BIP-361 activation and makes new outputs to quantum-vulnerable scripts invalid. Phase B triggers two years after Phase A (~5 years after activation), replacing direct ECDSA and Schnorr spends with a quantum-safe rescue path. No activation schedule or consensus code is deployed.",
+        spec_link: ("BIP-361 Draft", "https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki"),
+        related_link: Some(("Post-Quantum Exposure Charts", "/observatory/charts/post-quantum")),
+        has_live_tracker: false,
     },
     ConsensusProposal {
         slug: "bip-119",
@@ -135,34 +191,6 @@ pub const PROPOSALS: &[ConsensusProposal] = &[
         technical: "BIP-441 adds Tapleaf version 0xc2, re-enabling opcodes disabled in Bitcoin v0.3.1, raising the max stack item size from 520 bytes to 4,000,000 bytes (with an 8,000,000-byte total stack cap and 32,768 stack items), and removing 32-bit integer limits. BIP-440 replaces per-opcode limits with a transaction-wide varops budget equal to 10,000 times transaction weight (up to 40 billion varops in a full 4M-WU block). Both are Draft specs with no mainnet signaling.",
         spec_link: ("BIP-441 Spec", "https://github.com/bitcoin/bips/blob/master/bip-0441.mediawiki"),
         related_link: Some(("Taproot Spend Types Chart", "/observatory/chart/taproot-spend-types")),
-        has_live_tracker: false,
-    },
-    ConsensusProposal {
-        slug: "bip-360",
-        bip: "BIP-360",
-        title: "Pay-to-Merkle-Root (P2MR)",
-        status: "Draft",
-        category: "Post-Quantum Preparedness",
-        eli5: "Adds a Taproot-like output type (SegWit v2) that commits only to a script tree hash and removes Taproot's direct elliptic-curve key-path spend. Coins held in P2MR outputs keep Tapscript features without exposing a raw public key on chain before they are spent.",
-        enables: "Hash-protected Tapscript outputs that cannot be targeted by long-exposure quantum attacks while sitting unspent (matching the hash protection of P2WSH while keeping Taproot's script-tree privacy), plus an address format ready to host future post-quantum signature opcodes inside Tapscript.",
-        tradeoffs: "P2MR is a conservative first step: it relies only on SHA-256 instead of rushing to standardize new post-quantum signature algorithms whose signatures can be kilobytes long. However, P2MR does not protect a public key during the short window while a spend waits unconfirmed in the mempool, and because every spend must use the script path, it adds at least 37 witness bytes (plus 32 bytes per level of the script tree) compared to a Taproot key-path spend.",
-        technical: "Defines SegWit version 2 (OP_2 <32-byte Merkle root>, Bech32m bc1z... addresses) committing directly to the Tapscript Merkle root instead of a tweaked public key. Every spend uses a script-path control block of 1 + 32*m bytes (dropping Taproot's 32-byte internal key), keeping public keys behind SHA-256 until spend time. Pair this with the Post-Quantum charts to see how much unspent BTC sits in key-exposed outputs (P2PK, P2TR, bare multisig).",
-        spec_link: ("BIP-360 Draft", "https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki"),
-        related_link: Some(("Post-Quantum Exposure Charts", "/observatory/charts/post-quantum")),
-        has_live_tracker: false,
-    },
-    ConsensusProposal {
-        slug: "bip-361",
-        bip: "BIP-361",
-        title: "Post-Quantum Migration & Legacy Signature Sunset",
-        status: "Draft (Informational)",
-        category: "Post-Quantum Preparedness",
-        eli5: "A two-phase roadmap for phasing out quantum-vulnerable ECDSA and Schnorr outputs once Bitcoin adds a post-quantum signature scheme: first blocking new payments to vulnerable addresses, then setting a deadline after which unmigrated coins require a quantum-safe recovery proof to spend.",
-        enables: "Gives users, exchanges, and custodians a fixed migration schedule: Phase A bans sending new funds to quantum-vulnerable scripts 160,000 blocks (~3 years) after activation, and Phase B follows two years later (~5 years after activation) by restricting raw ECDSA and Schnorr spends to a quantum-safe rescue protocol so a quantum attacker cannot drain dormant exposed coins.",
-        tradeoffs: "Without a sunset, millions of BTC in exposed outputs (including lost early P2PK coins) could eventually be stolen by a quantum computer and dumped onto the market. Critics strongly oppose restricting existing keys on principle, arguing that disabling dormant UTXOs breaks Bitcoin's core property-rights guarantee and risks locking out legitimate long-term holders.",
-        technical: "Informational Draft BIP that depends on a separate post-quantum signature soft fork being deployed first. Phase A activates 160,000 blocks (~3 years) after BIP-361 activation and makes new outputs to quantum-vulnerable scripts invalid. Phase B triggers two years after Phase A (~5 years after activation), replacing direct ECDSA and Schnorr spends with a quantum-safe rescue path. No activation schedule or consensus code is deployed.",
-        spec_link: ("BIP-361 Draft", "https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki"),
-        related_link: Some(("Post-Quantum Exposure Charts", "/observatory/charts/post-quantum")),
         has_live_tracker: false,
     },
 ];

@@ -1616,13 +1616,14 @@ pub async fn fetch_notable_txs(
         template_hash: norm_template_hash,
     };
 
-    // On plain ALL-time browsing/pagination (no extra time/value/status/search
-    // filters), reuse the pre-warmed `notable_stats_cache(0)` count in O(1) so
-    // page flips and category tabs skip a 240-1,076 ms `COUNT(*)` scan.
+    // On plain ALL-time browsing/pagination (including `Confirmed` status,
+    // which otherwise scans all 4.56M confirmed rows on idx_notable_confirmed_height
+    // taking ~6.5s on Consolidations!), reuse the pre-warmed `notable_stats_cache(0)`
+    // count in O(1), subtracting the tiny (<0.2ms) `confirmed_height IS NULL`
+    // unconfirmed count when `confirmed_only` is active.
     let is_plain_all_browse = db_filter.since.is_none()
         && db_filter.until.is_none()
         && db_filter.min_value_usd.is_none()
-        && !db_filter.confirmed_only
         && !db_filter.unconfirmed_only
         && db_filter.txid_prefix.is_none()
         && db_filter.block_height.is_none()
@@ -1657,7 +1658,27 @@ pub async fn fetch_notable_txs(
             super::db::query_notable_txs(&conn, &db_filter, limit, offset)
                 .map_err(|e| internal_err("DB query", e))?;
         let total = match cached_all_total {
-            Some(c) => c,
+            Some(all_total) if !db_filter.confirmed_only => all_total,
+            Some(all_total) => {
+                // `confirmed = all - unconfirmed`. Counting `confirmed_height IS NULL`
+                // hits `idx_notable_confirmed_height (confirmed_height=?)` in <0.2ms
+                // instead of scanning 4.56M confirmed rows (6.5s).
+                let unconf_filter = super::db::NotableFilter {
+                    notable_type: db_filter.notable_type.clone(),
+                    since: None,
+                    until: None,
+                    min_value_usd: None,
+                    confirmed_only: false,
+                    unconfirmed_only: true,
+                    txid_prefix: None,
+                    block_height: None,
+                    template_hash: None,
+                };
+                let unconf =
+                    super::db::count_notable_txs(&conn, &unconf_filter)
+                        .map_err(|e| internal_err("DB count", e))?;
+                all_total.saturating_sub(unconf)
+            }
             None => super::db::count_notable_txs(&conn, &db_filter)
                 .map_err(|e| internal_err("DB count", e))?,
         };
