@@ -110,6 +110,12 @@ async fn main() {
                 Redirect::permanent("/observatory/learn/protocols")
             }),
         )
+        .route(
+            "/stats/learn/post-quantum",
+            get(|| async {
+                Redirect::permanent("/observatory/learn/post-quantum")
+            }),
+        )
         .leptos_routes(&leptos_options, routes, {
             let leptos_options = leptos_options.clone();
             move || shell(leptos_options.clone())

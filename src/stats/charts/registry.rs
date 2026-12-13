@@ -7026,6 +7026,12 @@ mod tests {
                 "retired claim {phrase:?} is back in the protocols article: \
                  {why}"
             );
+            assert!(
+                !include_str!("../../routes/observatory/learn/post_quantum.rs")
+                    .contains(phrase),
+                "retired claim {phrase:?} is back in the post-quantum article: \
+                 {why}"
+            );
             // The methodology article states how each number is computed, so
             // a claim retired from the charts surviving here is worse than
             // elsewhere: it reads as the authoritative account of the method.

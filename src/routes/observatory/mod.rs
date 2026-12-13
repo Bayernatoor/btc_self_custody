@@ -18,6 +18,7 @@
 //!   /observatory/charts/mining       -> Mining charts (difficulty, pool distribution)
 //!   /observatory/charts/embedded     -> Embedded data charts (OP_RETURN, inscriptions)
 //!   /observatory/charts/post-quantum -> Post-quantum exposure (which outputs publish a key)
+//!   /observatory/learn/post-quantum  -> Post-quantum & SHRINCS interactive guide
 //!   /observatory/learn/protocols     -> Protocol guide
 //!
 //! Legacy paths with 301 redirects (declared in `src/app.rs`):

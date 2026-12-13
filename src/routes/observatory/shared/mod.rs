@@ -807,6 +807,19 @@ pub fn ObservatoryNav() -> impl IntoView {
                                 // Secondary pages (aligned on the same w-8 icon rail)
                                 <div class="space-y-0.5">
                                     <a
+                                        href="/observatory/learn/post-quantum"
+                                        role="menuitem"
+                                        class="group flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-white/85 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        on:click=move |_| set_site_menu_open.set(false)
+                                    >
+                                        <span class="w-8 h-8 rounded-lg bg-[#f7931a]/12 border border-[#f7931a]/25 flex items-center justify-center shrink-0">
+                                            <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/>
+                                            </svg>
+                                        </span>
+                                        <span>"Post-Quantum & SHRINCS"</span>
+                                    </a>
+                                    <a
                                         href="/faq"
                                         role="menuitem"
                                         class="group flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-white/80 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
@@ -918,6 +931,9 @@ pub fn ObservatoryNav() -> impl IntoView {
                         }
                     }).collect::<Vec<_>>()}
                     <div class="ml-auto hidden sm:flex items-center gap-4 text-xs text-white/70 shrink-0 pl-4">
+                        <a href="/observatory/learn/post-quantum" class="hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors whitespace-nowrap">
+                            "PQ & SHRINCS"
+                        </a>
                         <a href="/observatory/learn/methodology" class="hover:text-[#f7931a] transition-colors whitespace-nowrap">
                             "Methodology"
                         </a>

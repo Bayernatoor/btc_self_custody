@@ -95,6 +95,7 @@ pub fn Footer() -> impl IntoView {
                             <li><a href="/guides" class="text-sm text-white/55 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">"Self-Custody Guides"</a></li>
                             <li><a href="/faq" class="text-sm text-white/55 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">"Help Desk"</a></li>
                             <li><a href="/observatory/learn" class="text-sm text-white/55 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">"Learn"</a></li>
+                            <li><a href="/observatory/learn/post-quantum" class="text-sm text-white/55 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">"Post-Quantum & SHRINCS"</a></li>
                             <li><a href="/observatory/learn/protocols" class="text-sm text-white/55 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">"Protocol Guide"</a></li>
                             <li><a href="/about" class="text-sm text-white/55 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">"About"</a></li>
                         </ul>

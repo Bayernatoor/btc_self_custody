@@ -26,6 +26,7 @@
 //!   /observatory/heartbeat                   -> Block Heartbeat (live EKG animation)
 //!   /observatory/lookout                     -> The Lookout (notable tx browser)
 //!   /observatory/learn/protocols             -> Protocol guide
+//!   /observatory/learn/post-quantum          -> Post-quantum & SHRINCS guide
 //!   /blog, /faq, /about                      -> Static pages
 //!
 //! The following paths are kept alive as 301 permanent redirects to their
@@ -45,6 +46,7 @@ use crate::routes::guideselector::{GuideLevelSelector, GuideSelector};
 use crate::routes::homepage::HomePage;
 use crate::routes::observatory::learn::index::LearnIndexPage;
 use crate::routes::observatory::learn::methodology::MethodologyPage;
+use crate::routes::observatory::learn::post_quantum::PostQuantumLearnPage;
 use crate::routes::observatory::learn::protocols::ProtocolGuidePage;
 use crate::routes::observatory::{
     EmbeddedChartsPage, FeeChartsPage, HallOfFamePage, HeartbeatPage,
@@ -234,6 +236,7 @@ pub fn App() -> impl IntoView {
                             <Route path=path!("/hall-of-fame") view=|| redirect_permanent("/observatory/archives")/>
                             <Route path=path!("/whale-watch") view=|| redirect_permanent("/observatory/lookout")/>
                             <Route path=path!("/learn") view=LearnIndexPage/>
+                            <Route path=path!("/learn/post-quantum") view=PostQuantumLearnPage/>
                             <Route path=path!("/learn/protocols") view=ProtocolGuidePage/>
                             <Route path=path!("/learn/methodology") view=MethodologyPage/>
                             <Route path=path!("/*any") view=|| view! {

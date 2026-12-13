@@ -169,6 +169,9 @@ pub mod static_docs {
     /// `Article` for the embedding-protocols guide.
     pub const ARTICLE_PROTOCOLS: &str =
         include_str!("../../assets/schema/article-protocols.json");
+    /// `TechArticle` for the post-quantum & SHRINCS deep-dive guide.
+    pub const ARTICLE_POST_QUANTUM: &str =
+        include_str!("../../assets/schema/article-post-quantum.json");
     /// `Article` for the data-methodology write-up.
     pub const ARTICLE_METHODOLOGY: &str =
         include_str!("../../assets/schema/article-methodology.json");
@@ -184,6 +187,7 @@ pub mod static_docs {
         ("dataset-post-quantum", DATASET_POST_QUANTUM),
         ("dataset-lookout", DATASET_LOOKOUT),
         ("article-protocols", ARTICLE_PROTOCOLS),
+        ("article-post-quantum", ARTICLE_POST_QUANTUM),
         ("article-methodology", ARTICLE_METHODOLOGY),
         ("faq", FAQ),
     ];
@@ -412,6 +416,7 @@ mod tests {
         let expected = [
             ("faq", "/faq"),
             ("article-protocols", "/observatory/learn/protocols"),
+            ("article-post-quantum", "/observatory/learn/post-quantum"),
             ("article-methodology", "/observatory/learn/methodology"),
             ("dataset-embedded", "/observatory/charts/embedded"),
             ("dataset-signaling", "/observatory/horizon"),

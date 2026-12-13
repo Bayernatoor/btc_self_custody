@@ -449,14 +449,20 @@ pub fn SignalingPage() -> impl IntoView {
                 </div>
                 <div class="flex flex-wrap items-center gap-3 text-xs">
                     <a
+                        href="/observatory/learn/post-quantum"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] hover:bg-[#f7931a]/25 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                    >
+                        "Interactive SHRINCS & PQ Guide \u{2192}"
+                    </a>
+                    <a
                         href="/observatory/charts/post-quantum"
-                        class="text-[#f7931a] hover:text-[#fbbf24] font-medium transition-colors"
+                        class="text-white/80 hover:text-[#f7931a] font-medium transition-colors"
                     >
                         "Live PQ Exposure Charts \u{2192}"
                     </a>
                     <a
                         href="/observatory/lookout?type=quantum_safe"
-                        class="text-white/75 hover:text-white transition-colors"
+                        class="text-white/70 hover:text-white transition-colors"
                     >
                         "Observed PQ Spends \u{2192}"
                     </a>

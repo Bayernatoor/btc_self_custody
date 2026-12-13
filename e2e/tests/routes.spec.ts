@@ -22,6 +22,7 @@ const ROUTES: { path: string; hasSse?: boolean }[] = [
     { path: '/observatory/horizon' },
     // Learn / Methodology
     { path: '/observatory/learn' },
+    { path: '/observatory/learn/post-quantum' },
     { path: '/observatory/learn/methodology' },
     { path: '/observatory/learn/protocols' },
 ];

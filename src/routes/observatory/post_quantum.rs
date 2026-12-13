@@ -345,12 +345,20 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                                 }}
                             </span>
                         </div>
-                        <a
-                            href="/observatory/lookout?type=quantum_safe&window=all"
-                            class="text-xs font-medium text-[#f7931a] hover:text-[#f7931a]/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded px-1 -mx-1 whitespace-nowrap transition-colors"
-                        >
-                            "View in The Lookout \u{2192}"
-                        </a>
+                        <div class="flex flex-wrap items-center gap-3 sm:gap-4">
+                            <a
+                                href="/observatory/learn/post-quantum"
+                                class="text-xs font-semibold text-white/90 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded px-1 -mx-1 whitespace-nowrap transition-colors"
+                            >
+                                "How SHRINCS & P2MR work \u{2192}"
+                            </a>
+                            <a
+                                href="/observatory/lookout?type=quantum_safe&window=all"
+                                class="text-xs font-medium text-[#f7931a] hover:text-[#f7931a]/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded px-1 -mx-1 whitespace-nowrap transition-colors"
+                            >
+                                "View in The Lookout \u{2192}"
+                            </a>
+                        </div>
                     </div>
 
                     <details class="group border-t border-white/[0.08]">

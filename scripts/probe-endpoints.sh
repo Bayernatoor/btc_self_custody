@@ -128,6 +128,8 @@ probe 200 "merged_mining daily"    -X POST "$(sfn merged_mining_series)"       -
 probe 200 "horizon_bit_scan"       -X POST "$(sfn horizon_bit_scan)"           -d ''
 probe 200 "horizon_history"        -X POST "$(sfn horizon_activation_curves)"  -d ''
 probe 301 "/observatory/signaling -> horizon" "$BASE/observatory/signaling"
+probe 200 "/observatory/learn/post-quantum"   "$BASE/observatory/learn/post-quantum"
+probe 308 "/stats/learn/post-quantum -> learn" "$BASE/stats/learn/post-quantum"
 
 # Nested struct arg. PostUrl encoding of a struct is serde_qs bracket form, but
 # recorded rather than asserted: if the encoding is wrong the failure looks

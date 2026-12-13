@@ -11,10 +11,16 @@ struct Article {
     icon: &'static str,
 }
 
-/// Rendered in declaration order. Data Methodology leads deliberately: it is
-/// what someone checking a chart's provenance came here for, and the footer
-/// "Learn" link exists to make it reachable in one click.
+/// Rendered in declaration order. Post-Quantum & SHRINCS leads while the
+/// December 2026 cryptography upgrade debate is active, followed by Data
+/// Methodology and the Protocol Guide.
 const ARTICLES: &[Article] = &[
+    Article {
+        title: "Post-Quantum Bitcoin & SHRINCS",
+        description: "Neutral interactive 8-topic reference covering SHRINCS hash-based signatures and WOTS+C, what each Bitcoin address format exposes on chain, SegWit witness-discount block-space math, the December 2026 Delving #3338 vs. Hashcover debate, and primary reading links for each side.",
+        href: "/observatory/learn/post-quantum",
+        icon: r#"<path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/>"#,
+    },
     Article {
         title: "Data Methodology",
         description: "Technical specification of how The Bitcoin Observatory sources raw Bitcoin Core data, computes vbyte-weighted fees, classifies scripts and embedded protocols, runs Lookout v3 forensics, and tracks Post-Quantum UTXO exposure.",
@@ -33,10 +39,10 @@ const ARTICLES: &[Article] = &[
 pub fn LearnIndexPage() -> impl IntoView {
     view! {
         <Title text="Learn | We Hodl BTC"/>
-        <Meta name="description" content="Educational articles about Bitcoin data analysis: protocol guides, methodology documentation, and how to interpret observatory charts."/>
+        <Meta name="description" content="Educational guides and interactive technical references for Bitcoin: post-quantum security and SHRINCS, embedding protocol specs, and Observatory data methodology."/>
         <crate::extras::schema::SocialMeta
-            title="Observatory Learn: Protocols & Data Methodology | We Hodl BTC"
-            description="Educational articles about Bitcoin data analysis: embedding protocol guides and Observatory data methodology documentation."
+            title="Observatory Learn: Post-Quantum & SHRINCS, Protocols & Methodology | We Hodl BTC"
+            description="Educational technical guides on Bitcoin post-quantum signatures (SHRINCS, P2MR), embedding protocols, and Observatory data methodology."
             url="https://www.wehodlbtc.com/observatory/learn"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn"/>

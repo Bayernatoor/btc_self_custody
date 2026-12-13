@@ -161,6 +161,12 @@ const WINGS: &[StaticWing] = &[
         keywords: "signaling consensus soft fork bip54 ctv op_cat bip360 horizon",
     },
     StaticWing {
+        href: "/observatory/learn/post-quantum",
+        title: "Post-Quantum & SHRINCS Guide",
+        subtitle: "Interactive SHRINCS visual map, WOTS+C, address checker & Dec 2026 proposals",
+        keywords: "learn docs guide post-quantum pq shrincs wots p2mr bip360 hashcover delving 3338 p521 tripwire",
+    },
+    StaticWing {
         href: "/observatory/learn/methodology",
         title: "Data Methodology",
         subtitle: "How The Bitcoin Observatory sources, parses & classifies chain data",
