@@ -769,7 +769,7 @@ const READING_DELVING_3338: &[ReadingEntry] = &[
         author: "Antoine Poinsot + 9 co-authors",
         venue: "Delving Bitcoin #3338",
         date: "2026-12-07",
-        summary: "The 10-developer blueprint proposing a P2MR-style output combining SHRINCS hash-based signatures, transitional NIST P-521 leaves (optionally paired with secp256k1), and a consensus Tripwire. Includes Greg Maxwell's follow-up comments on P-521 migration bandwidth (~20x faster than stateless SHRINCS) and HD xpub ergonomics.",
+        summary: "The 10-developer blueprint proposing a P2MR-style output combining SHRINCS hash-based signatures, transitional NIST P-521 leaves (optionally paired with secp256k1), and a consensus Tripwire, along with early developer discussion on migration speed, HD xpubs, and leaf scoping.",
         url: "https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338",
     },
     ReadingEntry {
@@ -804,7 +804,7 @@ const READING_HASHCOVER: &[ReadingEntry] = &[
         author: "James O'Beirne (@jamesob)",
         venue: "Delving Bitcoin #3559",
         date: "2026-12-11",
-        summary: "Delving Bitcoin thread introducing Hashcover as a strict subset of Delving #3338, detailing why proponents view P-521 and Tripwire as unnecessary consensus risk and activation delay.",
+        summary: "Delving Bitcoin thread introducing Hashcover as a strict subset of Delving #3338, explaining why proponents omit P-521 and Tripwire. Also hosts Greg Maxwell's cross-cutting critique: rejecting a non-opt-in Tripwire and demanding hidden secp256k1 branches, while arguing P-521 (+ k1 hybrids) is essential for migration capacity and warning against inventing a new larger Koblitz curve.",
         url: "https://delvingbitcoin.org/t/hashcover-safeguard-ecc-break-with-mimimal-change/3559",
     },
     ReadingEntry {
@@ -1291,9 +1291,11 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     "The Case for P-521 (Delving #3338 · Wuille, Maxwell, Poinsot, Ruffing et al.)"
                                 </p>
                                 <p class="text-white/75">
-                                    "Greg Maxwell and the Delving #3338 authors argue that if 256-bit curves weaken classically before quantum computers arrive, forcing users directly onto stateless SHRINCS (5,777 B) would make UTXO migration roughly "
-                                    <strong class="text-white">"20x slower"</strong>
-                                    " across fixed block space and price small UTXOs out of the fee market. P-521 (132 B sig, 67 B pubkey) keeps everyday spends compact, preserves native BIP-32 hierarchical deterministic (HD) xpubs, is already supported in many commercial secure elements, and recent parameter-origin discoveries make an intentional backdoor exceedingly unlikely."
+                                    "Greg Maxwell and the Delving #3338 authors argue that stateful SHRINCS needs mature HSM and hardware-wallet support before it is safe for everyday high-volume use (such as exchanges), meaning early real-world SHRINCS adoption will lean heavily on "
+                                    <strong class="text-white">"stateless SHRINCS (5,777 B)"</strong>
+                                    ", roughly 29x larger than P-521 alone or "
+                                    <strong class="text-white">"~20x larger than a P-521 + secp256k1 hybrid"</strong>
+                                    ". Without a compact bridge, migrating under congestion starves block space and prices out small UTXOs. Users skeptical of a NIST-standardized curve can hybridize P-521 with secp256k1 (requiring an attacker to break both) while keeping native BIP-32 HD xpubs. As a libsecp256k1 co-author, Maxwell also strongly advises against designing a new larger Koblitz curve: k1 curves carry extra algebraic structure that provably weakens generic security for a small ~20% speedup, and inventing new curves before recent cryptanalytic advances are fully digested is not conservative and introduces patent/IPR risk."
                                 </p>
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
@@ -1301,7 +1303,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     "The Case for Staying on secp256k1 (Hashcover · O'Beirne, Black, Atack, Rijndael)"
                                 </p>
                                 <p class="text-white/75">
-                                    "Hashcover's authors point out that P-521 is still vulnerable to quantum Shor's algorithm, meaning it adds permanent consensus complexity and a brand-new NIST curve for a temporary bridge without public evidence that secp256k1 is weakened. Staying on secp256k1 avoids adding a government-standardized NIST curve to consensus, keeps battle-tested MuSig2, FROST, and BIP-32 hardware wallets untouched today, and leaves room to evaluate a larger Koblitz curve deliberately later if real math demands one."
+                                    "Hashcover's authors point out that P-521 is still vulnerable to quantum Shor's algorithm, meaning it adds permanent consensus complexity and a brand-new NIST curve for a temporary bridge without public evidence that secp256k1 is weakened. Staying on secp256k1 avoids adding a government-standardized NIST curve to consensus, keeps battle-tested MuSig2, FROST, and BIP-32 hardware wallets untouched today, and leaves room to evaluate whether a larger classical curve is ever needed later if real math demands one."
                                 </p>
                             </div>
                         </div>
@@ -1329,11 +1331,39 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
                                 <p class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
-                                    "The Case Against Tripwire (Hashcover)"
+                                    "The Case Against a Mandatory Tripwire (Hashcover · Greg Maxwell)"
                                 </p>
                                 <p class="text-white/75">
-                                    "Critics counter that wiring a disabling mechanism into consensus as a behavioral nudge is unorthodox for Bitcoin and sets precedents that could be hard to reverse later. Hashcover warns a Tripwire could disable secp256k1 on P2MR coins even when weakened ECC remains practically usable, blurs into the contentious freeze/burn debate around legacy coins (BIP-361), and could delay shipping Bitcoin's SHA-256 parachute by years."
+                                    "Opponents span both sides of the P-521 debate. Hashcover's authors and Greg Maxwell warn that a non-opt-in consensus Tripwire blurs into freeze/burn politics, delays shipping a secure option, and attempts anti-footgunning at the consensus layer when hardware-wallet safety belongs at the application layer. Maxwell also stresses keeping secp256k1 usable in a hidden branch so small UTXOs are not effectively lost to migration fee spikes before attacks are material, noting that any user who actually wants a tripwire could instead use an opt-in key flag bit without forcing it protocol-wide."
                                 </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-violet-400/15 text-violet-300 border border-violet-400/30">
+                                "Not a Binary Split"
+                            </span>
+                            <h3 class="text-sm sm:text-base font-semibold text-white">
+                                "The Two Fault Lines Are Independent"
+                            </h3>
+                        </div>
+                        <p class="text-xs sm:text-[13px] text-white/70 leading-relaxed">
+                            "Because P-521 and Tripwire solve different problems, developers do not fall neatly into two camps. Three distinct design stances are active in the December 2026 threads:"
+                        </p>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs leading-relaxed">
+                            <div class="bg-[#0d2137]/80 border border-[#f7931a]/25 rounded-lg p-3 space-y-1">
+                                <p class="font-semibold text-[#f7931a]">"Delving #3338"</p>
+                                <p class="text-white/75">"P2MR + SHRINCS + P-521 (optional + k1) + mandatory Tripwire on ECC leaves."</p>
+                            </div>
+                            <div class="bg-[#0d2137]/80 border border-violet-400/25 rounded-lg p-3 space-y-1">
+                                <p class="font-semibold text-violet-300">"Middle Ground (e.g. Greg Maxwell)"</p>
+                                <p class="text-white/75">"P2MR + SHRINCS + optional P-521 (+ k1 hybrid) + hidden k1 branch, with no mandatory Tripwire (opt-in flag bit at most)."</p>
+                            </div>
+                            <div class="bg-[#0d2137]/80 border border-emerald-400/25 rounded-lg p-3 space-y-1">
+                                <p class="font-semibold text-emerald-300">"Hashcover"</p>
+                                <p class="text-white/75">"P2MR + SHRINCS + existing secp256k1 only. No P-521 and no Tripwire in Soft Fork #1."</p>
                             </div>
                         </div>
                     </div>
