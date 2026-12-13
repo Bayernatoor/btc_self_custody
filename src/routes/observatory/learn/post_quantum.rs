@@ -1,22 +1,23 @@
 //! Post-Quantum Bitcoin, SHRINCS & the Cryptography Upgrade Debate.
 //! Route: /observatory/learn/post-quantum
 //!
-//! Neutral, interactive technical reference structured as a 4x2 topic grid hub
-//! (Option A): landing presents 8 scannable cards; clicking any card opens a
-//! dedicated focused workspace with a 1-row quick-jump bar, `?topic=` URL
-//! syncing, and Previous / Next stepping. All 8 panels remain in SSR HTML
-//! (`hidden` when inactive) so search engines and LLMs can crawl the complete
-//! reference without losing the uncluttered interactive experience.
+//! Neutral, interactive technical reference structured as a 3x3 topic grid hub:
+//! landing presents 9 scannable cards; clicking any card opens a dedicated
+//! focused workspace with a 1-row quick-jump bar, `?topic=` URL syncing, and
+//! Previous / Next stepping. All 9 panels remain in SSR HTML (`hidden` when
+//! inactive) so search engines and LLMs can crawl the complete reference
+//! without losing the uncluttered interactive experience.
 //!
 //! Topics:
-//! 01. Threat Model & Addresses ("What Does the Chain See?" checker)
-//! 02. P2MR Script Trees (Delving #3338 vs. Hashcover interactive diagram)
-//! 03. SHRINCS Hybrid Key (unbalanced stateful checkbook + stateless parachute)
-//! 04. Inside WOTS+C (32-chain x 16-step constant-sum matrix + reuse simulator)
-//! 05. Scale & Block Space (true-to-scale bars + BIP-141 witness-discount math)
-//! 06. Proposal Showdown (Delving #3338 vs. Hashcover vs. BIP-360 / BIP-361)
-//! 07. Self-Custody Today (practical guidance + live Observatory node bridges)
-//! 08. Primary Reading List (curated primary posts/papers for each side)
+//! 01. Start Here (why this page exists, what is happening, plain-English decoder)
+//! 02. Threat Model & Addresses ("What Does the Chain See?" checker)
+//! 03. P2MR Script Trees (Delving #3338 vs. Hashcover interactive diagram)
+//! 04. SHRINCS Hybrid Key (unbalanced stateful checkbook + stateless parachute)
+//! 05. Inside WOTS+C (32-chain x 16-step constant-sum matrix + reuse simulator)
+//! 06. Scale & Block Space (true-to-scale bars + BIP-141 witness-discount math)
+//! 07. Proposal Showdown (Delving #3338 vs. Hashcover vs. BIP-360 / BIP-361)
+//! 08. Self-Custody Today (practical guidance + live Observatory node bridges)
+//! 09. Primary Reading List (curated primary posts/papers for each side)
 //!
 //! All state and math run in pure Rust (SSR + hydrate), with zero inline
 //! scripts and zero `innerHTML`.
@@ -41,11 +42,12 @@ fn thousands(n: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 8-Topic Grid Hub State & URL Query Sync (?topic=...)
+// 9-Topic Grid Hub State & URL Query Sync (?topic=...)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PqTopic {
+    StartHere,
     ThreatModel,
     P2mrTrees,
     ShrincsKey,
@@ -71,8 +73,19 @@ struct TopicMeta {
 
 const TOPICS: &[TopicMeta] = &[
     TopicMeta {
-        id: PqTopic::ThreatModel,
+        id: PqTopic::StartHere,
         num: "01",
+        slug: "start-here",
+        short_label: "Start Here",
+        title: "Start Here: Why This Exists",
+        badge: "Plain-English Intro",
+        badge_cls: "bg-[#f7931a]/15 text-[#f7931a] border-[#f7931a]/35",
+        teaser: "How Anthropic's Nov 30 papers, the Dec 2 NSA/White House advisories, and big-tech upgrades triggered Bitcoin's Dec 2026 proposals, plus a 4-term decoder.",
+        footer_tag: "Timeline · 4 key terms",
+    },
+    TopicMeta {
+        id: PqTopic::ThreatModel,
+        num: "02",
         slug: "threat-model",
         short_label: "Threat Model",
         title: "Threat Model & Addresses",
@@ -83,7 +96,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::P2mrTrees,
-        num: "02",
+        num: "03",
         slug: "p2mr",
         short_label: "P2MR Trees",
         title: "P2MR Script Trees",
@@ -94,7 +107,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::ShrincsKey,
-        num: "03",
+        num: "04",
         slug: "shrincs",
         short_label: "SHRINCS Key",
         title: "SHRINCS Hybrid Key",
@@ -105,7 +118,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::WotsMatrix,
-        num: "04",
+        num: "05",
         slug: "wots",
         short_label: "WOTS+C Matrix",
         title: "Inside WOTS+C (32x16)",
@@ -116,7 +129,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::BlockSpace,
-        num: "05",
+        num: "06",
         slug: "block-space",
         short_label: "Block Space",
         title: "Scale & Block Space",
@@ -127,7 +140,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::Proposals,
-        num: "06",
+        num: "07",
         slug: "proposals",
         short_label: "Proposals",
         title: "Proposal Showdown",
@@ -138,7 +151,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::SelfCustody,
-        num: "07",
+        num: "08",
         slug: "self-custody",
         short_label: "Self-Custody",
         title: "Self-Custody Today",
@@ -149,7 +162,7 @@ const TOPICS: &[TopicMeta] = &[
     },
     TopicMeta {
         id: PqTopic::ReadingList,
-        num: "08",
+        num: "09",
         slug: "reading-list",
         short_label: "Reading List",
         title: "Primary Reading List",
@@ -163,6 +176,7 @@ const TOPICS: &[TopicMeta] = &[
 impl PqTopic {
     pub(crate) fn from_slug(slug: &str) -> Option<Self> {
         match slug {
+            "start-here" | "intro" | "overview" => Some(Self::StartHere),
             "threat-model" | "addresses" => Some(Self::ThreatModel),
             "p2mr" | "p2mr-output" => Some(Self::P2mrTrees),
             "shrincs" | "shrincs-map" => Some(Self::ShrincsKey),
@@ -959,25 +973,25 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
             <div id="pq-workspace-anchor" class="scroll-mt-20"></div>
 
             // =================================================================
-            // STATE 1: 4x2 TOPIC GRID HUB (shown when active_topic is None)
+            // STATE 1: 3x3 TOPIC GRID HUB (shown when active_topic is None)
             // =================================================================
             <div class=move || if active_topic.get().is_none() { "space-y-4" } else { "hidden" }>
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <p class="text-xs sm:text-sm text-white/75">
-                        "Pick any card to open a focused explainer or interactive tool, or start at "
-                        <span class="font-mono text-white/95">"01"</span>
-                        " and step through in order."
+                    <p class="text-sm text-white/80">
+                        "New to the debate? Start at "
+                        <span class="font-mono text-white">"01 · Start Here"</span>
+                        " for the plain-English timeline, or open any card directly."
                     </p>
                     <button
                         type="button"
-                        on:click=move |_| open_topic(Some(PqTopic::ThreatModel))
-                        class="inline-flex items-center gap-1.5 self-start sm:self-auto px-3.5 py-1.5 rounded-lg bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] hover:bg-[#f7931a]/25 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
+                        on:click=move |_| open_topic(Some(PqTopic::StartHere))
+                        class="inline-flex items-center gap-1.5 self-start sm:self-auto px-3.5 py-2 rounded-lg bg-[#f7931a]/15 border border-[#f7931a]/45 text-[#f7931a] hover:bg-[#f7931a]/25 text-xs sm:text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
                     >
-                        "Start Guided Walkthrough (01) \u{2192}"
+                        "Start Here (01) \u{2192}"
                     </button>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {TOPICS.iter().map(|t| {
                         let id = t.id;
                         view! {
@@ -992,19 +1006,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                         <span class="font-mono text-xs font-bold text-[#f7931a] bg-[#f7931a]/12 border border-[#f7931a]/30 rounded-md px-2 py-0.5">
                                             {t.num}
                                         </span>
-                                        <span class=format!("text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full border {}", t.badge_cls)>
+                                        <span class=format!("text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full border {}", t.badge_cls)>
                                             {t.badge}
                                         </span>
                                     </div>
-                                    <h2 class="text-base font-semibold text-white group-hover:text-[#f7931a] transition-colors leading-snug">
+                                    <h2 class="text-base sm:text-[17px] font-semibold text-white group-hover:text-[#f7931a] transition-colors leading-snug">
                                         {t.title}
                                     </h2>
-                                    <p class="text-xs text-white/70 leading-relaxed">
+                                    <p class="text-[13.5px] sm:text-sm text-white/80 leading-relaxed">
                                         {t.teaser}
                                     </p>
                                 </div>
-                                <div class="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.08] text-[11px]">
-                                    <span class="font-mono text-white/50">{t.footer_tag}</span>
+                                <div class="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.08] text-xs">
+                                    <span class="font-mono text-white/60">{t.footer_tag}</span>
                                     <span class="font-semibold text-[#f7931a] group-hover:translate-x-0.5 transition-transform">
                                         "Open \u{2192}"
                                     </span>
@@ -1014,19 +1028,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     }).collect_view()}
                 </div>
 
-                // Compact live Observatory strip below the 4x2 hub
-                <div class="bg-[#0d2137] border border-white/10 rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <span class="text-white/70">
+                // Compact live Observatory strip below the 3x3 hub
+                <div class="bg-[#0d2137] border border-white/10 rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+                    <span class="text-white/80">
                         "Looking for live chain data or BIP-9 signaling?"
                     </span>
                     <div class="flex flex-wrap items-center gap-4">
                         <a href="/observatory/charts/post-quantum" class="font-medium text-[#f7931a] hover:text-[#f4a949] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">
                             "Live PQ Exposure Charts \u{2192}"
                         </a>
-                        <a href="/observatory/horizon" class="font-medium text-white/80 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">
+                        <a href="/observatory/horizon" class="font-medium text-white/85 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">
                             "Horizon Protocol Debate \u{2192}"
                         </a>
-                        <a href="/observatory/lookout?type=quantum_safe&window=all" class="font-medium text-white/75 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">
+                        <a href="/observatory/lookout?type=quantum_safe&window=all" class="font-medium text-white/80 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors">
                             "Observed PQ Spends \u{2192}"
                         </a>
                     </div>
@@ -1042,7 +1056,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     on:click=move |_| open_topic(None)
                     class="inline-flex items-center gap-1.5 self-start lg:self-auto px-3 py-1.5 rounded-lg bg-[#0a1a2e] border border-white/15 hover:border-[#f7931a]/55 text-xs font-semibold text-white/90 hover:text-[#f7931a] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
                 >
-                    "\u{2190} All 8 Topics"
+                    "\u{2190} All 9 Topics"
                 </button>
 
                 <nav aria-label="Post-Quantum topics" class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pb-0.5 lg:pb-0">
@@ -1068,67 +1082,200 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
             </div>
 
             // =================================================================
-            // ALL 8 TOPIC PANELS (kept in SSR DOM for SEO; only active shown)
+            // ALL 9 TOPIC PANELS (kept in SSR DOM for SEO; only active shown)
             // =================================================================
 
-            // ── 01: THREAT MODEL & ADDRESS EXPOSURE CHECKER ──────────
+            // ── 01: START HERE (WHY THIS PAGE EXISTS & PLAIN-ENGLISH INTRO) ──
+            <section
+                id="start-here"
+                class=move || if active_topic.get() == Some(PqTopic::StartHere) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-6" } else { "hidden" }
+            >
+                <div class="space-y-2.5">
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
+                        "01 · Start Here"
+                    </p>
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold">
+                        "Why Everyone Is Talking About This and Why This Page Exists"
+                    </h2>
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
+                        <strong class="text-white">"Bitcoin's cryptography is not broken today,"</strong>
+                        " no live attack has been published, and no consensus upgrade is signaling on mainnet. Between November 30 and mid-December 2026, AI lab disclosures, U.S. government advisories, and accelerated big-tech migration pledges prompted Bitcoin protocol developers to publish competing upgrade blueprints. Here is how that unfolded:"
+                    </p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-violet-400/15 text-violet-300 border border-violet-400/30">
+                            "1 · Nov 30, 2026"
+                        </span>
+                        <h3 class="text-base font-semibold text-white">
+                            "Anthropic & AI lab disclosures"
+                        </h3>
+                        <p class="text-sm text-white/80 leading-relaxed">
+                            "Anthropic published four theoretical lattice-cryptography papers produced with an unreleased Claude model (verified by cryptographers as impractical today). Alongside them, disclosures from Anthropic and OpenAI raised concerns that frontier AI models could accelerate cryptanalysis against classical elliptic-curve cryptography."
+                        </p>
+                    </div>
+
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                            "2 · Dec 2, 2026"
+                        </span>
+                        <h3 class="text-base font-semibold text-white">
+                            "NSA, White House & big tech act"
+                        </h3>
+                        <p class="text-sm text-white/80 leading-relaxed">
+                            "The White House (ONCD), NSA, and CISA issued urgent advisories pushing faster migration away from legacy public-key crypto while stating there was no immediate, widespread threat. Major tech firms (Google, Microsoft, Apple, Cloudflare, Amazon, Anthropic, and OpenAI) jointly backed accelerated 2027 migration timelines."
+                        </p>
+                    </div>
+
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/30">
+                            "3 · Dec 7 to 12, 2026"
+                        </span>
+                        <h3 class="text-base font-semibold text-white">
+                            "Bitcoin developers respond"
+                        </h3>
+                        <p class="text-sm text-white/80 leading-relaxed">
+                            "Because Bitcoin relies on 256-bit elliptic curves (secp256k1) and consensus upgrades take years, ten developers published Delving #3338 on Dec 7 (P2MR + SHRINCS + P-521 + Tripwire). On Dec 11, another group published Hashcover (minimalist P2MR + SHRINCS on secp256k1), sparking an active debate over scope and consensus risk."
+                        </p>
+                    </div>
+
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">
+                            "4 · Why This Guide Exists"
+                        </span>
+                        <h3 class="text-base font-semibold text-white">
+                            "Neutral math & primary sources"
+                        </h3>
+                        <p class="text-sm text-white/80 leading-relaxed">
+                            "Most proposals agree on hash-based signatures (SHRINCS) as the long-term destination, while disagreeing sharply on what else belongs in Soft Fork #1. This guide avoids timelines and takes no side: use it to inspect address exposure, understand the cryptography, stress-test both designs, and read the primary threads directly."
+                        </p>
+                    </div>
+                </div>
+
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="text-base font-semibold text-white">
+                            "60-Second Plain-English Decoder"
+                        </h3>
+                        <span class="text-xs font-mono text-white/60">
+                            "4 terms you will see throughout this guide"
+                        </span>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono font-semibold text-[#f7931a]">"secp256k1"</p>
+                            <p class="text-white/80">"Bitcoin's current elliptic-curve signature math. Compact (64 B) and battle-tested since 2009, but theoretically breakable by a large quantum computer once a public key is visible."</p>
+                        </div>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono font-semibold text-sky-300">"P2MR (BIP-360)"</p>
+                            <p class="text-white/80">"Pay-to-Merkle-Root (bc1z...). A Taproot-style output without Taproot's exposed key-path spend, hiding all spending scripts behind a SHA-256 hash until you spend."</p>
+                        </div>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono font-semibold text-violet-300">"SHRINCS"</p>
+                            <p class="text-white/80">"Quantum-resistant signatures built solely from SHA-256 hashes. Combines a small everyday fast path (548 B) with a seed-phrase-recovery backup (5,777 B) under one 48 B key."</p>
+                        </div>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono font-semibold text-amber-300">"P-521 & Tripwire"</p>
+                            <p class="text-white/80">"The two contested add-ons in Soft Fork #1: a larger 521-bit classical curve bridge for migration speed, and a consensus disabling trigger meant to push wallets to build SHRINCS backups."</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-3">
+                    <p class="text-xs font-mono uppercase tracking-wider text-white/65">
+                        "How This Guide Is Structured (Jump Anywhere or Step Through in Order)"
+                    </p>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                        <button
+                            type="button"
+                            on:click=move |_| open_topic(Some(PqTopic::ThreatModel))
+                            class="text-left bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/55 rounded-xl p-4 space-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
+                        >
+                            <p class="font-mono text-xs text-[#f7931a]">"Part I · Topics 02 to 03"</p>
+                            <p class="text-sm sm:text-[15px] font-semibold text-white group-hover:text-[#f7931a] transition-colors">"The Risk & The Container \u{2192}"</p>
+                            <p class="text-[13.5px] text-white/75 leading-relaxed">"Check what every address type exposes on chain, then see how P2MR holds new signature leaves."</p>
+                        </button>
+                        <button
+                            type="button"
+                            on:click=move |_| open_topic(Some(PqTopic::ShrincsKey))
+                            class="text-left bg-[#0a1a2e] border border-white/10 hover:border-sky-400/55 rounded-xl p-4 space-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
+                        >
+                            <p class="font-mono text-xs text-sky-300">"Part II · Topics 04 to 06"</p>
+                            <p class="text-sm sm:text-[15px] font-semibold text-white group-hover:text-sky-300 transition-colors">"How Hash Signatures Work \u{2192}"</p>
+                            <p class="text-[13.5px] text-white/75 leading-relaxed">"Trace SHRINCS Merkle paths, play with the 32x16 WOTS+C matrix, and run exact BIP-141 block-space math."</p>
+                        </button>
+                        <button
+                            type="button"
+                            on:click=move |_| open_topic(Some(PqTopic::Proposals))
+                            class="text-left bg-[#0a1a2e] border border-white/10 hover:border-emerald-400/55 rounded-xl p-4 space-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
+                        >
+                            <p class="font-mono text-xs text-emerald-300">"Part III · Topics 07 to 09"</p>
+                            <p class="text-sm sm:text-[15px] font-semibold text-white group-hover:text-emerald-300 transition-colors">"The Debate, Action & Sources \u{2192}"</p>
+                            <p class="text-[13.5px] text-white/75 leading-relaxed">"Compare proposals under 5 stress-test scenarios, review self-custody today, and read both sides directly."</p>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            // ── 02: THREAT MODEL & ADDRESS EXPOSURE CHECKER ──────────
             <section
                 id="threat-model"
-                class=move || if active_topic.get() == Some(PqTopic::ThreatModel) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::ThreatModel) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-5" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "01 · Threat Model & Chain Visibility"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "02 · Threat Model & Chain Visibility"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
-                        "What Is Exposed on Chain (and Why December 2026 Happened)"
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
+                        "The Cryptographic Threat Model and What Is Exposed on Chain"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Bitcoin's post-quantum discussion is a question about "
                         <strong class="text-white">"public keys"</strong>
                         ", not addresses, and not timelines. Nothing on this page predicts when or whether elliptic-curve cryptography will break. Instead, it separates the exact cryptographic risks under debate and shows what every output type actually reveals on chain."
                     </p>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                        <span class="inline-block text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/30">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/30">
                             "Threat A · Quantum (Shor)"
                         </span>
-                        <h3 class="text-sm font-semibold text-white">
+                        <h3 class="text-base font-semibold text-white">
                             "Recovers private keys from visible pubkeys"
                         </h3>
-                        <p class="text-xs text-white/70 leading-relaxed">
+                        <p class="text-sm text-white/80 leading-relaxed">
                             "Shor's algorithm breaks elliptic-curve discrete logarithms (both secp256k1 and NIST P-521) whenever a public key is visible. Coins face either "
-                            <strong class="text-white/90">"long exposure"</strong>
+                            <strong class="text-white">"long exposure"</strong>
                             " (pubkey sitting on chain while unspent) or "
-                            <strong class="text-white/90">"short exposure"</strong>
+                            <strong class="text-white">"short exposure"</strong>
                             " (pubkey revealed in the mempool while a spend waits to confirm)."
                         </p>
                     </div>
 
-                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                        <span class="inline-block text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30">
                             "Threat B · Dec 2026 Catalyst"
                         </span>
-                        <h3 class="text-sm font-semibold text-white">
+                        <h3 class="text-base font-semibold text-white">
                             "Classical / AI curve-weakening debate"
                         </h3>
-                        <p class="text-xs text-white/70 leading-relaxed">
+                        <p class="text-sm text-white/80 leading-relaxed">
                             "Why did a 521-bit elliptic curve (NIST P-521) appear in December 2026 when P-521 is also broken by quantum computers? Because separate speculation around classical or AI-assisted attacks on 256-bit curves prompted some developers to propose a larger classical bridge alongside hash-based signatures."
                         </p>
                     </div>
 
-                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                        <span class="inline-block text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-2">
+                        <span class="inline-block text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">
                             "Why SHA-256 Survives"
                         </span>
-                        <h3 class="text-sm font-semibold text-white">
+                        <h3 class="text-base font-semibold text-white">
                             "Hash functions resist Shor's algorithm"
                         </h3>
-                        <p class="text-xs text-white/70 leading-relaxed">
+                        <p class="text-sm text-white/80 leading-relaxed">
                             "Quantum computers do not break SHA-256 exponentially. Grover's algorithm only offers a quadratic search speedup (halving 256-bit preimage resistance to 128-bit security). That is why both major proposals converge on "
-                            <strong class="text-white/90">"SHRINCS"</strong>
+                            <strong class="text-white">"SHRINCS"</strong>
                             ": signatures built solely on SHA-256."
                         </p>
                     </div>
@@ -1137,23 +1284,23 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <AddressExposureChecker/>
             </section>
 
-            // ── 02: INTERACTIVE P2MR SCRIPT-TREE COMPARE ─────────────
+            // ── 03: INTERACTIVE P2MR SCRIPT-TREE COMPARE ─────────────
             <section
                 id="p2mr-output"
-                class=move || if active_topic.get() == Some(PqTopic::P2mrTrees) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-4" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::P2mrTrees) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-4" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "02 · Output Architecture"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "03 · Output Architecture"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "How P2MR (BIP-360) Hosts Both Classical and Quantum-Safe Leaves"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Both December 2026 upgrade designs agree on the outer container: a "
                         <strong class="text-white">"Pay-to-Merkle-Root (P2MR)"</strong>
                         " output ("
-                        <code class="text-white/90 font-mono text-xs">"bc1z..."</code>
+                        <code class="text-white font-mono text-[13px]">"bc1z..."</code>
                         ") that commits to a SHA-256 Merkle tree of spending scripts without Taproot's exposed key-path spend. Where they split is what goes inside the leaves and whether consensus enforces a disabling trigger."
                     </p>
                 </div>
@@ -1161,19 +1308,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <P2mrArchitectureCompare/>
             </section>
 
-            // ── 03: INTERACTIVE SHRINCS HYBRID KEY TREE ──────────────
+            // ── 04: INTERACTIVE SHRINCS HYBRID KEY TREE ──────────────
             <section
                 id="shrincs-map"
-                class=move || if active_topic.get() == Some(PqTopic::ShrincsKey) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::ShrincsKey) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-5" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "03 · Interactive SHRINCS Architecture"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "04 · Interactive SHRINCS Architecture"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "The Complete SHRINCS Key: Two Worlds Under One 48-Byte Public Key"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Pure hash-based signatures have always faced a painful tradeoff: "
                         <strong class="text-white">"stateful"</strong>
                         " schemes (like XMSS) are small (~500 bytes) but break catastrophically if a wallet loses its spend counter after a seed-phrase restore, while "
@@ -1181,7 +1328,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         " schemes (like FIPS 205 SLH-DSA) need zero state tracking but swell to ~5.8 to 8 KB per signature. "
                         <strong class="text-white">"SHRINCS"</strong>
                         " (Shrunken SPHINCS, designed by Jonas Nick and Mikhail Kudinov) combines both worlds under one 48-byte public key ("
-                        <code class="font-mono text-xs text-white/90">"pk_seed || sl_root || sf_root"</code>
+                        <code class="font-mono text-[13px] text-white">"pk_seed || sl_root || sf_root"</code>
                         ")."
                     </p>
                 </div>
@@ -1189,19 +1336,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <ShrincsMerkleExplorer on_zoom_wots=Callback::new(move |_| open_topic(Some(PqTopic::WotsMatrix)))/>
             </section>
 
-            // ── 04: INTERACTIVE WOTS+C 32x16 MATRIX ──────────────────
+            // ── 05: INTERACTIVE WOTS+C 32x16 MATRIX ──────────────────
             <section
                 id="wots-matrix"
-                class=move || if active_topic.get() == Some(PqTopic::WotsMatrix) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::WotsMatrix) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-5" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "04 · Interactive One-Time Key Simulator"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "05 · Interactive One-Time Key Simulator"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "Inside ONE WOTS+C Leaf: 32 Hash Chains x 16 Steps"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Every leaf in SHRINCS's stateful checkbook is a "
                         <strong class="text-white">"Winternitz One-Time Signature with Constant-Sum grinding (WOTS+C)"</strong>
                         ". Interact with all 32 SHA-256 chains below to see why signing once is unforgeable and why reusing the exact same leaf on a second transaction leaks secret steps."
@@ -1211,19 +1358,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <WotsMatrixExplorer/>
             </section>
 
-            // ── 05: SCALE & BLOCK-SPACE MATH ─────────────────────────
+            // ── 06: SCALE & BLOCK-SPACE MATH ─────────────────────────
             <section
                 id="block-space"
-                class=move || if active_topic.get() == Some(PqTopic::BlockSpace) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::BlockSpace) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-5" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "05 · Scale & Block-Space Math"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "06 · Scale & Block-Space Math"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "True-to-Scale Footprint & the SegWit Witness Discount"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Raw byte counts only tell half the story on Bitcoin. Because SegWit and P2MR signatures live in witness data, every signature byte costs "
                         <strong class="text-white">"1 weight unit (0.25 vB)"</strong>
                         " rather than 4 weight units. Compare both raw size and real block capacity below to see why stateful SHRINCS is practical for normal spends while stateless fallback drives the P-521 migration-speed debate."
@@ -1233,19 +1380,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <FootprintAndBlockSpace/>
             </section>
 
-            // ── 06: PROPOSAL SHOWDOWN (NEUTRAL, STEELMANNED) ─────────
+            // ── 07: PROPOSAL SHOWDOWN (NEUTRAL, STEELMANNED) ─────────
             <section
                 id="proposal-showdown"
-                class=move || if active_topic.get() == Some(PqTopic::Proposals) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::Proposals) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-5" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "06 · Proposal Showdown (December 2026)"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "07 · Proposal Showdown (December 2026)"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "Delving #3338 vs. Hashcover vs. BIP-360 / BIP-361"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Both major December 2026 upgrade designs agree on hash-committed outputs (P2MR) and SHA-256 signatures (SHRINCS). The real disagreement sits on two concrete choices: whether to add NIST P-521 as a classical bridge, and whether to wire a consensus Tripwire into Soft Fork #1."
                     </p>
                 </div>
@@ -1278,19 +1425,19 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <div class="space-y-4 pt-2">
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold uppercase tracking-wider bg-amber-400/15 text-amber-300 border border-amber-400/30">
                                 "Fault Line 1"
                             </span>
-                            <h3 class="text-sm sm:text-base font-semibold text-white">
+                            <h3 class="text-base font-semibold text-white">
                                 "Adding NIST P-521 vs. Staying on secp256k1"
                             </h3>
                         </div>
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs sm:text-[13px] leading-relaxed">
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
                                     "The Case for P-521 (Delving #3338 · Wuille, Maxwell, Poinsot, Ruffing et al.)"
                                 </p>
-                                <p class="text-white/75">
+                                <p class="text-white/80">
                                     "Greg Maxwell and the Delving #3338 authors argue that stateful SHRINCS needs mature HSM and hardware-wallet support before it is safe for everyday high-volume use (such as exchanges), meaning early real-world SHRINCS adoption will lean heavily on "
                                     <strong class="text-white">"stateless SHRINCS (5,777 B)"</strong>
                                     ", roughly 29x larger than P-521 alone or "
@@ -1298,11 +1445,11 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     ". Without a compact bridge, migrating under congestion starves block space and prices out small UTXOs. Users skeptical of a NIST-standardized curve can hybridize P-521 with secp256k1 (requiring an attacker to break both) while keeping native BIP-32 HD xpubs. As a libsecp256k1 co-author, Maxwell also strongly advises against designing a new larger Koblitz curve: k1 curves carry extra algebraic structure that provably weakens generic security for a small ~20% speedup, and inventing new curves before recent cryptanalytic advances are fully digested is not conservative and introduces patent/IPR risk."
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
                                     "The Case for Staying on secp256k1 (Hashcover · O'Beirne, Black, Atack, Rijndael)"
                                 </p>
-                                <p class="text-white/75">
+                                <p class="text-white/80">
                                     "Hashcover's authors point out that P-521 is still vulnerable to quantum Shor's algorithm, meaning it adds permanent consensus complexity and a brand-new NIST curve for a temporary bridge without public evidence that secp256k1 is weakened. Staying on secp256k1 avoids adding a government-standardized NIST curve to consensus, keeps battle-tested MuSig2, FROST, and BIP-32 hardware wallets untouched today, and leaves room to evaluate whether a larger classical curve is ever needed later if real math demands one."
                                 </p>
                             </div>
@@ -1311,29 +1458,29 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
 
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-sky-400/15 text-sky-300 border border-sky-400/30">
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold uppercase tracking-wider bg-sky-400/15 text-sky-300 border border-sky-400/30">
                                 "Fault Line 2"
                             </span>
-                            <h3 class="text-sm sm:text-base font-semibold text-white">
+                            <h3 class="text-base font-semibold text-white">
                                 "The Consensus Tripwire: Wallet Forcing Mechanism vs. Precedent Risk"
                             </h3>
                         </div>
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs sm:text-[13px] leading-relaxed">
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
                                     "The Case for Tripwire (Pieter Wuille · Delving #3485)"
                                 </p>
-                                <p class="text-white/75">
+                                <p class="text-white/80">
                                     "In Delving Bitcoin #3485, Pieter Wuille clarified that the P-521 NUMS-point Tripwire is "
                                     <strong class="text-white">"not meant to be an active security kill-switch against an attacker"</strong>
                                     ". Its real purpose is incentive alignment: without a day-one consensus expectation that ECC leaves can be disabled, wallet developers will ship ECC-only P2MR outputs and skip building and testing SHRINCS backup leaves until an emergency hits, turning any future ECC-disabling soft fork into a confiscatory fight. Delving #3338 explicitly scopes this to new outputs only and takes no stance on freezing legacy coins."
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
                                     "The Case Against a Mandatory Tripwire (Hashcover · Greg Maxwell)"
                                 </p>
-                                <p class="text-white/75">
+                                <p class="text-white/80">
                                     "Opponents span both sides of the P-521 debate. Hashcover's authors and Greg Maxwell warn that a non-opt-in consensus Tripwire blurs into freeze/burn politics, delays shipping a secure option, and attempts anti-footgunning at the consensus layer when hardware-wallet safety belongs at the application layer. Maxwell also stresses keeping secp256k1 usable in a hidden branch so small UTXOs are not effectively lost to migration fee spikes before attacks are material, noting that any user who actually wants a tripwire could instead use an opt-in key flag bit without forcing it protocol-wide."
                                 </p>
                             </div>
@@ -1342,28 +1489,28 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
 
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-3">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-violet-400/15 text-violet-300 border border-violet-400/30">
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold uppercase tracking-wider bg-violet-400/15 text-violet-300 border border-violet-400/30">
                                 "Not a Binary Split"
                             </span>
-                            <h3 class="text-sm sm:text-base font-semibold text-white">
+                            <h3 class="text-base font-semibold text-white">
                                 "The Two Fault Lines Are Independent"
                             </h3>
                         </div>
-                        <p class="text-xs sm:text-[13px] text-white/70 leading-relaxed">
+                        <p class="text-sm text-white/80 leading-relaxed">
                             "Because P-521 and Tripwire solve different problems, developers do not fall neatly into two camps. Three distinct design stances are active in the December 2026 threads:"
                         </p>
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs leading-relaxed">
-                            <div class="bg-[#0d2137]/80 border border-[#f7931a]/25 rounded-lg p-3 space-y-1">
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm leading-relaxed">
+                            <div class="bg-[#0d2137]/80 border border-[#f7931a]/25 rounded-lg p-3.5 space-y-1.5">
                                 <p class="font-semibold text-[#f7931a]">"Delving #3338"</p>
-                                <p class="text-white/75">"P2MR + SHRINCS + P-521 (optional + k1) + mandatory Tripwire on ECC leaves."</p>
+                                <p class="text-white/80">"P2MR + SHRINCS + P-521 (optional + k1) + mandatory Tripwire on ECC leaves."</p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-violet-400/25 rounded-lg p-3 space-y-1">
+                            <div class="bg-[#0d2137]/80 border border-violet-400/25 rounded-lg p-3.5 space-y-1.5">
                                 <p class="font-semibold text-violet-300">"Middle Ground (e.g. Greg Maxwell)"</p>
-                                <p class="text-white/75">"P2MR + SHRINCS + optional P-521 (+ k1 hybrid) + hidden k1 branch, with no mandatory Tripwire (opt-in flag bit at most)."</p>
+                                <p class="text-white/80">"P2MR + SHRINCS + optional P-521 (+ k1 hybrid) + hidden k1 branch, with no mandatory Tripwire (opt-in flag bit at most)."</p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-emerald-400/25 rounded-lg p-3 space-y-1">
+                            <div class="bg-[#0d2137]/80 border border-emerald-400/25 rounded-lg p-3.5 space-y-1.5">
                                 <p class="font-semibold text-emerald-300">"Hashcover"</p>
-                                <p class="text-white/75">"P2MR + SHRINCS + existing secp256k1 only. No P-521 and no Tripwire in Soft Fork #1."</p>
+                                <p class="text-white/80">"P2MR + SHRINCS + existing secp256k1 only. No P-521 and no Tripwire in Soft Fork #1."</p>
                             </div>
                         </div>
                     </div>
@@ -1371,55 +1518,55 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
 
                 <ProposalScenarioStressTest/>
 
-                <div class="flex flex-wrap items-center justify-between gap-2 bg-[#0a1a2e] border border-white/10 rounded-xl px-4 py-3 text-xs">
-                    <span class="text-white/70">"Want to read the original developer threads and specs for both sides?"</span>
+                <div class="flex flex-wrap items-center justify-between gap-2 bg-[#0a1a2e] border border-white/10 rounded-xl px-4 py-3 text-sm">
+                    <span class="text-white/80">"Want to read the original developer threads and specs for both sides?"</span>
                     <button
                         type="button"
                         on:click=move |_| open_topic(Some(PqTopic::ReadingList))
                         class="font-semibold text-[#f7931a] hover:text-[#f4a949] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors"
                     >
-                        "Open 08 · Primary Reading List \u{2192}"
+                        "Open 09 · Primary Reading List \u{2192}"
                     </button>
                 </div>
             </section>
 
-            // ── 07: PRACTICAL SELF-CUSTODY TODAY + LIVE CHAIN BRIDGE ─
+            // ── 08: PRACTICAL SELF-CUSTODY TODAY + LIVE CHAIN BRIDGE ─
             <section
                 id="self-custody"
-                class=move || if active_topic.get() == Some(PqTopic::SelfCustody) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::SelfCustody) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-5" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "07 · Practical Self-Custody & Live Chain Reality"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "08 · Practical Self-Custody & Live Chain Reality"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "What Self-Custody Holders Should Do Today"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Protocol debates move fast online while Bitcoin consensus moves deliberately on chain. Keeping your cold-storage habits clean already gives you the strongest posture available today."
                     </p>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs sm:text-[13px]">
-                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                        <p class="font-semibold text-white">"1. No emergency action today"</p>
-                        <p class="text-white/70 leading-relaxed">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <p class="text-base font-semibold text-white">"1. No emergency action today"</p>
+                        <p class="text-white/80 leading-relaxed">
                             "Neither Delving #3338 nor Hashcover is activated or signaling on mainnet (no BIP-9 activation bit is assigned). Any service claiming you must rush-migrate your bitcoin to a proprietary wallet today is selling hype, not security."
                         </p>
                     </div>
-                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                        <p class="font-semibold text-white">"2. Practice single-use address hygiene"</p>
-                        <p class="text-white/70 leading-relaxed">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <p class="text-base font-semibold text-white">"2. Practice single-use address hygiene"</p>
+                        <p class="text-white/80 leading-relaxed">
                             "Never reuse a receiving address. Fresh Native SegWit v0 outputs ("
-                            <code class="text-white/90 font-mono text-[11px]">"bc1q..."</code>
+                            <code class="text-white font-mono text-xs">"bc1q..."</code>
                             ", both P2WPKH and 32-byte SHA-256 P2WSH multisig) keep your public keys behind a hash until spend. Understand that Taproot ("
-                            <code class="text-white/90 font-mono text-[11px]">"bc1p..."</code>
+                            <code class="text-white font-mono text-xs">"bc1p..."</code>
                             ") publishes a tweaked public key at creation by design."
                         </p>
                     </div>
-                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                        <p class="font-semibold text-white">"3. Verify from real chain data"</p>
-                        <p class="text-white/70 leading-relaxed">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <p class="text-base font-semibold text-white">"3. Verify from real chain data"</p>
+                        <p class="text-white/80 leading-relaxed">
                             "My own archival node's full UTXO snapshot (block #"
                             {thousands(snap::BASE_HEIGHT)}
                             ") shows "
@@ -1429,38 +1576,38 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <a href="/observatory/charts/post-quantum" class="block bg-[#0a1a2e] border border-[#f7931a]/30 hover:border-[#f7931a]/70 rounded-xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
-                        <p class="text-[10px] font-mono uppercase tracking-wider text-[#f7931a]">"Live Node Charts"</p>
-                        <p class="text-sm font-semibold text-white mt-1 group-hover:text-[#f7931a] transition-colors">"Post-Quantum Exposure \u{2192}"</p>
-                        <p class="text-xs text-white/65 mt-1 leading-relaxed">"Unspent exposed BTC over time, creation-year cohorts, and same-tx address reuse."</p>
+                        <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]">"Live Node Charts"</p>
+                        <p class="text-[15px] font-semibold text-white mt-1 group-hover:text-[#f7931a] transition-colors">"Post-Quantum Exposure \u{2192}"</p>
+                        <p class="text-[13.5px] text-white/75 mt-1 leading-relaxed">"Unspent exposed BTC over time, creation-year cohorts, and same-tx address reuse."</p>
                     </a>
                     <a href="/observatory/horizon" class="block bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/50 rounded-xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
-                        <p class="text-[10px] font-mono uppercase tracking-wider text-sky-300">"Consensus Tracker"</p>
-                        <p class="text-sm font-semibold text-white mt-1 group-hover:text-[#f7931a] transition-colors">"Horizon Protocol Debate \u{2192}"</p>
-                        <p class="text-xs text-white/65 mt-1 leading-relaxed">"Live BIP-9 version-bit signaling scanner, soft-fork history, and 11 proposal briefs."</p>
+                        <p class="text-[11px] font-mono uppercase tracking-wider text-sky-300">"Consensus Tracker"</p>
+                        <p class="text-[15px] font-semibold text-white mt-1 group-hover:text-[#f7931a] transition-colors">"Horizon Protocol Debate \u{2192}"</p>
+                        <p class="text-[13.5px] text-white/75 mt-1 leading-relaxed">"Live BIP-9 version-bit signaling scanner, soft-fork history, and 11 proposal briefs."</p>
                     </a>
                     <a href="/observatory/lookout?type=quantum_safe&window=all" class="block bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/50 rounded-xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
-                        <p class="text-[10px] font-mono uppercase tracking-wider text-cyan-300">"Live Forensics"</p>
-                        <p class="text-sm font-semibold text-white mt-1 group-hover:text-[#f7931a] transition-colors">"Observed PQ Spends \u{2192}"</p>
-                        <p class="text-xs text-white/65 mt-1 leading-relaxed">"Experimental Lamport and Winternitz hash-based script spends detected on mainnet."</p>
+                        <p class="text-[11px] font-mono uppercase tracking-wider text-cyan-300">"Live Forensics"</p>
+                        <p class="text-[15px] font-semibold text-white mt-1 group-hover:text-[#f7931a] transition-colors">"Observed PQ Spends \u{2192}"</p>
+                        <p class="text-[13.5px] text-white/75 mt-1 leading-relaxed">"Experimental Lamport and Winternitz hash-based script spends detected on mainnet."</p>
                     </a>
                 </div>
             </section>
 
-            // ── 08: PRIMARY READING LIST (BOTH SIDES + FOUNDATIONS) ──
+            // ── 09: PRIMARY READING LIST (BOTH SIDES + FOUNDATIONS) ──
             <section
                 id="reading-list"
-                class=move || if active_topic.get() == Some(PqTopic::ReadingList) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-6" } else { "hidden" }
+                class=move || if active_topic.get() == Some(PqTopic::ReadingList) { "bg-[#0d2137] border border-white/10 rounded-2xl p-5 sm:p-7 space-y-6" } else { "hidden" }
             >
                 <div>
-                    <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">
-                        "08 · Primary Reading List"
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a] mb-1">
+                        "09 · Primary Reading List"
                     </p>
-                    <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">
+                    <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
                         "Read Both Sides Directly"
                     </h2>
-                    <p class="text-sm text-white/75 leading-relaxed max-w-4xl">
+                    <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "This debate is actively evolving as cryptographers and Bitcoin protocol developers publish new analysis. Rather than taking a side, this library organizes primary threads, specifications, and papers by perspective so you can evaluate the arguments firsthand."
                     </p>
                 </div>
@@ -1552,7 +1699,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     on:click=move |_| open_topic(None)
                                     class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0a1a2e] border border-white/15 hover:border-[#f7931a]/55 text-xs sm:text-sm font-medium text-white/85 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                                 >
-                                    "\u{2190} All 8 Topics"
+                                    "\u{2190} All 9 Topics"
                                 </button>
                             }.into_any(),
                         }}
@@ -1577,7 +1724,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     on:click=move |_| open_topic(None)
                                     class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#f7931a] hover:bg-[#f4a949] text-[#091829] text-xs sm:text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                                 >
-                                    "Back to All 8 Topics \u{2192}"
+                                    "Back to All 9 Topics \u{2192}"
                                 </button>
                             }.into_any(),
                         }}
@@ -1605,16 +1752,16 @@ fn ReadingCard(
             rel="noopener noreferrer"
             class="block bg-[#0d2137] border border-white/[0.08] hover:border-[#f7931a]/45 rounded-xl p-3.5 space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
         >
-            <div class="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
                 <span class=accent>{entry.venue}</span>
-                <span class="text-white/45">{entry.date}</span>
+                <span class="text-white/55">{entry.date}</span>
             </div>
-            <p class="text-xs sm:text-[13px] font-semibold text-white group-hover:text-[#f7931a] transition-colors leading-snug">
+            <p class="text-sm sm:text-[15px] font-semibold text-white group-hover:text-[#f7931a] transition-colors leading-snug">
                 {entry.title}
-                <span class="inline-block ml-1 text-white/45 group-hover:text-[#f7931a]">"\u{2197}"</span>
+                <span class="inline-block ml-1 text-white/50 group-hover:text-[#f7931a]">"\u{2197}"</span>
             </p>
-            <p class="text-[11px] text-white/55">{entry.author}</p>
-            <p class="text-xs text-white/75 leading-relaxed">{entry.summary}</p>
+            <p class="text-xs text-white/65">{entry.author}</p>
+            <p class="text-[13.5px] sm:text-sm text-white/80 leading-relaxed">{entry.summary}</p>
         </a>
     }
 }
@@ -1639,10 +1786,10 @@ fn AddressExposureChecker() -> impl IntoView {
     view! {
         <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
             <div>
-                <h3 class="text-sm sm:text-base font-semibold text-white">
+                <h3 class="text-base font-semibold text-white">
                     "Interactive Check: What Does the Chain Actually See?"
                 </h3>
-                <p class="text-xs text-white/65 mt-0.5">
+                <p class="text-sm text-white/75 mt-0.5">
                     "Select any Bitcoin output format to see what is published at creation, while spending in the mempool, and if an address is reused."
                 </p>
             </div>
@@ -1705,23 +1852,23 @@ fn AddressExposureChecker() -> impl IntoView {
                             {spec.script_wire}
                         </div>
 
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs leading-relaxed">
-                            <div class="bg-[#0a1a2e]/80 border border-white/[0.07] rounded-lg p-3 space-y-1">
-                                <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">"1. At Creation (UTXO Set)"</p>
-                                <p class="text-white/80">{spec.at_creation}</p>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-[13.5px] sm:text-sm leading-relaxed">
+                            <div class="bg-[#0a1a2e]/80 border border-white/[0.07] rounded-lg p-3.5 space-y-1.5">
+                                <p class="font-mono text-[11px] uppercase tracking-wider text-white/60">"1. At Creation (UTXO Set)"</p>
+                                <p class="text-white/85">{spec.at_creation}</p>
                             </div>
-                            <div class="bg-[#0a1a2e]/80 border border-white/[0.07] rounded-lg p-3 space-y-1">
-                                <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">"2. While Spending (Mempool)"</p>
-                                <p class="text-white/80">{spec.in_mempool}</p>
+                            <div class="bg-[#0a1a2e]/80 border border-white/[0.07] rounded-lg p-3.5 space-y-1.5">
+                                <p class="font-mono text-[11px] uppercase tracking-wider text-white/60">"2. While Spending (Mempool)"</p>
+                                <p class="text-white/85">{spec.in_mempool}</p>
                             </div>
-                            <div class="bg-[#0a1a2e]/80 border border-white/[0.07] rounded-lg p-3 space-y-1">
-                                <p class="font-mono text-[10px] uppercase tracking-wider text-white/50">"3. If Address Reused"</p>
-                                <p class="text-white/80">{spec.if_reused}</p>
+                            <div class="bg-[#0a1a2e]/80 border border-white/[0.07] rounded-lg p-3.5 space-y-1.5">
+                                <p class="font-mono text-[11px] uppercase tracking-wider text-white/60">"3. If Address Reused"</p>
+                                <p class="text-white/85">{spec.if_reused}</p>
                             </div>
                         </div>
 
-                        <p class="text-xs text-white/70 leading-relaxed pt-1 border-t border-white/[0.07]">
-                            <strong class="text-white/90">"Takeaway: "</strong>
+                        <p class="text-sm text-white/80 leading-relaxed pt-2 border-t border-white/[0.07]">
+                            <strong class="text-white">"Takeaway: "</strong>
                             {spec.why_it_matters}
                         </p>
                     </div>
@@ -1742,7 +1889,7 @@ fn P2mrArchitectureCompare() -> impl IntoView {
     view! {
         <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <p class="text-xs text-white/70">
+                <p class="text-sm text-white/80">
                     "Toggle between the two December 2026 P2MR script-tree designs:"
                 </p>
                 <div class="flex flex-wrap gap-2" role="tablist" aria-label="P2MR design comparison">
@@ -1795,29 +1942,29 @@ fn P2mrArchitectureCompare() -> impl IntoView {
                 {move || match arch.get() {
                     ProposalArch::Hashcover => view! {
                         <div class="space-y-3">
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl mx-auto">
-                                <div class="bg-[#0d2137] border border-sky-400/40 rounded-xl p-3.5 space-y-1">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-3xl mx-auto">
+                                <div class="bg-[#0d2137] border border-sky-400/40 rounded-xl p-4 space-y-1.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-xs font-bold text-sky-300">"PQ Leaf (Quantum Parachute)"</span>
-                                        <span class="text-[10px] font-mono text-white/55">"SHA-256 only"</span>
+                                        <span class="text-sm font-bold text-sky-300">"PQ Leaf (Quantum Parachute)"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"SHA-256 only"</span>
                                     </div>
                                     <p class="text-xs font-mono text-white">"SHRINCS verification"</p>
-                                    <p class="text-[11.5px] text-white/70 leading-relaxed">
+                                    <p class="text-[13.5px] text-white/80 leading-relaxed">
                                         "Opt-in hash-based signature leaf (548 B stateful fast path, 5,777 B stateless fallback). Always available if elliptic curves ever weaken."
                                     </p>
                                 </div>
-                                <div class="bg-[#0d2137] border border-emerald-400/40 rounded-xl p-3.5 space-y-1">
+                                <div class="bg-[#0d2137] border border-emerald-400/40 rounded-xl p-4 space-y-1.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-xs font-bold text-emerald-300">"Classical Leaf (Everyday Spend)"</span>
-                                        <span class="text-[10px] font-mono text-white/55">"64 B Schnorr"</span>
+                                        <span class="text-sm font-bold text-emerald-300">"Classical Leaf (Everyday Spend)"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"64 B Schnorr"</span>
                                     </div>
                                     <p class="text-xs font-mono text-white">"Existing secp256k1"</p>
-                                    <p class="text-[11.5px] text-white/70 leading-relaxed">
+                                    <p class="text-[13.5px] text-white/80 leading-relaxed">
                                         "Keeps Bitcoin's battle-tested secp256k1 curve directly. Existing MuSig2, FROST, and BIP-32 hardware signers continue working with zero new curve code."
                                     </p>
                                 </div>
                             </div>
-                            <div class="max-w-3xl mx-auto bg-emerald-500/[0.08] border border-emerald-400/25 rounded-lg px-3.5 py-2.5 text-xs text-white/80 leading-relaxed">
+                            <div class="max-w-3xl mx-auto bg-emerald-500/[0.08] border border-emerald-400/25 rounded-lg px-4 py-3 text-sm text-white/85 leading-relaxed">
                                 <strong class="text-emerald-300">"Omitted by design: "</strong>
                                 "No NIST P-521 curve and no consensus Tripwire. Strict subset of Delving #3338 aimed at a smaller, faster-to-review soft fork running on the SHRINCSnet test signet."
                             </div>
@@ -1825,29 +1972,29 @@ fn P2mrArchitectureCompare() -> impl IntoView {
                     }.into_any(),
                     ProposalArch::Delving3338 => view! {
                         <div class="space-y-3">
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl mx-auto">
-                                <div class="bg-[#0d2137] border border-sky-400/40 rounded-xl p-3.5 space-y-1">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-3xl mx-auto">
+                                <div class="bg-[#0d2137] border border-sky-400/40 rounded-xl p-4 space-y-1.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-xs font-bold text-sky-300">"PQC Leaf Version"</span>
-                                        <span class="text-[10px] font-mono text-white/55">"Permanent"</span>
+                                        <span class="text-sm font-bold text-sky-300">"PQC Leaf Version"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"Permanent"</span>
                                     </div>
                                     <p class="text-xs font-mono text-white">"SHRINCS | +P-521 | +P-521+secp256k1"</p>
-                                    <p class="text-[11.5px] text-white/70 leading-relaxed">
+                                    <p class="text-[13.5px] text-white/80 leading-relaxed">
                                         "Supports pure SHRINCS or hybrid combinations pairing SHRINCS with elliptic curves. Remains permanently spendable even if ECC leaves are later disabled."
                                     </p>
                                 </div>
-                                <div class="bg-[#0d2137] border border-[#f7931a]/45 rounded-xl p-3.5 space-y-1">
+                                <div class="bg-[#0d2137] border border-[#f7931a]/45 rounded-xl p-4 space-y-1.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-xs font-bold text-[#f7931a]">"ECC Leaf Version"</span>
-                                        <span class="text-[10px] font-mono text-white/55">"Transitional"</span>
+                                        <span class="text-sm font-bold text-[#f7931a]">"ECC Leaf Version"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"Transitional"</span>
                                     </div>
                                     <p class="text-xs font-mono text-white">"NIST P-521  or  P-521 + secp256k1"</p>
-                                    <p class="text-[11.5px] text-white/70 leading-relaxed">
+                                    <p class="text-[13.5px] text-white/80 leading-relaxed">
                                         "Excludes plain secp256k1-only leaves. Preserves compact ~132 B signatures and native BIP-32 HD xpubs while hedging against classical 256-bit weakening."
                                     </p>
                                 </div>
                             </div>
-                            <div class="max-w-3xl mx-auto bg-[#f7931a]/[0.09] border border-[#f7931a]/30 rounded-lg px-3.5 py-2.5 text-xs text-white/80 leading-relaxed">
+                            <div class="max-w-3xl mx-auto bg-[#f7931a]/[0.09] border border-[#f7931a]/30 rounded-lg px-4 py-3 text-sm text-white/85 leading-relaxed">
                                 <strong class="text-[#f7931a]">"Consensus Tripwire (Forcing Mechanism): "</strong>
                                 "Pairs ECC leaves with a P-521 NUMS-point commitment setting an explicit day-one expectation that ECC leaves will be disabled if P-521 breaks, pressuring every wallet to implement and test SHRINCS backup leaves up front."
                             </div>
@@ -2001,7 +2148,7 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                     on:click=move |_| on_zoom_wots.run(())
                     class="text-xs font-semibold text-sky-300 hover:text-[#f7931a] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors"
                 >
-                    "Zoom inside a WOTS+C leaf (04) \u{2192}"
+                    "Zoom inside a WOTS+C leaf (05) \u{2192}"
                 </button>
             </div>
 
@@ -2085,7 +2232,7 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                     </g>
 
                     <text x="22" y="280" font-size="9" font-weight="700" fill="#38bdf8" font-family="system-ui, sans-serif">"\u{2191} Each leaf = 32-chain WOTS+C"</text>
-                    <text x="22" y="294" font-size="8.4" fill="#94a3b8" font-family="system-ui, sans-serif">"(explored in Topic 04)"</text>
+                    <text x="22" y="294" font-size="8.4" fill="#94a3b8" font-family="system-ui, sans-serif">"(explored in Topic 05)"</text>
 
                     <g opacity=move || node_style("slh-root").3>
                         <rect x="430" y="102" width="156" height="32" rx="6" fill=move || node_style("slh-root").1 stroke=move || node_style("slh-root").0 stroke-dasharray=move || node_style("slh-root").2 stroke-width="1.8"/>
@@ -2166,7 +2313,7 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                                 </span>
                             }).collect_view()}
                         </div>
-                        <p class="text-xs text-white/70 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                        <p class="text-sm text-white/80 leading-relaxed pt-2 border-t border-white/[0.08]">
                             {m.scenario_note()}
                         </p>
                     </div>
@@ -2174,8 +2321,8 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
             }}
             </div>
 
-            <p class="text-[11px] text-white/55 leading-relaxed">
-                <strong class="text-white/80">"Spec & parameter note: "</strong>
+            <p class="text-xs text-white/65 leading-relaxed">
+                <strong class="text-white/85">"Spec & parameter note: "</strong>
                 "All byte counts above follow the formal SHRINCS draft specification ("
                 <code class="font-mono text-white/75">"SHRINCS/shrincs-bip"</code>
                 ": 48 B pubkey, 548 B to 4,619 B FXMSS stateful range, 5,777 B custom SLH-DSA stateless fallback with 2^40 budget vs. standardized FIPS 205's 2^64 budget). An earlier December 2025 research sketch (Delving #2158) illustrated a 324 B single-signature variant before the formal FXMSS header and randomizer were finalized."
@@ -2291,7 +2438,7 @@ fn WotsMatrixExplorer() -> impl IntoView {
 
             <div class="flex flex-col items-center">
                 <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0d2137] border border-sky-400/45 font-mono text-[11px] font-semibold text-white">
-                    "ONE 16-Byte Leaf \u{2192} plugs into Key #0 in the SHRINCS Tree (Topic 03)"
+                    "ONE 16-Byte Leaf \u{2192} plugs into Key #0 in the SHRINCS Tree (Topic 04)"
                 </div>
                 <svg class="w-[94%] h-3.5 block" viewBox="0 0 660 16" preserveAspectRatio="none" aria-hidden="true">
                     <path d="M 6 15 L 6 8 L 330 8 L 330 1 M 654 15 L 654 8 L 330 8" fill="none" stroke="rgba(56,189,248,0.65)" stroke-width="1.4"/>
@@ -2446,10 +2593,10 @@ fn WotsMatrixExplorer() -> impl IntoView {
                 }}
             </div>
 
-            <p class="text-[11px] text-white/55 leading-relaxed pt-1 border-t border-white/[0.08]">
-                <strong class="text-white/80">"Why 32 chains: "</strong>
+            <p class="text-xs text-white/70 leading-relaxed pt-1.5 border-t border-white/[0.08]">
+                <strong class="text-white/90">"Why 32 chains: "</strong>
                 "SHRINCS targets NIST security category 1: "
-                <strong class="text-white/80">"128-bit classical and 64-bit quantum security"</strong>
+                <strong class="text-white/90">"128-bit classical and 64-bit quantum security"</strong>
                 " ("
                 <code class="font-mono text-white/75">"n = 16 B"</code>
                 " truncated SHA-256 outputs, "
@@ -2618,29 +2765,29 @@ fn FootprintAndBlockSpace() -> impl IntoView {
                     }
                 }}
 
-                <p class="text-[11px] text-white/55 leading-relaxed">
+                <p class="text-xs text-white/70 leading-relaxed">
                     "*Assumes 100% of every 4M-WU block (144 blocks/day) is dedicated to migration transactions using a depth-1 (2-leaf) P2MR tree (33 B control block). Notice the split: stateful SHRINCS (548 B sig / 159.3 vB input witness) roughly doubles a 1-in/2-out spend, whereas stateless SHRINCS (5,777 B sig / 1,466.5 vB input witness) slows 10-in consolidation by ~14x vs. P-521 and ~24x vs. Schnorr, which is the core math behind Greg Maxwell's P-521 argument."
                 </p>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                    <h4 class="text-xs sm:text-sm font-semibold text-white flex items-center gap-2">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                    <h4 class="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
                         <span class="w-2.5 h-2.5 rounded-sm bg-[#f7931a]"></span>
                         "ECC (Schnorr / ECDSA / P-521)"
                     </h4>
-                    <p class="text-xs text-white/70 leading-relaxed">
-                        <strong class="text-white/90">"One sleek mathematical lock"</strong>
+                    <p class="text-sm text-white/80 leading-relaxed">
+                        <strong class="text-white">"One sleek mathematical lock"</strong>
                         " you can sign with a billion times without wearing it out: tiny 64 to 132 B signatures and native BIP-32 xpubs, but a quantum computer running Shor's algorithm can derive the private key directly from an exposed public key."
                     </p>
                 </div>
-                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
-                    <h4 class="text-xs sm:text-sm font-semibold text-white flex items-center gap-2">
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                    <h4 class="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
                         <span class="w-2.5 h-2.5 rounded-sm bg-sky-400"></span>
                         "SHRINCS (Hybrid Hash-Based)"
                     </h4>
-                    <p class="text-xs text-white/70 leading-relaxed">
-                        <strong class="text-white/90">"A checkbook plus a giant forest of disposable tickets"</strong>
+                    <p class="text-sm text-white/80 leading-relaxed">
+                        <strong class="text-white">"A checkbook plus a giant forest of disposable tickets"</strong>
                         " under one 48 B public key. Nobody can counterfeit a SHA-256 hash chain: spend cheaply from the checkbook when your wallet knows its counter, or pull the 5,777 B stateless parachute whenever state is uncertain."
                     </p>
                 </div>
@@ -2747,11 +2894,11 @@ fn ProposalScenarioStressTest() -> impl IntoView {
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-violet-400/15 text-violet-300 border border-violet-400/30">
                         "Interactive Stress-Test"
                     </span>
-                    <h3 class="text-sm sm:text-base font-semibold text-white">
+                    <h3 class="text-base font-semibold text-white">
                         "How Each Proposal Behaves Across Five Possible Futures"
                     </h3>
                 </div>
-                <p class="text-xs text-white/65">
+                <p class="text-sm text-white/75">
                     "Pick a scenario below to see where each design gains an advantage and where it pays a cost. No scenario probability is assumed."
                 </p>
             </div>
@@ -2781,40 +2928,40 @@ fn ProposalScenarioStressTest() -> impl IntoView {
             {move || {
                 let spec = active_spec.get();
                 view! {
-                    <div role="tabpanel" class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-3.5">
-                        <p class="text-xs sm:text-[13px] text-white/85 leading-relaxed">
+                    <div role="tabpanel" class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
+                        <p class="text-sm text-white/90 leading-relaxed">
                             <strong class="text-white">"Premise: "</strong>
                             {spec.premise}
                         </p>
 
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs sm:text-[13px] leading-relaxed">
-                            <div class="bg-[#0a1a2e]/90 border border-[#f7931a]/30 rounded-lg p-3.5 space-y-1.5">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
+                            <div class="bg-[#0a1a2e]/90 border border-[#f7931a]/30 rounded-lg p-4 space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                     <span class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
                                         "Delving #3338 (P-521 + Tripwire)"
                                     </span>
-                                    <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/30">
+                                    <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/30">
                                         {spec.delving_tag}
                                     </span>
                                 </div>
-                                <p class="text-white/75">{spec.delving_outcome}</p>
+                                <p class="text-white/80">{spec.delving_outcome}</p>
                             </div>
 
-                            <div class="bg-[#0a1a2e]/90 border border-emerald-400/30 rounded-lg p-3.5 space-y-1.5">
+                            <div class="bg-[#0a1a2e]/90 border border-emerald-400/30 rounded-lg p-4 space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                     <span class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
                                         "Hashcover (secp256k1 + SHRINCS)"
                                     </span>
-                                    <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">
+                                    <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">
                                         {spec.hashcover_tag}
                                     </span>
                                 </div>
-                                <p class="text-white/75">{spec.hashcover_outcome}</p>
+                                <p class="text-white/80">{spec.hashcover_outcome}</p>
                             </div>
                         </div>
 
-                        <p class="text-xs text-white/70 leading-relaxed pt-2 border-t border-white/[0.08]">
-                            <strong class="text-white/90">"Core Tradeoff: "</strong>
+                        <p class="text-sm text-white/80 leading-relaxed pt-2.5 border-t border-white/[0.08]">
+                            <strong class="text-white">"Core Tradeoff: "</strong>
                             {spec.core_tradeoff}
                         </p>
                     </div>
@@ -2848,8 +2995,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn topic_query_routing_round_trips_all_eight_cards() {
-        assert_eq!(TOPICS.len(), 8);
+    fn topic_query_routing_round_trips_all_nine_cards() {
+        assert_eq!(TOPICS.len(), 9);
         assert_eq!(PqTopic::from_search(""), None);
         for meta in TOPICS {
             let query = format!("?topic={}", meta.slug);
