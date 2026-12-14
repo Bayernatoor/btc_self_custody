@@ -153,7 +153,8 @@ pub fn date_str_to_day(date: &str) -> Option<i64> {
 /// Convert days since Unix epoch back to `YYYY-MM-DD`.
 pub fn day_to_date_str(day: i64) -> Option<String> {
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)?;
-    let nd = epoch.checked_add_signed(chrono::Duration::days(day))?;
+    let delta = chrono::TimeDelta::try_days(day)?;
+    let nd = epoch.checked_add_signed(delta)?;
     Some(nd.format("%Y-%m-%d").to_string())
 }
 

@@ -3801,6 +3801,205 @@ pub fn query_miner_dominance_daily(
     }
 }
 
+/// Check whether `daily_blocks` currently accounts for every row in `blocks`.
+///
+/// Used as a fast guard (~6 ms on 980k blocks) before reading `daily_blocks`
+/// for range aggregates so tests or partially rebuilt databases that insert
+/// directly into `blocks` fall back cleanly to raw `blocks` scans.
+fn daily_blocks_matches_blocks_count(
+    conn: &Connection,
+) -> rusqlite::Result<bool> {
+    let blocks_count: u64 =
+        conn.query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))?;
+    if blocks_count == 0 {
+        return Ok(false);
+    }
+    let daily_count: u64 = conn.query_row(
+        "SELECT COALESCE(SUM(block_count), 0) FROM daily_blocks",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(daily_count == blocks_count)
+}
+
+/// Direct `blocks` fallback for [`query_daily_output_volumes`], grouping
+/// non-coinbase output satoshis by UTC day number (`timestamp / 86400`).
+fn query_daily_output_volumes_from_blocks(
+    conn: &Connection,
+    from_ts: u64,
+    to_ts: u64,
+) -> rusqlite::Result<Vec<(i64, u64)>> {
+    let parse_row = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<u64>>(1)?.unwrap_or(0),
+        ))
+    };
+    if from_ts == 0 && to_ts == u64::MAX {
+        let mut stmt = conn.prepare(
+            "SELECT timestamp / 86400 AS day_num, SUM(total_output_value)
+             FROM blocks
+             WHERE total_output_value > 0
+             GROUP BY day_num",
+        )?;
+        let rows = stmt.query_map([], parse_row)?;
+        rows.collect()
+    } else {
+        let to_clamped = to_ts.min(i64::MAX as u64);
+        let mut stmt = conn.prepare(
+            "SELECT timestamp / 86400 AS day_num, SUM(total_output_value)
+             FROM blocks
+             WHERE timestamp >= ?1 AND timestamp <= ?2 AND total_output_value > 0
+             GROUP BY day_num",
+        )?;
+        let rows = stmt.query_map(params![from_ts, to_clamped], parse_row)?;
+        rows.collect()
+    }
+}
+
+/// Query per-UTC-day non-coinbase output volume `(utc_day_num, sats)` for a
+/// timestamp range so callers can value each day's volume at that day's
+/// historical BTC/USD close.
+///
+/// Exact to the individual block:
+/// - Short ranges (`<= 31` days) query `blocks` directly via the timestamp index.
+/// - `ALL` (`(0, u64::MAX)`) reads `daily_blocks` directly when in sync (~2 ms).
+/// - Longer bounded ranges split into partial boundary UTC days on `blocks`
+///   plus full interior UTC days on `daily_blocks`.
+pub fn query_daily_output_volumes(
+    conn: &Connection,
+    from_ts: u64,
+    to_ts: u64,
+) -> rusqlite::Result<Vec<(i64, u64)>> {
+    if from_ts > to_ts || from_ts > i64::MAX as u64 {
+        return Ok(Vec::new());
+    }
+    let is_all = from_ts == 0 && to_ts == u64::MAX;
+    let to_clamped = to_ts.min(i64::MAX as u64);
+
+    // Short windows hit only a few thousand indexed rows on `blocks` directly.
+    if !is_all && to_clamped.saturating_sub(from_ts) <= 31 * 86_400 {
+        return query_daily_output_volumes_from_blocks(
+            conn, from_ts, to_clamped,
+        );
+    }
+
+    if !daily_blocks_matches_blocks_count(conn)? {
+        return query_daily_output_volumes_from_blocks(conn, from_ts, to_ts);
+    }
+
+    if is_all {
+        let mut stmt = conn.prepare(
+            "SELECT day, total_output_value
+             FROM daily_blocks
+             WHERE total_output_value > 0",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (day_str, sats) = row?;
+            if let Some(day_num) =
+                super::daily_prices::date_str_to_day(&day_str)
+            {
+                out.push((day_num, sats));
+            }
+        }
+        return Ok(out);
+    }
+
+    let from_day = from_ts / 86_400;
+    let to_day = to_clamped / 86_400;
+    let leading_partial = !from_ts.is_multiple_of(86_400);
+    let trailing_partial = to_clamped % 86_400 != 86_399;
+    let first_full_day = if leading_partial {
+        from_day + 1
+    } else {
+        from_day
+    };
+    let last_full_day = if trailing_partial {
+        to_day.saturating_sub(1)
+    } else {
+        to_day
+    };
+
+    // Guard against far-future timestamps outside 4-digit `YYYY-MM-DD`
+    // lexicographical order (`1970-01-01`..=`9999-12-31`) or `NaiveDate`
+    // bounds; five-digit years like `+11476-09-09` sort before `2024-...`.
+    let interior_bounds = if first_full_day <= last_full_day {
+        match (
+            super::daily_prices::day_to_date_str(first_full_day as i64),
+            super::daily_prices::day_to_date_str(last_full_day as i64),
+        ) {
+            (Some(s), Some(e)) if s.len() == 10 && e.len() == 10 => {
+                Some((s, e))
+            }
+            _ => {
+                return query_daily_output_volumes_from_blocks(
+                    conn, from_ts, to_clamped,
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut out = Vec::new();
+
+    if leading_partial {
+        let first_day_end = from_day
+            .saturating_mul(86_400)
+            .saturating_add(86_399)
+            .min(to_clamped);
+        let sats: u64 = conn.query_row(
+            "SELECT COALESCE(SUM(total_output_value), 0)
+                 FROM blocks
+                 WHERE timestamp >= ?1 AND timestamp <= ?2",
+            params![from_ts, first_day_end],
+            |r| r.get(0),
+        )?;
+        if sats > 0 {
+            out.push((from_day as i64, sats));
+        }
+    }
+
+    if let Some((start_str, end_str)) = interior_bounds {
+        let mut stmt = conn.prepare(
+            "SELECT day, total_output_value
+             FROM daily_blocks
+             WHERE day >= ?1 AND day <= ?2 AND total_output_value > 0",
+        )?;
+        let rows = stmt.query_map(params![start_str, end_str], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        for row in rows {
+            let (day_str, sats) = row?;
+            if let Some(day_num) =
+                super::daily_prices::date_str_to_day(&day_str)
+            {
+                out.push((day_num, sats));
+            }
+        }
+    }
+
+    if trailing_partial && to_day > from_day {
+        let last_day_start = to_day.saturating_mul(86_400).max(from_ts);
+        let sats: u64 = conn.query_row(
+            "SELECT COALESCE(SUM(total_output_value), 0)
+                 FROM blocks
+                 WHERE timestamp >= ?1 AND timestamp <= ?2",
+            params![last_day_start, to_clamped],
+            |r| r.get(0),
+        )?;
+        if sats > 0 {
+            out.push((to_day as i64, sats));
+        }
+    }
+
+    Ok(out)
+}
+
 /// The lowest and highest block height inside a timestamp window.
 ///
 /// Exists because the mining queries take heights while the range picker deals
@@ -13090,5 +13289,120 @@ mod tests {
                 "expected partial index {expected_idx}:\n{joined}"
             );
         }
+    }
+
+    #[test]
+    fn query_daily_output_volumes_matches_raw_blocks_across_ranges() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        // Span 45 days so the long-range hybrid path (`> 31` days) triggers.
+        // Day 0: 2024-01-01 (day_num = 19723, ts = 1_704_067_200)
+        let d0: u64 = 1_704_067_200;
+        let blocks = [
+            // Day 0: two blocks, one before noon and one after noon
+            (1u64, d0 + 3_600, 100_000_000u64),
+            (2u64, d0 + 50_000, 250_000_000u64),
+            // Day 10: interior full day
+            (3u64, d0 + 10 * 86_400 + 1_000, 500_000_000u64),
+            // Day 20: empty block (0 output volume)
+            (4u64, d0 + 20 * 86_400 + 1_000, 0u64),
+            // Day 44: two blocks, one before noon and one after noon
+            (5u64, d0 + 44 * 86_400 + 10_000, 400_000_000u64),
+            (6u64, d0 + 44 * 86_400 + 70_000, 600_000_000u64),
+        ];
+        for (h, ts, vol) in blocks {
+            conn.execute(
+                "INSERT INTO blocks (height, hash, timestamp, size, weight, tx_count, total_fees, total_output_value, median_fee_rate, miner, difficulty)
+                 VALUES (?1, ?2, ?3, 1000, 4000, 2, 1000, ?4, 1.0, 'Foundry', 1.0)",
+                params![h, format!("h{h}"), ts, vol],
+            )
+            .unwrap();
+        }
+
+        let to_map =
+            |rows: Vec<(i64, u64)>| -> std::collections::BTreeMap<i64, u64> {
+                rows.into_iter().collect()
+            };
+
+        // Reversed range returns empty.
+        assert!(query_daily_output_volumes(&conn, d0 + 100, d0)
+            .unwrap()
+            .is_empty());
+
+        // Partial boundaries spanning > 31 days: excludes block 1 (before
+        // from_ts) and block 6 (after to_ts).
+        let partial_from = d0 + 40_000;
+        let partial_to = d0 + 44 * 86_400 + 40_000;
+        let full_from = d0;
+        let full_to = d0 + 44 * 86_400 + 86_399;
+        let short_from = d0;
+        let short_to = d0 + 12 * 86_400;
+
+        // Baseline: daily_blocks is empty, so all queries scan `blocks`.
+        let raw_all =
+            to_map(query_daily_output_volumes(&conn, 0, u64::MAX).unwrap());
+        let raw_partial = to_map(
+            query_daily_output_volumes(&conn, partial_from, partial_to)
+                .unwrap(),
+        );
+        let raw_full = to_map(
+            query_daily_output_volumes(&conn, full_from, full_to).unwrap(),
+        );
+        let raw_short = to_map(
+            query_daily_output_volumes(&conn, short_from, short_to).unwrap(),
+        );
+
+        assert_eq!(raw_all.len(), 3);
+        assert_eq!(raw_all[&((d0 / 86_400) as i64)], 350_000_000);
+        assert_eq!(raw_partial[&((d0 / 86_400) as i64)], 250_000_000);
+        assert_eq!(raw_partial[&((d0 / 86_400 + 10) as i64)], 500_000_000);
+        assert_eq!(raw_partial[&((d0 / 86_400 + 44) as i64)], 400_000_000);
+
+        // Now populate daily_blocks and verify bit-for-bit parity on every path.
+        rebuild_all_daily_blocks(&conn).unwrap();
+        assert!(daily_blocks_matches_blocks_count(&conn).unwrap());
+
+        assert_eq!(
+            to_map(query_daily_output_volumes(&conn, 0, u64::MAX).unwrap()),
+            raw_all,
+            "ALL path must match raw blocks"
+        );
+        assert_eq!(
+            to_map(
+                query_daily_output_volumes(&conn, partial_from, partial_to)
+                    .unwrap()
+            ),
+            raw_partial,
+            "hybrid partial-boundary path must match raw blocks"
+        );
+        assert_eq!(
+            to_map(
+                query_daily_output_volumes(&conn, full_from, full_to).unwrap()
+            ),
+            raw_full,
+            "full-day-aligned bounded path must match raw blocks"
+        );
+        assert_eq!(
+            to_map(
+                query_daily_output_volumes(&conn, short_from, short_to)
+                    .unwrap()
+            ),
+            raw_short,
+            "short-range path must match raw blocks"
+        );
+        // Far-future upper bounds (`u64::MAX` and year > 9999) must not panic
+        // in chrono or break 4-digit YYYY-MM-DD text ordering.
+        assert_eq!(
+            to_map(query_daily_output_volumes(&conn, d0, u64::MAX).unwrap()),
+            raw_all,
+            "bounded-start u64::MAX end must match raw blocks without panicking"
+        );
+        assert_eq!(
+            to_map(
+                query_daily_output_volumes(&conn, d0, 300_000_000_000).unwrap()
+            ),
+            raw_all,
+            "five-digit year upper bound must fall back to raw blocks"
+        );
     }
 }

@@ -529,6 +529,8 @@ fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
                 let summary = db::query_range_summary(&conn, k_from, k_to).ok();
                 let miners =
                     db::query_miner_dominance_daily(&conn, k_from, k_to).ok();
+                let daily_vols =
+                    db::query_daily_output_volumes(&conn, k_from, k_to).ok();
                 let time_hist =
                     db::query_block_time_histogram(&conn, k_from, k_to).ok();
                 let full_hist =
@@ -541,10 +543,15 @@ fn spawn_all_logbook_cache_warm(state: Arc<StatsState>) {
                 // populated so an empty table never poisons `ALL` with `$0`
                 // for an hour (leaving `fetch_mining_price_summary` free to
                 // fall back to `fetch_price_history`).
-                let mining_price = match (miners.as_deref(), prices.as_ref()) {
-                    (Some(m), Some(pt)) if !pt.is_empty() => {
+                let mining_price = match (
+                    miners.as_deref(),
+                    daily_vols.as_deref(),
+                    prices.as_ref(),
+                ) {
+                    (Some(m), Some(vols), Some(pt)) if !pt.is_empty() => {
                         Some(super::server_fns::assemble_mining_price_summary(
                             m,
+                            vols,
                             pt,
                             &[],
                             0,

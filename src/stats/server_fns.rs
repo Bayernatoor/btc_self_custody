@@ -974,12 +974,77 @@ async fn cached_daily_prices(
         .unwrap_or_default()
 }
 
-/// Assemble [`MiningPriceSummary`] from raw pool block counts and a daily price
-/// lookup table. Shared between [`fetch_mining_price_summary`] and the startup /
-/// `OnNewBlock` `ALL`-range pre-warmer so both produce identical values.
+/// Compute historical USD output volume by valuing each UTC day's non-coinbase
+/// output satoshis at that UTC day's BTC/USD close.
+///
+/// Uses `local_prices` (`daily_prices`) when populated; falls back to
+/// `fallback_prices` with the same carry-forward rule if `daily_prices` is
+/// empty. Pre-market days (before `FIRST_MARKET_PRICE_DATE`) contribute `$0`.
+#[cfg(feature = "ssr")]
+fn compute_historical_usd_volume(
+    daily_output_volumes: &[(i64, u64)],
+    local_prices: &super::daily_prices::PriceTable,
+    fallback_prices: &[PricePoint],
+) -> f64 {
+    if daily_output_volumes.is_empty() {
+        return 0.0;
+    }
+    if !local_prices.is_empty() {
+        let mut total = 0.0f64;
+        for &(day, sats) in daily_output_volumes {
+            if sats == 0 || day < 0 {
+                continue;
+            }
+            let price =
+                local_prices.price_at((day as u64).saturating_mul(86_400));
+            if price > 0.0 && price.is_finite() {
+                total += (sats as f64 / 100_000_000.0) * price;
+            }
+        }
+        return total;
+    }
+    if fallback_prices.is_empty() {
+        return 0.0;
+    }
+    let first_market_day = super::daily_prices::date_str_to_day(
+        super::daily_prices::FIRST_MARKET_PRICE_DATE,
+    )
+    .unwrap_or(14_839);
+    let mut by_day: std::collections::BTreeMap<i64, f64> =
+        std::collections::BTreeMap::new();
+    for p in fallback_prices {
+        if p.price_usd > 0.0 && p.price_usd.is_finite() {
+            let day = ((p.timestamp_ms / 1000) / 86_400) as i64;
+            if day >= first_market_day {
+                by_day.insert(day, p.price_usd);
+            }
+        }
+    }
+    let mut total = 0.0f64;
+    for &(day, sats) in daily_output_volumes {
+        if sats == 0 || day < first_market_day {
+            continue;
+        }
+        let price = by_day
+            .get(&day)
+            .copied()
+            .or_else(|| by_day.range(..=day).next_back().map(|(_, &p)| p))
+            .unwrap_or(0.0);
+        if price > 0.0 {
+            total += (sats as f64 / 100_000_000.0) * price;
+        }
+    }
+    total
+}
+
+/// Assemble [`MiningPriceSummary`] from raw pool block counts, per-UTC-day
+/// output volumes, and a daily price lookup table. Shared between
+/// [`fetch_mining_price_summary`] and the startup / `OnNewBlock` `ALL`-range
+/// pre-warmer so both produce identical values.
 #[cfg(feature = "ssr")]
 pub(crate) fn assemble_mining_price_summary(
     miners: &[super::db::MinerCount],
+    daily_output_volumes: &[(i64, u64)],
     local_prices: &super::daily_prices::PriceTable,
     fallback_prices: &[PricePoint],
     from_ts: u64,
@@ -1040,6 +1105,11 @@ pub(crate) fn assemble_mining_price_summary(
     } else {
         0.0
     };
+    let total_output_value_usd = compute_historical_usd_volume(
+        daily_output_volumes,
+        local_prices,
+        fallback_prices,
+    );
 
     MiningPriceSummary {
         top_pool_name: top_name,
@@ -1049,6 +1119,7 @@ pub(crate) fn assemble_mining_price_summary(
         price_start,
         price_end,
         price_change_pct,
+        total_output_value_usd,
     }
 }
 
@@ -1110,10 +1181,15 @@ pub async fn fetch_mining_price_summary(
         .clone()
         .get_or_compute((q_from, q_to), || async move {
             let db = state_for_compute.db.clone();
-            let miners = tokio::task::spawn_blocking(move || {
+            let (miners, daily_vols) = tokio::task::spawn_blocking(move || {
                 let conn = db.get().map_err(|e| internal_err("DB pool", e))?;
-                super::db::query_miner_dominance_daily(&conn, q_from, q_to)
-                    .map_err(|e| internal_err("DB query", e))
+                let miners =
+                    super::db::query_miner_dominance_daily(&conn, q_from, q_to)
+                        .map_err(|e| internal_err("DB query", e))?;
+                let daily_vols =
+                    super::db::query_daily_output_volumes(&conn, q_from, q_to)
+                        .map_err(|e| internal_err("DB query", e))?;
+                Ok::<_, ServerFnError>((miners, daily_vols))
             })
             .await
             .map_err(|e| internal_err("Task join", e))??;
@@ -1132,6 +1208,7 @@ pub async fn fetch_mining_price_summary(
 
             Ok::<_, ServerFnError>(assemble_mining_price_summary(
                 &miners,
+                &daily_vols,
                 &local_prices,
                 &fallback_prices,
                 q_from,
@@ -2184,5 +2261,63 @@ mod tests {
         assert_eq!(early_price_for(2013, 11), 0.0);
         assert_eq!(early_price_for(2024, 4), 0.0, "halving day, not $1");
         assert_eq!(early_price_for(2026, 9), 0.0, "today, not $1");
+    }
+
+    #[test]
+    fn assemble_mining_price_summary_computes_historical_usd_volume() {
+        let pre_market =
+            super::super::daily_prices::date_str_to_day("2009-05-01").unwrap();
+        let d1 =
+            super::super::daily_prices::date_str_to_day("2020-01-01").unwrap();
+        let d2 =
+            super::super::daily_prices::date_str_to_day("2024-01-01").unwrap();
+        let d3 =
+            super::super::daily_prices::date_str_to_day("2024-01-02").unwrap();
+
+        // 10 BTC pre-market ($0), 2 BTC @ $10k ($20k), 3 BTC @ $50k ($150k),
+        // 1 BTC on 2024-01-02 carried forward from $50k ($50k) => $220k total.
+        let daily_vols = vec![
+            (pre_market, 1_000_000_000),
+            (d1, 200_000_000),
+            (d2, 300_000_000),
+            (d3, 100_000_000),
+        ];
+
+        let local_prices =
+            super::super::daily_prices::PriceTable::from_pairs(&[
+                ("2020-01-01", 10_000.0),
+                ("2024-01-01", 50_000.0),
+            ]);
+        let summary = assemble_mining_price_summary(
+            &[],
+            &daily_vols,
+            &local_prices,
+            &[],
+            0,
+            (d3 as u64) * 86_400,
+        );
+        assert!((summary.total_output_value_usd - 220_000.0).abs() < 1e-6);
+
+        // Fallback PricePoint path produces the identical historical USD sum.
+        let empty_local = super::super::daily_prices::PriceTable::default();
+        let fallback = vec![
+            PricePoint {
+                timestamp_ms: (d1 as u64) * 86_400 * 1000,
+                price_usd: 10_000.0,
+            },
+            PricePoint {
+                timestamp_ms: (d2 as u64) * 86_400 * 1000,
+                price_usd: 50_000.0,
+            },
+        ];
+        let fb_summary = assemble_mining_price_summary(
+            &[],
+            &daily_vols,
+            &empty_local,
+            &fallback,
+            0,
+            (d3 as u64) * 86_400,
+        );
+        assert!((fb_summary.total_output_value_usd - 220_000.0).abs() < 1e-6);
     }
 }

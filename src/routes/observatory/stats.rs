@@ -311,6 +311,28 @@ fn fmt_usd(price: f64) -> String {
     }
 }
 
+/// Format a historical USD output volume concisely (`$179.39T`, `$48.09B`,
+/// `$12.45M`, `$450.2K`, `$8,420`). Returns an empty string for non-positive,
+/// sub-cent, or non-finite values so pre-market ranges can fall back cleanly.
+fn fmt_usd_volume(usd: f64) -> String {
+    if !usd.is_finite() || usd < 0.005 {
+        return String::new();
+    }
+    if usd >= 999.995e9 {
+        format!("${:.2}T", usd / 1e12)
+    } else if usd >= 999.995e6 {
+        format!("${:.2}B", usd / 1e9)
+    } else if usd >= 999.95e3 {
+        format!("${:.2}M", usd / 1e6)
+    } else if usd >= 9_999.5 {
+        format!("${:.1}K", usd / 1e3)
+    } else if usd >= 0.995 {
+        format!("${}", format_number(usd.round() as u64))
+    } else {
+        format!("${usd:.2}")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Clickable Record cards (semantic buttons, Readings-aligned recessed wells)
 // ---------------------------------------------------------------------------
@@ -1001,18 +1023,26 @@ pub fn StatsSummaryPage() -> impl IntoView {
             "\u{2014}".to_string()
         }
     });
-    let total_btc_transferred_sub = stat(|s| {
-        if s.total_output_value > 0 {
-            format!(
-                "\u{20bf}{} non-coinbase",
-                format_number_f64(
-                    s.total_output_value as f64 / 100_000_000.0,
-                    0
-                )
-            )
-        } else {
-            String::new()
+    let total_btc_transferred_sub = Signal::derive(move || {
+        let Some(mp) = mp_data.get() else {
+            return String::new();
+        };
+        let usd_str = fmt_usd_volume(mp.total_output_value_usd);
+        if !usd_str.is_empty() {
+            return format!("~{usd_str} historical");
         }
+        data.get()
+            .filter(|s| s.total_output_value > 0)
+            .map(|s| {
+                format!(
+                    "\u{20bf}{} non-coinbase",
+                    format_number_f64(
+                        s.total_output_value as f64 / 100_000_000.0,
+                        0
+                    )
+                )
+            })
+            .unwrap_or_default()
     });
 
     // Earliest recorded daily market close (`2010-08-18T00:00:00Z`).
@@ -1461,7 +1491,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=total_btc_transferred_sub
                 delta=d_volume
                 accent=true
-                tooltip="Sum of all non-coinbase output values. Includes change outputs, so the same BTC can be counted multiple times"
+                tooltip="Sum of all non-coinbase output values (includes change outputs, so the same BTC can be counted multiple times). Historical USD values each block's volume at that UTC day's BTC/USD close (from Aug 2010)."
             />
             <StatCard
                 label="BTC Price"
@@ -1669,5 +1699,25 @@ mod tests {
 
         assert!(prev_window_bounds(now - span_10y, now).is_none());
         assert!(prev_window_bounds(0, u64::MAX).is_none());
+    }
+
+    #[test]
+    fn fmt_usd_volume_formats_all_magnitudes_cleanly() {
+        assert_eq!(fmt_usd_volume(179_390_000_000_000.0), "$179.39T");
+        assert_eq!(fmt_usd_volume(999_999_000_000.0), "$1.00T");
+        assert_eq!(fmt_usd_volume(48_090_000_000.0), "$48.09B");
+        assert_eq!(fmt_usd_volume(999_999_000.0), "$1.00B");
+        assert_eq!(fmt_usd_volume(12_450_000.0), "$12.45M");
+        assert_eq!(fmt_usd_volume(999_999.0), "$1.00M");
+        assert_eq!(fmt_usd_volume(450_200.0), "$450.2K");
+        assert_eq!(fmt_usd_volume(9_999.6), "$10.0K");
+        assert_eq!(fmt_usd_volume(8_420.4), "$8,420");
+        assert_eq!(fmt_usd_volume(0.996), "$1");
+        assert_eq!(fmt_usd_volume(0.5), "$0.50");
+        assert_eq!(fmt_usd_volume(0.001), "");
+        assert_eq!(fmt_usd_volume(0.0), "");
+        assert_eq!(fmt_usd_volume(-5.0), "");
+        assert_eq!(fmt_usd_volume(f64::NAN), "");
+        assert_eq!(fmt_usd_volume(f64::INFINITY), "");
     }
 }

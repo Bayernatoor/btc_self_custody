@@ -810,6 +810,10 @@ pub struct MiningPriceSummary {
     pub price_end: f64,
     /// Price change as a percentage ((end - start) / start * 100).
     pub price_change_pct: f64,
+    /// Historical USD value of non-coinbase output volume in this range,
+    /// valuing each block's volume at that UTC day's BTC/USD close.
+    #[serde(default)]
+    pub total_output_value_usd: f64,
 }
 
 /// Per-block signaling status for BIP soft fork tracking (version bits or BIP-54 locktime).
