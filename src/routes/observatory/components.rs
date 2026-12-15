@@ -228,12 +228,12 @@ pub fn SectionHeading(
     // pages use the bare form and are left exactly as they were.
     if lede.is_none() && stamp.is_none() {
         return view! {
-            <h2 id=id class="text-base text-white/60 font-semibold pt-4 first:pt-0">{title}</h2>
+            <h2 id=id class="scroll-mt-32 lg:scroll-mt-28 text-base text-white/60 font-semibold pt-4 first:pt-0">{title}</h2>
         }
         .into_any();
     }
     view! {
-        <div id=id class=if flush { "pt-0" } else { "pt-6 first:pt-0 border-t border-white/10" }>
+        <div id=id class=if flush { "scroll-mt-32 lg:scroll-mt-28 pt-0" } else { "scroll-mt-32 lg:scroll-mt-28 pt-6 first:pt-0 border-t border-white/10" }>
             {stamp.map(|s| view! {
                 <div class="text-[11px] uppercase tracking-[0.12em] text-[#f7931a]/80 font-semibold mb-1">
                     {s}
@@ -290,8 +290,8 @@ pub fn ChartCard(
     let loading = state.data_loading;
     let range = state.range;
     view! {
-        // Normal inline card
-        <div id=format!("card-{}", chart_id) class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 xl:p-6">
+        // Normal inline card (`scroll-mt-*` clears the sticky Observatory top bar + Charts sub-bar)
+        <div id=format!("card-{}", chart_id) class="scroll-mt-32 lg:scroll-mt-28 bg-[#0d2137] border border-white/10 rounded-2xl p-4 xl:p-6">
             <div class="flex items-start justify-between gap-3 mb-3 xl:mb-4">
                 // `min-w-0 flex-1` or the icon row squeezes this column: a flex
                 // item will not shrink past its content width without it, so

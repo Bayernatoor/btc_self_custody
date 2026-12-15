@@ -125,7 +125,7 @@ pub fn RangeSelector(
                 <div class="relative inline-block">
                     <select
                         aria-label="Time range"
-                        class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                        class="appearance-none [color-scheme:dark] bg-[#0a1a2e] text-white/90 text-xs font-medium border border-white/15 rounded-lg pl-2.5 pr-7 py-1.5 sm:py-2 cursor-pointer focus:outline-none focus:border-[#f7931a]/60 focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         prop:value=move || range.get()
                         on:change=move |ev| {
                             use wasm_bindgen::JsCast;
@@ -213,9 +213,11 @@ pub fn RangeSelector(
                     <span class="ml-3 text-xs text-white/65 self-center">{range_label}</span>
                 })}
             </div>
-            // Date picker (shown when Custom is active/clicked)
+            // Date picker (shown when Custom is active/clicked). `self-start`
+            // keeps the pill fitted to its controls instead of stretching across
+            // the full width of the preset row above it.
             <Show when=move || picker_open.get()>
-                <div class="flex items-center gap-2 bg-[#0a1a2e] rounded-xl p-2 border border-white/10">
+                <div class="flex flex-wrap items-center gap-2 self-start bg-[#0a1a2e] rounded-lg p-1.5 sm:p-2 border border-white/15">
                     <input
                         type="date"
                         min="2009-01-03"

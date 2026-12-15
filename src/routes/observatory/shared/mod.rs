@@ -1101,6 +1101,40 @@ pub fn ChartPageSkeleton(#[prop(default = 3)] count: usize) -> impl IntoView {
     }
 }
 
+/// Retry scrolling to a `#card-chart-...` / `#section-...` hash anchor until
+/// the target element is mounted and laid out with non-zero height.
+///
+/// Cross-page SPA navigation mounts the destination chart page after the router
+/// finishes updating `window.location`, and tabbed pages (such as Post-Quantum)
+/// keep inactive tabs at `display: none` (`height == 0`) until their tab effect
+/// runs. Checking layout height and aborting if the hash has moved on handles
+/// both without fighting later navigations.
+#[cfg(feature = "hydrate")]
+fn scroll_to_anchor_when_ready(target_id: String, attempt: u8) {
+    let delay_ms = if attempt == 0 { 30 } else { 50 };
+    leptos::prelude::set_timeout(
+        move || {
+            let win = leptos::prelude::window();
+            let cur_hash = win.location().hash().unwrap_or_default();
+            if cur_hash.trim_start_matches('#') != target_id {
+                return;
+            }
+            if let Some(doc) = win.document() {
+                if let Some(el) = doc.get_element_by_id(&target_id) {
+                    if el.get_bounding_client_rect().height() > 0.0 {
+                        el.scroll_into_view();
+                        return;
+                    }
+                }
+            }
+            if attempt < 8 {
+                scroll_to_anchor_when_ready(target_id, attempt + 1);
+            }
+        },
+        std::time::Duration::from_millis(delay_ms),
+    );
+}
+
 /// Page wrapper for chart sub-pages.
 /// Renders a crisp left-aligned page header, optional intro framing, then a
 /// compact toolbar with optional section selector on the left and scale + range
@@ -1126,6 +1160,29 @@ pub fn ChartPageLayout(
     children: Children,
 ) -> impl IntoView {
     let has_header = header.is_some();
+
+    // Anchor on `#card-chart-...` / `#section-...` after cross-page drawer
+    // jumps, hidden-tab reveals, or direct deep links.
+    #[cfg(feature = "hydrate")]
+    {
+        let location = use_location();
+        Effect::new(move |_| {
+            let _path = location.pathname.get();
+            let raw_hash = location.hash.get();
+            let hash = if raw_hash.is_empty() {
+                leptos::prelude::window()
+                    .location()
+                    .hash()
+                    .unwrap_or_default()
+            } else {
+                raw_hash
+            };
+            let target_id = hash.trim_start_matches('#').to_string();
+            if !target_id.is_empty() {
+                scroll_to_anchor_when_ready(target_id, 0);
+            }
+        });
+    }
     view! {
         <ObservatoryPageHeader title=title description=description/>
         // SEO: crawlable description for search engines (visually hidden, accessible)
@@ -1133,15 +1190,17 @@ pub fn ChartPageLayout(
             <p class="sr-only">{text}</p>
         })}
         {intro.map(|i| view! { <>{i.run()}</> })}
-        // Compact toolbar: optional section selector (left) + scale & range controls
-        <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 mb-4 xl:mb-5">
+        // Compact toolbar: optional section selector (left) + scale & range controls.
+        // `items-start` keeps `ScaleToggle` and any left header aligned with the
+        // preset row when `RangeSelector` expands its second-row Custom date picker.
+        <div class="flex flex-wrap items-start justify-between gap-2.5 sm:gap-3 mb-4 xl:mb-5">
             {(has_header || !hide_methodology).then(|| view! {
                 <div class=if has_header {
-                    "flex items-center gap-3 flex-shrink-0"
+                    "flex items-center min-h-[34px] gap-3 flex-shrink-0"
                 } else {
                     // On sm+ the Chart sub-bar already displays Methodology & Protocols
                     // right above, so only show the inline fallback on phones.
-                    "flex sm:hidden items-center gap-3 flex-shrink-0"
+                    "flex sm:hidden items-center min-h-[30px] gap-3 flex-shrink-0"
                 }>
                     {header.map(|h| view! { <>{h.run()}</> })}
                     {(!hide_methodology).then(|| view! {
@@ -1154,9 +1213,9 @@ pub fn ChartPageLayout(
                 </div>
             })}
             <div class=if has_header {
-                "sm:ml-auto flex flex-wrap items-center gap-2.5 sm:gap-3"
+                "sm:ml-auto flex flex-wrap items-start gap-2.5 sm:gap-3"
             } else {
-                "flex flex-wrap items-center gap-2.5 sm:gap-3"
+                "flex flex-wrap items-start gap-2.5 sm:gap-3"
             }>
                 <ScaleToggle/>
                 <RangeSelector/>

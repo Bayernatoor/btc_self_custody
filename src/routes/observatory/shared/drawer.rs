@@ -54,6 +54,27 @@ fn slug_of(card_id: &str) -> &str {
         .unwrap_or(card_id)
 }
 
+/// Preserve shared chart query parameters (`range`, `from`, `to`, `overlays`,
+/// `scale`) across multi-chart page jumps while dropping page-local `tab` and
+/// `section` parameters so they do not leak onto another chart page.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn clean_cross_page_search(search: &str) -> String {
+    let qs = search.strip_prefix('?').unwrap_or(search);
+    let kept: Vec<&str> = qs
+        .split('&')
+        .filter(|pair| {
+            !pair.is_empty()
+                && !pair.starts_with("tab=")
+                && !pair.starts_with("section=")
+        })
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    }
+}
+
 /// A top-level page grouping in the drawer.
 struct DrawerPage {
     label: &'static str,
@@ -663,7 +684,8 @@ pub fn ChartDrawer(
                                                                         set_open.set(false);
                                                                         #[cfg(feature = "hydrate")]
                                                                         {
-                                                                            let current_path = leptos::prelude::window()
+                                                                            let win = leptos::prelude::window();
+                                                                            let current_path = win
                                                                                 .location()
                                                                                 .pathname()
                                                                                 .unwrap_or_default();
@@ -680,13 +702,35 @@ pub fn ChartDrawer(
                                                                                 if el.get_bounding_client_rect().height() > 0.0 {
                                                                                     el.scroll_into_view();
                                                                                 } else {
-                                                                                    let _ = leptos::prelude::window()
-                                                                                        .location()
-                                                                                        .set_hash(&format!("#{card_id}"));
+                                                                                    let search = win.location().search().unwrap_or_default();
+                                                                                    let url = format!("{current_path}{search}#{card_id}");
+                                                                                    navigate.with_value(|nav| {
+                                                                                        nav(
+                                                                                            &url,
+                                                                                            leptos_router::NavigateOptions {
+                                                                                                scroll: false,
+                                                                                                ..Default::default()
+                                                                                            },
+                                                                                        )
+                                                                                    });
                                                                                 }
                                                                             } else {
-                                                                                let url = format!("{}#{}", path_prefix, card_id);
-                                                                                navigate.with_value(|nav| nav(&url, Default::default()));
+                                                                                // Keep shared range/scale params across pages while stripping
+                                                                                // page-local `tab` / `section` params, and disable router
+                                                                                // auto-scroll so `ChartPageLayout` can anchor on the card.
+                                                                                let search = clean_cross_page_search(
+                                                                                    &win.location().search().unwrap_or_default(),
+                                                                                );
+                                                                                let url = format!("{path_prefix}{search}#{card_id}");
+                                                                                navigate.with_value(|nav| {
+                                                                                    nav(
+                                                                                        &url,
+                                                                                        leptos_router::NavigateOptions {
+                                                                                            scroll: false,
+                                                                                            ..Default::default()
+                                                                                        },
+                                                                                    )
+                                                                                });
                                                                             }
                                                                         }
                                                                     }
@@ -843,5 +887,17 @@ mod registry_link_tests {
         assert_eq!(slug_of("card-chart-difficulty"), "difficulty");
         assert_eq!(slug_of("chart-difficulty"), "difficulty");
         assert_eq!(slug_of("difficulty"), "difficulty");
+    }
+
+    #[test]
+    fn cross_page_search_preserves_range_and_strips_page_local_params() {
+        assert_eq!(clean_cross_page_search(""), "");
+        assert_eq!(clean_cross_page_search("?tab=flows"), "");
+        assert_eq!(
+            clean_cross_page_search(
+                "?range=custom&from=2010-03-01&to=2010-10-30&tab=flows&section=blocks"
+            ),
+            "?range=custom&from=2010-03-01&to=2010-10-30"
+        );
     }
 }

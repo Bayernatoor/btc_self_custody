@@ -155,28 +155,13 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
     };
 
     // React to hash navigation (e.g., clicking a chart in the left Chart Drawer
-    // that lives in the inactive tab, or arriving via a deep link).
+    // that lives in the inactive tab, or arriving via a deep link). Scrolling
+    // itself is handled centrally by `ChartPageLayout` once the tab is visible.
     Effect::new(move |_| {
         let h = location.hash.get();
         if let Some(target) = PqTab::from_hash(&h) {
             if target != active_tab.get_untracked() {
                 set_active_tab.set(target);
-            }
-            #[cfg(feature = "hydrate")]
-            {
-                let target_id = h.trim_start_matches('#').to_string();
-                leptos::prelude::set_timeout(
-                    move || {
-                        if let Some(doc) = leptos::prelude::window().document()
-                        {
-                            if let Some(el) = doc.get_element_by_id(&target_id)
-                            {
-                                el.scroll_into_view();
-                            }
-                        }
-                    },
-                    std::time::Duration::from_millis(60),
-                );
             }
         }
     });
@@ -498,7 +483,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                     option=pq_stock_option
                 />
 
-                <div id="card-chart-snapshot-era" class="rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
+                <div id="card-chart-snapshot-era" class="scroll-mt-32 lg:scroll-mt-28 rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
                     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <h3 class="text-base sm:text-lg font-semibold text-white">
                             "Exposed Bitcoin by the Year It Was Created"
@@ -516,7 +501,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                     </ChartNote>
                 </div>
 
-                <div id="card-chart-snapshot-composition" class="rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
+                <div id="card-chart-snapshot-composition" class="scroll-mt-32 lg:scroll-mt-28 rounded-2xl border border-white/10 bg-[#0d2137] p-5 lg:p-6">
                     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <h3 class="text-base sm:text-lg font-semibold text-white">
                             "The UTXO Set by Output Type"

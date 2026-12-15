@@ -1369,9 +1369,11 @@ pub fn StatsSummaryPage() -> impl IntoView {
             description="Network observations and block records across any selected time range"
         />
 
-        // Range bar + active block timestamps + live updating indicator
-        <div class="flex flex-wrap items-center justify-between gap-2.5 mb-5">
-            <div class="flex flex-wrap items-center gap-2">
+        // Range bar + active block timestamps + live updating indicator.
+        // `items-start` keeps the timestamp strip pinned to the preset row
+        // when `RangeSelector` opens its second-row Custom date picker.
+        <div class="flex flex-wrap items-start justify-between gap-2.5 mb-5">
+            <div class="flex flex-wrap items-center gap-2 min-h-[34px]">
                 <p class="text-xs text-white/75 font-mono sm:hidden">
                     {move || {
                         data.get()
