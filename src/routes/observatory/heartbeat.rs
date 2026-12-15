@@ -35,8 +35,9 @@ use crate::stats::heartbeat_client::{
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
-    parse_initial_search_param, prefetch_heartbeat_snapshot, HeartbeatClient,
-    HeartbeatClientSignals, InitialSearchParam,
+    parse_initial_search_param, prefetch_heartbeat_snapshot,
+    wants_anatomy_from_search, HeartbeatClient, HeartbeatClientSignals,
+    InitialSearchParam,
 };
 use crate::stats::heartbeat_sync::{
     FeeBandStat, FeeBandSummary, QueuePosition, TxFlags, XRaySummary,
@@ -97,6 +98,39 @@ extern "C" {
 #[cfg(feature = "hydrate")]
 fn show_block_detail_js(height: u64) {
     let _ = js_show_block_detail(height as f64);
+}
+
+/// Open the Transaction Anatomy modal once `#tx-detail-modal` (portaled by
+/// `<BlockDetailModal/>`) and `window.showTxDetail` (from deferred `stats.js`)
+/// are both present in the DOM. Retries briefly so cold loads of
+/// `/observatory/tx/<txid>` or `/observatory/heartbeat?tx=<txid>&anatomy=1`
+/// never race hydration or script execution.
+#[cfg(feature = "hydrate")]
+fn open_tx_anatomy_when_ready(txid: String, attempt: u8) {
+    let delay_ms = if attempt == 0 { 20 } else { 60 };
+    leptos::prelude::set_timeout(
+        move || {
+            let win = leptos::prelude::window();
+            let modal_ready = win
+                .document()
+                .and_then(|d| d.get_element_by_id("tx-detail-modal"))
+                .is_some();
+            let fn_ready = leptos::web_sys::js_sys::Reflect::get(
+                &win,
+                &wasm_bindgen::JsValue::from_str("showTxDetail"),
+            )
+            .ok()
+            .is_some_and(|v| v.is_function());
+            if modal_ready && fn_ready {
+                super::components::show_tx_detail(&txid);
+                return;
+            }
+            if attempt < 25 {
+                open_tx_anatomy_when_ready(txid, attempt + 1);
+            }
+        },
+        std::time::Duration::from_millis(delay_ms),
+    );
 }
 
 #[cfg(not(feature = "hydrate"))]
@@ -175,6 +209,9 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (auto_open_tree_txid, set_auto_open_tree_txid) =
         signal(Option::<String>::None);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (auto_open_anatomy_txid, set_auto_open_anatomy_txid) =
+        signal(Option::<String>::None);
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (expecting_lineage_txid, set_expecting_lineage_txid) =
         signal(Option::<String>::None);
     // Keep the shared Observatory Package Tree modal synchronized with
@@ -238,6 +275,24 @@ pub fn HeartbeatPage() -> impl IntoView {
         } else {
             // Confirmed or removed before tree could open.
             set_auto_open_tree_txid.set(None);
+        }
+    });
+    // Auto-open Transaction Anatomy once a short-prefix TX pinned via
+    // `?tx=<prefix>&anatomy=1` resolves to its full 64-hex txid.
+    Effect::new(move |_| {
+        let Some(target) = auto_open_anatomy_txid.get() else {
+            return;
+        };
+        let Some(p) = pinned_tx.get() else {
+            return;
+        };
+        if p.txid
+            .to_ascii_lowercase()
+            .starts_with(&target.to_ascii_lowercase())
+        {
+            set_auto_open_anatomy_txid.set(None);
+            #[cfg(feature = "hydrate")]
+            open_tx_anatomy_when_ready(p.txid, 0);
         }
     });
     // Sync pinned transaction's unconfirmed parent/child lineage onto the canvas
@@ -573,6 +628,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     .trim_start_matches('?')
                     .split('&')
                     .any(|pair| pair == "tree=1" || pair == "tree=true");
+                let wants_anatomy = wants_anatomy_from_search(&raw_search);
                 let initial_search_param =
                     parse_initial_search_param(&raw_search);
                 if let Some(ref param) = initial_search_param {
@@ -581,6 +637,19 @@ pub fn HeartbeatPage() -> impl IntoView {
                             set_search_query.set(q.clone());
                             if wants_tree {
                                 set_auto_open_tree_txid.set(Some(q.clone()));
+                            }
+                            if wants_anatomy {
+                                if q.len() == 64 {
+                                    // Full txid: open Transaction Anatomy as soon
+                                    // as the modal portal and stats.js are ready,
+                                    // without waiting on Heartbeat SSE.
+                                    open_tx_anatomy_when_ready(q.clone(), 0);
+                                } else {
+                                    // Short prefix: wait for Heartbeat lookup to
+                                    // resolve the full 64-hex txid first.
+                                    set_auto_open_anatomy_txid
+                                        .set(Some(q.clone()));
+                                }
                             }
                         }
                         InitialSearchParam::Block(q) => {

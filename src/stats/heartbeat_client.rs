@@ -1044,6 +1044,22 @@ pub fn parse_tx_param_from_search(search: &str) -> Option<String> {
     None
 }
 
+/// Validate a `/observatory/tx/:txid` route segment (8..=64 ASCII hex chars,
+/// optional `tx:` prefix stripped, lowercased).
+pub fn normalize_tx_route_param(raw: &str) -> Option<String> {
+    let norm = normalize_tx_query(raw)?;
+    (norm.len() >= 8).then_some(norm)
+}
+
+/// Return true when a URL query string asks to auto-open Transaction Anatomy
+/// (`?tx=<id>&anatomy=1` or `&anatomy=true`).
+pub fn wants_anatomy_from_search(search: &str) -> bool {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .any(|pair| pair == "anatomy=1" || pair == "anatomy=true")
+}
+
 #[derive(Serialize)]
 struct CanvasSnapshotPayload<'a> {
     transactions: Vec<&'a CompactTx>,
@@ -5357,6 +5373,28 @@ mod tests {
         assert_eq!(parse_initial_search_param("?block=%C3%A9"), None);
         assert_eq!(parse_initial_search_param("?tx=🔥abcd1234"), None);
         assert_eq!(parse_initial_search_param("?other=840000"), None);
+    }
+
+    #[test]
+    fn tx_anatomy_deep_link_helpers_validate_route_and_query_flag() {
+        let full = txid(0x41);
+        assert_eq!(
+            normalize_tx_route_param(&full.to_uppercase()),
+            Some(full.clone())
+        );
+        assert_eq!(
+            normalize_tx_route_param("tx:41537CDF"),
+            Some("41537cdf".to_string())
+        );
+        assert_eq!(normalize_tx_route_param("41537cd"), None);
+        assert_eq!(normalize_tx_route_param("not-a-txid"), None);
+        assert_eq!(normalize_tx_route_param("🔥41537cdf"), None);
+
+        assert!(wants_anatomy_from_search(&format!("?tx={full}&anatomy=1")));
+        assert!(wants_anatomy_from_search("?anatomy=true&tx=41537cdf"));
+        assert!(!wants_anatomy_from_search(&format!("?tx={full}")));
+        assert!(!wants_anatomy_from_search("?anatomy=0&tx=41537cdf"));
+        assert!(!wants_anatomy_from_search("?my_anatomy=1&tx=41537cdf"));
     }
 
     #[test]

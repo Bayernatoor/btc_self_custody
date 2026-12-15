@@ -1972,6 +1972,14 @@
                 actions.appendChild(fChip);
             }
         }
+        var shareOrigin = (typeof window !== 'undefined' && window.location && window.location.origin)
+            ? window.location.origin
+            : 'https://www.wehodlbtc.com';
+        var anatomyShareUrl = shareOrigin + '/observatory/tx/' + encodeURIComponent(txid);
+        var shareBtn = makeCopyBtn('Copy link', anatomyShareUrl, false);
+        shareBtn.title = 'Copy direct link to this Transaction Anatomy';
+        actions.appendChild(shareBtn);
+
         var onHeartbeat = typeof window !== 'undefined' && window.location && window.location.pathname.indexOf('/observatory/heartbeat') === 0;
         if (!onHeartbeat) {
             var hbLink = document.createElement('a');
@@ -4074,6 +4082,22 @@
         syncDetailModalScrollLock();
         var tip = document.getElementById('btc-tooltip');
         if (tip) tip.classList.remove('visible');
+        // Strip `&anatomy=1` when closing a deep-linked modal so refreshing
+        // Heartbeat later does not pop the closed modal back open.
+        if (typeof window !== 'undefined' && window.location && window.history && window.history.replaceState) {
+            var s = window.location.search || '';
+            if (s && /(?:^\?|&)anatomy=(?:1|true)(?:&|$)/.test(s)) {
+                var kept = s.slice(1).split('&').filter(function(p) {
+                    return p && p !== 'anatomy=1' && p !== 'anatomy=true';
+                });
+                var nextSearch = kept.length ? ('?' + kept.join('&')) : '';
+                window.history.replaceState(
+                    null,
+                    '',
+                    window.location.pathname + nextSearch + (window.location.hash || '')
+                );
+            }
+        }
     };
 
     // Close open detail modals on browser Back/Forward navigation

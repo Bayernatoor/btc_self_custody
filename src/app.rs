@@ -24,6 +24,7 @@
 //!   /observatory/almanac                     -> Almanac (what happened on any calendar date)
 //!   /observatory/archives                    -> The Archives (curated notable blocks/transactions)
 //!   /observatory/heartbeat                   -> Block Heartbeat (live EKG animation)
+//!   /observatory/tx/:txid                    -> Direct Transaction Anatomy link (redirects to Heartbeat ?tx=...&anatomy=1)
 //!   /observatory/lookout                     -> The Lookout (notable tx browser)
 //!   /observatory/learn/protocols             -> Protocol guide
 //!   /observatory/learn/post-quantum          -> Post-quantum & SHRINCS guide
@@ -221,6 +222,7 @@ pub fn App() -> impl IntoView {
                             <Route path=path!("/almanac") view=OnThisDayPage/>
                             <Route path=path!("/archives") view=HallOfFamePage/>
                             <Route path=path!("/heartbeat") view=HeartbeatPage/>
+                            <Route path=path!("/tx/:txid") view=RedirectTxAnatomy/>
                             <Route path=path!("/lookout") view=WhaleWatchPage/>
                             // 301 redirects from the pre-rename URLs. Each old
                             // path renders a small "redirecting" view that
@@ -291,5 +293,65 @@ fn redirect_permanent(target: &'static str) -> impl IntoView {
         >
             <p>"Redirecting\u{2026}"</p>
         </div>
+    }
+}
+
+/// Clean shareable Transaction Anatomy link (`/observatory/tx/:txid`).
+///
+/// Validates the path parameter (`8..=64` ASCII hex chars) and issues a 307
+/// Temporary Redirect to `/observatory/heartbeat?tx=<txid>&anatomy=1` (307
+/// rather than 301 so a future standalone `/observatory/tx/:txid` page can
+/// take over without cached browser redirects). Invalid txids return 404.
+#[component]
+fn RedirectTxAnatomy() -> impl IntoView {
+    let params = leptos_router::hooks::use_params_map();
+    let raw = params.read_untracked().get("txid").unwrap_or_default();
+    let clean = crate::stats::heartbeat_client::normalize_tx_route_param(&raw);
+
+    #[cfg(feature = "ssr")]
+    if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
+        if let Some(ref txid) = clean {
+            let dest = format!("/observatory/heartbeat?tx={txid}&anatomy=1");
+            if let Ok(val) = axum::http::HeaderValue::from_str(&dest) {
+                response.set_status(axum::http::StatusCode::TEMPORARY_REDIRECT);
+                response.insert_header(axum::http::header::LOCATION, val);
+            }
+        } else {
+            response.set_status(axum::http::StatusCode::NOT_FOUND);
+        }
+    }
+
+    if let Some(txid) = clean {
+        let dest = format!("/observatory/heartbeat?tx={txid}&anatomy=1");
+        let navigate = leptos_router::hooks::use_navigate();
+        Effect::new(move |_| {
+            navigate(
+                &dest,
+                leptos_router::NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        });
+        view! {
+            <div
+                class="flex items-center justify-center min-h-[40vh] text-white/60"
+                role="status"
+                aria-live="polite"
+            >
+                <p>"Opening Transaction Anatomy\u{2026}"</p>
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <div class="flex flex-col items-center justify-center min-h-[40vh] px-6 text-center">
+                <div class="text-[4rem] font-title text-white/10 font-bold mb-4">"404"</div>
+                <h1 class="text-xl text-white font-semibold mb-2">"Invalid transaction ID"</h1>
+                <p class="text-sm text-white/50 mb-8">"Expected an 8 to 64 character hexadecimal Bitcoin TXID."</p>
+                <a href="/observatory/heartbeat" class="px-5 py-2.5 bg-[#f7931a] text-white text-sm font-medium rounded-xl hover:bg-[#f4a949] transition-all">"Open Heartbeat"</a>
+            </div>
+        }
+        .into_any()
     }
 }
