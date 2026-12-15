@@ -7,7 +7,7 @@
    "url": "https://www.wehodlbtc.com/observatory",
    "applicationCategory": "FinanceApplication",
    "operatingSystem": "Web",
-   "description": "Live Bitcoin blockchain analytics dashboard with 77 interactive charts covering real-time network readings, mempool heartbeat with parent/child lineage, notable transaction tracking, fee analysis, mining pool distribution, merged mining, embedded data (OP_RETURN, Ordinals, Runes, Counterparty, Stamps), continuous UTXO stock and post-quantum exposure, and Horizon consensus tracking. Data sourced directly from an archival Bitcoin Core node.",
+   "description": "Live Bitcoin blockchain analytics dashboard with 71 interactive charts covering real-time network readings, mempool heartbeat with parent/child lineage, notable transaction tracking, fee analysis, mining pool distribution, merged mining, embedded data (OP_RETURN, Ordinals, Runes, Counterparty, Stamps), continuous UTXO stock and post-quantum exposure, and Horizon consensus tracking. Data sourced directly from an archival Bitcoin Core node.",
    "featureList": [
     "Readings: live block height, latest confirmed blocks strip, next-block fee, mempool queue and arrival rate (tx/s), 24-hour chain activity ledger, difficulty adjustment and halving clocks, and recent notable transactions",
     "Heartbeat: real-time EKG and falling-brick mempool visualization with 13-filter Mempool X-Ray spotlight (including CoinJoin and live unconfirmed Packages split into All, 0-fee 1P1C rescues, CPFP boosts, and 3+ tx chains), fee-band spotlight, pinned transaction queue position, parent/child CPFP package lineage arcs, interactive Mempool Package Tree Inspector (topological DAG, Core limit meters, and JSON/CSV/DOT/Mermaid export), and historical block spikes",

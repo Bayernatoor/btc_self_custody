@@ -379,16 +379,6 @@ pub fn NetworkChartsPage() -> impl IntoView {
         }
     });
 
-    let propagation_option = chart_memo!(
-        dashboard_data,
-        range,
-        overlay_flags,
-        |blocks| crate::stats::charts::block_propagation_chart(blocks),
-        |_days| crate::stats::charts::no_daily_builder_chart(
-            "Rapid Consecutive Blocks"
-        )
-    );
-
     let weekday_option = chart_memo!(
         dashboard_data,
         range,
@@ -425,13 +415,6 @@ pub fn NetworkChartsPage() -> impl IntoView {
         overlay_flags,
         |blocks| crate::stats::charts::witness_version_pct_chart(blocks),
         |days| crate::stats::charts::witness_version_pct_chart_daily(days)
-    );
-    let witness_tx_pct_option = chart_memo!(
-        dashboard_data,
-        range,
-        overlay_flags,
-        |blocks| crate::stats::charts::witness_version_tx_pct_chart(blocks),
-        |days| crate::stats::charts::witness_version_tx_pct_chart_daily(days)
     );
     let address_type_option = chart_memo!(
         dashboard_data,
@@ -511,13 +494,6 @@ pub fn NetworkChartsPage() -> impl IntoView {
         overlay_flags,
         |blocks| crate::stats::charts::largest_tx_chart(blocks),
         |days| crate::stats::charts::largest_tx_chart_daily(days)
-    );
-    let tx_density_option = chart_memo!(
-        dashboard_data,
-        range,
-        overlay_flags,
-        |blocks| crate::stats::charts::tx_density_chart(blocks),
-        |days| crate::stats::charts::tx_density_chart_daily(days)
     );
     let utxo_growth_option = chart_memo!(
         dashboard_data,
@@ -600,7 +576,6 @@ pub fn NetworkChartsPage() -> impl IntoView {
                         {move || if time_pct_mode.get() { "%" } else { "#" }}
                     </button>
                 </ChartCard>
-                <ChartCard title="Rapid Consecutive Blocks" description="Consecutive blocks whose header timestamps are less than 60 seconds apart. Miners set these timestamps, so this does not measure network propagation" chart_id="chart-propagation" option=propagation_option/>
 
                 // ── Adoption ─────────────────────────────
                 <SectionHeading id="section-adoption" title="Adoption"/>
@@ -608,11 +583,11 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 <ChartCard title="Taproot Outputs" description=chart_desc(range, "New Taproot (P2TR) outputs created per block", "Average Taproot (P2TR) outputs created per block each day") chart_id="chart-taproot" option=taproot_option/>
                 <ChartCard title="Address Type Count" description=chart_desc(range, "Counts of outputs by script type in each block, one band per type", "Daily totals of outputs by script type, one band per type") chart_id="chart-address-types" option=address_type_option/>
                 <ChartCard title="Address Type Share" description="Each of the six payment output types as a percentage of their combined total" chart_id="chart-address-types-pct" option=address_type_pct_option/>
-                <ChartCard title="Output Type Breakdown" description="SegWit v0, Taproot and other outputs as a percentage of all outputs" chart_id="chart-witness-tx-pct" option=witness_tx_pct_option/>
                 <ChartCard title="Witness Version Count" description=chart_desc(range, "SegWit v0 (P2WPKH + P2WSH) against Taproot (P2TR) output counts per block", "Daily average SegWit v0 against Taproot output counts") chart_id="chart-witness-versions" option=witness_version_option/>
                 <ChartCard title="Witness Version Share" description="Native SegWit v0 against Taproot as a percentage of those two witness output types" chart_id="chart-witness-pct" option=witness_pct_option/>
                 <ChartCard title="Taproot Spend Types" description=chart_desc(range, "Key-path against script-path spends per block. Which spends revealed a script and which revealed nothing", "Daily average key-path against script-path spends. Which spends revealed a script and which revealed nothing") chart_id="chart-taproot-spend-types" option=taproot_spend_type_option/>
                 <ChartCard title="Witness Data Share" description="Witness data as a percentage of serialized block size" chart_id="chart-witness-share" option=witness_share_option/>
+                <ChartCard title="SegWit v0 vs Taproot Witness Data" description=chart_desc(range, "Per-input witness stack bytes split between SegWit v0 and Taproot (P2TR), in decimal megabytes", "Daily per-input witness stack bytes split between SegWit v0 and Taproot, in decimal megabytes") chart_id="chart-witness-split" option=witness_split_option/>
                 <ChartCard title="Cumulative Adoption" description=chart_desc(range, "Running total of native SegWit v0 and Taproot outputs created within this range. Select ALL for the full stored history", "Running total of native SegWit v0 and Taproot outputs created within this range. Select ALL for the full stored history") chart_id="chart-cumulative-adoption" option=cumulative_adoption_option/>
                 <ChartCard title="Adoption Velocity" description=chart_desc(range, "Change in each output type's share of outputs, in percentage points: a 144-block average against the same average 144 blocks earlier", "Change in each output type's share of outputs, in percentage points: a 30-day average against the same average 30 days earlier") chart_id="chart-multi-velocity" option=multi_velocity_option/>
                 <ChartCard title="P2PKH Sunset Tracker" description=chart_desc(range, "Share of outputs paying the legacy '1...' address type, with reference lines at 10% and 5%", "Share of outputs paying the legacy '1...' address type, with a 90-day average and reference lines at 10% and 5%") chart_id="chart-p2pkh-sunset" option=sunset_option/>
@@ -623,13 +598,11 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 <ChartCard title="UTXO Flow" description=chart_desc(range, "Inputs spent against outputs created per block. The gap includes unspendable outputs like OP_RETURN", "Daily average inputs spent against outputs created per block. The gap includes unspendable outputs like OP_RETURN") chart_id="chart-utxo-flow" option=utxo_flow_option/>
                 <ChartCard title="Transaction Batching" description=chart_desc(range, "Average inputs and outputs per transaction in each block", "Daily average inputs and outputs per transaction") chart_id="chart-batching" option=batching_option/>
                 <ChartCard title="Largest Transaction" description=chart_desc(range, "Size of the largest transaction in each block, in kilobytes", "Largest transaction (per-block ranges only)") chart_id="chart-largest-tx" option=largest_tx_option/>
-                <ChartCard title="Transaction Density" description=chart_desc(range, "Transactions per 1,000 serialized bytes of block space", "Daily transaction density (total transactions over total serialized kilobytes)") chart_id="chart-tx-density" option=tx_density_option/>
                 <ChartCard title="UTXO Growth Rate" description=chart_desc(range, "Net change in the spendable output set per block: every output created, less unspendable outputs, less inputs consumed (coinbase included)", "Net change in the spendable output set per day: every output created, less unspendable outputs, less inputs consumed (coinbase included)") chart_id="chart-utxo-growth" option=utxo_growth_option/>
                 <ChartCard title="UTXO Set Value by Script Type" description=chart_desc(range, "Total unspent BTC held across every Bitcoin script type, tracked block by block from cumulative UTXO deltas", "Total unspent BTC held across every Bitcoin script type at the end of each UTC day") chart_id="chart-utxo-value-by-type" option=utxo_value_option/>
                 <ChartCard title="Transaction Type Share" description="Breakdown of transactions by input type: Legacy (non-witness), SegWit v0, and Taproot" chart_id="chart-tx-type-evolution" option=tx_type_evolution_option/>
                 <ChartCard title="CoinJoin Activity" description=chart_desc(range, "Detected equal-output collaborative transactions per block with a 144-block moving average", "Daily totals of detected equal-output collaborative transactions with a 7-day moving average") chart_id="chart-coinjoin-activity" option=coinjoin_option/>
                 <ChartCard title="Timelocks & Spending Features" description=chart_desc(range, "Block-height nLockTime, timestamp nLockTime, CSV relative timelock inputs, and non-SIGHASH_ALL inputs per block", "Daily totals of nLockTime transactions, CSV relative timelock inputs, and non-SIGHASH_ALL inputs") chart_id="chart-timelocks-spending" option=timelocks_option/>
-                <ChartCard title="SegWit v0 vs Taproot Witness Data" description=chart_desc(range, "Per-input witness stack bytes split between SegWit v0 and Taproot (P2TR), in decimal megabytes", "Daily per-input witness stack bytes split between SegWit v0 and Taproot, in decimal megabytes") chart_id="chart-witness-split" option=witness_split_option/>
             </div>
         </ChartPageLayout>
     }

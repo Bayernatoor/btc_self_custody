@@ -116,6 +116,43 @@ async fn main() {
                 Redirect::permanent("/observatory/learn/post-quantum")
             }),
         )
+        // Trimmed/consolidated chart redirects (permanent 308 for SEO and bookmarks)
+        .route(
+            "/observatory/chart/tx-density",
+            get(|| async {
+                Redirect::permanent("/observatory/chart/avg-tx-size")
+            }),
+        )
+        .route(
+            "/observatory/chart/protocol-fee-competition",
+            get(|| async {
+                Redirect::permanent("/observatory/chart/protocol-fees")
+            }),
+        )
+        .route(
+            "/observatory/chart/witness-tx-pct",
+            get(|| async {
+                Redirect::permanent("/observatory/chart/address-types-pct")
+            }),
+        )
+        .route(
+            "/observatory/chart/propagation",
+            get(|| async {
+                Redirect::permanent("/observatory/chart/interval")
+            }),
+        )
+        .route(
+            "/observatory/chart/fee-spikes",
+            get(|| async {
+                Redirect::permanent("/observatory/chart/median-rate")
+            }),
+        )
+        .route(
+            "/observatory/chart/coinbase-msg-length",
+            get(|| async {
+                Redirect::permanent("/observatory/chart/merged-mining-tags")
+            }),
+        )
         .leptos_routes(&leptos_options, routes, {
             let leptos_options = leptos_options.clone();
             move || shell(leptos_options.clone())

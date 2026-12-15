@@ -812,7 +812,7 @@ pub const CHARTS: &[ChartMeta] = &[
             },
         ],
         about: Some(About {
-            definition: Some("The share of each block's weight spent on OP_RETURN data and Ordinals inscriptions combined. Everything in a Bitcoin block is data, including ordinary payments, so these two are grouped together because the protocol never executes or spends them. An OP_RETURN output is provably unspendable, and an inscription sits inside a Taproot script branch that never runs.\n\nBoth are easy to identify on chain: OP_RETURN outputs start with the OP_RETURN opcode, and inscriptions carry an ord tag in their witness envelope. Three other places can carry arbitrary data and are not counted here: the coinbase scriptSig (tracked separately in [Coinbase Message Length](/observatory/chart/coinbase-msg-length)), bare multisig outputs that hide data in 33-byte public-key slots, and fake P2PKH outputs (which look identical to real 20-byte public-key hashes)."),
+            definition: Some("The share of each block's weight spent on OP_RETURN data and Ordinals inscriptions combined. Everything in a Bitcoin block is data, including ordinary payments, so these two are grouped together because the protocol never executes or spends them. An OP_RETURN output is provably unspendable, and an inscription sits inside a Taproot script branch that never runs.\n\nBoth are easy to identify on chain: OP_RETURN outputs start with the OP_RETURN opcode, and inscriptions carry an ord tag in their witness envelope. Three other places can carry arbitrary data and are not counted here: the coinbase scriptSig (where miners place pool tags and extranonce bytes), bare multisig outputs that hide data in 33-byte public-key slots, and fake P2PKH outputs (which look identical to real 20-byte public-key hashes)."),
             technical: "Adds OP_RETURN weight (non-witness outputs) and inscription weight (witness data) and divides by total block weight. Because OP_RETURN lives in outputs and inscriptions live in witness data, the two categories cannot overlap.\n\nBoth sides measure actual block space cost, not just raw payload. OP_RETURN includes the script plus each output's 8-byte value field and 1-byte length prefix, multiplied by 4 weight units per byte. Inscriptions include the full matching witness item (envelope and content-type included) at 1 weight unit per byte. Weight is used as the denominator because Bitcoin caps blocks at 4,000,000 weight units; measuring by raw byte size would treat non-witness and witness bytes as equal even though non-witness bytes cost four times as much.\n\nOP_RETURN scripts have recently grown a long tail. Bitcoin Core v0.12.0 set the default relay limit to 83 bytes in February 2016 (80 bytes of data, 1 byte for OP_RETURN, and 2 bytes to push it). Between 2016 and 2023, 250,905 blocks had a largest OP_RETURN script of exactly 83 bytes, and only 1 block exceeded it: block [425,742](block:425,742) at 86 bytes, included directly by a miner outside default relay policy. After that default cap was lifted, more than half of recent blocks include a script larger than 83 bytes, while the average OP_RETURN script is still about 20 bytes.",
         }),
     },
@@ -843,41 +843,6 @@ pub const CHARTS: &[ChartMeta] = &[
         about: Some(About {
             definition: Some("How many outputs each block's coinbase transaction creates. Before 2016, over nine in ten blocks paid the mining reward to a single output. Since SegWit activated, the practical floor is 2 outputs, and a typical block today has about 6 outputs because pools include the witness commitment and extra side outputs alongside the payout.\n\nA few blocks create hundreds of coinbase outputs. Those come from pools that pay miners directly inside the coinbase transaction instead of sending separate payout transactions later. Eligius did this from 2011 to 2017 and holds the record at 919 outputs in block [133,471](block:133,471); Ocean uses the same approach today."),
             technical: "Counts every output in the coinbase transaction directly from each block.\n\nThis total includes non-payment outputs. Almost every post-SegWit coinbase carries a SegWit witness commitment output, and many pools also add merge-mining OP_RETURN outputs. Over the last 10,000 blocks, the median coinbase has 6 outputs and fewer than 1 in 1,000 have a single output. A block with 400 coinbase outputs is paying roughly 400 recipients, minus those few non-payment outputs.\n\nOn daily ranges, each point is the mean per block for that day, which smooths out individual spikes: a single 919-output block in a 144-block day adds only about 6.4 to that day's average. Switch to 1M or shorter to see individual block spikes.",
-        }),
-    },
-    ChartMeta {
-        slug: "coinbase-msg-length",
-        title: "Coinbase Message Length",
-        desc_per_block: "Count of printable ASCII bytes concatenated from each block's coinbase scriptSig",
-        desc_daily: "Printable ASCII bytes in each block's coinbase scriptSig (per-block ranges only)",
-        category: Category::Embedded,
-        unit: Unit::Count,
-        shape: Shape::Line,
-        source: Source::Dashboard {
-            per_block: super::coinbase_message_length_chart,
-            // Daily aggregates carry no coinbase text, so the daily builder
-            // could only ever return an empty chart. Declaring it as a
-            // builder made `has_daily` answer true, which offered this as a
-            // comparison over long ranges where it draws nothing and
-            // suppressed the "this chart needs a shorter range" notice.
-            daily: Daily::Unavailable,
-        },
-        measurements: &[
-            Measurement {
-                series: "",
-                series_daily: "",
-                quantity: "Printable ASCII bytes in the block's coinbase input",
-                method_per_block: Method::Measured,
-                // No daily builder, so there is no daily method either.
-                method_daily: Method::Measured,
-                per_block: Aggregation::PerBlockObservation,
-                daily: Aggregation::Unsupported,
-                population: "Every printable ASCII byte (0x20-0x7e) anywhere in the coinbase scriptSig, concatenated, not a contiguous text run. No daily builder: the daily table stores no coinbase text, so a daily point would have nothing behind it.",
-            },
-        ],
-        about: Some(About {
-            definition: Some("Every block's coinbase transaction has an input field (the scriptSig) where the miner can include arbitrary bytes, famous for the Times headline Satoshi placed in the genesis block. Today it usually contains a mining pool tag alongside binary extranonce bytes. This chart counts how many printable ASCII bytes appear anywhere in that field; the longest in the chain is 94."),
-            technical: "Consensus rules restrict a coinbase scriptSig to between 2 and 100 bytes, which is why the 94-byte record is close to 100.\n\nTo compute this metric, every byte in the printable ASCII range (0x20 to 0x7e) is extracted from across the entire scriptSig and concatenated. That includes pool tags, the BIP-34 block height push, and any random extranonce bytes that happen to fall in the printable range. A 100-byte scriptSig that is mostly binary will show a small count here.",
         }),
     },
     ChartMeta {
@@ -943,7 +908,7 @@ pub const CHARTS: &[ChartMeta] = &[
         }],
         about: Some(About {
             definition: Some("The share of total block fees paid by transactions carrying an Ordinals inscription. Because every transaction bids for the same block space, this shows how much of miner fee revenue came from inscription activity."),
-            technical: "Divides the fees of transactions matching the inscription witness detector by total block fees. The entire fee of a matching transaction is counted, even if the transaction also did other work, and total block fees are derived from the coinbase output.\n\nAnnual shares have declined since the initial wave: 22.7% of all fees in 2023, 11.2% in 2024, and 7.5% in 2025. Only inscription creation (the reveal transaction) contains the envelope; later transfers of an inscribed output do not appear here. See [Protocol Fee Competition](/observatory/chart/protocol-fee-competition) to compare this against Runes.",
+            technical: "Divides the fees of transactions matching the inscription witness detector by total block fees. The entire fee of a matching transaction is counted, even if the transaction also did other work, and total block fees are derived from the coinbase output.\n\nAnnual shares have declined since the initial wave: 22.7% of all fees in 2023, 11.2% in 2024, and 7.5% in 2025. Only inscription creation (the reveal transaction) contains the envelope; later transfers of an inscribed output do not appear here. See [Inscription and Runes Fees](/observatory/chart/protocol-fees) to compare this against Runes.",
         }),
     },
     ChartMeta {
@@ -1146,49 +1111,10 @@ pub const CHARTS: &[ChartMeta] = &[
         }),
     },
     ChartMeta {
-        slug: "protocol-fee-competition",
-        title: "Protocol Fee Competition",
-        desc_per_block: "Fees paid by transactions matching each protocol detector, side by side. The detectors can match the same transaction, so these are not parts of one total",
-        desc_daily: "Daily fees paid by transactions matching each protocol detector. The detectors can match the same transaction, so these are not parts of one total",
-        category: Category::Embedded,
-        unit: Unit::Btc,
-        shape: Shape::Bar,
-        source: Source::Dashboard {
-            per_block: super::protocol_fee_competition_chart,
-            daily: Daily::Fn(super::protocol_fee_competition_chart_daily),
-        },
-        measurements: &[
-            Measurement {
-                series: "Inscriptions",
-                series_daily: "",
-                quantity: "Fees paid by transactions matching the inscription detector",
-                method_per_block: Method::HeuristicallyDetected,
-                method_daily: Method::HeuristicallyDetected,
-                per_block: Aggregation::PerBlockObservation,
-                daily: Aggregation::DailyTotal,
-                population: "A transaction matching both this and the Runes detector has its whole fee credited to both, so these series can double-count and are drawn side by side rather than stacked.",
-            },
-            Measurement {
-                series: "Runes",
-                series_daily: "",
-                quantity: "Fees paid by transactions matching the Runes detector",
-                method_per_block: Method::HeuristicallyDetected,
-                method_daily: Method::HeuristicallyDetected,
-                per_block: Aggregation::PerBlockObservation,
-                daily: Aggregation::DailyTotal,
-                population: "As Inscriptions, and can double-count the same fee.",
-            },
-        ],
-        about: Some(About {
-            definition: Some("Compares total fees paid by inscription-bearing transactions and Runes transactions side by side. The two series are kept unstacked because a single transaction can match both detectors and be counted in both."),
-            technical: "Shows the total fees paid by transactions matching each detector as two separate bars. A transaction that carries both an inscription and a Runes payload has its full fee counted in both series, so the two bars should not be added together: more than 130,000 blocks contain transactions of both kinds, and in 1,327 blocks the double-counted overlap makes the sum exceed the block's total fees. Note that the inscription detector only sees inscription creation (reveals), while the Runes detector sees both mints and transfers.",
-        }),
-    },
-    ChartMeta {
         slug: "runes-pct",
         title: "OP_RETURN Protocol Share",
-        desc_per_block: "Detected OP_RETURN outputs by protocol. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% so far in 2026",
-        desc_daily: "Detected OP_RETURN outputs by protocol, computed from each day's totals. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% so far in 2026",
+        desc_per_block: "Detected OP_RETURN outputs by protocol. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% in 2026",
+        desc_daily: "Detected OP_RETURN outputs by protocol, computed from each day's totals. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% in 2026",
         category: Category::Embedded,
         unit: Unit::Percent,
         shape: Shape::StackedPercent,
@@ -1287,7 +1213,7 @@ pub const CHARTS: &[ChartMeta] = &[
         ],
         about: Some(About {
             definition: Some("All detected embedded data items in one stacked chart. The first four bands count OP_RETURN outputs in the transaction body, and the last two count Ordinals inscription envelopes in Taproot inputs.\n\nOver the last 90 days, Runes has accounted for about 95% of all detections. Zoom out to ALL and the chart changes dramatically as different eras and protocols come and go."),
-            technical: "Counts one unit per non-coinbase OP_RETURN output and one unit per parsed Taproot Ordinals inscription envelope.\n\nEach band uses its protocol parser. Runes matches OP_RETURN followed by OP_13 from block [840,000](block:840,000) onward (before Runes existed, those bytes were ordinary data). Omni matches its ASCII prefix, and Counterparty matches both cleartext 'CNTRPRTY' prefixes and RC4-obfuscated payloads decrypted with the first input's txid. Other OP_RETURN holds every remaining OP_RETURN output so the four OP_RETURN bands sum exactly to the block's OP_RETURN count. BRC-20 is a subset of Inscriptions and is subtracted from the Inscriptions band here so the two bands do not double-count.\n\nCoinbase transactions are excluded completely, including both the SegWit witness commitment and miner merge-mining OP_RETURN outputs (for example, block [976,950](block:976,950) carries 4 merge-mining OP_RETURNs in its coinbase). See [Coinbase Message Length](/observatory/chart/coinbase-msg-length) for miner coinbase data. See the Methodology page for the full taxonomy.",
+            technical: "Counts one unit per non-coinbase OP_RETURN output and one unit per parsed Taproot Ordinals inscription envelope.\n\nEach band uses its protocol parser. Runes matches OP_RETURN followed by OP_13 from block [840,000](block:840,000) onward (before Runes existed, those bytes were ordinary data). Omni matches its ASCII prefix, and Counterparty matches both cleartext 'CNTRPRTY' prefixes and RC4-obfuscated payloads decrypted with the first input's txid. Other OP_RETURN holds every remaining OP_RETURN output so the four OP_RETURN bands sum exactly to the block's OP_RETURN count. BRC-20 is a subset of Inscriptions and is subtracted from the Inscriptions band here so the two bands do not double-count.\n\nCoinbase transactions are excluded completely, including both the SegWit witness commitment and miner merge-mining OP_RETURN outputs (for example, block [976,950](block:976,950) carries 4 merge-mining OP_RETURNs in its coinbase; see [Merged Mining Commitments](/observatory/chart/merged-mining-tags)). See the Methodology page for the full taxonomy.",
         }),
     },
     ChartMeta {
@@ -1547,38 +1473,8 @@ pub const CHARTS: &[ChartMeta] = &[
             population: "Fees over subsidy plus fees. Both resolutions sum block subsidies from the exact height schedule (including halving days), and fees are coinbase-derived, so the share inherits that estimate. A falling share can mean falling fees rather than a growing subsidy.",
         }],
         about: Some(About {
-            definition: Some("The share of total miner block revenue that comes from transaction fees instead of the newly minted block subsidy. Because the subsidy halves every 210,000 blocks while fees fluctuate with demand, this ratio tracks how much fees contribute to Bitcoin's security budget.\n\nFee share has been volatile: 6.5% across both 2023 and 2024, 1.03% in 2025, and under 1% so far in 2026. More than half of all blocks in Bitcoin's history are under 1%. The record is 93.2%, in a block whose fees were thirteen times its subsidy."),
+            definition: Some("The share of total miner block revenue that comes from transaction fees instead of the newly minted block subsidy. Because the subsidy halves every 210,000 blocks while fees fluctuate with demand, this ratio tracks how much fees contribute to Bitcoin's security budget.\n\nFee share has been volatile: 6.5% across both 2023 and 2024, 1.03% in 2025, and under 1% in 2026. More than half of all blocks in Bitcoin's history are under 1%. The record is 93.2%, in a block whose fees were thirteen times its subsidy."),
             technical: "Divides total fees by (subsidy + fees), block by block on short ranges and as a ratio of each day's totals on daily ranges. Both resolutions calculate the subsidy from the exact block-height schedule, so halving days accurately blend blocks from both eras.",
-        }),
-    },
-    ChartMeta {
-        slug: "fee-spikes",
-        title: "Fee Spike Detector",
-        desc_per_block: "Blocks whose median fee rate ran five times the trailing 144-block average, or 200 sat/vB above it",
-        desc_daily: "Blocks whose median fee rate ran five times the trailing 144-block average, or 200 sat/vB above it",
-        category: Category::Fees,
-        unit: Unit::SatVb,
-        shape: Shape::LineWithScatter,
-        source: Source::Dashboard {
-            per_block: super::fee_spike_chart,
-            daily: Daily::Unavailable,
-        },
-        measurements: &[
-            Measurement {
-                series: "Spike (5x or +200)",
-                series_daily: "",
-                quantity: "Blocks whose median fee rate cleared five times the trailing 144-block mean, or stood 200 sat/vB above it",
-                method_per_block: Method::Calculated,
-                // No daily builder, so there is no daily method either.
-                method_daily: Method::Calculated,
-                per_block: Aggregation::PerBlockObservation,
-                daily: Aggregation::Unsupported,
-                population: "Needs at least 300 blocks of context to establish the trailing mean and is computed per block only (below the 5,000-block daily switch), so it draws on 1W and 1M only. The accompanying moving average is a companion, not a second measurement. No daily builder.",
-            },
-        ],
-        about: Some(About {
-            definition: Some("Highlights blocks whose median fee rate jumped far above the surrounding blocks. Demand for block space often arrives in sudden bursts, pushing fee rates up for a few blocks before dropping back. Each dot marks a detected spike."),
-            technical: "The line shows the trailing 144-block moving average of block median fee rates (roughly one day of blocks, skipping coinbase-only blocks).\n\nA block is flagged as a spike if its median fee rate is either more than 5x the trailing average or at least 200 sat/vB above it. Using both rules handles both quiet and busy fee markets: the 5x rule catches sudden jumps when baseline fees are low (for example, 1 sat/vB jumping to 6 sat/vB), while the +200 sat/vB rule catches huge jumps when fees are already high.\n\nThis chart requires at least 300 blocks and runs only at per-block resolution, so it is available on 1W and 1M ranges.",
         }),
     },
     ChartMeta {
@@ -2054,7 +1950,7 @@ pub const CHARTS: &[ChartMeta] = &[
             method_daily: Method::Measured,
             per_block: Aggregation::PerBlockObservation,
             daily: Aggregation::RatioOfTotals,
-            population: "Six classified output types normalized against their own sum, so the bands always total 100 and describe those six rather than every output. Bare multisig, unrecognized scripts and OP_RETURN are outside the denominator, which makes it narrower than the eight-type denominator the P2PKH Sunset chart uses and narrower still than the Output Type Breakdown chart, which divides by every output. The same script type therefore reads differently across those three charts.",
+            population: "Six classified output types normalized against their own sum, so the bands always total 100 and describe those six rather than every output. Bare multisig, unrecognized scripts and OP_RETURN are outside the denominator, which makes it narrower than the eight-type denominator the P2PKH Sunset chart uses. The same script type therefore reads slightly differently across those two charts.",
         }],
         about: Some(About {
             definition: Some("The same six payment output types shown as percentage shares totaling 100%. Showing shares removes overall transaction volume swings so you can clearly see formats gaining or losing adoption relative to each other."),
@@ -2117,7 +2013,7 @@ pub const CHARTS: &[ChartMeta] = &[
             method_daily: Method::Measured,
             per_block: Aggregation::PerBlockObservation,
             daily: Aggregation::RatioOfTotals,
-            population: "The eight classified script types, summed, which is narrower than every output: provably unspendable outputs such as OP_RETURN carry no public key and never enter the UTXO set, so counting them would dilute the share for a reason unrelated to exposure. This is the same eight-type denominator P2PKH Sunset and Adoption Velocity use, so a script type reads identically across those three. It is narrower than Output Type Breakdown, which divides by every output including unspendable ones, and wider than Address Type Share, which divides by six types. Counts outputs created, never held: an output counted here may have been spent years ago.",
+            population: "The eight classified script types, summed, which is narrower than every output: provably unspendable outputs such as OP_RETURN carry no public key and never enter the UTXO set, so counting them would dilute the share for a reason unrelated to exposure. This is the same eight-type denominator P2PKH Sunset and Adoption Velocity use, so a script type reads identically across those three, and wider than Address Type Share, which divides by six types. Counts outputs created, never held: an output counted here may have been spent years ago.",
         }],
         about: Some(About {
             definition: Some("Quantum risk to Bitcoin depends on whether an output's public key has been published on chain (where Shor's algorithm could theoretically derive the private key). Three output types publish a public key immediately upon creation: P2PK, bare multisig, and Taproot (P2TR, whose output is a tweaked x-only public key). Hash-based formats (P2PKH, P2SH, P2WPKH, P2WSH) only publish a hash until the coins are spent."),
@@ -2357,9 +2253,10 @@ pub const CHARTS: &[ChartMeta] = &[
         shape: Shape::Line,
         source: Source::Dashboard {
             per_block: super::largest_tx_chart,
-            // Daily aggregates carry no per-transaction sizes, so the daily
-            // builder could only ever return an empty chart. See
-            // `coinbase-msg-length` for what declaring one costs.
+            // Daily aggregates carry no per-transaction sizes. Declaring a stub
+            // daily builder would make `has_daily` answer true, offering this as
+            // a daily comparison that draws nothing and suppressing the
+            // "this chart needs a shorter range" notice.
             daily: Daily::Unavailable,
         },
         measurements: &[
@@ -2432,36 +2329,6 @@ pub const CHARTS: &[ChartMeta] = &[
         about: Some(About {
             definition: Some("Tracks the long-term decline of Bitcoin's original legacy address format, P2PKH ('1...'). Between P2SH arriving and SegWit activating, P2PKH accounted for nearly nine in ten outputs.\n\nIts share has steadily declined as wallets upgraded. Taproot overtook P2PKH in 2023 and remains ahead, though through 2026 both fell while P2WPKH grew.\n\nThe dashed reference lines at 10% and 5% are visual milestones only, not protocol thresholds."),
             technical: "Divides P2PKH outputs by the eight classified output types (the six payment types plus bare multisig and unrecognized scripts, which include pay-to-anchor; OP_RETURN is excluded). Daily ranges add a 90-day moving average. Coinbase outputs are included.",
-        }),
-    },
-    ChartMeta {
-        slug: "propagation",
-        title: "Rapid Consecutive Blocks",
-        desc_per_block: "Consecutive blocks whose header timestamps are less than 60 seconds apart. Miners set these timestamps, so this does not measure network propagation",
-        desc_daily: "Consecutive blocks whose header timestamps are less than 60 seconds apart. Miners set these timestamps, so this does not measure network propagation",
-        category: Category::Network,
-        unit: Unit::Seconds,
-        shape: Shape::Scatter,
-        source: Source::Dashboard {
-            per_block: super::block_propagation_chart,
-            daily: Daily::Unavailable,
-        },
-        measurements: &[
-            Measurement {
-                series: "Interval",
-                series_daily: "",
-                quantity: "Gap to the previous block, where it is under 60 seconds",
-                method_per_block: Method::Calculated,
-                // No daily builder, so there is no daily method either.
-                method_daily: Method::Calculated,
-                per_block: Aggregation::PerBlockObservation,
-                daily: Aggregation::Unsupported,
-                population: "Difference between consecutive block header timestamps, which miners choose, so this is not a measure of network propagation or of stale-block races. Backward pairs are excluded rather than clamped to zero. No daily builder.",
-            },
-        ],
-        about: Some(About {
-            definition: Some("Highlights blocks whose header timestamp is less than 60 seconds after the previous block. Because mining is a random Poisson process, short intervals happen regularly and are not by themselves a sign of network trouble. Because miners choose header timestamps, this does not measure how fast blocks actually propagated across the network."),
-            technical: "Plots consecutive block pairs where the header timestamp difference is between 0 and 60 seconds (per-block ranges only). Backward timestamp pairs (about one in 60 pairs across the chain) are excluded instead of clamped to zero.",
         }),
     },
     ChartMeta {
@@ -2674,35 +2541,6 @@ pub const CHARTS: &[ChartMeta] = &[
         about: Some(About {
             definition: Some("On-chain transactions confirmed per second. Over the past year, Bitcoin averaged about 7 transactions per second, with individual days ranging between 3 and 11.\n\nThis counts base-layer transactions only: Lightning payments, batched payouts inside a single transaction, and off-chain transfers are not counted separately."),
             technical: "Per-block and daily ranges use different divisors.\n\nOn per-block ranges, each block's transaction count is divided by the seconds since the previous block's header timestamp. Short block intervals produce huge spikes: over the past year the median block is about 7 tx/s and the 95th percentile is over 100, peaking at 8,570 tx/s in block [978,328](block:978,328) (8,570 transactions stamped one second after its parent; see [Block Interval](/observatory/chart/interval) on header timestamps).\n\nOn daily ranges, each day's total transactions are divided by 86,400 seconds, smoothing out block-interval noise.",
-        }),
-    },
-    ChartMeta {
-        slug: "tx-density",
-        title: "Transaction Density",
-        desc_per_block: "Transactions per 1,000 serialized bytes of block space",
-        desc_daily: "Daily transaction density (total transactions over total serialized kilobytes)",
-        category: Category::Network,
-        unit: Unit::Ratio,
-        shape: Shape::Line,
-        source: Source::Dashboard {
-            per_block: super::tx_density_chart,
-            daily: Daily::Fn(super::tx_density_chart_daily),
-        },
-        measurements: &[
-            Measurement {
-                series: "",
-                series_daily: "",
-                quantity: "Transactions per 1,000 serialized block bytes",
-                method_per_block: Method::Calculated,
-                method_daily: Method::Calculated,
-                per_block: Aggregation::PerBlockObservation,
-                daily: Aggregation::RatioOfTotals,
-                population: "Transaction count over serialized size in kB, where size includes header and count overhead and the count includes the coinbase. It measures how many transactions fit in the bytes used, not payments per transaction and not fee efficiency: batching lowers density while using less space per payment.",
-            },
-        ],
-        about: Some(About {
-            definition: Some("Number of transactions per kilobyte of serialized block space. Blocks packed with small single payments have high density, while blocks full of large consolidations, batched payouts, or inscriptions have lower density."),
-            technical: "Divides transaction count by serialized block size in kilobytes (per block, or total transactions over total serialized kilobytes on daily ranges). Because the divisor is serialized bytes and not weight, moving signatures into the witness section does not increase density: witness-heavy blocks carry more serialized bytes within the 4,000,000 weight unit cap and have lower density.",
         }),
     },
     ChartMeta {
@@ -2927,7 +2765,7 @@ pub const CHARTS: &[ChartMeta] = &[
             method_daily: Method::Measured,
             per_block: Aggregation::PerBlockObservation,
             daily: Aggregation::RatioOfTotals,
-            population: "Native v0 against Taproot, and **only** those two: the denominator is their sum, not all outputs and not pay-to-anchor (P2A, witness v1), so this is the split between v0 and Taproot rather than all witness outputs. Use the Output Type Breakdown chart for a share of every output.",
+            population: "Native v0 against Taproot, and **only** those two: the denominator is their sum, not all outputs and not pay-to-anchor (P2A, witness v1), so this is the split between v0 and Taproot rather than all witness outputs. Use Address Type Share for the full six-type payment breakdown.",
         }],
         about: Some(About {
             definition: Some("Compares native SegWit v0 outputs against Taproot (v1) outputs as shares totaling 100%. Legacy, P2SH-wrapped, and pay-to-anchor (P2A) outputs are excluded from the denominator so this isolates the split between the two modern payment formats."),
@@ -2961,33 +2799,6 @@ pub const CHARTS: &[ChartMeta] = &[
         about: Some(About {
             definition: Some("The percentage of each block's serialized bytes taken up by witness data (signatures, scripts, and inscriptions moved out of the base transaction body by SegWit). Currently roughly half of a typical block's raw bytes are witness data."),
             technical: "Divides witness bytes by total serialized block bytes (per block, or summed across the day on daily ranges). Because witness bytes receive a 75% weight discount, blocks with high witness shares can exceed the old 1 MB serialized size while staying within 4,000,000 weight units. Over the last 10,000 blocks, witness share averages about 53%, with fewer than 6% of blocks falling in the 60% to 70% band.",
-        }),
-    },
-    ChartMeta {
-        slug: "witness-tx-pct",
-        title: "Output Type Breakdown",
-        desc_per_block: "SegWit v0, Taproot and other outputs as a percentage of all outputs",
-        desc_daily: "SegWit v0, Taproot and other outputs as a percentage of all outputs",
-        category: Category::Network,
-        unit: Unit::Percent,
-        shape: Shape::StackedPercent,
-        source: Source::Dashboard {
-            per_block: super::witness_version_tx_pct_chart,
-            daily: Daily::Fn(super::witness_version_tx_pct_chart_daily),
-        },
-        measurements: &[Measurement {
-            series: "",
-            series_daily: "",
-            quantity: "Share of outputs by script generation",
-            method_per_block: Method::Measured,
-            method_daily: Method::Measured,
-            per_block: Aggregation::PerBlockObservation,
-            daily: Aggregation::RatioOfTotals,
-            population: "Every output in the block, coinbase included, which is the widest denominator any share chart here uses. The third band is the residual after native v0 and Taproot, so it absorbs OP_RETURN, P2SH-wrapped witness outputs, bare multisig and anything unrecognized, and is named Other outputs rather than Legacy for that reason.",
-        }],
-        about: Some(About {
-            definition: Some("Shows native SegWit v0, Taproot, and all other outputs as percentages of every output in the block (coinbase included), giving the broadest view of output-type shares across the chain."),
-            technical: "Divides native SegWit v0 (P2WPKH + P2WSH), Taproot (P2TR), and all remaining outputs by total outputs in each block (coinbase included). The third band is labeled Other outputs because it includes legacy P2PKH, P2SH (including wrapped SegWit), OP_RETURN, bare multisig, and unrecognized scripts.",
         }),
     },
     ChartMeta {
@@ -3634,7 +3445,6 @@ pub const MULTI_METRIC: &[&str] = &[
     "multi-velocity",
     "opreturn-bytes",
     "opreturn-count",
-    "protocol-fee-competition",
     "protocol-fees",
     "stamps-counterparty",
     "subsidy-fees",
@@ -3759,7 +3569,7 @@ pub const X_IS_NOT_A_PROGRESSION: &[&str] = &["halving-era", "weekday"];
 ///
 /// Pinned by `a_sparse_series_reports_no_change`, which finds the sparse
 /// charts from the built options rather than trusting this list.
-pub const POINTS_ARE_SELECTED_EVENTS: &[&str] = &["fee-spikes"];
+pub const POINTS_ARE_SELECTED_EVENTS: &[&str] = &[];
 
 pub fn is_valid_comparison(
     primary: &ChartMeta,
@@ -4618,7 +4428,7 @@ mod tests {
             ),
             (
                 "fee-revenue-share",
-                "under 1% so far in 2026",
+                "under 1% in 2026",
                 "SELECT 100.0*SUM(total_fees)/SUM(total_fees + 312500000) \
                  FROM blocks WHERE timestamp >= strftime('%s','2026-01-01') \
                  AND timestamp < strftime('%s','2027-01-01')",
@@ -5159,7 +4969,7 @@ mod tests {
             // wrong.
             (
                 "runes-pct",
-                "over 97% so far in 2026",
+                "over 97% in 2026",
                 "SELECT 100.0*SUM(runes_count)/NULLIF(SUM(op_return_count),0) \
                  FROM blocks WHERE timestamp >= strftime('%s','2026-01-01') \
                  AND timestamp < strftime('%s','2027-01-01')",
@@ -5576,22 +5386,6 @@ mod tests {
                 1_350.0,
             ),
             (
-                "protocol-fee-competition",
-                "more than 130,000 blocks contain transactions of both kinds",
-                "SELECT COUNT(*) FROM blocks \
-                 WHERE inscription_count > 0 AND runes_count > 0",
-                130_000.0,
-                170_000.0,
-            ),
-            (
-                "protocol-fee-competition",
-                "in 1,327 blocks the overlap exceeds the block's entire fee take",
-                "SELECT COUNT(*) FROM blocks WHERE \
-                 inscription_fees + runes_fees > total_fees AND total_fees > 0",
-                1_327.0,
-                1_350.0,
-            ),
-            (
                 "inscription-envelope",
                 "script and envelope overhead accounts for 18.7% of all matching witness bytes",
                 "SELECT 100.0*SUM(inscription_envelope_bytes-inscription_bytes)/ \
@@ -5623,13 +5417,6 @@ mod tests {
                  WHERE timestamp >= strftime('%s','now','-365 days') AND tx_count > 1)",
                 20_000.0,
                 200_000.0,
-            ),
-            (
-                "coinbase-msg-length",
-                "the longest readable coinbase message is 94 characters",
-                "SELECT MAX(LENGTH(coinbase_text)) FROM blocks",
-                94.0,
-                94.0,
             ),
             (
                 "diff-adjustment",
@@ -6209,9 +5996,6 @@ mod tests {
         ("op-block-share", "83"),
         ("op-block-share", "1"), // 1-byte CompactSize length prefix
         ("op-block-share", "253"), // CompactSize 1-byte to 3-byte threshold
-        ("fee-spikes", "200"),   // the absolute arm of the spike test
-        ("fee-spikes", "300"),   // the minimum range the builder needs
-        ("fee-spikes", "6"),     // worked 5x example (1 -> 6 sat/vB)
         ("interval", "1"), // "about 1 consecutive pair in 60" (60 guarded)
         ("interval", "11"), // consensus median-time-past window
         ("interval", "2"), // node 2-hour future timestamp limit
@@ -6237,9 +6021,6 @@ mod tests {
         // transaction format, so no chain movement can change it.
         ("op-block-share", "9"),
         ("opreturn-bytes", "9"),
-        // Consensus coinbase scriptSig bounds (tx_check.cpp:49): 2 to 100 bytes.
-        ("coinbase-msg-length", "2"),
-        ("coinbase-msg-length", "100"),
         // Standard Taproot script-path reveal prefix: 33-byte x-only key push
         // plus 1-byte OP_CHECKSIG = 34 bytes before the envelope marker.
         ("inscription-envelope", "34"),
@@ -6269,7 +6050,6 @@ mod tests {
         ("multi-velocity", "50%"), // arithmetic on 22 and 11, both guarded
         ("p2pkh-sunset", "10%"),   // a drawn reference line
         ("p2pkh-sunset", "5%"),    // the other one
-        ("propagation", "60"),     // the chart's own definition of close
         ("rbf", "125"),            // BIP 125, a number but not a quantity
         ("time-dist", "63.2%"),    // what an exponential predicts, not the
         ("time-dist", "5.0%"),     // chain. These three are mathematics and
@@ -7260,9 +7040,7 @@ mod tests {
         // Valid over a short range, nothing to draw over a long one.
         let no_daily = CHARTS
             .iter()
-            .find(|c| {
-                c.can_compare() && !c.has_daily() && c.slug != primary.slug
-            })
+            .find(|c| is_valid_comparison(primary, c, false) && !c.has_daily())
             .expect("a comparable chart with no daily builder");
         assert!(comparison_for(primary, no_daily.slug, false).is_some());
         assert!(comparison_for(primary, no_daily.slug, true).is_none());

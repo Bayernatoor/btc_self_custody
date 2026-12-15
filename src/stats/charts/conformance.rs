@@ -3431,8 +3431,6 @@ mod tests {
             // totals that can both count the same transaction's fee, which is
             // the defect the chart had. Two overlapping detector totals have
             // no single average or peak.
-            "protocol-fee-competition (daily)",
-            "protocol-fee-competition (per block)",
             "protocol-fees (daily)",
             "protocol-fees (per block)",
             "same-tx-reuse (daily)",

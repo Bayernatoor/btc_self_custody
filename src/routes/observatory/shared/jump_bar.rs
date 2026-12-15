@@ -3,7 +3,7 @@
 //! 100% client-side WASM with zero backend queries:
 //! - Paste a 64-hex TXID -> open TX Detail modal or jump to `/observatory/heartbeat?tx=...`
 //! - Type a block height (e.g. `840000`, `#840,000`, `0`) -> open Block Detail modal or Heartbeat
-//! - Fuzzy-search all 77 charts, 77 Archives landmarks, 9 Horizon proposals, and Observatory wings.
+//! - Fuzzy-search all Observatory charts, Archives landmarks, Horizon proposals, and Observatory wings.
 
 use leptos::html::Input;
 use leptos::portal::Portal;

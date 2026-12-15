@@ -32,8 +32,8 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
         <StaticJsonLd doc=static_docs::DATASET_EMBEDDED/>
         <ChartPageLayout
             title="Embedded Data"
-            description="OP_RETURN protocols, Ordinals inscriptions, protocol fee analysis, and miner coinbase messages"
-            seo_text="Analyze protocol data and inscription content embedded in Bitcoin transactions. OP_RETURN protocols like Runes, Omni Layer, and Counterparty use dedicated outputs for on-chain data. Ordinals inscriptions and BRC-20 tokens store data in witness fields. Track each protocol's count, volume, block share, fee revenue, and encoding overhead. Miner coinbase messages reveal pool identity and signaling activity."
+            description="OP_RETURN protocols, Ordinals inscriptions, protocol fee analysis, and coinbase payout counts"
+            seo_text="Analyze protocol data and inscription content embedded in Bitcoin transactions. OP_RETURN protocols like Runes, Omni Layer, and Counterparty use dedicated outputs for on-chain data. Ordinals inscriptions and BRC-20 tokens store data in witness fields. Track each protocol's count, volume, block share, fee revenue, and encoding overhead, alongside coinbase payout structures."
         >
             // Error overlay
             {move || match dashboard_data.get() {
@@ -93,17 +93,9 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                         |blocks| crate::stats::charts::inscription_fee_share_chart(blocks),
                         |days| crate::stats::charts::inscription_fee_share_chart_daily(days)
                     );
-                    let protocol_fee_option = chart_memo!(dashboard_data, range, overlay_flags,
-                        |blocks| crate::stats::charts::protocol_fee_competition_chart(blocks),
-                        |days| crate::stats::charts::protocol_fee_competition_chart_daily(days)
-                    );
                     let coinbase_payouts_option = chart_memo!(dashboard_data, range, overlay_flags,
                         |blocks| crate::stats::charts::coinbase_payout_count_chart(blocks),
                         |days| crate::stats::charts::coinbase_payout_count_chart_daily(days)
-                    );
-                    let coinbase_msg_option = chart_memo!(dashboard_data, range, overlay_flags,
-                        |blocks| crate::stats::charts::coinbase_message_length_chart(blocks),
-                        |_days| crate::stats::charts::coinbase_message_length_chart_daily(_days)
                     );
                     let stamps_xcp_option = chart_memo!(dashboard_data, range, overlay_flags,
                         |blocks| crate::stats::charts::stamps_counterparty_chart(blocks),
@@ -122,7 +114,7 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                             <SectionHeading id="section-protocols" title="OP_RETURN"/>
                             <ChartCard title="OP_RETURN Count" description=chart_desc(range, "Number of OP_RETURN outputs per block by protocol", "Daily average OP_RETURN outputs per block by protocol") chart_id="chart-opreturn-count" option=op_count_option/>
                             <ChartCard title="OP_RETURN Volume" description=chart_desc(range, "OP_RETURN script volume per block in kilobytes, by protocol", "Daily average OP_RETURN script volume per block in kilobytes, by protocol") chart_id="chart-opreturn-bytes" option=op_bytes_option/>
-                            <ChartCard title="OP_RETURN Protocol Share" description=chart_desc(range, "Detected OP_RETURN outputs by protocol. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% so far in 2026", "Detected OP_RETURN outputs by protocol, computed from each day's totals. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% so far in 2026") chart_id="chart-runes-pct" option=runes_pct_option/>
+                            <ChartCard title="OP_RETURN Protocol Share" description=chart_desc(range, "Detected OP_RETURN outputs by protocol. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% in 2026", "Detected OP_RETURN outputs by protocol, computed from each day's totals. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% in 2026") chart_id="chart-runes-pct" option=runes_pct_option/>
                             <ChartCard title="OP_RETURN Block Share" description=chart_desc(range, "OP_RETURN cost as a percentage of each block's weight", "OP_RETURN cost as a share of block weight, totaled over each day") chart_id="chart-op-block-share" option=op_block_share_option/>
                             <ChartCard title="Bitcoin Stamps & Counterparty" description=chart_desc(range, "Counterparty OP_RETURN outputs (cleartext and ARC4) and Bitcoin Stamps bare-multisig transactions per block", "Daily totals of Counterparty OP_RETURN outputs and Bitcoin Stamps transactions") chart_id="chart-stamps-counterparty" option=stamps_xcp_option/>
 
@@ -132,12 +124,10 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                             <ChartCard title="Inscription Block Share" description=chart_desc(range, "Total inscription witness data (payload + envelope overhead) as a share of each block's weight", "Inscription witness data as a share of block weight, totaled over each day") chart_id="chart-inscription-share" option=inscription_share_option/>
                             <ChartCard title="Inscription Payload vs Envelope" description=chart_desc(range, "Inscription witness bytes split into exact body payload and script/envelope overhead", "Daily average inscription payload vs script and envelope overhead per block") chart_id="chart-inscription-envelope" option=inscription_envelope_option/>
                             <ChartCard title="Inscription Fee Share" description=chart_desc(range, "Percentage of total transaction fees paid by inscription-bearing transactions", "Daily inscription fee revenue as a percentage of total fees") chart_id="chart-inscription-fee-share" option=inscription_fee_share_option/>
-                            <ChartCard title="Protocol Fee Competition" description=chart_desc(range, "Fees paid by transactions matching each protocol detector, side by side. The detectors can match the same transaction, so these are not parts of one total", "Daily fees paid by transactions matching each protocol detector. The detectors can match the same transaction, so these are not parts of one total") chart_id="chart-protocol-fee-competition" option=protocol_fee_option/>
 
                             // ── Miner Signals ────────────────────
                             <SectionHeading id="section-coinbase" title="Miner Signals"/>
                             <ChartCard title="Coinbase Payout Count" description=chart_desc(range, "How many outputs each block's coinbase creates. Today a typical block has about 6; a few pools settle with hundreds of miners in the coinbase itself", "Daily mean coinbase outputs per block. A mean flattens the spikes, so use a range of 1M or shorter to see them") chart_id="chart-coinbase-payouts" option=coinbase_payouts_option/>
-                            <ChartCard title="Coinbase Message Length" description=chart_desc(range, "Count of printable ASCII bytes concatenated from each block's coinbase scriptSig", "Printable ASCII bytes in each block's coinbase scriptSig (per-block ranges only)") chart_id="chart-coinbase-msg-length" option=coinbase_msg_option/>
                         </div>
                     }
             }

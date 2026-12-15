@@ -168,11 +168,6 @@
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://www.wehodlbtc.com/observatory/chart/coinbase-msg-length</loc>
-    <changefreq>daily</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/inscription-envelope</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
@@ -204,11 +199,6 @@
   </url>
   <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/opreturn-count</loc>
-    <changefreq>daily</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
-    <loc>https://www.wehodlbtc.com/observatory/chart/protocol-fee-competition</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
   </url>
@@ -249,11 +239,6 @@
   </url>
   <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/fee-revenue-share</loc>
-    <changefreq>daily</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
-    <loc>https://www.wehodlbtc.com/observatory/chart/fee-spikes</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
   </url>
@@ -383,11 +368,6 @@
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://www.wehodlbtc.com/observatory/chart/propagation</loc>
-    <changefreq>daily</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/rbf</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
@@ -438,11 +418,6 @@
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://www.wehodlbtc.com/observatory/chart/tx-density</loc>
-    <changefreq>daily</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/tx-type-evolution</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
@@ -479,11 +454,6 @@
   </url>
   <url>
     <loc>https://www.wehodlbtc.com/observatory/chart/witness-share</loc>
-    <changefreq>daily</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
-    <loc>https://www.wehodlbtc.com/observatory/chart/witness-tx-pct</loc>
     <changefreq>daily</changefreq>
     <priority>0.6</priority>
   </url>

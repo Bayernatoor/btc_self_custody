@@ -116,15 +116,6 @@ pub fn FeeChartsPage() -> impl IntoView {
             "Fee Pressure vs Block Space"
         )
     );
-    let fee_spike_option = chart_memo!(
-        dashboard_data,
-        range,
-        overlay_flags,
-        |blocks| crate::stats::charts::fee_spike_chart(blocks),
-        |_days| crate::stats::charts::no_daily_builder_chart(
-            "Fee Spike Detector"
-        )
-    );
     let halving_era_option = chart_memo!(
         dashboard_data,
         range,
@@ -137,9 +128,7 @@ pub fn FeeChartsPage() -> impl IntoView {
         range,
         overlay_flags,
         |blocks| crate::stats::charts::fee_rate_heatmap_chart(blocks),
-        |_days| crate::stats::charts::no_daily_builder_chart(
-            "Fee Rate Bands (Full)"
-        )
+        |_days| crate::stats::charts::no_daily_builder_chart("Fee Rate Bands")
     );
     let max_tx_fee_option = chart_memo!(
         dashboard_data,
@@ -253,12 +242,6 @@ pub fn FeeChartsPage() -> impl IntoView {
                                 description="Each block placed by how full it was against its median fee rate"
                                 chart_id="chart-fee-pressure"
                                 option=fee_pressure_option
-                            />
-                            <ChartCard
-                                title="Fee Spike Detector"
-                                description="Blocks whose median fee rate ran five times the trailing 144-block average, or 200 sat/vB above it"
-                                chart_id="chart-fee-spikes"
-                                option=fee_spike_option
                             />
                             <ChartCard
                                 title="Max Transaction Fee"

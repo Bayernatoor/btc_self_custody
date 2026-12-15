@@ -124,7 +124,7 @@ pub fn MiningChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Mining"
             description="Difficulty adjustments and mining pool distribution"
-            seo_text="Monitor Bitcoin's mining landscape. The difficulty chart tracks the network's computational security as it adjusts every 2,016 blocks. Pool distribution shows which mining pools are producing blocks, with OCEAN template miners identified individually. Empty blocks are tracked historically: 78,800 of the 89,929 coinbase-only blocks in the chain are from 2009 and 2010, and they are rare today. This data shows that a block carried no user transactions, not why."
+            seo_text="Monitor Bitcoin's mining landscape. The difficulty chart tracks the network's computational security as it adjusts every 2,016 blocks. Pool distribution shows which mining pools are producing blocks, with OCEAN template miners identified individually. Empty blocks are tracked historically: 78,800 of the over 89,900 coinbase-only blocks in the chain are from 2009 and 2010, and they are rare today. This data shows that a block carried no user transactions, not why."
         >
             // Error overlay when any primary or secondary mining fetch fails
             {move || {
