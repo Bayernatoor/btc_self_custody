@@ -10,3 +10,5 @@ Bitcoin's address formats evolved over time to lower transaction fees, improve e
 - **`sp1q...` (Silent Payments / BIP-352):** A static, reusable private on-chain address. Whenever someone sends to an `sp1q...` address, their wallet automatically derives a unique, one-time Taproot address on chain so donations or public profiles never suffer from address reuse.
 
 **Best practice:** Use **Native SegWit (`bc1q...`)** or **Taproot (`bc1p...`)** for everyday self-custody, and **never reuse a standard address**. Generating a fresh receiving address for every payment prevents anyone from linking your incoming funds together on the public ledger.
+
+To see how quickly the network is shifting across formats and which script types publish public keys on chain, see <a href="/observatory/chart/address-types-pct">Address Type Share</a>, the <a href="/observatory/charts/post-quantum">Post-Quantum Exposure</a> charts, and the <a href="/observatory/learn/post-quantum">Post-Quantum &amp; SHRINCS Guide</a> on The Observatory.

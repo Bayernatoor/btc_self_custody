@@ -269,6 +269,18 @@ pub fn FeeChartsPage() -> impl IntoView {
                                 chart_id="chart-unclaimed-rewards"
                                 option=unclaimed_rewards_option
                             />
+
+                            <div class="rounded-xl border border-white/10 bg-[#0d2137] px-5 py-3.5 text-xs sm:text-sm text-white/70 leading-relaxed">
+                                "New to sat/vB fee estimation or choosing a fee rate in your wallet? Read "
+                                <a href="/faq#what-are-transaction-fees" class="text-[#f7931a] hover:underline">
+                                    "What are transaction fees?"
+                                </a>
+                                " in the Help Desk, or follow a "
+                                <a href="/guides" class="text-[#f7931a] hover:underline">
+                                    "Self-Custody Wallet Guide"
+                                </a>
+                                " with live fee estimates built in."
+                            </div>
             </div>
         </ChartPageLayout>
     }

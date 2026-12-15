@@ -642,6 +642,14 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
                             "Rob Hamilton: triage thread and personal recommendations"
                         </a>
                     </li>
+                    <li>
+                        <a
+                            class="text-[#f7931a] hover:text-[#f4a949] underline underline-offset-2 transition-colors"
+                            href="/observatory/archives?category=all#coldcard-seed-entropy-flaw"
+                        >
+                            "The Archives: COLDCARD RNG Failure historical record"
+                        </a>
+                    </li>
                 </ul>
                 <p class="text-xs text-white/40 mt-4 leading-relaxed">
                     "This page is my reading of a developing situation and is not advice. Verify against the

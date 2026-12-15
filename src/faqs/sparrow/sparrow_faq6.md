@@ -15,7 +15,7 @@ if you wish to do a self transfer.
 **4\.** Enter the **Amount** in BTC or in sats, you can change denomination via the dropdown arrow.
 
 **5\.** Sparrow automatically calculates a medium-priority fee rate for you. This may, 
-in some circumstances, be too high or low. I always recommend visiting <a href="https://mempool.space/" target="_blank" rel="noopener noreferrer">Mempool.space</a>
+in some circumstances, be too high or low. Check live fee rates on <a href="/observatory/heartbeat">The Observatory's Heartbeat</a> (or <a href="https://mempool.space/" target="_blank" rel="noopener noreferrer">mempool.space</a>)
 to get a better idea of current fees. If this transaction is very important and needs to be sent quickly, 
 you may want to change to a higher fee. Conversely, if you have time and don’t mind waiting, 
 you can go ahead and slide the fee to a lower amount. Be careful not to set the fee too low, as your transaction could take weeks or might never get confirmed.

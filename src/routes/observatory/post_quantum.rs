@@ -594,6 +594,10 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                     <a href="/observatory/chart/utxo-value-by-type" class="text-[#f7931a] hover:underline">
                         "UTXO Set Value by Script Type"
                     </a>
+                    ". For practical wallet hygiene around address formats and avoiding reuse, see the "
+                    <a href="/faq#bitcoin-address-formats" class="text-[#f7931a] hover:underline">
+                        "Address Formats FAQ"
+                    </a>
                     "."
                 </div>
             </section>

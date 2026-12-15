@@ -77,6 +77,36 @@ pub fn LearnIndexPage() -> impl IntoView {
                     }
                 }).collect::<Vec<_>>()}
             </div>
+
+            <div class="pt-4 border-t border-white/10">
+                <h2 class="text-xs font-semibold uppercase tracking-widest text-[#a3b5c7] mb-3">
+                    "Practical Self-Custody"
+                </h2>
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <a
+                        href="/guides"
+                        class="block bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-5 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
+                    >
+                        <h3 class="text-sm sm:text-base text-white font-semibold group-hover:text-[#f7931a] transition-colors">
+                            "Self-Custody Guides \u{2192}"
+                        </h3>
+                        <p class="text-xs sm:text-sm text-white/70 mt-1 leading-relaxed">
+                            "Step-by-step walkthroughs for Bitcoin-only mobile and desktop wallets, backups, and fee control."
+                        </p>
+                    </a>
+                    <a
+                        href="/faq"
+                        class="block bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-5 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
+                    >
+                        <h3 class="text-sm sm:text-base text-white font-semibold group-hover:text-[#f7931a] transition-colors">
+                            "The Bitcoin Help Desk (FAQ) \u{2192}"
+                        </h3>
+                        <p class="text-xs sm:text-sm text-white/70 mt-1 leading-relaxed">
+                            "Plain-English answers on seed phrases, address types, UTXOs, fees, RBF, and running a node."
+                        </p>
+                    </a>
+                </div>
+            </div>
         </div>
     }
 }

@@ -788,7 +788,7 @@ pub static SPARROW_GUIDE: GuideV2 = GuideV2 {
             goal: "Send bitcoin from your wallet to another bitcoin address.",
             actions: &[
                 "Click the **Send** tab. Paste the recipient **address** into **Pay to**, add an optional **Label**, and enter the **Amount**.",
-                "Set the **fee** (Sparrow suggests one; check [mempool.space](https://mempool.space/) and raise it if urgent or lower it if you can wait), then click **Create Transaction**.",
+                "Set the **fee** (Sparrow suggests one; check live rates on [The Observatory](/observatory/heartbeat) and raise it if urgent or lower it if you can wait), then click **Create Transaction**.",
                 "Review the details, then click **Finalize Transaction for Signing**.",
                 "Click **Sign**, then **Broadcast Transaction** to send it.",
                 "Open the **Transactions** tab to watch it confirm.",

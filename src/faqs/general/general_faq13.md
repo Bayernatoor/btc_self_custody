@@ -9,3 +9,5 @@ UTXOs are indivisible: to spend part of a UTXO, you consume the entire UTXO as a
 
 **For instance**, imagine your friend wants to send you 0.00158955 BTC (158,955 satoshis), and has a single UTXO of 0.002 BTC (200,000 satoshis) in their wallet.
 The transaction consumes that 1 input (200,000 sats) and creates **2 new outputs**: 158,955 satoshis sent to your address, and 40,545 satoshis sent back to a fresh **change address** your friend controls. The remaining **500 satoshis** (`inputs - outputs`) is not an output of its own; it is left implicit as the **miner fee**, which the winning miner claims in the block's coinbase transaction.
+
+You can watch live transactions arrive in the mempool and inspect their inputs, outputs, and witness breakdown on <a href="/observatory/heartbeat">Heartbeat</a>, or track long-term net UTXO set growth on the <a href="/observatory/chart/utxo-growth">UTXO Growth Rate</a> chart.

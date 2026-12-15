@@ -1251,10 +1251,9 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
 .g2-done { width: 100%; text-align: center; }
 .g2-seal { width: 4.6rem; height: 4.6rem; border-radius: 50%; margin: 0 auto 0.4rem; display: grid; place-items: center; background: rgba(66,214,154,0.14); border: 1px solid rgba(66,214,154,0.5); color: #42d69a; }
 .g2-seal svg { width: 2rem; height: 2rem; }
-/* The completion panel now carries only the next-tier card, so centre it rather
-   than stretching it across a two-column grid. Collapses to nothing on the final
-   tier, where there is no next step. */
-.g2-done-cards { display: grid; grid-template-columns: 1fr; gap: 0.9rem; margin-top: 1.5rem; text-align: left; max-width: 420px; margin-left: auto; margin-right: auto; }
+/* Completion action cards: responsive multi-column grid on desktop (2–3 cards),
+   collapsing to a clean single column on mobile. Collapses to nothing if empty. */
+.g2-done-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem; margin-top: 1.5rem; text-align: left; max-width: 720px; margin-left: auto; margin-right: auto; }
 .g2-done-cards:empty { display: none; margin-top: 0; }
 .g2-next-tier { display: flex; flex-direction: column; gap: 0.2rem; background: linear-gradient(180deg, rgba(18,50,79,0.55), rgba(18,50,79,0.25)); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 1.1rem; transition: transform 0.18s, border-color 0.18s; }
 .g2-next-tier:hover { transform: translateY(-2px); border-color: rgba(255,255,255,0.18); }

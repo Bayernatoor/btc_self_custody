@@ -232,9 +232,11 @@ fn LiveFeePill(live_fee: Signal<Option<(f64, f64)>>) -> impl IntoView {
             });
             view! {
                 <a
-                    href="/observatory/charts/fees"
+                    href="/observatory/heartbeat"
+                    target="_blank"
+                    rel="noopener"
                     class="inline-flex items-center gap-2 mb-4 px-3 py-1.5 rounded-lg bg-[#0d2137] border border-[#f7931a]/30 hover:border-[#f7931a]/60 transition-colors text-xs text-white/80 no-underline"
-                    data-tip="Live fee estimate from my archival Bitcoin Core node"
+                    data-tip="Live mempool & fee estimate from my archival Bitcoin Core node"
                 >
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
                     <span>"Right now: "</span>
@@ -371,6 +373,16 @@ pub fn StepperV2(
                             <span class="g2-nt-s">"Ready for a bigger stack? Here is your next step up."</span>
                         </a>
                     })}
+                    <a class="g2-next-tier" href="/observatory/heartbeat">
+                        <span class="g2-nt-k">"Verify it live"</span>
+                        <span class="g2-nt-t">"Watch your transaction on Heartbeat"</span>
+                        <span class="g2-nt-s">"Paste your TXID on The Observatory to see live mempool queue position, fees, and confirmation from my own node."</span>
+                    </a>
+                    <a class="g2-next-tier" href="/observatory">
+                        <span class="g2-nt-k">"Explore the network"</span>
+                        <span class="g2-nt-t">"Open The Bitcoin Observatory"</span>
+                        <span class="g2-nt-s">"Live fee rates, full-chain charts, notable transactions, and Bitcoin history."</span>
+                    </a>
                 </div>
             </div>
         }

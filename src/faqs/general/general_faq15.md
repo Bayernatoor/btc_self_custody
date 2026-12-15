@@ -5,7 +5,7 @@ The Bitcoin network is secured by miners, who are compensated with transaction f
 transactions in blocks. Each Bitcoin block has a strict weight limit (**4,000,000 weight units**, or **1,000,000 virtual bytes**), creating an open fee market based
 on demand for block space. When demand spikes, the fee rate needed for fast confirmation rises; when demand is quiet, fees can fall to 1 sat/vB or less.
 
-Most modern wallets estimate an appropriate fee rate based on how quickly you want confirmation. You can also check current fee rates directly on <a href="/observatory">The Observatory</a> or a <a href="https://mempool.space" target="_blank" rel="noopener noreferrer">block explorer</a> before sending.
+Most modern wallets estimate an appropriate fee rate based on how quickly you want confirmation. You can also check current fee rates directly on <a href="/observatory/heartbeat">The Observatory's Heartbeat</a> (or explore historical <a href="/observatory/charts/fees">Fee Charts</a>) before sending.
 
 Crucially, **fees are determined by a transaction's data size in virtual bytes (`vB`), not its bitcoin or dollar value**. Sending $1,000,000 from a single UTXO costs the exact same fee as sending $10 from a single UTXO, while spending dozens of tiny UTXOs costs much more because each input adds bytes to the transaction.
 

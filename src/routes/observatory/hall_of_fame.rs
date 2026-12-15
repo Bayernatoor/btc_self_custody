@@ -387,7 +387,7 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
     view! {
         <div
             id=entry.slug
-            class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/25 transition-all flex flex-col"
+            class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/25 transition-all flex flex-col scroll-mt-24"
             style=border_style
         >
             // Header: badge + date
@@ -460,6 +460,22 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
                             </svg>
                         </a>
                     }
+                })}
+
+                // Internal self-custody / advisory bridge for custody-critical incidents
+                {match entry.slug {
+                    "coldcard-seed-entropy-flaw" => Some(("Migration Guide", "/coldcard-migration")),
+                    "mt-gox-hack" | "mt-gox-bankruptcy" | "bitfinex-hack" | "ftx-collapse" => {
+                        Some(("Self-Custody Guides", "/guides"))
+                    }
+                    _ => None,
+                }.map(|(label, href)| view! {
+                    <a
+                        href=href
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] hover:text-white border border-[#f7931a]/35 hover:border-[#f7931a]/60 transition-colors"
+                    >
+                        {label}" \u{2192}"
+                    </a>
                 })}
             </div>
         </div>

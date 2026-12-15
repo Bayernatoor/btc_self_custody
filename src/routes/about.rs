@@ -349,8 +349,8 @@ pub fn AboutPage() -> impl IntoView {
                 >
                     <div class="flex items-center justify-between gap-2 mb-1">
                         <span class="text-[#f7931a] text-xs font-semibold uppercase tracking-widest">"Self-Custody"</span>
-                        <span class="text-[10px] font-medium uppercase tracking-wider text-[#ffce6b] bg-[#ffce6b]/10 border border-[#ffce6b]/25 rounded-full px-2 py-0.5">
-                            "Under Maintenance"
+                        <span class="text-[10px] font-medium uppercase tracking-wider text-emerald-300 bg-emerald-500/10 border border-emerald-400/25 rounded-full px-2 py-0.5">
+                            "Basic Live"
                         </span>
                     </div>
                     <div class="text-sm font-semibold text-white group-hover:text-[#f4a949] transition-colors">"Wallet Guides \u{2192}"</div>

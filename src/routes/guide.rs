@@ -263,12 +263,10 @@ fn render_under_construction(level: &'static GuideLevelDef) -> impl IntoView {
             </p>
             <div class="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
                 <a
-                    href=crate::extras::advisory::COLDCARD_ADVISORY_URL
-                    target="_blank"
-                    rel="noreferrer"
+                    href="/coldcard-migration"
                     class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-[#ffce6b] bg-[#ffce6b]/10 border border-[#ffce6b]/40 hover:bg-[#ffce6b]/20 transition-all duration-200"
                 >
-                    "Read Coinkite's advisory \u{2192}"
+                    "Read the COLDCARD migration guide \u{2192}"
                 </a>
                 <a
                     href="/guides/basic"

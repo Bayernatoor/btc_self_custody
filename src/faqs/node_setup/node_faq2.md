@@ -21,6 +21,6 @@ For a bit more money, you can get yourself a used Lenovo laptop or a Dell OptiPl
 That being said, if you're simply looking to get started, want to explore without spending too many sats, and run Bitcoin, then a Raspberry Pi can be a good way to start. Ultimately, it’s your node, so it’s your choice!
 
 In this section, to reduce trust, I’ve chosen to simply provide you with details of each 
-implementation and then point you to their resources. Who better to walk you through the process than the ones who created them!
+implementation and then point you to their resources. Who better to walk you through the process than the ones who created them! Before sizing your SSD, you can check the current full-chain disk footprint on the <a href="/observatory/chart/chain-size">Chain Size Growth</a> chart.
 
 Alright, let’s run through the different implementations so that you can make an informed choice.

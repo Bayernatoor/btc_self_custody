@@ -31,12 +31,12 @@ impl FAQ {
     }
 }
 
-/// Extract `#anchor` from a markdown title like `### [Question?](#anchor)`.
+/// Extract `#anchor` from a markdown title like `### [Question?](#anchor)`,
+/// safely handling parentheses inside the question text itself.
 fn extract_anchor(title: &str) -> Option<String> {
     title
-        .split('(')
-        .nth(1)
-        .and_then(|s| s.split(')').next())
+        .rsplit_once("](")
+        .and_then(|(_, rest)| rest.split(')').next())
         .filter(|a| a.starts_with('#'))
         .map(ToString::to_string)
 }
@@ -521,5 +521,30 @@ pub fn AccordionMenu(#[prop(optional)] faq_name: String) -> impl IntoView {
                 }}
             </Suspense>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_anchor;
+
+    #[test]
+    fn extract_anchor_handles_plain_and_parenthesized_faq_titles() {
+        assert_eq!(
+            extract_anchor(
+                "### [What are transaction fees?](#what-are-transaction-fees)"
+            )
+            .as_deref(),
+            Some("#what-are-transaction-fees")
+        );
+        assert_eq!(
+            extract_anchor("### [Why are there different Bitcoin address formats (`1...`, `3...`, `bc1q...`, `bc1p...`, `sp1q...`)?](#bitcoin-address-formats)").as_deref(),
+            Some("#bitcoin-address-formats")
+        );
+        assert_eq!(
+            extract_anchor("### [My transaction is stuck (RBF / CPFP)?](#stuck-transaction-rbf-cpfp)").as_deref(),
+            Some("#stuck-transaction-rbf-cpfp")
+        );
+        assert_eq!(extract_anchor("### Plain heading without link"), None);
     }
 }
