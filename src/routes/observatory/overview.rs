@@ -1643,7 +1643,6 @@ pub fn ObservatoryOverview() -> impl IntoView {
             title="The Bitcoin Observatory: Live Network Readings | We Hodl BTC"
             description="Live readings from an archival Bitcoin Core node: block height, recent blocks, next-block fee, mempool queue, 24-hour chain activity, difficulty adjustment, halving countdown, and recent notable transactions."
             url="https://www.wehodlbtc.com/observatory"
-            image="https://www.wehodlbtc.com/api/stats/og/network.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory"/>
         <StaticJsonLd doc=static_docs::OBSERVATORY/>
