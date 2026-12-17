@@ -580,8 +580,10 @@ runScenario('7. Long (20m) hidden tab spreads arrivals across actual window with
     assert(seg._blipsByTxid.size === 1200, `expected all 1200 hidden txs placed, got ${seg._blipsByTxid.size}`);
     const colHeights = Object.values(seg._colHeights);
     const maxColH = Math.max(...colHeights);
+    const avgColH = colHeights.reduce((a, b) => a + b, 0) / colHeights.length;
     const colsUsed = colHeights.length;
-    assert(colsUsed >= 250, `expected >=250 columns used across 20m gap, got ${colsUsed}`);
+    assert(colsUsed >= 90, `expected >=90 columns used across 20m gap at ~65px/col parity, got ${colsUsed}`);
+    assert(avgColH >= 38 && avgColH <= 85, `expected ~45-65px hidden density (no 20px flat shelf), got ${avgColH.toFixed(1)}px`);
     assert(maxColH < 140, `300s boundary tower formed! maxColH=${Math.round(maxColH)}px`);
 });
 
@@ -1802,7 +1804,9 @@ runScenario('19. Reveal return trickle (B2), multi-pending/post-slot sweep (B3),
 runScenario('20. Disconnected virtualX freeze, resync gap backfill & quiet recovery without empty voids', () => {
     const nowSec = Math.floor(Date.now() / 1000);
 
-    // 20a. Disconnected/syncing freezes virtualX; live mode paces adaptively (1.1 px/s quiet -> 5.0 px/s full).
+    // 20a. Disconnected/syncing freezes virtualX; live mode paces adaptively to snapshot
+    //      density (1.0 px/s quiet -> 2.4 px/s at 65px -> 10.0 px/s on heavy bursts) and
+    //      excludes pre-seam snapshot/carry columns from the tip average.
     resetState({ virtualX: 500, zoom: 1.0, height: 600, autoFollow: true, _v2ConnState: 'disconnected' });
     const s20 = state.getState();
     const seg20a = s20.timeline[s20.timeline.length - 1];
@@ -1816,16 +1820,29 @@ runScenario('20. Disconnected virtualX freeze, resync gap backfill & quiet recov
     assert(render.computeLiveAdvanceRate(s20, seg20a) === 0, 'rate must be 0 while SSE silent >90s');
     s20._lastSseEventTs = Date.now() / 1000;
 
-    // Quiet live tip (avgTipH = 0) -> 0.22 * 5.0 = 1.1 px/s.
+    // Quiet live tip (avgTipH = 0) -> 0.20 * 5.0 = 1.0 px/s.
     s20._v2ConnState = 'live';
     const quietRate = render.computeLiveAdvanceRate(s20, seg20a);
-    assert(Math.abs(quietRate - 1.1) < 1e-6, `quiet tip should pace 1.1 px/s, got ${quietRate}`);
+    assert(Math.abs(quietRate - 1.0) < 1e-6, `quiet tip should pace 1.0 px/s, got ${quietRate}`);
 
-    // Full live tip (avgTipH >= 65) -> full 5.0 px/s.
+    // Snapshot-parity tip (avgTipH = 65) -> 0.48 * 5.0 = 2.4 px/s.
     const baseTip = Math.floor(s20.virtualX / 5) * 5;
-    for (let tc = 0; tc < 5; tc++) seg20a._colHeights[baseTip - tc * 5] = 80;
-    const fullRate = render.computeLiveAdvanceRate(s20, seg20a);
-    assert(Math.abs(fullRate - 5.0) < 1e-6, `full tip should pace 5.0 px/s, got ${fullRate}`);
+    for (let tc = 0; tc < 5; tc++) seg20a._colHeights[baseTip - tc * 5] = 65;
+    const eqRate = render.computeLiveAdvanceRate(s20, seg20a);
+    assert(Math.abs(eqRate - 2.4) < 1e-6, `65px equilibrium tip should pace 2.4 px/s, got ${eqRate}`);
+
+    // Pre-seam exclusion: dense snapshot columns <= _snapshotTailX must NOT inflate fresh live tip rate.
+    seg20a._snapshotTailX = baseTip;
+    s20.virtualX = baseTip + 5.01;
+    const seamRate = render.computeLiveAdvanceRate(s20, seg20a);
+    assert(Math.abs(seamRate - 1.0) < 1e-6, `fresh post-snapshot seam must start at 1.0 px/s, got ${seamRate}`);
+    seg20a._snapshotTailX = undefined;
+    s20.virtualX = baseTip;
+
+    // Heavy burst tip (avgTipH >= 140) -> full 2.0x = 10.0 px/s.
+    for (let tc = 0; tc < 5; tc++) seg20a._colHeights[baseTip - tc * 5] = 140;
+    const burstRate = render.computeLiveAdvanceRate(s20, seg20a);
+    assert(Math.abs(burstRate - 10.0) < 1e-6, `heavy burst tip should pace 10.0 px/s, got ${burstRate}`);
 
     // 20b. isResync with >100 newTxs backfills directly after the last real brick column
     //      in chronological first_seen order instead of stranding a gap + detached right island.
@@ -3783,6 +3800,1115 @@ runScenario('38. Back-to-back pending blocks report full remaining mempool and c
     // 60 - 10 (B1) - 5 (B2) + 1 (gap) = 46 remaining
     assert(sInst._announcement && sInst._announcement.subtitle.includes('46 remaining'),
         `38b: instant banner must show full 46 remaining (not 1 remaining), got "${sInst._announcement && sInst._announcement.subtitle}"`);
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 39: Chronological rate-modulated skyline across snapshot, carry,
+//              resync, hidden-tab drain, and calm live streaming (0 inversions)
+// ---------------------------------------------------------------------------
+runScenario('39. Chronological rate-modulated skyline preserves 25-tx & same-second peel chains across snapshot, carry, resync, drain, and live', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    resetState({
+        virtualX: 500,
+        zoom: 1.5,
+        width: 1440,
+        height: 800,
+        autoFollow: true,
+        _revealEnabled: false,
+        lastBlockTime: nowSec - 300,
+    });
+    const s = state.getState();
+    const prevBlk = timeline.createBlockSegment({
+        hash: 'c0'.repeat(32),
+        height: 979700,
+        timestamp: nowSec - 300,
+        tx_count: 3000,
+        total_fees: 3000000,
+        size: 1400000,
+        weight: 3900000,
+        inter_block_seconds: 600,
+    }, 0);
+    const liveSeg = timeline.createFlatlineSegment(prevBlk.x_end, null);
+    s.timeline = [prevBlk, liveSeg];
+    s.virtualX = prevBlk.x_end;
+
+    // 39a. 6,000-tx snapshot: 300 unknown first_seen=0 + calm history + 600-tx 2s burst +
+    //      25-tx peel chain (10s spacing) + 10-tx same-second chain with descending txids.
+    const tuples = [];
+    for (let u = 0; u < 300; u++) {
+        tuples.push([txid(800000 + u), 0, 200, 180, 50000, 0, '', 0]);
+    }
+    const baseTs = nowSec - 3600;
+    for (let i = 0; i < 2400; i++) {
+        tuples.push([txid(810000 + i), baseTs + Math.floor(i * 1.1), 200, 180, 50000, 0, '', 0]);
+    }
+    // Sudden 600-tx burst inside 2 seconds
+    const burstIds = [];
+    const burstTs = baseTs + 2650;
+    for (let b = 0; b < 600; b++) {
+        const bid = txid(820000 + b);
+        burstIds.push(bid);
+        tuples.push([bid, burstTs + Math.floor(b / 300), 500, 180, 50000, 0, '', 0]);
+    }
+    // Calm post-burst stretch with embedded 25-tx peel chain (10s apart)
+    const peelIds = [];
+    let nextPeelTs = burstTs + 10;
+    for (let k = 0; k < 2400; k++) {
+        const ts = burstTs + 5 + Math.floor(k * 0.35);
+        const tid = txid(830000 + k);
+        if (peelIds.length < 25 && ts >= nextPeelTs) {
+            peelIds.push(tid);
+            nextPeelTs = ts + 10;
+        }
+        tuples.push([tid, ts, 300, 180, 50000, 0, '', 0]);
+    }
+    // 10-tx same-second peel chain with strictly DESCENDING hex txids (already in server admission order)
+    const sameSecIds = [];
+    const sameSecTs = nowSec - 5;
+    for (let ss = 0; ss < 10; ss++) {
+        const sid = 'ff' + (99999 - ss).toString(16).padStart(62, '0');
+        sameSecIds.push(sid);
+        tuples.push([sid, sameSecTs, 150, 140, 25000, 0, '', 0]);
+    }
+
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: tuples,
+        recent_blocks: [],
+        pending_blocks: [],
+        recent_confirmations: [],
+        coverage: { status: 'complete' },
+    }), false);
+    drainRafs();
+
+    // Verify 0 global chronological inversions on known timestamps and unknown prefix left of known
+    let maxUnknownGx = -Infinity;
+    let minKnownGx = Infinity;
+    let prevKnownTs = 0;
+    let maxGxPrevTs = -Infinity;
+    let maxGxCurTs = -Infinity;
+    let globalTsInv = 0;
+    for (const tup of tuples) {
+        const bl = liveSeg._blipsByTxid.get(tup[0]);
+        assert(bl, `39a: missing brick for ${tup[0]}`);
+        if (tup[1] === 0) {
+            if (bl.gridX > maxUnknownGx) maxUnknownGx = bl.gridX;
+        } else {
+            if (bl.gridX < minKnownGx) minKnownGx = bl.gridX;
+            if (tup[1] > prevKnownTs) {
+                maxGxPrevTs = Math.max(maxGxPrevTs, maxGxCurTs);
+                prevKnownTs = tup[1];
+            }
+            if (bl.gridX < maxGxPrevTs) globalTsInv++;
+            if (bl.gridX > maxGxCurTs) maxGxCurTs = bl.gridX;
+        }
+    }
+    assert(maxUnknownGx < minKnownGx,
+        `39a: unknown-time prefix (max=${maxUnknownGx}) must sit strictly left of known-time bricks (min=${minKnownGx})`);
+    assert(globalTsInv === 0, `39a: expected 0 chronological snapshot inversions, got ${globalTsInv}`);
+
+    // Verify 25-tx peel chain & 10-tx same-second chain are strictly monotonic left-to-right
+    // (and bottom-to-top inside any shared column, matching live gravity).
+    for (let p = 1; p < peelIds.length; p++) {
+        const prevB = liveSeg._blipsByTxid.get(peelIds[p - 1]);
+        const curB = liveSeg._blipsByTxid.get(peelIds[p]);
+        assert(prevB.gridX < curB.gridX || (prevB.gridX === curB.gridX && prevB.stackY < curB.stackY),
+            `39a: peel hop ${p - 1}->${p} inverted! parent=(${prevB.gridX},${prevB.stackY}) vs child=(${curB.gridX},${curB.stackY})`);
+    }
+    for (let p = 1; p < sameSecIds.length; p++) {
+        const prevB = liveSeg._blipsByTxid.get(sameSecIds[p - 1]);
+        const curB = liveSeg._blipsByTxid.get(sameSecIds[p]);
+        assert(prevB.gridX < curB.gridX || (prevB.gridX === curB.gridX && prevB.stackY < curB.stackY),
+            `39a: same-second hop ${p - 1}->${p} inverted! parent=(${prevB.gridX},${prevB.stackY}) vs child=(${curB.gridX},${curB.stackY})`);
+    }
+
+    // Verify organic skyline (not flat wall), bounded <= 165px, burst ridge rises above calm baseline, 0 gaps
+    const colXs = Object.keys(liveSeg._colHeights).map(Number).sort((a, b) => a - b);
+    const colHs = colXs.map((x) => liveSeg._colHeights[x]);
+    const meanH = colHs.reduce((a, b) => a + b, 0) / colHs.length;
+    const stdH = Math.sqrt(colHs.reduce((a, b) => a + (b - meanH) ** 2, 0) / colHs.length);
+    const maxH = Math.max(...colHs);
+    let maxGapPx = 0;
+    for (let ci = 1; ci < colXs.length; ci++) {
+        maxGapPx = Math.max(maxGapPx, colXs[ci] - colXs[ci - 1] - 5);
+    }
+    assert(stdH >= 12, `39a: skyline too flat! stdH=${stdH.toFixed(1)}px`);
+    assert(maxH <= 165, `39a: skyline exceeded cap! maxH=${maxH.toFixed(1)}px`);
+    assert(maxGapPx === 0, `39a: unexpected pinhole gap in dense snapshot: maxGapPx=${maxGapPx}px`);
+
+    // Burst columns must rise taller than surrounding calm columns
+    const burstLoGx = liveSeg._blipsByTxid.get(burstIds[0]).gridX;
+    const burstHiGx = liveSeg._blipsByTxid.get(burstIds[burstIds.length - 1]).gridX;
+    const burstCols = colXs.filter((x) => x >= burstLoGx && x <= burstHiGx);
+    const calmPreCols = colXs.filter((x) => x >= burstLoGx - 250 && x < burstLoGx - 20);
+    const burstAvg = burstCols.reduce((a, x) => a + liveSeg._colHeights[x], 0) / Math.max(1, burstCols.length);
+    const calmAvg = calmPreCols.reduce((a, x) => a + liveSeg._colHeights[x], 0) / Math.max(1, calmPreCols.length);
+    assert(burstAvg > calmAvg * 1.15,
+        `39a: burst ridge (${burstAvg.toFixed(1)}px) should rise above calm baseline (${calmAvg.toFixed(1)}px)`);
+
+    // 39b. Snapshot-to-live seam (`_snapshotTailX`) + fast 1-2s live peel chain (`flushTxBatch`)
+    assert(typeof liveSeg._snapshotTailX === 'number' && liveSeg._snapshotTailX >= colXs[colXs.length - 1],
+        `39b: _snapshotTailX (${liveSeg._snapshotTailX}) must cover rightmost snapshot brick (${colXs[colXs.length - 1]})`);
+    const livePeelIds = [];
+    for (let lp = 0; lp < 10; lp++) {
+        s.virtualX += 5; // 1 second between hops
+        const lid = 'ee' + (9999 - lp).toString(16).padStart(62, '0');
+        livePeelIds.push(lid);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: lid, first_seen: nowSec + 1 + lp }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'tx_details',
+            tx: [lid, nowSec + 1 + lp, 250, 150, 40000, 0, '', 0],
+        }));
+        sse.flushTxBatch(Date.now() + 200);
+        const lb = liveSeg._blipsByTxid.get(lid);
+        assert(lb && lb.gridX >= liveSeg._snapshotTailX + 5,
+            `39b: live arrival bled into snapshot tail! gx=${lb && lb.gridX}, tail=${liveSeg._snapshotTailX}`);
+    }
+    for (let lp = 1; lp < livePeelIds.length; lp++) {
+        const pB = liveSeg._blipsByTxid.get(livePeelIds[lp - 1]);
+        const cB = liveSeg._blipsByTxid.get(livePeelIds[lp]);
+        assert(pB.gridX < cB.gridX,
+            `39b: calm live peel hop ${lp - 1}->${lp} did not advance strictly! ${pB.gridX} -> ${cB.gridX}`);
+    }
+
+    // 39c. Post-block carry (`placeCarriedLeftovers`) preserves 25-tx peel chain AND same-second chain order
+    const H_CARRY = 'c1'.repeat(32);
+    const minedUnrelated = tuples.slice(300, 450).map((t) => t[0]);
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: H_CARRY, observed_at: nowSec + 20 }));
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_inclusion', hash: H_CARRY, height: 979701, confirmed_txids: minedUnrelated }));
+    sse.hbV2ApplyEffect(JSON.stringify({
+        type: 'block_details', hash: H_CARRY, height: 979701, timestamp: nowSec + 20,
+        tx_count: 3200, total_fees: 3500000, size: 1450000, weight: 3950000, observed_at: nowSec + 20,
+    }));
+    drainRafs();
+    const carriedSeg = s.timeline[s.timeline.length - 1];
+    for (let p = 1; p < peelIds.length; p++) {
+        const pB = carriedSeg._blipsByTxid.get(peelIds[p - 1]);
+        const cB = carriedSeg._blipsByTxid.get(peelIds[p]);
+        assert(pB && cB && (pB.gridX < cB.gridX || (pB.gridX === cB.gridX && pB.stackY < cB.stackY)),
+            `39c: carried 25-tx peel hop ${p - 1}->${p} inverted! (${pB && pB.gridX},${pB && pB.stackY}) vs (${cB && cB.gridX},${cB && cB.stackY})`);
+    }
+    for (let p = 1; p < sameSecIds.length; p++) {
+        const pB = carriedSeg._blipsByTxid.get(sameSecIds[p - 1]);
+        const cB = carriedSeg._blipsByTxid.get(sameSecIds[p]);
+        assert(pB && cB && (pB.gridX < cB.gridX || (pB.gridX === cB.gridX && pB.stackY < cB.stackY)),
+            `39c: carried same-second hop ${p - 1}->${p} inverted! (${pB && pB.gridX},${pB && pB.stackY}) vs (${cB && cB.gridX},${cB && cB.stackY})`);
+    }
+    for (let lp = 1; lp < livePeelIds.length; lp++) {
+        const pB = carriedSeg._blipsByTxid.get(livePeelIds[lp - 1]);
+        const cB = carriedSeg._blipsByTxid.get(livePeelIds[lp]);
+        assert(pB && cB && (pB.gridX < cB.gridX || (pB.gridX === cB.gridX && pB.stackY < cB.stackY)),
+            `39c: carried live peel hop ${lp - 1}->${lp} inverted! (${pB && pB.gridX},${pB && pB.stackY}) vs (${cB && cB.gridX},${cB && cB.stackY})`);
+    }
+
+    // 39d. Hidden-tab gap drain preserves 10-tx peel chain with 0 inversions
+    const drainStart = s.virtualX + 5;
+    s.virtualX = drainStart + 200;
+    document.hidden = true;
+    const hiddenPeel = [];
+    for (let hp = 0; hp < 10; hp++) {
+        const hid = 'dd' + (9999 - hp).toString(16).padStart(62, '0');
+        hiddenPeel.push(hid);
+        const hts = nowSec + 25 + Math.floor(hp / 2); // pairs sharing same second
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: hid, first_seen: hts }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [hid, hts, 300, 180, 50000, 0, '', 0] }));
+    }
+    document.hidden = false;
+    sse.drainHiddenTxsAcrossGap(drainStart, s.virtualX - 5, nowSec + 22, nowSec + 35);
+    for (let hp = 1; hp < hiddenPeel.length; hp++) {
+        const pB = carriedSeg._blipsByTxid.get(hiddenPeel[hp - 1]);
+        const cB = carriedSeg._blipsByTxid.get(hiddenPeel[hp]);
+        assert(pB && cB && pB.gridX <= cB.gridX,
+            `39d: hidden-tab drain peel hop ${hp - 1}->${hp} inverted! ${pB && pB.gridX} > ${cB && cB.gridX}`);
+    }
+
+    // 39e. Tiny mempool (25 txs, 240s wait) with ancient 10-day outlier does not carve a 1,000px desert
+    resetState({
+        virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 240,
+    });
+    const sTiny = state.getState();
+    const tinyTuples = [[txid(890000), nowSec - 864000, 100, 180, 10000, 0, '', 0]];
+    for (let t = 1; t < 25; t++) {
+        tinyTuples.push([txid(890000 + t), nowSec - 240 + t * 9, 200, 180, 50000, 0, '', 0]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: tinyTuples, recent_blocks: [], pending_blocks: [],
+        recent_confirmations: [], coverage: { status: 'complete' },
+    }), false);
+    drainRafs();
+    const tinySeg = sTiny.timeline[sTiny.timeline.length - 1];
+    const tinyXs = tinyTuples.map((t) => tinySeg._blipsByTxid.get(t[0]).gridX);
+    for (let t = 1; t < tinyXs.length; t++) {
+        assert(tinyXs[t - 1] <= tinyXs[t], `39e: tiny mempool inverted at ${t}: ${tinyXs[t - 1]} > ${tinyXs[t]}`);
+    }
+    assert(tinyXs[1] - tinyXs[0] < 400,
+        `39e: ancient outlier carved huge desert! gap=${tinyXs[1] - tinyXs[0]}px`);
+
+    // 39f. Consecutive giant ~51px bricks (66,050 vB burst) in a dense mempool can stack across
+    //      1/2/3 levels without clamping into a binary 1-or-2 comb or exceeding softMaxStack + 5px.
+    resetState({
+        virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+        autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+    });
+    const sGiant = state.getState();
+    const giantTuples = [];
+    for (let g = 0; g < 1500; g++) {
+        giantTuples.push([txid(895000 + g), nowSec - 3000 + g, 200, 180, 50000, 0, '', 0]);
+    }
+    const giantIds = [];
+    for (let g = 0; g < 180; g++) {
+        const gid = txid(896000 + g);
+        giantIds.push(gid);
+        giantTuples.push([gid, nowSec - 1500 + Math.floor(g / 2), 7926, 66050, 546, 0, '', 0]);
+    }
+    for (let g = 0; g < 1500; g++) {
+        giantTuples.push([txid(897000 + g), nowSec - 1400 + g, 200, 180, 50000, 0, '', 0]);
+    }
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: giantTuples, recent_blocks: [], pending_blocks: [],
+        recent_confirmations: [], coverage: { status: 'complete' },
+    }), false);
+    drainRafs();
+    const gSeg = sGiant.timeline[sGiant.timeline.length - 1];
+    const gCounts = new Map();
+    let gMaxH = 0;
+    for (let g = 0; g < giantIds.length; g++) {
+        const gb = gSeg._blipsByTxid.get(giantIds[g]);
+        assert(gb, `39f: missing giant brick ${g}`);
+        if (g > 0) {
+            const pb = gSeg._blipsByTxid.get(giantIds[g - 1]);
+            assert(pb.gridX < gb.gridX || (pb.gridX === gb.gridX && pb.stackY < gb.stackY),
+                `39f: giant brick ${g - 1}->${g} inverted`);
+        }
+        gCounts.set(gb.gridX, (gCounts.get(gb.gridX) || 0) + 1);
+        const ch = gSeg._colHeights[gb.gridX] || 0;
+        if (ch > gMaxH) gMaxH = ch;
+    }
+    let hasTriple = false;
+    gCounts.forEach((cnt) => { if (cnt >= 3) hasTriple = true; });
+    assert(hasTriple, '39f: burst of giant 66k vB bricks should reach 3-brick stacks instead of binary 1-or-2 comb');
+    assert(gMaxH <= 165, `39f: giant brick cluster exceeded safe cap! maxH=${gMaxH.toFixed(1)}px`);
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 40: Adversarial soak & edge-case hardening (water-fill conservation,
+// sparse-time tail cap, reorg/fractional anchor alignment, deferred-detail
+// cascade, sustained 25-55 tx/s calm live, mid-snapshot harvest, staged shift)
+// ---------------------------------------------------------------------------
+runScenario('40. Adversarial overnight-soak hardening (water-fill, sparse cap, reorg/grid anchors, deferred spill, live flood, staged shift)', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 40a. Water-fill mass conservation on short mobile-landscape viewport (height=240, softMax=84),
+    //      ultra-short viewport (height=100, softMax=35), NaN/0 height sanitization, and dense n < zoneCols.
+    {
+        const nShort = 12000;
+        const itemsShort = [];
+        const heightsShort = new Float32Array(nShort);
+        for (let i = 0; i < nShort; i++) {
+            itemsShort.push({ first_seen: 0 });
+            heightsShort[i] = 5.0;
+        }
+        const colsShort = sse.planOrderedSkylineColumns(itemsShort, heightsShort, nShort, 924, 84);
+        const hByCol = new Float64Array(924);
+        for (let i = 0; i < nShort; i++) {
+            if (i > 0) assert(colsShort[i] >= colsShort[i - 1], `40a: inverted at ${i}`);
+            hByCol[colsShort[i]] += heightsShort[i];
+        }
+        let maxShortH = 0;
+        for (let c = 0; c < 924; c++) if (hByCol[c] > maxShortH) maxShortH = hByCol[c];
+        assert(maxShortH <= 95, `40a: water-fill mass loss piled onto last col! maxH=${maxShortH.toFixed(1)}px`);
+
+        // Ultra-short viewport (softMax=35) + NaN height sanitization
+        const nanItems = [{ first_seen: nowSec - 10 }, { first_seen: nowSec - 8 }, { first_seen: nowSec - 6 }, { first_seen: nowSec - 4 }, { first_seen: nowSec - 2 }];
+        const nanHeights = new Float32Array([5, NaN, 0, -3, 5]);
+        const nanCols = sse.planOrderedSkylineColumns(nanItems, nanHeights, 5, 5, 35);
+        assert(nanCols[4] > nanCols[0], `40a: NaN/0 heights collapsed all items to col 0: [${Array.from(nanCols)}]`);
+
+        // Dense n < zoneCols (50 giant 44px bricks across 97 cols -> avgH=22.7 >= 12) must spread across zone, no 235px dead void
+        const gItems = [];
+        const gHeights = new Float32Array(50);
+        for (let i = 0; i < 50; i++) {
+            gItems.push({ first_seen: nowSec - 100 + i * 2 });
+            gHeights[i] = 44;
+        }
+        const gCols = sse.planOrderedSkylineColumns(gItems, gHeights, 50, 97, 160);
+        assert(gCols[49] >= 85, `40a: n < zoneCols left huge dead right-edge void! lastCol=${gCols[49]}/96`);
+    }
+
+    // 40b. Sparse-time right-edge burst & skewed outlier never build 1,200px last-col skyscraper
+    {
+        // Case 1: 1 tx 400s ago + 200 fresh txs
+        const skewItems = [{ first_seen: nowSec - 400 }];
+        const skewH = new Float32Array(201);
+        skewH[0] = 6;
+        for (let i = 1; i <= 200; i++) {
+            skewItems.push({ first_seen: nowSec - 2 + Math.floor(i / 100) });
+            skewH[i] = 6;
+        }
+        const skewCols = sse.planOrderedSkylineColumns(skewItems, skewH, 201, 297, 160);
+        const sColH = new Float64Array(297);
+        for (let i = 0; i < 201; i++) {
+            if (i > 0) assert(skewCols[i] >= skewCols[i - 1], `40b1: inverted at ${i}`);
+            sColH[skewCols[i]] += skewH[i];
+        }
+        const skewMaxH = Math.max(...sColH);
+        assert(skewMaxH <= 165, `40b1: skewed sparse outlier built skyscraper! maxH=${skewMaxH.toFixed(1)}px`);
+        assert((skewCols[1] - skewCols[0]) * 5 < 400,
+            `40b1: skewed 400s outlier carved huge desert! gap=${(skewCols[1] - skewCols[0]) * 5}px`);
+
+        // Case 2: 20 quiet txs over 298s + 200-tx burst in final 2s
+        const burstItems = [];
+        const burstH = new Float32Array(220);
+        for (let i = 0; i < 20; i++) {
+            burstItems.push({ first_seen: nowSec - 300 + i * 15 });
+            burstH[i] = 6;
+        }
+        for (let i = 0; i < 200; i++) {
+            burstItems.push({ first_seen: nowSec - 2 + Math.floor(i / 100) });
+            burstH[20 + i] = 6;
+        }
+        const burstCols = sse.planOrderedSkylineColumns(burstItems, burstH, 220, 297, 160);
+        const bColH = new Float64Array(297);
+        for (let i = 0; i < 220; i++) {
+            if (i > 0) assert(burstCols[i] >= burstCols[i - 1], `40b2: inverted at ${i}`);
+            bColH[burstCols[i]] += burstH[i];
+        }
+        const burstMaxH = Math.max(...bColH);
+        assert(burstMaxH <= 165, `40b2: sparse-time tail burst built skyscraper! maxH=${burstMaxH.toFixed(1)}px`);
+    }
+
+    // 40c. Fractional compressSealedFlatline keeps _carryEndX/_snapshotTailX on 5px grid,
+    //      reorg (block_disconnected) never resurrects stale _snapshotTailX, and anchor===0 is honored
+    {
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 123,
+        });
+        const s = state.getState();
+        const prevBlk = timeline.createBlockSegment({
+            hash: 'd0'.repeat(32), height: 979800, timestamp: nowSec - 123,
+            tx_count: 2500, total_fees: 2500000, size: 1200000, weight: 3500000, inter_block_seconds: 600,
+        }, 0);
+        const seg0 = timeline.createFlatlineSegment(prevBlk.x_end, null);
+        s.timeline = [prevBlk, seg0];
+        s.virtualX = prevBlk.x_end;
+
+        const snapTups = [];
+        for (let i = 0; i < 2000; i++) {
+            snapTups.push([txid(910000 + i), nowSec - 300 + Math.floor(i / 10), 300, 200, 50000, 0, '', 0]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: snapTups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        const origSnapTail = seg0._snapshotTailX;
+        assert(typeof origSnapTail === 'number' && origSnapTail % 5 === 0, `40c: snapTail must be 5px-aligned, got ${origSnapTail}`);
+
+        // Mine block confirming 1,800 txs (inter_block_seconds = 123 -> fractional flatline width 28.45px)
+        const H_REORG = 'd1'.repeat(32);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: H_REORG, observed_at: nowSec }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_inclusion', hash: H_REORG, height: 979801, confirmed_txids: snapTups.slice(0, 1800).map((t) => t[0]) }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: H_REORG, height: 979801, timestamp: nowSec,
+            tx_count: 1800, total_fees: 2000000, size: 1000000, weight: 3000000, observed_at: nowSec,
+        }));
+        drainRafs();
+        const postBlkSeg = s.timeline[s.timeline.length - 1];
+        assert(typeof postBlkSeg._carryEndX === 'number' && postBlkSeg._carryEndX % 5 === 0,
+            `40c: _carryEndX after fractional compress must stay 5px-aligned, got ${postBlkSeg._carryEndX}`);
+        assert(seg0._snapshotTailX === undefined,
+            `40c: compressSealedFlatline must clear preFlatline._snapshotTailX, got ${seg0._snapshotTailX}`);
+
+        // Reorg that block: merged segment must NOT resurrect stale pre-compression origSnapTail!
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_disconnected', hash: H_REORG }));
+        const merged = s.timeline[s.timeline.length - 1];
+        assert(merged._snapshotTailX === undefined || merged._snapshotTailX <= s.virtualX,
+            `40c: reorg resurrected stale _snapshotTailX=${merged._snapshotTailX} ahead of virtualX=${s.virtualX}`);
+        assert(merged._carryEndX === undefined || merged._carryEndX % 5 === 0,
+            `40c: merged _carryEndX must be 5px-aligned, got ${merged._carryEndX}`);
+
+        // Advance 60s (300px) and drop a 40-tx live burst -> must stay on 5px grid & never skyscraper
+        s.virtualX += 300;
+        for (let b = 0; b < 40; b++) {
+            const bid = txid(915000 + b);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: bid, first_seen: nowSec + 60 }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [bid, nowSec + 60, 500, 700, 50000, 0, '', 0] }));
+        }
+        sse.flushTxBatch(Date.now() + 200);
+        let maxBurstH = 0;
+        for (const [gx, col] of merged._colBlips.entries()) {
+            assert(Math.abs(gx % 5) < 1e-9, `40c: fractional gridX=${gx} breaks hit-testing!`);
+            const h = merged._colHeights[gx] || 0;
+            if (h > maxBurstH) maxBurstH = h;
+        }
+        assert(maxBurstH <= 185, `40c: post-reorg burst built skyscraper! maxH=${maxBurstH.toFixed(1)}px`);
+
+        // _snapshotTailX === 0 must not be treated as falsy
+        resetState({ virtualX: 10, width: 800, height: 600 });
+        const sZero = state.getState();
+        const segZero = sZero.timeline[0];
+        segZero.x_start = 0;
+        segZero._snapshotTailX = 0;
+        const zId = txid(916001);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: zId, first_seen: nowSec }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [zId, nowSec, 300, 200, 10000, 0, '', 0] }));
+        sse.flushTxBatch(Date.now() + 200);
+        const zB = segZero._blipsByTxid.get(zId);
+        assert(zB && zB.gridX >= 5, `40c: _snapshotTailX=0 treated as falsy! live brick landed at gx=${zB && zB.gridX}`);
+    }
+
+    // 40d. Deferred tx_details upgrade cascade during chunked snapshot never piles onto usableCols - 1
+    {
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 120,
+        });
+        const s = state.getState();
+        const tups = [];
+        for (let i = 0; i < 4500; i++) {
+            const isTail = i >= 4420;
+            tups.push([txid(920000 + i), nowSec - 120 + Math.floor(i / 40), isTail ? null : 200, isTail ? null : 180, 50000, 0, '', 0]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: tups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        // Before chunk 1 runs, upgrade all 80 tail pending txs to 38k vB (~44px) inscriptions!
+        for (let i = 4420; i < 4500; i++) {
+            sse.hbV2ApplyEffect(JSON.stringify({
+                type: 'tx_details',
+                tx: [txid(920000 + i), nowSec - 10, 5000, 38000, 546, 0, '', 0],
+            }));
+        }
+        drainRafs();
+        const seg = s.timeline[s.timeline.length - 1];
+        let maxDefH = 0;
+        let maxDefGx = -Infinity;
+        for (const ck of Object.keys(seg._colHeights)) {
+            const gx = Number(ck);
+            const h = seg._colHeights[ck];
+            if (h > maxDefH) maxDefH = h;
+            if (gx > maxDefGx) maxDefGx = gx;
+        }
+        assert(maxDefH <= 190, `40d: deferred tx_details upgrade cascaded into skyscraper! maxH=${maxDefH.toFixed(1)}px`);
+        assert(s.virtualX >= maxDefGx + 5, `40d: virtualX (${s.virtualX}) must cover grown tail (${maxDefGx})`);
+        for (let i = 4421; i < 4500; i++) {
+            const pB = seg._blipsByTxid.get(txid(920000 + i - 1));
+            const cB = seg._blipsByTxid.get(txid(920000 + i));
+            assert(pB && cB && (pB.gridX < cB.gridX || (pB.gridX === cB.gridX && pB.stackY < cB.stackY)),
+                `40d: deferred cascade inverted ${i - 1}->${i}`);
+        }
+    }
+
+    // 40e. Sustained 25 tx/s & 55 tx/s calm live traffic + revealTrickle keep 0 inversions & organic skyline
+    {
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 30,
+            _lastRawFrameDt: 0.016,
+        });
+        const s = state.getState();
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const ids25 = [];
+        const dt = 1 / 60;
+        let acc = 0;
+        for (let f = 0; f < 60 * 15; f++) {
+            const rate = render.computeLiveAdvanceRate(s, seg);
+            s.virtualX += dt * rate;
+            acc += 25 * dt;
+            while (acc >= 1) {
+                acc -= 1;
+                const id = txid(930000 + ids25.length);
+                ids25.push(id);
+                sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: nowSec + Math.floor(f / 60) }));
+                sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, nowSec + Math.floor(f / 60), 450, 450, 50000, 0, '', 0] }));
+            }
+            sse.flushTxBatch();
+        }
+        // Drain any tail queued bricks with smooth virtualX ticks
+        for (let f = 0; f < 360 && s._txBatchQueue.size > 0; f++) {
+            s.virtualX += dt * render.computeLiveAdvanceRate(s, seg);
+            sse.flushTxBatch();
+        }
+        assert(s._txBatchQueue.size === 0, `40e: 25 tx/s queue did not drain (${s._txBatchQueue.size} left)`);
+        let inv25 = 0;
+        for (let i = 1; i < ids25.length; i++) {
+            const pB = seg._blipsByTxid.get(ids25[i - 1]);
+            const cB = seg._blipsByTxid.get(ids25[i]);
+            if (pB.gridX > cB.gridX || (pB.gridX === cB.gridX && pB.stackY >= cB.stackY)) inv25++;
+        }
+        const hs25 = Object.values(seg._colHeights).filter((h) => h > 0);
+        const mean25 = hs25.reduce((a, b) => a + b, 0) / hs25.length;
+        const std25 = Math.sqrt(hs25.reduce((a, b) => a + (b - mean25) ** 2, 0) / hs25.length);
+        const max25 = Math.max(...hs25);
+        assert(inv25 === 0, `40e: 25 tx/s calm live had ${inv25} chronological inversions!`);
+        assert(std25 >= 10, `40e: 25 tx/s calm live flattened into tabletop! stdH=${std25.toFixed(1)}px`);
+        assert(max25 <= 155, `40e: 25 tx/s calm live exceeded cap! maxH=${max25.toFixed(1)}px`);
+
+        // 55 tx/s heavy flood (700 vB) must never exceed 185px skyscraper cap
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 30,
+            _lastRawFrameDt: 0.016,
+        });
+        const s55 = state.getState();
+        const seg55 = s55.timeline[0];
+        seg55.x_start = 0;
+        let acc55 = 0;
+        let n55 = 0;
+        for (let f = 0; f < 60 * 15; f++) {
+            s55.virtualX += dt * render.computeLiveAdvanceRate(s55, seg55);
+            acc55 += 55 * dt;
+            while (acc55 >= 1) {
+                acc55 -= 1;
+                const id = txid(935000 + n55++);
+                sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: nowSec + Math.floor(f / 60) }));
+                sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, nowSec + Math.floor(f / 60), 700, 700, 50000, 0, '', 0] }));
+            }
+            sse.flushTxBatch();
+        }
+        const max55 = Math.max(0, ...Object.values(seg55._colHeights));
+        assert(max55 <= 185, `40e: 55 tx/s live flood built skyscraper! maxH=${max55.toFixed(1)}px`);
+
+        // revealTrickle with 120 queued bricks keeps 0 backward inversions
+        resetState({
+            virtualX: 605, zoom: 1.5, width: 1440, height: 600,
+            autoFollow: true, _revealEnabled: true, lastBlockTime: nowSec - 5,
+            _lastRawFrameDt: 0.016,
+        });
+        const sTr = state.getState();
+        const segTr = sTr.timeline[0];
+        segTr.x_start = 0;
+        segTr._carryEndX = 600;
+        sTr._reveal = { phase: 'return', start: nowSec, entryZoom: 1.5, fitZoom: 0.2 };
+        sTr._postRevealTrickleUntil = nowSec + 2.5;
+        const trIds = [];
+        for (let i = 0; i < 120; i++) {
+            const id = txid(939000 + i);
+            trIds.push(id);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: nowSec }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, nowSec, 400, 200, 50000, 0, '', 0] }));
+        }
+        for (let f = 0; f < 600 && sTr._txBatchQueue.size > 0; f++) {
+            sTr.virtualX += dt * render.computeLiveAdvanceRate(sTr, segTr);
+            sse.flushTxBatch();
+        }
+        assert(sTr._txBatchQueue.size === 0, `40e: revealTrickle failed to drain (${sTr._txBatchQueue.size} left)`);
+        for (let i = 1; i < trIds.length; i++) {
+            const pB = segTr._blipsByTxid.get(trIds[i - 1]);
+            const cB = segTr._blipsByTxid.get(trIds[i]);
+            assert(pB.gridX < cB.gridX || (pB.gridX === cB.gridX && pB.stackY < cB.stackY),
+                `40e: revealTrickle scattered backward at ${i - 1}->${i}: (${pB.gridX},${pB.stackY}) vs (${cB.gridX},${cB.stackY})`);
+        }
+
+        // forwardFirst exhausts rightward room (+10px at 495) before jumping backward (-5px at 480)
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 600,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+        });
+        const sFwd = state.getState();
+        const segFwd = sFwd.timeline[0];
+        segFwd.x_start = 0;
+        segFwd._colHeights[485] = 140;
+        segFwd._colHeights[490] = 140;
+        // 495 is empty (to the right of prefGx=485); 480 is empty (to the left)
+        const fwdTs = (Date.now() / 1000) - 3.0;
+        for (let i = 0; i < 10; i++) {
+            const id = txid(939500 + i);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: fwdTs }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, fwdTs, 400, 200, 50000, 0, '', 0] }));
+        }
+        sse.flushTxBatch(Date.now() + 200);
+        const placedRight = (segFwd._colHeights[495] || 0) > 0;
+        assert(placedRight && (segFwd._colHeights[480] || 0) === 0,
+            `40e: forwardFirst jumped backward to 480 (${segFwd._colHeights[480] || 0}px) instead of using empty rightward col 495 (${segFwd._colHeights[495] || 0}px)!`);
+    }
+
+    // 40f. Mid-snapshot block harvest preserves sItem.orderSeq AND hidden-tab drain preserves
+    //      same-second peel order straddling _txBatchQueue -> _hiddenTxMap
+    {
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+        });
+        const s = state.getState();
+        const tups = [];
+        for (let i = 0; i < 4500; i++) {
+            tups.push([txid(940000 + i), nowSec - 60 + Math.floor(i / 80), 200, 180, 50000, 0, '', 0]);
+        }
+        const snapParent = 'fe' + '1'.padStart(62, '0');
+        tups.push([snapParent, nowSec, 200, 180, 50000, 0, '', 0]);
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: tups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        // Do NOT drain chunk 1 yet: live same-second child arrives first, then block mines!
+        const liveChild = '01' + '2'.padStart(62, '0');
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: liveChild, first_seen: nowSec }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [liveChild, nowSec, 200, 180, 50000, 0, '', 0] }));
+        sse.flushTxBatch(Date.now() + 200);
+
+        const H_MID = 'd2'.repeat(32);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: H_MID, observed_at: nowSec + 1 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_inclusion', hash: H_MID, height: 979810, confirmed_txids: [tups[0][0]] }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: H_MID, height: 979810, timestamp: nowSec + 1,
+            tx_count: 100, total_fees: 100000, size: 100000, weight: 400000, observed_at: nowSec + 1,
+        }));
+        drainRafs();
+        const cSeg = s.timeline[s.timeline.length - 1];
+        const bPar = cSeg._blipsByTxid.get(snapParent);
+        const bCh = cSeg._blipsByTxid.get(liveChild);
+        assert(bPar && bCh && bPar._orderSeq < bCh._orderSeq,
+            `40f: mid-snapshot harvest dropped orderSeq! parent=${bPar && bPar._orderSeq} >= child=${bCh && bCh._orderSeq}`);
+        assert(bPar.gridX < bCh.gridX || (bPar.gridX === bCh.gridX && bPar.stackY < bCh.stackY),
+            `40f: mid-snapshot harvest inverted parent/child on carry!`);
+
+        // Hidden-tab drain straddling _txBatchQueue -> _hiddenTxMap in same second
+        const visParent = 'fc' + '1'.padStart(62, '0');
+        const hidChild = '02' + '2'.padStart(62, '0');
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: visParent, first_seen: nowSec + 5 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [visParent, nowSec + 5, 200, 180, 50000, 0, '', 0] }));
+        document.hidden = true;
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: hidChild, first_seen: nowSec + 5 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [hidChild, nowSec + 5, 200, 180, 50000, 0, '', 0] }));
+        document.hidden = false;
+        const dStart = s.virtualX + 5;
+        s.virtualX = dStart + 50;
+        sse.drainHiddenTxsAcrossGap(dStart, s.virtualX - 5, nowSec + 2, nowSec + 10);
+        const bp2 = cSeg._blipsByTxid.get(visParent);
+        const bc2 = cSeg._blipsByTxid.get(hidChild);
+        assert(bp2 && bc2 && bp2._orderSeq < bc2._orderSeq,
+            `40f: hidden drain inverted _txBatchQueue vs _hiddenTxMap! parent=${bp2 && bp2._orderSeq} >= child=${bc2 && bc2._orderSeq}`);
+    }
+
+    // 40g. Staged visible resync shifted mid-staging + postPendingBuckets on height=900 + incremental resync compaction
+    {
+        resetState({
+            virtualX: 3000, zoom: 1.5, width: 1440, height: 900,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+        });
+        const s = state.getState();
+        const preFlat = timeline.createFlatlineSegment(0, 2000);
+        const midBlk = timeline.createBlockSegment({
+            hash: 'd3'.repeat(32), height: 979820, timestamp: nowSec - 60,
+            tx_count: 2000, total_fees: 2000000, size: 1000000, weight: 3000000, inter_block_seconds: 600,
+        }, 2000);
+        const liveSeg = timeline.createFlatlineSegment(midBlk.x_end, null);
+        s.timeline = [preFlat, midBlk, liveSeg];
+        s.virtualX = midBlk.x_end + 100;
+
+        // Trigger heavy visible staged resync (> 4,000 txs)
+        const stageTups = [];
+        for (let i = 0; i < 4500; i++) {
+            stageTups.push([txid(950000 + i), nowSec - 60 + Math.floor(i / 80), 200, 180, 50000, 0, '', 0]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: stageTups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), true);
+        // After chunk 0, compress preFlat (shifting liveSeg left by ~1900px) and receive a live tx
+        sse.compressSealedFlatline(s, preFlat, 1, 600);
+        const midLiveId = txid(959999);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: midLiveId, first_seen: nowSec + 1 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [midLiveId, nowSec + 1, 200, 180, 50000, 0, '', 0] }));
+        sse.flushTxBatch(Date.now() + 200);
+        drainRafs();
+
+        const liveMidB = liveSeg._blipsByTxid.get(midLiveId);
+        const lastSnapB = liveSeg._blipsByTxid.get(stageTups[stageTups.length - 1][0]);
+        assert(liveMidB && lastSnapB, '40g: missing staged or live carry-over brick');
+        assert(liveMidB.gridX > lastSnapB.gridX,
+            `40g: mid-stage shift caused live carry-over (${liveMidB.gridX}) to overlap snapshot tail (${lastSnapB.gridX})!`);
+        assert(liveMidB.gridX - lastSnapB.gridX <= 15,
+            `40g: mid-stage shift left dead void between snapshot (${lastSnapB.gridX}) and live (${liveMidB.gridX})!`);
+        assert(liveSeg._snapshotTailX === lastSnapB.gridX || Math.abs(liveSeg._snapshotTailX - lastSnapB.gridX) <= 5,
+            `40g: stale _snapshotTailX=${liveSeg._snapshotTailX} vs rightmost brick ${lastSnapB.gridX}`);
+
+        // postPendingBuckets on height=900 (maxStack=315) must stay organically bounded <= 185px
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 900,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+        });
+        const sPP = state.getState();
+        const ppTups = [[txid(961000), nowSec - 50, 200, 180, 50000, 0, '', 1]];
+        for (let i = 0; i < 120; i++) {
+            ppTups.push([txid(962000 + i), nowSec - 10 + Math.floor(i / 20), 500, 500, 50000, 0, '', 20 + i]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: ppTups, recent_blocks: [],
+            pending_blocks: [{ hash: 'd4'.repeat(32), observed_at: nowSec - 20, observed_order: 10 }],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        const postSegPP = sPP.timeline[sPP.timeline.length - 1];
+        const maxPPH = Math.max(0, ...Object.values(postSegPP._colHeights));
+        assert(maxPPH <= 185, `40g: postPendingBuckets packed rectangular wall! maxH=${maxPPH.toFixed(1)}px`);
+
+        // Incremental resync compacting virtualX clamps stale _snapshotTailX
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+        });
+        const sInc = state.getState();
+        const incTups = [];
+        for (let i = 0; i < 600; i++) {
+            incTups.push([txid(970000 + i), nowSec - 60 + Math.floor(i / 15), 200, 180, 50000, 0, '', 0]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: incTups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        const incSeg = sInc.timeline[sInc.timeline.length - 1];
+        // Evict right half, advance virtualX to create empty gap, then incremental resync with 10 new txs
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_remove', txids: incTups.slice(300).map((t) => t[0]) }));
+        sInc.virtualX += 300;
+        const incSurviving = incTups.slice(0, 300);
+        for (let i = 0; i < 10; i++) {
+            incSurviving.push([txid(975000 + i), nowSec + i, 200, 180, 50000, 0, '', 0]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: incSurviving, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), true);
+        assert(incSeg._snapshotTailX === undefined || incSeg._snapshotTailX <= sInc.virtualX,
+            `40g: incremental resync compaction left stale _snapshotTailX=${incSeg._snapshotTailX} > virtualX=${sInc.virtualX}`);
+
+        // Small incremental resync (!usePlannedCols) with leading old (>300s) tx must not pin recent 60s tx to headGx
+        resetState({
+            virtualX: 1000, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 300,
+        });
+        const sInc2 = state.getState();
+        const segInc2 = sInc2.timeline[0];
+        segInc2.x_start = 0;
+        const anchorTx = txid(976000);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: anchorTx, first_seen: nowSec - 2 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [anchorTx, nowSec - 2, 200, 180, 50000, 0, '', 0] }));
+        sse.flushTxBatch(Date.now() + 200);
+        const oldIncTx = txid(976001);
+        const recIncTx = txid(976002);
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: [
+                [oldIncTx, nowSec - 600, 200, 180, 50000, 0, '', 0],
+                [recIncTx, nowSec - 60, 200, 180, 50000, 0, '', 0],
+                [anchorTx, nowSec - 2, 200, 180, 50000, 0, '', 0],
+            ],
+            recent_blocks: [], pending_blocks: [], recent_confirmations: [],
+            coverage: { status: 'complete' },
+        }), true);
+        const bOldInc = segInc2._blipsByTxid.get(oldIncTx);
+        const bRecInc = segInc2._blipsByTxid.get(recIncTx);
+        assert(bOldInc && bRecInc && bOldInc.gridX <= bRecInc.gridX && bRecInc.gridX <= 800,
+            `40g: leading old tx pinned recent 60s tx to head! old=${bOldInc && bOldInc.gridX}, rec=${bRecInc && bRecInc.gridX}`);
+    }
+
+    // 40h. Overnight hidden/occluded drain (9h backlog + mostly-mined 23m interval + fresh 6m tail)
+    //      must not carve a multi-thousand-pixel desert or sharp blue cliff, AND stalled pre-block
+    //      txs in _txBatchQueue/_pendingAdds must fold into carried leftovers on block arrival / wake.
+    {
+        resetState({
+            virtualX: 1000, zoom: 0.1, width: 1800, height: 900,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 369,
+        });
+        const sDes = state.getState();
+        const segDes = sDes.timeline[0];
+        segDes.x_start = 0;
+        const oldIds = [];
+        for (let i = 0; i < 6000; i++) {
+            const id = txid(980000 + i);
+            oldIds.push(id);
+            sDes._txBatchQueue.set(id, { txid: id, first_seen: nowSec - 30000 + i * 4, fee: 100, vsize: 180, value: 10000, flags: 0, op_return_text: '' });
+        }
+        for (let i = 0; i < 8; i++) {
+            const id = txid(987000 + i);
+            sDes._txBatchQueue.set(id, { txid: id, first_seen: nowSec - 1750 + i * 170, fee: 100, vsize: 180, value: 10000, flags: 0, op_return_text: '' });
+        }
+        const freshIds = [];
+        for (let i = 0; i < 600; i++) {
+            const id = txid(988000 + i);
+            freshIds.push(id);
+            sDes._txBatchQueue.set(id, { txid: id, first_seen: nowSec - 360 + Math.floor(i * 0.6), fee: 400, vsize: 180, value: 50000, flags: 0, op_return_text: '' });
+        }
+        const rawVolPx = Math.ceil(sDes._txBatchQueue.size / 8) * 5;
+        sDes.virtualX = 1000 + rawVolPx;
+        sse.drainHiddenTxsAcrossGap(1000, sDes.virtualX - 5, nowSec - 32400, nowSec);
+
+        const dXs = Object.keys(segDes._colHeights).map(Number).sort((a, b) => a - b);
+        let dMaxGap = 0;
+        let dMaxH = 0;
+        for (let i = 0; i < dXs.length; i++) {
+            if (segDes._colHeights[dXs[i]] > dMaxH) dMaxH = segDes._colHeights[dXs[i]];
+            if (i > 0) dMaxGap = Math.max(dMaxGap, dXs[i] - dXs[i - 1] - 5);
+        }
+        const oldEnd = segDes._blipsByTxid.get(oldIds[oldIds.length - 1]).gridX;
+        const freshStart = segDes._blipsByTxid.get(freshIds[0]).gridX;
+        assert(dMaxGap === 0, `40h: overnight drain left empty desert gap=${dMaxGap}px`);
+        assert(freshStart - oldEnd <= 25, `40h: overnight drain split old/fresh across desert (${oldEnd} -> ${freshStart})`);
+        assert(dMaxH <= 180, `40h: overnight drain exceeded cap! maxH=${dMaxH.toFixed(1)}px`);
+        assert(sDes.virtualX <= dXs[dXs.length - 1] + 10,
+            `40h: virtualX (${sDes.virtualX}) left uncompacted void past rightmost brick (${dXs[dXs.length - 1]})`);
+
+        // Stalled screen-off rAF (>5s old lastFrameTime): live block folds pre-block _txBatchQueue txs into carry
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 600,
+            lastFrameTime: (Date.now() / 1000) - 120,
+        });
+        const sStall = state.getState();
+        const stalledPreId = txid(989001);
+        const stalledPostId = txid(989002);
+        sStall._txBatchQueue.set(stalledPreId, { txid: stalledPreId, first_seen: nowSec - 300, fee: 200, vsize: 180, value: 10000, flags: 0, op_return_text: '' });
+        sStall._txBatchQueue.set(stalledPostId, { txid: stalledPostId, first_seen: nowSec + 5, fee: 400, vsize: 180, value: 10000, flags: 0, op_return_text: '' });
+        const H_STALL = 'd5'.repeat(32);
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: H_STALL, height: 979830, timestamp: nowSec,
+            tx_count: 100, total_fees: 100000, size: 100000, weight: 400000, observed_at: nowSec,
+        }));
+        drainRafs();
+        const stallSeg = sStall.timeline[sStall.timeline.length - 1];
+        assert(stallSeg._blipsByTxid.has(stalledPreId) && !sStall._txBatchQueue.has(stalledPreId),
+            '40h: stalled rAF block arrival must fold pre-block _txBatchQueue tx into carried leftovers');
+        assert(sStall._txBatchQueue.has(stalledPostId),
+            '40h: post-block tx must stay queued in _txBatchQueue');
+
+        // Hidden tab wake-up with newQueued > 0 partitions pre-block txs from _txBatchQueue & _pendingAdds too
+        resetState({
+            virtualX: 500, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 600,
+        });
+        const sWake = state.getState();
+        const qPreId = txid(989101);
+        const pPreId = txid(989102);
+        const postHidId = txid(989103);
+        sWake._txBatchQueue.set(qPreId, { txid: qPreId, first_seen: nowSec - 300, fee: 200, vsize: 180, value: 10000, flags: 0, op_return_text: '' });
+        sWake._pendingAdds.set(pPreId, { tx: { txid: pPreId, first_seen: nowSec - 250, fee: null, vsize: null, value: null, flags: 0, op_return_text: '' }, queuedAtMs: Date.now() });
+        document.hidden = true;
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: postHidId, first_seen: nowSec - 30 }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: 'd6'.repeat(32), height: 979831, timestamp: nowSec - 60,
+            tx_count: 100, total_fees: 100000, size: 100000, weight: 400000, observed_at: nowSec - 60,
+        }));
+        document.hidden = false;
+        window._hbRecoverTimeline(600);
+        const wakeSeg = sWake.timeline[sWake.timeline.length - 1];
+        const bQPre = wakeSeg._blipsByTxid.get(qPreId);
+        const bPPre = wakeSeg._blipsByTxid.get(pPreId);
+        const bPostH = wakeSeg._blipsByTxid.get(postHidId);
+        assert(bQPre && bPPre && bPostH && bQPre.gridX <= wakeSeg._carryEndX && bPPre.gridX <= wakeSeg._carryEndX,
+            `40h: pre-block _txBatchQueue/_pendingAdds txs must land inside carried backlog (<= ${wakeSeg._carryEndX}), got q=${bQPre && bQPre.gridX}, p=${bPPre && bPPre.gridX}`);
+        assert(bPostH.gridX > wakeSeg._carryEndX,
+            `40h: post-block hidden tx must land right of carried backlog (> ${wakeSeg._carryEndX}), got ${bPostH.gridX}`);
+
+        // 4m post-block hidden-tab wake with bursty 1s clumps (Screenshot 1 repro):
+        // must produce continuous organic skyline with zero barcode comb gaps.
+        resetState({
+            virtualX: 500, zoom: 1.3, width: 1800, height: 900,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 600,
+        });
+        const sComb = state.getState();
+        document.hidden = true;
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: 'd7'.repeat(32), height: 979832, timestamp: nowSec - 241,
+            tx_count: 2500, total_fees: 2000000, size: 1200000, weight: 3500000, observed_at: nowSec - 241,
+        }));
+        // 770 bursty post-block txs: 10 txs every 3rd second across 231s (would barcode-comb in sparse-time)
+        const combIds = [];
+        for (let b = 0; b < 77; b++) {
+            const ts = nowSec - 240 + b * 3;
+            for (let k = 0; k < 10; k++) {
+                const cid = txid(989200 + b * 10 + k);
+                combIds.push(cid);
+                sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: cid, first_seen: ts }));
+                sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [cid, ts, 300, 180, 50000, 0, '', 0] }));
+            }
+        }
+        document.hidden = false;
+        window._hbRecoverTimeline(300);
+        const combSeg = sComb.timeline[sComb.timeline.length - 1];
+        const combXs = Array.from(new Set(combIds.map((id) => combSeg._blipsByTxid.get(id).gridX))).sort((a, b) => a - b);
+        let combMaxGap = 0;
+        for (let ci = 1; ci < combXs.length; ci++) {
+            combMaxGap = Math.max(combMaxGap, combXs[ci] - combXs[ci - 1] - 5);
+        }
+        assert(combMaxGap === 0, `40h: 4m post-block hidden wake produced barcode comb! maxGap=${combMaxGap}px across ${combXs.length} cols`);
+
+        // Live same-second burst cascading drop animation: bricks sharing a column
+        // stagger their drop timestamps monotonically bottom-to-top instead of falling glued together.
+        const liveNow = Math.floor(Date.now() / 1000);
+        const cascIds = [];
+        for (let k = 0; k < 6; k++) {
+            const id = txid(991000 + k);
+            cascIds.push(id);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: liveNow }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, liveNow, 300, 180, 50000, 0, '', 0] }));
+        }
+        sse.flushTxBatch(Date.now() + 200);
+        for (let k = 1; k < cascIds.length; k++) {
+            const pB = combSeg._blipsByTxid.get(cascIds[k - 1]);
+            const cB = combSeg._blipsByTxid.get(cascIds[k]);
+            assert(pB && cB && pB.gridX === cB.gridX, `40h: live calm burst should share head column`);
+            assert(cB.timestamp > pB.timestamp + 0.02,
+                `40h: same-column live bricks fell glued together (${pB.timestamp} vs ${cB.timestamp})`);
+        }
+    }
+
+    // 40i. Live 60fps burst with mixed aged/rebroadcast low-fee txs + extreme flood (>=160)
+    //      must NEVER spill backward onto older columns behind the live tip (repro of #980,537).
+    {
+        const nowLive = Math.floor(Date.now() / 1000);
+        resetState({
+            virtualX: 700, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowLive - 94,
+            _lastRawFrameDt: 0.016,
+        });
+        const sTip = state.getState();
+        const segTip = sTip.timeline[0];
+        segTip.x_start = 0;
+        // Pre-populate older columns 500..695 with ~40px green/orange stacks (plenty of room below cap).
+        const preHeights = {};
+        for (let gx = 500; gx < 700; gx += 5) {
+            segTip._colHeights[gx] = 40;
+            preHeights[gx] = 40;
+        }
+        // Enqueue 240 live cobalt-blue txs: half 8s old (ageSec > 2.5), quarter 120s old (> 30s rebroadcast),
+        // quarter fresh, exceeding the 160-tx flood threshold.
+        const burstIds = [];
+        for (let k = 0; k < 240; k++) {
+            const id = txid(992000 + k);
+            burstIds.push(id);
+            const fs = k < 120 ? (nowLive - 8) : (k < 180 ? (nowLive - 120) : nowLive);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: fs }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, fs, 200, 400, 50000, 0, '', 0] }));
+        }
+        const dt = 1 / 60;
+        for (let f = 0; f < 600 && sTip._txBatchQueue.size > 0; f++) {
+            sTip.virtualX += dt * render.computeLiveAdvanceRate(sTip, segTip);
+            sse.flushTxBatch();
+        }
+        assert(sTip._txBatchQueue.size === 0, `40i: live burst queue did not drain (${sTip._txBatchQueue.size} left)`);
+        // 1. Every older column 500..695 must remain 100% untouched (zero backward spillover).
+        for (let gx = 500; gx < 700; gx += 5) {
+            assert(segTip._colHeights[gx] === preHeights[gx],
+                `40i: live burst spilled backward onto older col ${gx}! was ${preHeights[gx]}px, now ${segTip._colHeights[gx]}px`);
+        }
+        // 2. All 240 new bricks must land strictly >= 700 in strict chronological order with animated drops.
+        let maxNewH = 0;
+        for (let k = 0; k < burstIds.length; k++) {
+            const b = segTip._blipsByTxid.get(burstIds[k]);
+            assert(b && b.gridX >= 700, `40i: brick ${k} landed behind live tip at ${b && b.gridX}`);
+            assert(b.isDrop === true, `40i: live brick ${k} lost drop animation`);
+            const ch = segTip._colHeights[b.gridX] || 0;
+            if (ch > maxNewH) maxNewH = ch;
+            if (k > 0) {
+                const prev = segTip._blipsByTxid.get(burstIds[k - 1]);
+                assert(prev.gridX < b.gridX || (prev.gridX === b.gridX && prev.stackY < b.stackY),
+                    `40i: live flood inverted order at ${k - 1}->${k}: (${prev.gridX},${prev.stackY}) vs (${b.gridX},${b.stackY})`);
+            }
+        }
+        assert(maxNewH <= 155 && maxNewH >= 100,
+            `40i: live burst peak height should sit cleanly in [100, 155]px, got ${maxNewH.toFixed(1)}px`);
+    }
+
+    // 40j. Calibrated Option A live-vs-refresh parity: zero 3-col seam moat after
+    //      snapshot or post-block carry, and realistic 5.5 tx/s with 2s gossip pauses
+    //      packs smoothly to ~50-75px/col with zero empty-column gaps.
+    {
+        const t0 = Math.floor(Date.now() / 1000);
+        resetState({
+            virtualX: 50, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: t0 - 30,
+            _lastRawFrameDt: 0.016,
+        });
+        const sEq = state.getState();
+        // Install 2,000-tx snapshot (volumeWidth >> timeWidth) so snapshot sits cleanly at ~65px/col.
+        const snapTups = [];
+        for (let k = 0; k < 2000; k++) {
+            snapTups.push([txid(993000 + k), t0 - 300 + Math.floor(k / 7), 300, 260, 50000, 0, '', k + 1]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: snapTups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        const segEq = sEq.timeline[sEq.timeline.length - 1];
+        const snapTail = segEq._snapshotTailX;
+        assert(typeof snapTail === 'number', '40j: expected _snapshotTailX after snapshot');
+
+        // Stream 40 seconds of realistic 5.5 tx/s arriving in 2-second gossip pulses (11 txs every 2s).
+        const liveIds = [];
+        const dt = 1 / 60;
+        let smoothed = 0;
+        for (let f = 0; f < 60 * 40; f++) {
+            const targetRate = render.computeLiveAdvanceRate(sEq, segEq);
+            smoothed = smoothed > 0 ? (smoothed + (targetRate - smoothed) * Math.min(1, dt * 2.5)) : targetRate;
+            sEq.virtualX += dt * smoothed;
+            if (f % 120 === 0) {
+                const secNow = t0 + Math.floor(f / 60);
+                for (let p = 0; p < 11; p++) {
+                    const id = txid(995500 + liveIds.length);
+                    liveIds.push(id);
+                    sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: secNow }));
+                    sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, secNow, 300, 260, 50000, 0, '', 0] }));
+                }
+            }
+            sse.flushTxBatch();
+        }
+        const firstLiveB = segEq._blipsByTxid.get(liveIds[0]);
+        assert(firstLiveB && firstLiveB.gridX === snapTail + 5,
+            `40j: first live brick left moat after snapshot! expected ${snapTail + 5}, got ${firstLiveB && firstLiveB.gridX}`);
+        const liveColXs = Array.from(new Set(liveIds.map((id) => segEq._blipsByTxid.get(id).gridX))).sort((a, b) => a - b);
+        let maxLiveGap = 0;
+        for (let ci = 1; ci < liveColXs.length; ci++) {
+            maxLiveGap = Math.max(maxLiveGap, liveColXs[ci] - liveColXs[ci - 1] - 5);
+        }
+        const avgLiveH = liveColXs.reduce((sum, gx) => sum + (segEq._colHeights[gx] || 0), 0) / liveColXs.length;
+        assert(maxLiveGap === 0, `40j: 2s gossip pauses carved empty gap live! maxGap=${maxLiveGap}px`);
+        assert(avgLiveH >= 48 && avgLiveH <= 85,
+            `40j: live 5.5 tx/s density should match ~65px snapshot target ([48, 85]px), got ${avgLiveH.toFixed(1)}px`);
+
+        // Mine a block and verify post-block carry ALSO joins live flush at _carryEndX + 5 (zero 3-col moat).
+        const H_FLUSH = 'e9'.repeat(32);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: H_FLUSH, observed_at: t0 + 45 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_inclusion', hash: H_FLUSH, height: 980600, confirmed_txids: snapTups.slice(0, 100).map((t) => t[0]) }));
+        sse.hbV2ApplyEffect(JSON.stringify({
+            type: 'block_details', hash: H_FLUSH, height: 980600, timestamp: t0 + 45,
+            tx_count: 2500, total_fees: 2000000, size: 1200000, weight: 3500000, observed_at: t0 + 45,
+        }));
+        drainRafs();
+        const postSeg = sEq.timeline[sEq.timeline.length - 1];
+        const postLiveId = txid(996999);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: postLiveId, first_seen: t0 + 46 }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [postLiveId, t0 + 46, 300, 260, 50000, 0, '', 0] }));
+        sse.flushTxBatch();
+        const postLiveB = postSeg._blipsByTxid.get(postLiveId);
+        assert(postLiveB && postLiveB.gridX === postSeg._carryEndX + 5,
+            `40j: first post-block live brick left moat after carry! expected ${postSeg._carryEndX + 5}, got ${postLiveB && postLiveB.gridX}`);
+
+        // Hidden tab (no block) at 4.0 tx/s for 10m (2,400 txs, #980,538 repro) must match
+        // ~48-75px/col snapshot/live density instead of dropping into a ~25px flat shelf.
+        const preHidEndX = postLiveB.gridX;
+        document.hidden = true;
+        const hidIds = [];
+        for (let k = 0; k < 2400; k++) {
+            const hid = txid(997000 + k);
+            hidIds.push(hid);
+            const hts = t0 + 50 + Math.floor(k / 4);
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: hid, first_seen: hts }));
+            sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [hid, hts, 220, 200, 50000, 0, '', 0] }));
+        }
+        document.hidden = false;
+        window._hbRecoverTimeline(600);
+        const hidCols = Array.from(new Set(hidIds.map((id) => postSeg._blipsByTxid.get(id).gridX))).sort((a, b) => a - b);
+        const avgHidH = hidCols.reduce((sum, gx) => sum + (postSeg._colHeights[gx] || 0), 0) / hidCols.length;
+        assert(hidCols[0] === preHidEndX + 5,
+            `40j: hidden catch-up left gap after live tip! expected ${preHidEndX + 5}, got ${hidCols[0]}`);
+        assert(avgHidH >= 45 && avgHidH <= 85,
+            `40j: no-block hidden catch-up dropped into low shelf! avgH=${avgHidH.toFixed(1)}px across ${hidCols.length} cols`);
+    }
 });
 
 if (failures.length > 0) {

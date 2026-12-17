@@ -8,9 +8,9 @@ import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, 
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
-    hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips,
+    hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips, shiftSegmentAnchors,
     drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns, reservePendingBlockSlot,
-    registerBlipInSeg, txidSkylineOffset, buildBlip, updateBlipMetadata,
+    registerBlipInSeg, txidSkylineOffset, planOrderedSkylineColumns, buildBlip, updateBlipMetadata,
     rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch, countRemainingMempool
 } from './heartbeat-sse.js';
 import { playBlockCue, playNotableCue, tuneSound, soundSettings, setSoundPreset, detachAudioUnlock } from './heartbeat-audio.js';
@@ -508,8 +508,39 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
                         sTx = sDef;
                         _hb._deferredDetails.delete(sTx.txid);
                     }
-                    appendRemaining(ps.buildBlip(sTx, 0, 0, 0, Date.now() / 1000, false));
+                    var built = ps.buildBlip(sTx, 0, 0, 0, Date.now() / 1000, false, sItem.orderSeq);
+                    if (sItem.orderSeq !== undefined) built._orderSeq = sItem.orderSeq;
+                    appendRemaining(built);
                 }
+            }
+        }
+        // When rAF is paused/occluded overnight (e.g. monitor asleep while
+        // document.hidden stays false), live arrivals accumulate in
+        // `_txBatchQueue` / `_pendingAdds` across blocks without `flushTxBatch`
+        // running. Fold buffered pre-block txs into `carriedLeftovers` so waking
+        // up never dumps hours of stale pre-block txs past `_carryEndX`.
+        var rafStalled = _hb.lastFrameTime > 0 && ((Date.now() / 1000) - _hb.lastFrameTime) > 5;
+        if (rafStalled) {
+            var blkWall = effectiveBlockWallTime(b, Math.floor(Date.now() / 1000));
+            if (blkWall > 0) {
+                var stallNow = Date.now() / 1000;
+                var drainStalledPreBlock = function(map, isPendingEntry) {
+                    if (!map || map.size === 0) return;
+                    var moved = [];
+                    map.forEach(function(val, key) {
+                        var stx = isPendingEntry ? (val && val.tx) : val;
+                        if (!stx || !stx.txid) return;
+                        if (stx.first_seen > 0 && stx.first_seen < blkWall) {
+                            moved.push(key);
+                            if (_hb._removedTxids && _hb._removedTxids.has(stx.txid)) return;
+                            if (exactConf && exactConf.set.has(stx.txid)) return;
+                            appendRemaining(buildBlip(stx, 0, 0, 0, stallNow, false));
+                        }
+                    });
+                    for (var mi = 0; mi < moved.length; mi++) map.delete(moved[mi]);
+                };
+                drainStalledPreBlock(_hb._txBatchQueue, false);
+                drainStalledPreBlock(_hb._pendingAdds, true);
             }
         }
     }
@@ -786,8 +817,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                             var sSeg = _hb.timeline[sri];
                             sSeg.x_start += shiftDelta;
                             if (sSeg.x_end !== null) sSeg.x_end += shiftDelta;
-                            if (typeof sSeg._carryEndX === 'number') sSeg._carryEndX += shiftDelta;
-                            if (typeof sSeg._snapshotEndX === 'number') sSeg._snapshotEndX += shiftDelta;
+                            shiftSegmentAnchors(sSeg, shiftDelta);
                             if (sSeg.type === 'flatline') shiftSegmentBlips(sSeg, shiftDelta);
                         }
                         _hb.virtualX += shiftDelta;
@@ -1047,38 +1077,48 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
     var TARGET_COL_H = 65;
     var maxStack = (_hb.height || 400) * 0.35;
     var softMaxStack = Math.min(maxStack, 160);
-    // Preserve deterministic relative left-to-right order: unknown-time first
-    // sorted by txid, then ascending (firstSeen, txid).
+    var hardMaxStack = Math.min(maxStack, 185);
+    // Preserve deterministic chronological left-to-right order across block carries:
+    // unknown-time first sorted by txid, then ascending `(firstSeen, _orderSeq, txid)`
+    // so same-second parent/child peel chains never invert when a block mines.
     var ordered = filtered.slice().sort(function(a, b) {
         var aKnown = (a.firstSeen || 0) > 0 ? 1 : 0;
         var bKnown = (b.firstSeen || 0) > 0 ? 1 : 0;
         if (aKnown !== bKnown) return aKnown - bKnown;
-        if (aKnown === 1 && a.firstSeen !== b.firstSeen) return a.firstSeen - b.firstSeen;
+        if (aKnown === 1) {
+            if (a.firstSeen !== b.firstSeen) return a.firstSeen - b.firstSeen;
+            var aOrd = a._orderSeq || 0;
+            var bOrd = b._orderSeq || 0;
+            if (aOrd !== bOrd) return aOrd - bOrd;
+        }
         var at = a.txid || '';
         var bt = b.txid || '';
         return at < bt ? -1 : (at > bt ? 1 : 0);
     });
 
+    var activeOrdered = [];
+    var carryHeights = new Float32Array(ordered.length);
     var totalBrickH = 0;
-    var unknownBrickH = 0;
     for (var ti = 0; ti < ordered.length; ti++) {
         var oCheck = ordered[ti];
         if (!oCheck || oCheck._removed) continue;
         if (_hb._removedTxids && oCheck.txid && _hb._removedTxids.has(oCheck.txid)) continue;
         var bh0 = (oCheck.brickH || 6);
+        carryHeights[activeOrdered.length] = bh0;
+        activeOrdered.push(oCheck);
         totalBrickH += bh0;
-        if (!oCheck.firstSeen) unknownBrickH += bh0;
     }
+    if (activeOrdered.length === 0) return;
     var numCols = Math.max(1, Math.ceil(totalBrickH / TARGET_COL_H));
-    var width = Math.max(30, numCols * 5 + 15);
+    var baseStartGx = Math.ceil(seg.x_start / 5) * 5;
+    var usableCols = numCols;
+    var usableSpan = usableCols * 5;
+    var width = usableSpan;
 
     // If genuine post-block bricks ALREADY landed on `seg` during a slow block_details wait,
-    // shift them right so they begin cleanly at `carryEndX + 10` (removing any dead empty
+    // shift them right so they begin flush at `carryEndX + 5` (removing any dead empty
     // gap before them while preserving their relative spacing and never duplicating any tx).
-    var baseStartGx = Math.ceil(seg.x_start / 5) * 5;
-    var usableSpan = Math.max(5, width - 15);
-    var usableCols = Math.max(1, Math.floor(usableSpan / 5));
-    var carryEndX = baseStartGx + usableCols * 5;
+    var carryEndX = baseStartGx + (usableCols - 1) * 5;
     var hasExistingPost = seg._blipsByTxid.size > 0;
     if (hasExistingPost) {
         var minPostGx = Infinity;
@@ -1090,7 +1130,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
             if (mgx < minPostGx) minPostGx = mgx;
             if (mgx > maxPostGx) maxPostGx = mgx;
         }
-        var targetPostStart = carryEndX + 10;
+        var targetPostStart = carryEndX + 5;
         var shiftCols = isFinite(minPostGx)
             ? Math.ceil((targetPostStart - minPostGx) / 5) * 5
             : Math.ceil(width / 5) * 5;
@@ -1121,12 +1161,12 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
                 if (eb.height > seg._maxColHeight) seg._maxColHeight = eb.height;
             }
         }
-        var shiftedMaxX = isFinite(maxPostGx) ? (maxPostGx + shiftCols + 15) : (seg.x_start + width + 15);
-        _hb.virtualX = Math.max(shiftedMaxX, seg.x_start + width + 15, carryEndX + 5);
+        var shiftedMaxX = isFinite(maxPostGx) ? (maxPostGx + shiftCols + 5.01) : (carryEndX + 5.01);
+        _hb.virtualX = Math.max(shiftedMaxX, carryEndX + 5.01);
     } else {
         // Set the geometry UP FRONT (before placing), matching the exact carried
-        // backlog footprint so no empty void appears between carried bricks and live head.
-        _hb.virtualX = Math.max(_hb.virtualX, seg.x_start + width, carryEndX + 5);
+        // backlog footprint so the first live column sits flush at `carryEndX + 5`.
+        _hb.virtualX = Math.max(_hb.virtualX, carryEndX + 5.01);
     }
     // If an inspecting viewer (!autoFollow, e.g. zoomed way in at 34x on the live
     // mempool) was stranded in empty space past the new live head when mining +
@@ -1146,49 +1186,11 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
     _hb._pendingCarryByTxid = null;
     var CARRY_CHUNK = 4000;
     seg._carryEndX = carryEndX;
-    var denomH = Math.max(1, totalBrickH);
-    var unknownCols = unknownBrickH > 0
-        ? Math.max(1, Math.min(usableCols, Math.round((unknownBrickH / denomH) * usableCols)))
-        : 0;
-    var knownStartCol = unknownCols;
-    var knownCols = Math.max(1, usableCols - knownStartCol);
-    var localSpreadCols = Math.min(Math.max(12, Math.floor(usableCols * 0.08)), 160);
-    var colBuckets = new Array(usableCols);
-    var cumH = 0;
-    for (var pi = 0; pi < ordered.length; pi++) {
-        var oSrc = ordered[pi];
-        if (!oSrc || oSrc._removed) continue;
-        if (_hb._removedTxids && oSrc.txid && _hb._removedTxids.has(oSrc.txid)) continue;
-        var oH = oSrc.brickH || 6;
-        var oCol;
-        if (!oSrc.firstSeen && unknownCols > 0) {
-            oCol = Math.floor(((txidSkylineOffset(oSrc.txid) + 1) * 0.5) * unknownCols);
-            if (oCol >= unknownCols) oCol = unknownCols - 1;
-        } else {
-            var baseCol = Math.min(usableCols - 1, Math.floor((cumH * usableCols) / denomH));
-            var jitter = Math.round(txidSkylineOffset(oSrc.txid) * localSpreadCols);
-            oCol = baseCol + jitter;
-            if (oCol < knownStartCol) oCol = knownStartCol + (knownStartCol - oCol - 1);
-            if (oCol >= usableCols) oCol = (usableCols - 1) - (oCol - (usableCols - 1));
-            oCol = Math.max(knownStartCol, Math.min(usableCols - 1, oCol));
-            if (knownCols <= 1) oCol = Math.min(usableCols - 1, baseCol);
-        }
-        cumH += oH;
-        var yKey = oSrc.bobPhase || 0;
-        var cBucket = colBuckets[oCol];
-        if (!cBucket) cBucket = colBuckets[oCol] = [];
-        cBucket.push({ src: oSrc, col: oCol, yKey: yKey });
-    }
-    var plannedCarry = [];
-    for (var bc = 0; bc < usableCols; bc++) {
-        var bList = colBuckets[bc];
-        if (!bList) continue;
-        if (bList.length > 1) {
-            bList.sort(function(a, b) { return a.yKey - b.yKey; });
-        }
-        for (var bi2 = 0; bi2 < bList.length; bi2++) {
-            plannedCarry.push(bList[bi2]);
-        }
+    seg._snapshotTailX = undefined;
+    var carryCols = planOrderedSkylineColumns(activeOrdered, carryHeights, activeOrdered.length, usableCols, softMaxStack);
+    var plannedCarry = new Array(activeOrdered.length);
+    for (var pi = 0; pi < activeOrdered.length; pi++) {
+        plannedCarry[pi] = { src: activeOrdered[pi], col: carryCols[pi] };
     }
 
     var pendingCarryByTxid = new Map();
@@ -1199,6 +1201,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
 
     var i = 0;
     var placed = 0;
+    var lastPlacedCol = 0;
     var carryRec = { seg: seg, items: plannedCarry, nextIdx: 0, flushAll: null };
     _hb._pendingCarry = carryRec;
     _hb._pendingCarryByTxid = pendingCarryByTxid;
@@ -1222,7 +1225,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
         var end = isDrainAll ? plannedCarry.length : Math.min(i + CARRY_CHUNK, plannedCarry.length);
         var span = Math.max(1, usableSpan);
         var startGridX = Math.ceil(curSeg.x_start / 5) * 5;
-        curSeg._carryEndX = startGridX + usableCols * 5;
+        curSeg._carryEndX = startGridX + (usableCols - 1) * 5;
         var chunkDone = 0;
         for (; i < end; i++) {
             if (!isDrainAll && stagger > 0 && chunkDone > 0 && (chunkDone & 255) === 0) {
@@ -1244,29 +1247,32 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
             }
 
             var brickH = src.brickH || 6;
-            var gx = startGridX + item.col * 5;
+            var colIdx = item.col < lastPlacedCol ? lastPlacedCol : item.col;
+            var gx = startGridX + colIdx * 5;
             var stackY = curSeg._colHeights[gx] || 0;
 
-            if (stackY > 0 && stackY + brickH > softMaxStack) {
-                var minZoneX = startGridX + (src.firstSeen ? knownStartCol : 0) * 5;
-                var maxZoneX = startGridX + (src.firstSeen ? usableCols - 1 : Math.max(0, unknownCols - 1)) * 5;
-                var bestX = gx;
-                var bestY = stackY;
-                for (var step = 1; step <= 10; step++) {
-                    var c1 = gx + step * 5;
-                    if (c1 <= maxZoneX) {
-                        var h1 = curSeg._colHeights[c1] || 0;
-                        if (h1 < bestY) { bestX = c1; bestY = h1; if (bestY + brickH <= softMaxStack) break; }
-                    }
-                    var c2 = gx - step * 5;
-                    if (c2 >= minZoneX) {
-                        var h2 = curSeg._colHeights[c2] || 0;
-                        if (h2 < bestY) { bestX = c2; bestY = h2; if (bestY + brickH <= softMaxStack) break; }
+            // `planOrderedSkylineColumns` already bounds column heights below `softMaxStack`.
+            // Only if a deferred detail upgrade turns a brick past `hardMaxStack`, spill
+            // strictly forward (+5px) — opening a fresh carry column when unobstructed —
+            // and advance `lastPlacedCol` so chronological order is never inverted backward.
+            if (stackY > 0 && stackY + brickH > hardMaxStack) {
+                var nextCol = colIdx + 1;
+                var nextGx = startGridX + nextCol * 5;
+                if (nextCol >= usableCols && curSeg.x_end === null && !hasExistingPost) {
+                    usableCols = nextCol + 1;
+                    curSeg._carryEndX = startGridX + (usableCols - 1) * 5;
+                    if (curSeg._carryEndX + 5.01 > s.virtualX) s.virtualX = curSeg._carryEndX + 5.01;
+                }
+                if (nextCol < usableCols) {
+                    var nextH = curSeg._colHeights[nextGx] || 0;
+                    if (nextH < stackY) {
+                        colIdx = nextCol;
+                        gx = nextGx;
+                        stackY = nextH;
                     }
                 }
-                gx = bestX;
-                stackY = bestY;
             }
+            lastPlacedCol = colIdx;
 
             src.x = gx;
             src.gridX = gx;
@@ -1744,8 +1750,12 @@ function _recoverTimelineInner(_hb, gapSecs) {
             return { anchor: preserved, minSafeX: preserved };
         }
         // If trailing empty void already exists past the rightmost brick, backfill it
-        // instead of carving a second empty desert past virtualX.
+        // instead of carving a second empty desert past virtualX, and clamp any stale
+        // `_snapshotTailX` past evicted right-edge bricks so gap drain & live flush stay aligned.
         if (lastGx >= minTailGx && (_hb.virtualX - lastGx) > 25) {
+            if (typeof curTail._snapshotTailX === 'number' && curTail._snapshotTailX > lastGx) {
+                curTail._snapshotTailX = lastGx;
+            }
             return { anchor: lastGx + 5, minSafeX: minSafeX };
         }
         return { anchor: Math.max(_hb.virtualX, minSafeX), minSafeX: minSafeX };
@@ -1771,21 +1781,28 @@ function _recoverTimelineInner(_hb, gapSecs) {
             }
         }
         var preBlockHidden = [];
-        if (_hb._hiddenTxMap && _hb._hiddenTxMap.size > 0 && newestQueuedTs > 0) {
-            var toDelete = [];
-            _hb._hiddenTxMap.forEach(function(htx, htxid) {
-                if (htx && htx.first_seen > 0 && htx.first_seen < newestQueuedTs) {
-                    toDelete.push(htxid);
-                    if (_hb._removedTxids && _hb._removedTxids.has(htxid)) return;
-                    for (var cs = 0; cs < queuedConfirmedSets.length; cs++) {
-                        if (queuedConfirmedSets[cs].has(htxid)) return;
+        if (newestQueuedTs > 0) {
+            var collectPreBlock = function(map, isPendingEntry) {
+                if (!map || map.size === 0) return;
+                var toDelete = [];
+                map.forEach(function(val, htxid) {
+                    var htx = isPendingEntry ? (val && val.tx) : val;
+                    if (htx && htx.first_seen > 0 && htx.first_seen < newestQueuedTs) {
+                        toDelete.push(htxid);
+                        if (_hb._removedTxids && _hb._removedTxids.has(htxid)) return;
+                        for (var cs = 0; cs < queuedConfirmedSets.length; cs++) {
+                            if (queuedConfirmedSets[cs].has(htxid)) return;
+                        }
+                        preBlockHidden.push(htx);
                     }
-                    preBlockHidden.push(htx);
+                });
+                for (var di = 0; di < toDelete.length; di++) {
+                    map.delete(toDelete[di]);
                 }
-            });
-            for (var di = 0; di < toDelete.length; di++) {
-                _hb._hiddenTxMap.delete(toDelete[di]);
-            }
+            };
+            collectPreBlock(_hb._txBatchQueue, false);
+            collectPreBlock(_hb._pendingAdds, true);
+            collectPreBlock(_hb._hiddenTxMap, false);
         }
 
         // Replay hidden blocks FIRST so all pre-block bricks (including pre-block
@@ -1799,11 +1816,11 @@ function _recoverTimelineInner(_hb, gapSecs) {
         var postBuffered = countBufferedHidden();
         var postSpanPx;
         if (postBuffered > 0) {
-            var postVolPx = Math.max(25, Math.ceil(postBuffered / 8) * 5);
-            var postTimePx = Math.min(actualPostElapsed, 300) * FLATLINE_PX_PER_SEC;
-            postSpanPx = Math.max(postVolPx, Math.min(postTimePx, Math.max(postVolPx * 2.5, 100)));
+            var postVolPx = Math.max(15, Math.ceil(postBuffered / 12) * 5);
+            var postTimePx = Math.min(actualPostElapsed, 300) * (FLATLINE_PX_PER_SEC * 0.48);
+            postSpanPx = Math.max(postVolPx, Math.min(postTimePx, Math.max(postVolPx * 1.25, 45)));
         } else {
-            postSpanPx = Math.min(actualPostElapsed, 15) * (FLATLINE_PX_PER_SEC * 0.22);
+            postSpanPx = Math.min(actualPostElapsed, 15) * (FLATLINE_PX_PER_SEC * 0.20);
         }
         if (postSpanPx > 0) {
             _hb.virtualX = Math.max(gapInfo.minSafeX, gapStart + postSpanPx);
@@ -1812,20 +1829,20 @@ function _recoverTimelineInner(_hb, gapSecs) {
         drainHiddenTxsAcrossGap(gapStart, Math.max(gapStart, _hb.virtualX - 5), winStart, now);
         flushHiddenPendingSlots();
     } else {
-        // No blocks while away: advance the live head proportionally to buffered
-        // arrivals so quiet background tabs never carve a 1,500px sparse desert
-        // while busy tabs still spread smoothly across the actual elapsed window.
+        // No blocks while away: size the hidden recovery span to match snapshot/live
+        // ~65 px/col (2.4 px/s) density so waking a background tab flows seamlessly
+        // into both the snapshot behind it and live streaming ahead of it.
         var gapInfoNoBlk = computeCompactGapAnchor();
         var gapStartNoBlk = gapInfoNoBlk.anchor;
         var actualGap = gapSecs > 0 ? gapSecs : 0;
         var noBlkBuffered = countBufferedHidden();
         var spanPx;
         if (noBlkBuffered > 0) {
-            var volPx = Math.max(25, Math.ceil(noBlkBuffered / 8) * 5);
-            var timePx = Math.min(actualGap, 300) * FLATLINE_PX_PER_SEC;
-            spanPx = Math.max(volPx, Math.min(timePx, Math.max(volPx * 2.5, 100)));
+            var volPx = Math.max(15, Math.ceil(noBlkBuffered / 12) * 5);
+            var timePx = Math.min(actualGap, 300) * (FLATLINE_PX_PER_SEC * 0.48);
+            spanPx = Math.max(volPx, Math.min(timePx, Math.max(volPx * 1.25, 45)));
         } else {
-            spanPx = Math.min(actualGap, 15) * (FLATLINE_PX_PER_SEC * 0.22);
+            spanPx = Math.min(actualGap, 15) * (FLATLINE_PX_PER_SEC * 0.20);
         }
         if (spanPx > 0) {
             _hb.virtualX = Math.max(gapInfoNoBlk.minSafeX, gapStartNoBlk + spanPx);
@@ -2433,11 +2450,11 @@ window.hbV2ExitHistoryMode = function() {
             winStartExit = _hb.lastBlockTime;
             actualAway = Math.max(0, nowExitSec - winStartExit);
         }
-        // Size the recovery span proportionally to the queued arrivals so we
-        // neither build a narrow skyscraper nor carve a huge empty desert.
-        var volSpanPx = Math.max(30, Math.ceil(queuedDuringHistory / 10) * 5);
-        var timeCapPx = Math.min(actualAway, 180) * FLATLINE_PX_PER_SEC;
-        var exitSpanPx = Math.min(Math.max(volSpanPx, Math.min(timeCapPx, volSpanPx * 2)), Math.max(volSpanPx, 1500));
+        // Size the recovery span proportionally to the queued arrivals at the same
+        // ~65 px/col (2.4 px/s) density used by snapshot and live streaming.
+        var volSpanPx = Math.max(15, Math.ceil(queuedDuringHistory / 12) * 5);
+        var timeCapPx = Math.min(actualAway, 180) * (FLATLINE_PX_PER_SEC * 0.48);
+        var exitSpanPx = Math.min(Math.max(volSpanPx, Math.min(timeCapPx, Math.max(volSpanPx * 1.25, 45))), Math.max(volSpanPx, 1500));
         if (exitSpanPx > 0) {
             _hb.virtualX += exitSpanPx;
         }
@@ -2445,7 +2462,7 @@ window.hbV2ExitHistoryMode = function() {
     } else if (actualAway > 1) {
         // No queued arrivals while browsing history: keep the gap modest so
         // returning to LIVE does not drop the viewer into a 1,500px empty void.
-        _hb.virtualX += Math.min(actualAway, 10) * FLATLINE_PX_PER_SEC;
+        _hb.virtualX += Math.min(actualAway, 10) * (FLATLINE_PX_PER_SEC * 0.20);
     }
 
     _hb.viewOffset = _hb.virtualX - ((_hb.width || 800) * HEAD_POSITION_FRAC) / _hb.zoom;

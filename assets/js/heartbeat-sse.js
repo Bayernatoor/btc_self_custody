@@ -167,9 +167,8 @@ function txidJitter(txid) {
     return (txidHash32(txid) & 0xffff) / 65536;
 }
 
-// Deterministic signed offset in [-1, 1] using the upper hash bits (independent
-// of txidJitter) so bricks form an organic, reproducible skyline around their
-// chronological column instead of a flat ruler-cut strip.
+// Deterministic signed value in [-1, 1] using the upper hash bits (independent
+// of txidJitter), used for reproducible per-brick drop-timing feathering.
 export function txidSkylineOffset(txid) {
     var h = txidHash32(txid);
     var u = ((h >>> 16) & 0xffff) / 65536;
@@ -180,22 +179,395 @@ function nowPerfMs() {
     return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
-// Deterministic organic per-column target height (~45-145px) with gentle rolling
-// hills + per-column jitter so even sustained high-rate bursts keep a natural,
-// jagged skyline instead of water-leveling into a flat horizontal tabletop.
+// Deterministic organic per-column target height scaled to `maxStack` (~36-100%
+// of `maxStack`) with gentle rolling hills + per-column jitter so even sustained
+// high-rate bursts keep a natural, jagged skyline across desktop and mobile heights.
 function organicColCap(gx, maxStack) {
     var col = (gx / 5) | 0;
     var h = Math.imul(col ^ 0x9e3779b9, 2654435761) >>> 0;
     var u = ((h >>> 16) & 0xffff) / 65536;
-    var hill = Math.sin(col * 0.22) * 14;
-    return Math.min(maxStack, Math.max(36, 58 + u * 72 + hill));
+    var hill = Math.sin(col * 0.22) * 0.11;
+    var frac = Math.max(0.36, Math.min(1.0, 0.48 + u * 0.50 + hill));
+    return Math.min(maxStack, Math.max(Math.min(36, maxStack), maxStack * frac));
+}
+
+// Deterministic [0, 1) hash for integer column coordinates (no trig periodicity).
+function skylineHash01(k, seed) {
+    var h = Math.imul((k ^ seed) | 0, 2654435761) >>> 0;
+    h ^= h >>> 16;
+    h = Math.imul(h, 2246822507) >>> 0;
+    h ^= h >>> 13;
+    return ((h >>> 16) & 0xffff) / 65536;
+}
+
+// 1D smoothstep value noise in [-1, 1] at a given column wavelength `period`.
+function skylineSmoothNoise(x, period, seed) {
+    var u = x / period;
+    var i0 = Math.floor(u);
+    var f = u - i0;
+    var t = f * f * (3 - 2 * f);
+    var v0 = skylineHash01(i0, seed) * 2 - 1;
+    var v1 = skylineHash01(i0 + 1, seed) * 2 - 1;
+    return v0 + (v1 - v0) * t;
+}
+
+// Monotonic O(n) assignment of ordered items `[startIdx, endIdx)` into columns
+// `[zoneStart, zoneStart + zoneCols)` whose height budgets follow `rawWeights`.
+// Guarantees non-decreasing column indices (`outCols[i] <= outCols[i+1]`) so
+// parents never land right of their children, while staying safely below `softMaxStack`.
+function assignOrderedByCaps(outCols, heights, startIdx, endIdx, zoneStart, zoneCols, rawWeights, softMaxStack) {
+    var n = endIdx - startIdx;
+    if (n <= 0) return;
+    if (zoneCols <= 1) {
+        for (var z = startIdx; z < endIdx; z++) outCols[z] = zoneStart;
+        return;
+    }
+    var zoneH = 0;
+    for (var hi = startIdx; hi < endIdx; hi++) {
+        var hv0 = heights[hi];
+        zoneH += (hv0 > 0 && isFinite(hv0)) ? hv0 : 4.5;
+    }
+    var sumW = 0;
+    for (var wi = 0; wi < zoneCols; wi++) {
+        var wv = rawWeights[wi];
+        sumW += (wv > 0 && isFinite(wv)) ? wv : 1;
+    }
+    if (sumW <= 0) sumW = 1;
+
+    var effSoft = Math.max(18, (softMaxStack > 0 && isFinite(softMaxStack)) ? softMaxStack : 160);
+    var capLimit = Math.min(effSoft, Math.max(Math.min(36, effSoft), effSoft - 12));
+    var caps = new Float64Array(zoneCols);
+    if ((zoneH / zoneCols) >= capLimit) {
+        // Average height already meets/exceeds capLimit (e.g. ultra-short viewport):
+        // distribute volume uniformly so organic weights never erect 2x spires.
+        var uniCap = zoneH / zoneCols;
+        for (var cu0 = 0; cu0 < zoneCols; cu0++) caps[cu0] = uniCap;
+    } else {
+        var scale0 = zoneH / sumW;
+        for (var ci = 0; ci < zoneCols; ci++) {
+            var wv1 = rawWeights[ci];
+            caps[ci] = ((wv1 > 0 && isFinite(wv1)) ? wv1 : 1) * scale0;
+        }
+
+        // Exact mass-conserving water-fill: redistribute any cap exceeding `capLimit`
+        // across shorter columns without clipping during boost so `sum(caps) === zoneH`
+        // and no lost mass piles up on the final column.
+        for (var pass = 0; pass < 10; pass++) {
+            var excess = 0;
+            var uncappedSum = 0;
+            for (var c0 = 0; c0 < zoneCols; c0++) {
+                if (caps[c0] > capLimit) {
+                    excess += caps[c0] - capLimit;
+                    caps[c0] = capLimit;
+                } else if (caps[c0] < capLimit - 1e-6) {
+                    uncappedSum += caps[c0];
+                }
+            }
+            if (excess <= 1e-6 || uncappedSum <= 1e-6) break;
+            var boost = 1 + excess / uncappedSum;
+            for (var c1 = 0; c1 < zoneCols; c1++) {
+                if (caps[c1] < capLimit - 1e-6) {
+                    caps[c1] = caps[c1] * boost;
+                }
+            }
+        }
+        var remExcess = 0;
+        var remRoom = 0;
+        for (var cf = 0; cf < zoneCols; cf++) {
+            if (caps[cf] > capLimit) {
+                remExcess += caps[cf] - capLimit;
+                caps[cf] = capLimit;
+            } else {
+                remRoom += capLimit - caps[cf];
+            }
+        }
+        if (remExcess > 1e-6 && remRoom > 1e-6) {
+            var fillFrac = Math.min(1, remExcess / remRoom);
+            for (var cf2 = 0; cf2 < zoneCols; cf2++) {
+                if (caps[cf2] < capLimit) {
+                    caps[cf2] += (capLimit - caps[cf2]) * fillFrac;
+                }
+            }
+        }
+    }
+
+    var cumCaps = new Float64Array(zoneCols);
+    var acc = 0;
+    for (var c2 = 0; c2 < zoneCols; c2++) {
+        acc += caps[c2];
+        cumCaps[c2] = acc;
+    }
+    cumCaps[zoneCols - 1] = zoneH + 1e9;
+
+    var dense = n >= zoneCols && (zoneH / zoneCols) >= 8;
+    var safeHeadroom = Math.min(effSoft, Math.max(Math.min(40, effSoft), effSoft - 10));
+    var col = 0;
+    var colFill = 0;
+    var cumH = 0;
+    for (var i = startIdx; i < endIdx; i++) {
+        var hv = heights[i];
+        var h = (hv > 0 && isFinite(hv)) ? hv : 4.5;
+        var prevCol = col;
+        var canEarlyAdvance = col < zoneCols - 1
+            && colFill > 0
+            && (colFill + h) > effSoft
+            && (zoneH - cumH) <= (zoneCols - 1 - col) * safeHeadroom;
+        if (dense) {
+            // Advance at most one column per brick in dense zones (and only after
+            // placing >= 1 brick in the current column) so a single 53px inscription
+            // on a valley column never skips over it and leaves a 5px pinhole gap.
+            if (col < zoneCols - 1 && colFill > 0 && ((cumH + 0.5 * h) >= cumCaps[col] || canEarlyAdvance)) {
+                col++;
+            }
+        } else {
+            var mid = cumH + 0.5 * h;
+            while (col < zoneCols - 1 && mid >= cumCaps[col]) {
+                col++;
+            }
+            if (col === prevCol && canEarlyAdvance) {
+                col++;
+            }
+        }
+        if (col !== prevCol) colFill = 0;
+        outCols[i] = zoneStart + col;
+        colFill += h;
+        cumH += h;
+    }
+}
+
+// Rate-modulated variable-capacity column planner (O(n), strictly monotonic).
+//
+// Input `items[0..count)` must be ordered with unknown-time (`first_seen == 0`)
+// entries first, followed by known-time entries in ascending chronological order.
+// Instead of uniform column heights plus wide horizontal X-jitter (which inverts
+// parent/child order across hundreds of columns), each column receives a height
+// budget shaped by:
+//   1. Real local arrival-rate modulation via exact Jacobian width allocation
+//      (`dCols[s] = sH[s] / targetH[s]`), so bursts rise as taller ridges on the
+//      exact columns of the burst and quiet stretches dip into lower valleys.
+//   2. Multi-octave smooth value noise + per-column micro-toothiness so uniform
+//      or unknown-time spans still keep an organic, non-periodic skyline.
+//   3. Sparse-time mode when `timeWidth` dominates a light recent mempool,
+//      preserving actual `first_seen` arrival spacing monotonically.
+export function planOrderedSkylineColumns(items, heights, count, usableCols, softMaxStack) {
+    var outCols = new Int32Array(count);
+    if (count <= 0) return outCols;
+    if (usableCols <= 1) return outCols;
+
+    var effSoft = Math.max(18, (softMaxStack > 0 && isFinite(softMaxStack)) ? softMaxStack : 160);
+    var totalH = 0;
+    var unknownEnd = 0;
+    var unknownH = 0;
+    var scanningUnknown = true;
+    for (var i = 0; i < count; i++) {
+        var hv = heights[i];
+        var h = (hv > 0 && isFinite(hv)) ? hv : 4.5;
+        totalH += h;
+        var ts = (items[i] && (items[i].first_seen || items[i].firstSeen)) || 0;
+        if (scanningUnknown && !(ts > 0)) {
+            unknownEnd = i + 1;
+            unknownH += h;
+        } else {
+            scanningUnknown = false;
+        }
+    }
+    var denomH = Math.max(1, totalH);
+    var knownCount = count - unknownEnd;
+    var unknownCols = 0;
+    if (unknownEnd > 0) {
+        unknownCols = Math.max(1, Math.min(usableCols, Math.round((unknownH / denomH) * usableCols)));
+        if (knownCount > 0 && usableCols > 1 && unknownCols >= usableCols) {
+            unknownCols = usableCols - 1;
+        }
+    }
+    var knownStartCol = (knownCount > 0 && usableCols > 1) ? unknownCols : 0;
+    var knownCols = usableCols - knownStartCol;
+
+    // 1. Unknown-time prefix [0, unknownCols): synthetic multi-octave skyline.
+    if (unknownEnd > 0 && unknownCols > 0) {
+        var wU = new Float64Array(unknownCols);
+        for (var cu = 0; cu < unknownCols; cu++) {
+            var uVal = 1.0
+                + 0.28 * skylineSmoothNoise(cu, 28, 0x1337)
+                + 0.20 * skylineSmoothNoise(cu, 8, 0x7331)
+                + 0.34 * (skylineHash01(cu, 0x9e3779b9) * 2 - 1);
+            wU[cu] = Math.max(0.32, Math.min(2.05, uVal));
+        }
+        assignOrderedByCaps(outCols, heights, 0, unknownEnd, 0, unknownCols, wU, effSoft);
+    }
+
+    if (knownCount <= 0 || knownCols <= 0) return outCols;
+    if (knownCols === 1) {
+        for (var k1 = unknownEnd; k1 < count; k1++) outCols[k1] = knownStartCol;
+        return outCols;
+    }
+
+    var knownH = Math.max(1, totalH - unknownH);
+    var avgH = knownH / knownCols;
+    var minTs = (items[unknownEnd].first_seen || items[unknownEnd].firstSeen) || 0;
+    var maxTs = (items[count - 1].first_seen || items[count - 1].firstSeen) || minTs;
+    var tsSpan = maxTs > minTs ? (maxTs - minTs) : 0;
+
+    // 2. Sparse-time regime: light recent mempool stretched by elapsed time since
+    // last block — map known timestamps directly with suffix column reservations
+    // and forward-only soft caps. Guard against heavily right-skewed outlier
+    // spans (e.g. 1 old tx + 200 fresh txs) so sparse mode neither carves a
+    // multi-hundred-column desert nor piles a right-edge skyscraper.
+    var p10Idx = unknownEnd + Math.min(knownCount - 1, Math.floor(knownCount * 0.1));
+    var p10Ts = (items[p10Idx].first_seen || items[p10Idx].firstSeen) || minTs;
+    var skewedOutlier = knownCount >= 20 && tsSpan > 0 && (p10Ts - minTs) > tsSpan * 0.85;
+    if (avgH < 8 && knownCount < knownCols * 1.5 && knownCols > 4 && tsSpan > 0 && tsSpan <= Math.max(600, knownCols * 15) && !skewedOutlier) {
+        var suffixH = new Float64Array(knownCount + 1);
+        for (var sk = knownCount - 1; sk >= 0; sk--) {
+            var shv = heights[unknownEnd + sk];
+            suffixH[sk] = suffixH[sk + 1] + ((shv > 0 && isFinite(shv)) ? shv : 4.5);
+        }
+        var sparseColH = new Float64Array(usableCols);
+        var lastCol = knownStartCol;
+        var sparseCapCeil = Math.min(effSoft, Math.max(Math.min(45, effSoft), effSoft - 10));
+        var sparseFloor = Math.min(36, sparseCapCeil);
+        var reservePerCol = Math.max(18, Math.min(55, sparseCapCeil * 0.6));
+        for (var si = unknownEnd; si < count; si++) {
+            var kOff = si - unknownEnd;
+            var sts = (items[si].first_seen || items[si].firstSeen) || minTs;
+            var frac = Math.max(0, Math.min(1, (sts - minTs) / tsSpan));
+            var sc0 = knownStartCol + Math.min(knownCols - 1, Math.max(0, Math.round(frac * (knownCols - 1))));
+            var colsNeededAfter = Math.max(0, Math.ceil(suffixH[kOff] / reservePerCol) - 1);
+            var maxAllowedCol = Math.max(knownStartCol, (usableCols - 1) - colsNeededAfter);
+            if (sc0 > maxAllowedCol) sc0 = maxAllowedCol;
+            if (sc0 < lastCol) sc0 = lastCol;
+            var shv2 = heights[si];
+            var sh = (shv2 > 0 && isFinite(shv2)) ? shv2 : 4.5;
+            var rawCap = Math.max(sparseFloor, Math.min(sparseCapCeil, 65 + 35 * (skylineHash01(sc0, 0x517cc1b7) * 2 - 1)));
+            var capSc = sc0 >= maxAllowedCol ? sparseCapCeil : rawCap;
+            while (sc0 < usableCols - 1 && sparseColH[sc0] > 0 && (sparseColH[sc0] + sh) > capSc) {
+                sc0++;
+                rawCap = Math.max(sparseFloor, Math.min(sparseCapCeil, 65 + 35 * (skylineHash01(sc0, 0x517cc1b7) * 2 - 1)));
+                capSc = sc0 >= maxAllowedCol ? sparseCapCeil : rawCap;
+            }
+            lastCol = sc0;
+            outCols[si] = sc0;
+            sparseColH[sc0] += sh;
+        }
+        return outCols;
+    }
+
+    // 3. Dense / backlog regime: O(n) equal-volume preliminary slices to measure
+    // real local arrival rate (px/s), followed by exact Jacobian column-width
+    // allocation so real bursts rise on their exact columns with zero phase drift.
+    var M = knownCols;
+    var sMinTs = new Float64Array(M);
+    var sMaxTs = new Float64Array(M);
+    var sH = new Float64Array(M);
+    var cumK = 0;
+    for (var ki = unknownEnd; ki < count; ki++) {
+        var sl = Math.min(M - 1, Math.floor((cumK * M) / knownH));
+        var kts = (items[ki].first_seen || items[ki].firstSeen) || 0;
+        if (sH[sl] === 0) {
+            sMinTs[sl] = kts;
+            sMaxTs[sl] = kts;
+        } else {
+            if (kts < sMinTs[sl]) sMinTs[sl] = kts;
+            if (kts > sMaxTs[sl]) sMaxTs[sl] = kts;
+        }
+        var khv = heights[ki];
+        var kh = (khv > 0 && isFinite(khv)) ? khv : 4.5;
+        sH[sl] += kh;
+        cumK += kh;
+    }
+    for (var sf = 1; sf < M; sf++) {
+        if (sH[sf] === 0) {
+            sMinTs[sf] = sMaxTs[sf - 1];
+            sMaxTs[sf] = sMaxTs[sf - 1];
+        }
+    }
+    for (var sb = M - 2; sb >= 0; sb--) {
+        if (sH[sb] === 0 && sMaxTs[sb] === 0) {
+            sMinTs[sb] = sMinTs[sb + 1];
+            sMaxTs[sb] = sMinTs[sb + 1];
+        }
+    }
+
+    var lr = new Float64Array(M);
+    var pref = new Float64Array(M + 1);
+    for (var r = 0; r < M; r++) {
+        var rLo = r > 2 ? (r - 2) : 0;
+        var rHi = (r + 2) < M ? (r + 2) : (M - 1);
+        var wh = 0;
+        for (var rk = rLo; rk <= rHi; rk++) wh += sH[rk];
+        var dt = Math.max(1, sMaxTs[rHi] - sMinTs[rLo]);
+        lr[r] = Math.log(Math.max(1e-4, wh / dt));
+        pref[r + 1] = pref[r] + lr[r];
+    }
+
+    // O(1) 64-point median for medium-sized mempools so a wide burst does not
+    // wash out its own local baseline; large multi-hour/day backlogs use a wide
+    // local window (±120 cols) so old low-fee strata and recent minutes share
+    // the same natural scale with no artificial step-cliff.
+    var sampleCount = Math.min(64, M);
+    var samples = new Array(sampleCount);
+    var sampleDenom = Math.max(1, sampleCount - 1);
+    for (var sm = 0; sm < sampleCount; sm++) {
+        samples[sm] = lr[Math.floor((sm * (M - 1)) / sampleDenom)];
+    }
+    samples.sort(function(a, b) { return a - b; });
+    var medLr = samples[sampleCount >> 1];
+    var halfWin = Math.min(120, Math.max(16, Math.floor(M / 3)));
+
+    var capLimit = Math.min(effSoft, Math.max(Math.min(36, effSoft), effSoft - 12));
+    var targetHs = new Float64Array(M);
+    var dCols = new Float64Array(M);
+    var sumDc = 0;
+    for (var s = 0; s < M; s++) {
+        var bLo = s > halfWin ? (s - halfWin) : 0;
+        var bHi = (s + halfWin + 1) < M ? (s + halfWin + 1) : M;
+        var localLr = (pref[bHi] - pref[bLo]) / Math.max(1, bHi - bLo);
+        var baseLr = M < 800 ? (0.55 * localLr + 0.45 * medLr) : localLr;
+        var rateSig = Math.tanh(0.45 * (lr[s] - baseLr));
+        var macroSig = 0.20 * skylineSmoothNoise(s, 30, 0x2468)
+            + 0.14 * skylineSmoothNoise(s, 8, 0x8642);
+        var mult = Math.max(0.38, Math.min(2.6, Math.exp(0.62 * rateSig + macroSig)));
+        var targetH = Math.min(capLimit, Math.max(14, avgH * mult));
+        targetHs[s] = targetH;
+        var dc = sH[s] > 0 ? (sH[s] / targetH) : 0;
+        dCols[s] = dc;
+        sumDc += dc;
+    }
+
+    // Invert dCols CDF back to column space so column `c` receives the exact
+    // rate-modulated height of the transactions that actually land in `c`,
+    // then apply crisp per-column micro-toothiness in column space.
+    var normDc = knownCols / Math.max(1e-9, sumDc);
+    var cumDc = new Float64Array(M);
+    var dcAcc = 0;
+    for (var s2 = 0; s2 < M; s2++) {
+        dcAcc += dCols[s2] * normDc;
+        cumDc[s2] = dcAcc;
+    }
+    cumDc[M - 1] = knownCols + 1;
+
+    var wCol = new Float64Array(knownCols);
+    var sPtr = 0;
+    for (var ck = 0; ck < knownCols; ck++) {
+        while (sPtr < M - 1 && cumDc[sPtr] < (ck + 0.5)) {
+            sPtr++;
+        }
+        var baseT = targetHs[sPtr] / Math.max(1e-9, normDc);
+        var tooth = 1.0 + 0.30 * (skylineHash01(ck, 0x517cc1b7) * 2 - 1);
+        wCol[ck] = Math.max(14, Math.min(capLimit, baseT * tooth));
+    }
+
+    assignOrderedByCaps(outCols, heights, unknownEnd, count, knownStartCol, knownCols, wCol, effSoft);
+    return outCols;
 }
 
 // Find a column near `prefGx` (within `[minGx, maxGx]`) minimizing overflow above
 // each column's own `organicColCap` (rather than raw height, which water-levels
 // columns into a flat tabletop). Only extends `_hb.virtualX` when `allowExtend`
-// is true (bulk resyncs, hidden-tab drains, or >200-tx wake dumps).
-function findColumnWithRoom(_hb, seg, prefGx, minGx, maxGx, brickH, softCap, hardCap, searchCols, allowExtend) {
+// is true (bulk resyncs, hidden-tab drains, or >200-tx wake dumps). When
+// `forwardFirst` is true, exhausts rightward columns up to `maxGx` before probing
+// leftward so catch-up bursts never jump backward over available rightward room.
+function findColumnWithRoom(_hb, seg, prefGx, minGx, maxGx, brickH, softCap, hardCap, searchCols, allowExtend, forwardFirst) {
     var gx = Math.max(minGx, Math.min(maxGx, prefGx));
     var sy = seg._colHeights[gx] || 0;
     var prefCap = Math.min(softCap, organicColCap(gx, softCap));
@@ -205,26 +577,51 @@ function findColumnWithRoom(_hb, seg, prefGx, minGx, maxGx, brickH, softCap, har
     var bestX = gx;
     var bestY = sy;
     var bestExcess = (sy + brickH) - prefCap;
-    for (var step = 1; step <= searchCols; step++) {
-        var cLeft = gx - step * 5;
-        if (cLeft >= minGx) {
-            var hLeft = seg._colHeights[cLeft] || 0;
-            var capLeft = Math.min(softCap, organicColCap(cLeft, softCap));
-            if (hLeft + brickH <= capLeft) {
-                return { gx: cLeft, sy: hLeft, maxGx: maxGx };
+    if (forwardFirst) {
+        for (var stepR = 1; stepR <= searchCols; stepR++) {
+            var cRightF = gx + stepR * 5;
+            if (cRightF > maxGx) break;
+            var hRightF = seg._colHeights[cRightF] || 0;
+            var capRightF = Math.min(softCap, organicColCap(cRightF, softCap));
+            if (hRightF + brickH <= capRightF) {
+                return { gx: cRightF, sy: hRightF, maxGx: maxGx };
             }
-            var exLeft = (hLeft + brickH) - capLeft;
-            if (exLeft < bestExcess) { bestX = cLeft; bestY = hLeft; bestExcess = exLeft; }
+            var exRightF = (hRightF + brickH) - capRightF;
+            if (exRightF < bestExcess) { bestX = cRightF; bestY = hRightF; bestExcess = exRightF; }
         }
-        var cRight = gx + step * 5;
-        if (cRight <= maxGx) {
-            var hRight = seg._colHeights[cRight] || 0;
-            var capRight = Math.min(softCap, organicColCap(cRight, softCap));
-            if (hRight + brickH <= capRight) {
-                return { gx: cRight, sy: hRight, maxGx: maxGx };
+        for (var stepL = 1; stepL <= searchCols; stepL++) {
+            var cLeftF = gx - stepL * 5;
+            if (cLeftF < minGx) break;
+            var hLeftF = seg._colHeights[cLeftF] || 0;
+            var capLeftF = Math.min(softCap, organicColCap(cLeftF, softCap));
+            if (hLeftF + brickH <= capLeftF) {
+                return { gx: cLeftF, sy: hLeftF, maxGx: maxGx };
             }
-            var exRight = (hRight + brickH) - capRight;
-            if (exRight < bestExcess) { bestX = cRight; bestY = hRight; bestExcess = exRight; }
+            var exLeftF = (hLeftF + brickH) - capLeftF;
+            if (exLeftF < bestExcess) { bestX = cLeftF; bestY = hLeftF; bestExcess = exLeftF; }
+        }
+    } else {
+        for (var step = 1; step <= searchCols; step++) {
+            var cLeft = gx - step * 5;
+            if (cLeft >= minGx) {
+                var hLeft = seg._colHeights[cLeft] || 0;
+                var capLeft = Math.min(softCap, organicColCap(cLeft, softCap));
+                if (hLeft + brickH <= capLeft) {
+                    return { gx: cLeft, sy: hLeft, maxGx: maxGx };
+                }
+                var exLeft = (hLeft + brickH) - capLeft;
+                if (exLeft < bestExcess) { bestX = cLeft; bestY = hLeft; bestExcess = exLeft; }
+            }
+            var cRight = gx + step * 5;
+            if (cRight <= maxGx) {
+                var hRight = seg._colHeights[cRight] || 0;
+                var capRight = Math.min(softCap, organicColCap(cRight, softCap));
+                if (hRight + brickH <= capRight) {
+                    return { gx: cRight, sy: hRight, maxGx: maxGx };
+                }
+                var exRight = (hRight + brickH) - capRight;
+                if (exRight < bestExcess) { bestX = cRight; bestY = hRight; bestExcess = exRight; }
+            }
         }
     }
     if (allowExtend && bestY + brickH > hardCap) {
@@ -385,6 +782,25 @@ export function withLiveTimeline(_hb, fn) {
     }
 }
 
+// Shift a segment's grid-aligned tail anchors (`_carryEndX`, `_snapshotEndX`,
+// `_snapshotTailX`) by the exact 5px `gridDelta` applied to its blips so
+// fractional flatline/block shifts never produce off-grid brick coordinates.
+export function shiftSegmentAnchors(seg, deltaX) {
+    if (!seg) return;
+    var oldMinGx = Math.ceil((seg.x_start - deltaX) / 5) * 5;
+    var minGx = Math.ceil(seg.x_start / 5) * 5;
+    var gridDelta = minGx - oldMinGx;
+    if (typeof seg._carryEndX === 'number') {
+        seg._carryEndX = Math.max(minGx, Math.round((seg._carryEndX + gridDelta) / 5) * 5);
+    }
+    if (typeof seg._snapshotEndX === 'number') {
+        seg._snapshotEndX = Math.max(minGx, Math.round((seg._snapshotEndX + gridDelta) / 5) * 5);
+    }
+    if (typeof seg._snapshotTailX === 'number') {
+        seg._snapshotTailX = Math.max(minGx, Math.round((seg._snapshotTailX + gridDelta) / 5) * 5);
+    }
+}
+
 // Rebuild a flatline segment's column height & blip maps after shifting its blips horizontally.
 export function shiftSegmentBlips(seg, deltaX) {
     if (!seg || !seg.blips || seg.blips.length === 0) return;
@@ -443,6 +859,9 @@ export function compressSealedFlatline(_hb, preFlatline, blockSegIndex, interBlo
     preFlatline.inter_block_seconds = interBlock;
     preFlatline.color = interBlock === null ? UNKNOWN_INTERVAL_COLOR : waitColor(Math.max(0, interBlock));
     preFlatline._sortedByX = false;
+    preFlatline._carryEndX = undefined;
+    preFlatline._snapshotEndX = undefined;
+    preFlatline._snapshotTailX = undefined;
 
     // Remap any shattering confirmed bricks still animating on preFlatline so they
     // stay inside [x_start, newEnd] and fly into the shifted block spike.
@@ -472,8 +891,7 @@ export function compressSealedFlatline(_hb, preFlatline, blockSegIndex, interBlo
         var s = _hb.timeline[si];
         s.x_start += deltaX;
         if (s.x_end !== null) s.x_end += deltaX;
-        if (typeof s._carryEndX === 'number') s._carryEndX += deltaX;
-        if (typeof s._snapshotEndX === 'number') s._snapshotEndX += deltaX;
+        shiftSegmentAnchors(s, deltaX);
         if (s.type === 'flatline') {
             shiftSegmentBlips(s, deltaX);
         }
@@ -646,8 +1064,12 @@ export function restackColumns(liveSeg, dirtyGridXs) {
     }
 }
 
+// Monotonic per-tab counter stamping brick arrival order so post-block carries
+// preserve sub-second parent/child order when two txs share the same `first_seen`.
+var _nextBlipOrderSeq = 1;
+
 // Construct a brick blip with exact fee color and log-vsize height.
-export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
+export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop, orderSeqOverride) {
     var feePending = (tx.fee == null || tx.vsize == null || tx.vsize <= 0);
     var feeRate = feePending ? null : (tx.fee / tx.vsize);
     var flags = notableFlags(tx);
@@ -675,6 +1097,7 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop) {
         feeRate: feeRate,
         feePending: feePending,
         firstSeen: typeof tx.first_seen === 'number' ? tx.first_seen : 0,
+        _orderSeq: orderSeqOverride !== undefined ? orderSeqOverride : (_nextBlipOrderSeq++),
         flags: typeof tx.flags === 'number' ? tx.flags : 0,
         timestamp: dropTimestamp,
         isDrop: !!isDrop,
@@ -1209,25 +1632,29 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             if (cols.size > 0) restackColumns(seg, cols);
         });
 
-        // Append newly discovered txids cleanly without piling into flat-topped
-        // skyscrapers or leaving a detached island after a sparse/disconnected gap:
-        // sort chronologically, anchor right after the last dense brick column when
-        // empty space already exists behind headGx, and respect softMaxStack.
+        // Append newly discovered txids in strict chronological order without piling
+        // into skyscrapers or leaving a detached island after a sparse/disconnected
+        // gap: preserve server arrival order on equal `first_seen`, anchor right after
+        // the last dense brick column when empty space already exists behind headGx,
+        // and place monotonically left-to-right.
         if (newTxs.length > 0) {
             newTxs.sort(function(a, b) {
                 var aKnown = (a.first_seen || 0) > 0 ? 1 : 0;
                 var bKnown = (b.first_seen || 0) > 0 ? 1 : 0;
                 if (aKnown !== bKnown) return aKnown - bKnown;
                 if (aKnown === 1 && a.first_seen !== b.first_seen) return a.first_seen - b.first_seen;
-                return a.txid < b.txid ? -1 : (a.txid > b.txid ? 1 : 0);
+                return 0;
             });
             var resyncSoftMax = Math.min(maxStack, 160);
             var minGx = Math.ceil(liveSeg.x_start / 5) * 5;
+            var newHeights = new Float32Array(newTxs.length);
             var newTotalH = 0;
             for (var nhi = 0; nhi < newTxs.length; nhi++) {
                 var nt0 = newTxs[nhi];
                 var nNot0 = anyNotable(notableFlags(nt0));
-                newTotalH += computeBrickHeight(nt0.vsize, nNot0, txidJitter(nt0.txid));
+                var nbh0 = computeBrickHeight(nt0.vsize, nNot0, txidJitter(nt0.txid));
+                newHeights[nhi] = nbh0;
+                newTotalH += nbh0;
             }
             var targetCols = Math.max(1, Math.ceil(newTotalH / 65));
             var neededSpan = targetCols * 5;
@@ -1258,6 +1685,12 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                     // so small resyncs (e.g. 80-120 txs over a wide gap) don't turn into dust.
                     headGx = startGx + desiredCols * 5;
                     _hb.virtualX = headGx + 10;
+                    if (typeof liveSeg._snapshotTailX === 'number' && liveSeg._snapshotTailX > headGx) {
+                        liveSeg._snapshotTailX = lastBrickGx >= minGx ? lastBrickGx : undefined;
+                    }
+                    if (typeof liveSeg._carryEndX === 'number' && liveSeg._carryEndX > headGx) {
+                        liveSeg._carryEndX = lastBrickGx >= minGx ? lastBrickGx : undefined;
+                    }
                 }
             } else if (newTxs.length > 100) {
                 startGx = headGx + 5;
@@ -1271,29 +1704,63 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 }
             }
             var availCols = Math.max(1, Math.floor(Math.max(5, headGx - startGx) / 5));
+            var usePlannedCols = hasEmptyGap || newTxs.length > 100;
+            var plannedNewCols = usePlannedCols
+                ? planOrderedSkylineColumns(newTxs, newHeights, newTxs.length, availCols, resyncSoftMax)
+                : null;
+            var resyncHardMax = Math.min(maxStack, 185);
+            var incBaseMinGx = minGx;
+            if (!usePlannedCols) {
+                if (typeof liveSeg._carryEndX === 'number') {
+                    incBaseMinGx = Math.max(incBaseMinGx, Math.ceil(liveSeg._carryEndX / 5) * 5 + 5);
+                }
+                if (typeof liveSeg._snapshotTailX === 'number') {
+                    incBaseMinGx = Math.max(incBaseMinGx, Math.ceil(liveSeg._snapshotTailX / 5) * 5 + 5);
+                }
+                if (incBaseMinGx > headGx) incBaseMinGx = headGx;
+            }
+            // When back-placing small incremental resyncs by timestamp age, anchor any
+            // leading older/unknown prefix at or left of the earliest age-placed tx so
+            // an older tx never advances `lastPlacedGx` to `headGx` ahead of recent ones.
+            var prefixAnchorGx = startGx;
+            if (!usePlannedCols) {
+                var earliestAgeGx = headGx;
+                for (var ei0 = 0; ei0 < newTxs.length; ei0++) {
+                    var ets0 = newTxs[ei0].first_seen || 0;
+                    if (ets0 > 0) {
+                        var eAge0 = Math.max(0, nowSec - ets0);
+                        if (eAge0 <= 300) {
+                            var eGx = Math.max(incBaseMinGx, Math.min(headGx, headGx - Math.round((eAge0 * FLATLINE_PX_PER_SEC) / 5) * 5));
+                            if (eGx < earliestAgeGx) earliestAgeGx = eGx;
+                        }
+                    }
+                }
+                prefixAnchorGx = Math.max(incBaseMinGx, Math.min(startGx, earliestAgeGx));
+            }
+            var lastPlacedGx = usePlannedCols ? startGx : incBaseMinGx;
             for (var ai = 0; ai < newTxs.length; ai++) {
                 var ntx = newTxs[ai];
                 var gx;
-                var nAge = ntx.first_seen > 0 ? (nowSec - ntx.first_seen) : -1;
-                if (!hasEmptyGap && newTxs.length <= 100 && nAge >= 0 && nAge <= 300) {
+                var nAge = ntx.first_seen > 0 ? Math.max(0, nowSec - ntx.first_seen) : -1;
+                if (!usePlannedCols && nAge >= 0 && nAge <= 300) {
                     var ageCols = Math.round((nAge * FLATLINE_PX_PER_SEC) / 5);
-                    var jit = Math.round(txidSkylineOffset(ntx.txid) * 1.5);
-                    gx = Math.max(minGx, Math.min(headGx, headGx - (ageCols + jit) * 5));
+                    gx = Math.max(incBaseMinGx, Math.min(headGx, headGx - ageCols * 5));
+                } else if (plannedNewCols) {
+                    gx = startGx + plannedNewCols[ai] * 5;
                 } else {
                     var colIdx = Math.floor((ai * availCols) / newTxs.length);
-                    var spreadJit = newTxs.length > 100 ? Math.round(txidSkylineOffset(ntx.txid) * Math.min(16, Math.floor(availCols * 0.05))) : 0;
-                    var finalCol = Math.max(0, Math.min(availCols - 1, colIdx + spreadJit));
-                    gx = startGx + finalCol * 5;
+                    gx = Math.min(headGx, prefixAnchorGx + Math.max(0, Math.min(availCols - 1, colIdx)) * 5);
                 }
-                var resyncHardMax = Math.min(maxStack, 185);
+                if (gx < lastPlacedGx) gx = lastPlacedGx;
                 var nBlip = buildBlip(ntx, gx, gx, 0, nowSec, false);
                 var rSlot = findColumnWithRoom(
-                    _hb, liveSeg, gx, minGx, headGx, nBlip.brickH,
-                    resyncSoftMax, resyncHardMax, 24, true
+                    _hb, liveSeg, gx, lastPlacedGx, headGx, nBlip.brickH,
+                    resyncSoftMax, resyncHardMax, 24, true, true
                 );
                 gx = rSlot.gx;
                 var sy = rSlot.sy;
                 headGx = rSlot.maxGx;
+                lastPlacedGx = gx;
                 nBlip.x = gx;
                 nBlip.gridX = gx;
                 nBlip.stackY = sy;
@@ -1371,10 +1838,10 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     var TARGET_COL_H = 65;
     var parsedTxs = new Array(rawTxs.length);
     var parsedHeights = new Float32Array(rawTxs.length);
-    var parsedJits = new Float32Array(rawTxs.length);
     var parsedCount = 0;
     var totalBrickH = 0;
-    var unknownBrickH = 0;
+    var needsChronoSort = false;
+    var prevParsedTs = 0;
     for (var pi = 0; pi < rawTxs.length; pi++) {
         var ptx = compactTupleToTx(rawTxs[pi]);
         if (!ptx || !ptx.txid) continue;
@@ -1399,18 +1866,34 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 continue;
             }
         }
+        var pTs = ptx.first_seen > 0 ? ptx.first_seen : 0;
+        if (parsedCount > 0 && pTs < prevParsedTs) needsChronoSort = true;
+        prevParsedTs = pTs;
         var pFlags = notableFlags(ptx);
         var pNotable = anyNotable(pFlags);
         var pJitter = txidJitter(ptx.txid);
         var pH = computeBrickHeight(ptx.vsize, pNotable, pJitter);
         parsedTxs[parsedCount] = ptx;
         parsedHeights[parsedCount] = pH;
-        parsedJits[parsedCount] = pJitter;
         parsedCount++;
         totalBrickH += pH;
-        if (!ptx.first_seen) unknownBrickH += pH;
     }
     parsedTxs.length = parsedCount;
+    // Server snapshots arrive pre-sorted in canonical `(first_seen, order_rank, txid)`
+    // order so `needsChronoSort` is false in O(n). Only sort when an external or
+    // test payload arrives out of timestamp order (stable sort preserves tie order).
+    if (needsChronoSort && parsedCount > 1) {
+        parsedTxs.sort(function(a, b) {
+            var fa = a.first_seen > 0 ? a.first_seen : 0;
+            var fb = b.first_seen > 0 ? b.first_seen : 0;
+            return fa - fb;
+        });
+        for (var si0 = 0; si0 < parsedCount; si0++) {
+            var sTx = parsedTxs[si0];
+            var sJit = txidJitter(sTx.txid);
+            parsedHeights[si0] = computeBrickHeight(sTx.vsize, anyNotable(notableFlags(sTx)), sJit);
+        }
+    }
 
     var CHUNK_SIZE = 4000;
     var hiddenAtInstall = typeof document !== 'undefined' && document.hidden;
@@ -1432,6 +1915,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         liveSeg._maxColHeight = 0;
         liveSeg._hasAbsorbing = false;
         liveSeg._snapshotEndX = undefined;
+        liveSeg._snapshotTailX = undefined;
     }
 
     var elapsedSinceBlock = _hb.lastBlockTime > 0 ? Math.max(0, nowSec - _hb.lastBlockTime) : 0;
@@ -1441,17 +1925,16 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     // smears the snapshot into a 2px dust ribbon across tens of thousands of pixels.
     var rawTimeWidth = Math.min(elapsedSinceBlock, 300) * FLATLINE_PX_PER_SEC;
     var timeWidth = Math.min(rawTimeWidth, Math.max(volumeWidth * 2, 1500));
-    var neededX = liveSeg.x_start + Math.max(30, timeWidth, volumeWidth + 15);
-    var targetVirtualX = isResync ? neededX : Math.max(_hb.virtualX, neededX);
     var startGridX = Math.ceil(liveSeg.x_start / 5) * 5;
-    var flatlineSpan = targetVirtualX - liveSeg.x_start;
-    var usableSpan = Math.max(5, flatlineSpan - 15);
-    var usableCols = Math.max(1, Math.floor(usableSpan / 5));
-    var snapshotEndX = startGridX + usableCols * 5;
-    if (snapshotEndX + 5 > targetVirtualX) {
-        targetVirtualX = snapshotEndX + 5;
-        flatlineSpan = targetVirtualX - liveSeg.x_start;
+    var neededX = startGridX + Math.max(20, timeWidth, volumeWidth);
+    var targetVirtualX = isResync ? neededX : Math.max(_hb.virtualX, neededX);
+    var usableCols = Math.max(1, Math.floor((targetVirtualX - startGridX) / 5));
+    var usableSpan = usableCols * 5;
+    var snapshotEndX = startGridX + usableSpan;
+    if (snapshotEndX + 0.01 > targetVirtualX) {
+        targetVirtualX = snapshotEndX + 0.01;
     }
+    var flatlineSpan = targetVirtualX - liveSeg.x_start;
     if (!deferVirtualX) {
         if (isResync) {
             // Compact away any pre-resync empty void or bloated live flatline.
@@ -1464,6 +1947,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             _hb.virtualX = targetVirtualX;
         }
         liveSeg._snapshotEndX = snapshotEndX;
+        liveSeg._snapshotTailX = parsedCount > 0 ? (snapshotEndX - 5) : undefined;
         liveSeg._loadFillCount = parsedCount;
     }
 
@@ -1483,61 +1967,28 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         }
     }
 
-    // Macro-ordered organic skyline: O(n) column bucketing (avoiding an O(n log n)
-    // sort over 45k+ items on the main thread). Within each ~10-brick column bucket,
-    // sort by deterministic yKey so bursts mix vertically with zero diagonal shear.
+    // Strict chronological rate-modulated skyline: O(n) variable-capacity column
+    // planning preserves exact left-to-right parent/child order across tabs while
+    // real arrival-rate bursts & lulls shape the skyline organically. Within each
+    // column, bricks stack strictly bottom-to-top in arrival order (matching live
+    // gravity so same-column peel chains climb monotonically), while stamping
+    // canonical `_orderSeq` so post-block carries remember sub-second order.
     var DROP_DURATION = (isResync || _hb._suppressLiveVisuals) ? 0 : 2.0;
     var dropOrigin = nowSec + ((isResync || _hb._suppressLiveVisuals) ? 0 : 0.05);
-    var denomH = Math.max(1, totalBrickH);
-    var unknownCols = unknownBrickH > 0
-        ? Math.max(1, Math.min(usableCols, Math.round((unknownBrickH / denomH) * usableCols)))
-        : 0;
-    var knownStartCol = unknownCols;
-    var knownCols = Math.max(1, usableCols - knownStartCol);
-    var localSpreadCols = Math.min(Math.max(12, Math.floor(usableCols * 0.08)), 160);
     var softMaxStack = Math.min(maxStack, 160);
-
-    var colBuckets = new Array(usableCols);
-    var cumH = 0;
-    for (var pj = 0; pj < parsedCount; pj++) {
-        var pTx = parsedTxs[pj];
-        var pH2 = parsedHeights[pj];
-        var pJit2 = parsedJits[pj];
-        var pCol;
-        if (!pTx.first_seen && unknownCols > 0) {
-            pCol = Math.floor(((txidSkylineOffset(pTx.txid) + 1) * 0.5) * unknownCols);
-            if (pCol >= unknownCols) pCol = unknownCols - 1;
-        } else {
-            var baseCol = Math.min(usableCols - 1, Math.floor((cumH * usableCols) / denomH));
-            var jitter = Math.round(txidSkylineOffset(pTx.txid) * localSpreadCols);
-            pCol = baseCol + jitter;
-            if (pCol < knownStartCol) pCol = knownStartCol + (knownStartCol - pCol - 1);
-            if (pCol >= usableCols) pCol = (usableCols - 1) - (pCol - (usableCols - 1));
-            pCol = Math.max(knownStartCol, Math.min(usableCols - 1, pCol));
-            if (knownCols <= 1) pCol = Math.min(usableCols - 1, baseCol);
-        }
-        cumH += pH2;
-        var bucket = colBuckets[pCol];
-        if (!bucket) bucket = colBuckets[pCol] = [];
-        bucket.push({ tx: pTx, col: pCol, yKey: pJit2 });
-    }
+    var hardMaxStack = Math.min(maxStack, 185);
+    var plannedCols = planOrderedSkylineColumns(parsedTxs, parsedHeights, parsedCount, usableCols, softMaxStack);
+    var snapshotBaseSeq = _nextBlipOrderSeq;
+    _nextBlipOrderSeq += Math.max(1, parsedCount);
 
     var planned = new Array(parsedCount);
-    var pOut = 0;
-    for (var bc = 0; bc < usableCols; bc++) {
-        var bList = colBuckets[bc];
-        if (!bList) continue;
-        if (bList.length > 1) {
-            bList.sort(function(a, b) { return a.yKey - b.yKey; });
-        }
-        for (var bi2 = 0; bi2 < bList.length; bi2++) {
-            planned[pOut++] = bList[bi2];
-        }
+    for (var pj = 0; pj < parsedCount; pj++) {
+        planned[pj] = { tx: parsedTxs[pj], col: plannedCols[pj], orderSeq: snapshotBaseSeq + pj };
     }
-    planned.length = pOut;
 
     var notableTxs = [];
     var idx = 0;
+    var lastPlacedCol = 0;
     var stagingSeg = stageResync ? {
         x_start: liveSeg.x_start,
         x_end: null,
@@ -1555,36 +2006,94 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         items: planned,
         nextIdx: 0,
         buildBlip: buildBlip,
+        usableCols: usableCols,
+        stagedStartGx: startGridX,
         endX: snapshotEndX,
         flushAll: null
     };
     _hb._pendingSnapshot = snapRec;
+
+    // If `curSeg.x_start` shifted mid-staging (e.g. via `compressSealedFlatline`,
+    // `mergeAdjacentFlatlines`, or an out-of-order block insert), rebase every
+    // already-staged brick by the exact 5px integer delta so chunks never mix
+    // pre-shift and post-shift coordinates.
+    var rebaseStagingIfShifted = function(curSeg) {
+        if (!curSeg || !snapRec.stagingSeg) return;
+        var curStartGx = Math.ceil(curSeg.x_start / 5) * 5;
+        var stSeg = snapRec.stagingSeg;
+        if (curStartGx === snapRec.stagedStartGx) {
+            stSeg.x_start = curSeg.x_start;
+            return;
+        }
+        var dGx = curStartGx - snapRec.stagedStartGx;
+        stSeg.x_start = curSeg.x_start;
+        if (stSeg.blips && stSeg.blips.length > 0) {
+            ensureSegMaps(stSeg);
+            stSeg._colHeights = {};
+            stSeg._colBlips = new Map();
+            stSeg._maxColHeight = 0;
+            stSeg._sortedByX = false;
+            for (var rbi = 0; rbi < stSeg.blips.length; rbi++) {
+                var sb = stSeg.blips[rbi];
+                if (!sb || sb._removed) continue;
+                var ng = (sb.gridX !== undefined ? sb.gridX : sb.x) + dGx;
+                if (ng < curStartGx) ng = curStartGx;
+                sb.gridX = ng;
+                sb.x = ng;
+                if (sb.fadeStart === 0) {
+                    var scol = stSeg._colBlips.get(ng);
+                    if (!scol) { scol = []; stSeg._colBlips.set(ng, scol); }
+                    scol.push(sb);
+                    var ssy = stSeg._colHeights[ng] || 0;
+                    sb.stackY = ssy;
+                    sb.height = ssy + (sb.brickH || 0);
+                    stSeg._colHeights[ng] = sb.height;
+                    if (sb.height > stSeg._maxColHeight) stSeg._maxColHeight = sb.height;
+                }
+            }
+        }
+        snapRec.stagedStartGx = curStartGx;
+    };
 
     // On initial load with pending_blocks, reserve each pending slot in order and
     // place each inter-pending / post-pending bucket on the flatline directly after
     // its corresponding pending slot so every tx sits on the exact side it belongs on.
     if (deferPendingForInitial && sortedPending.length > 0) {
         var postSoftMax = Math.min(maxStack, 160);
+        var postHardMax = Math.min(maxStack, 185);
         for (var dpbi = 0; dpbi < sortedPending.length; dpbi++) {
             var dpb = sortedPending[dpbi];
             reservePendingBlockSlot(_hb, dpb.hash, dpb.observed_at);
             var bucketTxs = postPendingBuckets[dpbi];
             if (bucketTxs && bucketTxs.length > 0) {
+                if (needsChronoSort && bucketTxs.length > 1) {
+                    bucketTxs.sort(function(a, b) {
+                        var fa = a.first_seen > 0 ? a.first_seen : 0;
+                        var fb = b.first_seen > 0 ? b.first_seen : 0;
+                        return fa - fb;
+                    });
+                }
                 var postSeg = getLiveFlatline(_hb);
                 if (postSeg) {
                     ensureSegMaps(postSeg);
                     var postMinGx = Math.ceil(postSeg.x_start / 5) * 5;
                     var postMaxGx = Math.max(postMinGx, Math.floor(_hb.virtualX / 5) * 5);
+                    var postLastGx = postMinGx;
                     for (var ppi = 0; ppi < bucketTxs.length; ppi++) {
                         var pptx = bucketTxs[ppi];
                         if (postSeg._blipsByTxid.has(pptx.txid)) continue;
-                        var pBlip = buildBlip(pptx, postMaxGx, postMaxGx, 0, nowSec, false);
-                        var pColPos = findColumnWithRoom(_hb, postSeg, postMaxGx, postMinGx, postMaxGx, pBlip.brickH, postSoftMax, maxStack, 24, true);
-                        postMaxGx = pColPos.maxGx;
-                        pBlip.x = pColPos.gx;
-                        pBlip.gridX = pColPos.gx;
-                        pBlip.stackY = pColPos.sy;
-                        pBlip.height = pColPos.sy + pBlip.brickH;
+                        var pBlip = buildBlip(pptx, postLastGx, postLastGx, 0, nowSec, false);
+                        var pCurH = postSeg._colHeights[postLastGx] || 0;
+                        var pCap = Math.min(postSoftMax, organicColCap(postLastGx, postSoftMax));
+                        if (pCurH > 0 && (pCurH + pBlip.brickH > pCap || pCurH + pBlip.brickH > postHardMax)) {
+                            postLastGx += 5;
+                            if (postLastGx > postMaxGx) postMaxGx = postLastGx;
+                            pCurH = postSeg._colHeights[postLastGx] || 0;
+                        }
+                        pBlip.x = postLastGx;
+                        pBlip.gridX = postLastGx;
+                        pBlip.stackY = pCurH;
+                        pBlip.height = pCurH + pBlip.brickH;
                         registerBlipInSeg(postSeg, pBlip);
                     }
                     if (postMaxGx + 5 > _hb.virtualX) _hb.virtualX = postMaxGx + 5;
@@ -1599,6 +2108,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     var finishSnapshot = function(commitStage) {
         var curSeg = snapRec.seg;
         if (commitStage && curSeg && snapRec.stagingSeg) {
+            rebaseStagingIfShifted(curSeg);
             var stSeg = snapRec.stagingSeg;
             // Apply any removals or detail upgrades that arrived while staging ran.
             var stageDirty = new Set();
@@ -1633,10 +2143,20 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             if (stageDirty.size > 0) {
                 restackColumns(stSeg, stageDirty);
             }
-            // Carry over any brand-new live arrivals that landed on curSeg during staging.
-            var stageMaxGx = Math.max(Math.ceil(curSeg.x_start / 5) * 5, snapshotEndX);
+            // Recompute final end coordinates from live `curSeg.x_start` and current
+            // `snapRec.usableCols` (in case `curSeg` shifted or spilled mid-staging).
+            var finalStartGx = Math.ceil(curSeg.x_start / 5) * 5;
+            var finalSnapEndX = finalStartGx + snapRec.usableCols * 5;
+            var finalTargetVirtualX = Math.max(
+                finalStartGx + Math.max(20, timeWidth, volumeWidth),
+                finalSnapEndX + 0.01
+            );
+            // Carry over any brand-new live arrivals that landed on curSeg during staging,
+            // anchored flush after the staged snapshot with organic per-column caps.
+            var stageMinGx = parsedCount > 0 ? finalSnapEndX : finalStartGx;
+            var stageMaxGx = Math.max(finalStartGx, stageMinGx);
             if (deferVirtualX && preStageTxids && curSeg._blipsByTxid) {
-                var stageMinGx = Math.ceil(curSeg.x_start / 5) * 5;
+                var stageLastGx = stageMinGx;
                 var stageSoftMax = Math.min(maxStack, 160);
                 var stageHardMax = Math.min(maxStack, 185);
                 curSeg._blipsByTxid.forEach(function(liveB, liveId) {
@@ -1644,15 +2164,18 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                     if (preStageTxids.has(liveId)) return;
                     if (stSeg._blipsByTxid.has(liveId)) return;
                     if (_hb._removedTxids && _hb._removedTxids.has(liveId)) return;
-                    var slot = findColumnWithRoom(
-                        _hb, stSeg, stageMaxGx, stageMinGx, stageMaxGx,
-                        liveB.brickH || 6, stageSoftMax, stageHardMax, 24, true
-                    );
-                    stageMaxGx = slot.maxGx;
-                    liveB.x = slot.gx;
-                    liveB.gridX = slot.gx;
-                    liveB.stackY = slot.sy;
-                    liveB.height = slot.sy + (liveB.brickH || 6);
+                    var lbH = liveB.brickH || 6;
+                    var sCurH = stSeg._colHeights[stageLastGx] || 0;
+                    var sCap = Math.min(stageSoftMax, organicColCap(stageLastGx, stageSoftMax));
+                    if (sCurH > 0 && (sCurH + lbH > sCap || sCurH + lbH > stageHardMax)) {
+                        stageLastGx += 5;
+                        sCurH = stSeg._colHeights[stageLastGx] || 0;
+                    }
+                    if (stageLastGx > stageMaxGx) stageMaxGx = stageLastGx;
+                    liveB.x = stageLastGx;
+                    liveB.gridX = stageLastGx;
+                    liveB.stackY = sCurH;
+                    liveB.height = sCurH + lbH;
                     registerBlipInSeg(stSeg, liveB);
                 });
             }
@@ -1665,11 +2188,12 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             curSeg._hasAbsorbing = false;
             curSeg._sortedByX = false;
             curSeg._carryEndX = undefined;
+            curSeg._snapshotTailX = parsedCount > 0 ? (finalSnapEndX - 5) : undefined;
             if (_hb.hoveredBlip && (!curSeg._blipsByTxid || !_hb.hoveredBlip.txid || !curSeg._blipsByTxid.has(_hb.hoveredBlip.txid))) {
                 _hb.hoveredBlip = null;
             }
             if (deferVirtualX && curSeg.x_end === null) {
-                _hb.virtualX = Math.max(targetVirtualX, stageMaxGx + 5);
+                _hb.virtualX = Math.max(finalTargetVirtualX, stageMaxGx + 0.01);
                 if (!_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width > 0 && _hb.zoom > 0) {
                     _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
                 }
@@ -1711,6 +2235,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             finishSnapshot(false);
             return;
         }
+        rebaseStagingIfShifted(curSeg);
         var destSeg = snapRec.stagingSeg || curSeg;
         ensureSegMaps(destSeg);
         var isDrainAll = drainAll === true;
@@ -1745,7 +2270,8 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             }
             if (destSeg._blipsByTxid.has(tx.txid)) continue;
 
-            var gx = chunkStartGridX + item.col * 5;
+            var colIdx = item.col < lastPlacedCol ? lastPlacedCol : item.col;
+            var gx = chunkStartGridX + colIdx * 5;
             var sy = destSeg._colHeights[gx] || 0;
             var xFrac = Math.min(1, Math.max(0, (gx - curSeg.x_start) / span));
             // Use an uncorrelated per-brick delay (from txidSkylineOffset) plus a
@@ -1766,30 +2292,43 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 }
             }
             var dropTs = baseDropTs + stackDelay;
-            var blip = buildBlip(tx, gx, gx, sy, dropTs, !isResync);
+            var blip = buildBlip(tx, gx, gx, sy, dropTs, !isResync, item.orderSeq);
 
-            if (sy > 0 && sy + blip.brickH > softMaxStack) {
-                var minZoneX = chunkStartGridX + (tx.first_seen ? knownStartCol : 0) * 5;
-                var maxZoneX = chunkStartGridX + (tx.first_seen ? usableCols - 1 : Math.max(0, unknownCols - 1)) * 5;
-                var bestX = gx;
-                var bestY = sy;
-                for (var step = 1; step <= 10; step++) {
-                    var c1 = gx + step * 5;
-                    if (c1 <= maxZoneX) {
-                        var h1 = destSeg._colHeights[c1] || 0;
-                        if (h1 < bestY) { bestX = c1; bestY = h1; if (bestY + blip.brickH <= softMaxStack) break; }
-                    }
-                    var c2 = gx - step * 5;
-                    if (c2 >= minZoneX) {
-                        var h2 = destSeg._colHeights[c2] || 0;
-                        if (h2 < bestY) { bestX = c2; bestY = h2; if (bestY + blip.brickH <= softMaxStack) break; }
+            // Column capacities are already bounded below `softMaxStack` by
+            // `planOrderedSkylineColumns`. Only if an async deferred detail
+            // upgrade turns a pending brick into a giant inscription past
+            // `hardMaxStack`, spill strictly forward (+5px) — opening a fresh
+            // rightmost column on open segments if needed — and advance
+            // `lastPlacedCol` so chronological order is never inverted backward.
+            if (sy > 0 && sy + blip.brickH > hardMaxStack) {
+                var nextCol = colIdx + 1;
+                var nextGx = chunkStartGridX + nextCol * 5;
+                var canGrowRight = nextCol >= snapRec.usableCols
+                    && (curSeg.x_end === null || nextGx < curSeg.x_end);
+                if (canGrowRight) {
+                    snapRec.usableCols = nextCol + 1;
+                    var grownEndX = chunkStartGridX + snapRec.usableCols * 5;
+                    snapRec.endX = grownEndX;
+                    if (!snapRec.stagingSeg) {
+                        curSeg._snapshotEndX = grownEndX;
+                        curSeg._snapshotTailX = grownEndX - 5;
+                        if (curSeg.x_end === null && grownEndX + 0.01 > s.virtualX) {
+                            s.virtualX = grownEndX + 0.01;
+                        }
                     }
                 }
-                blip.x = bestX;
-                blip.gridX = bestX;
-                blip.stackY = bestY;
-                blip.height = bestY + blip.brickH;
+                if (nextCol < snapRec.usableCols) {
+                    var nextH = destSeg._colHeights[nextGx] || 0;
+                    if (nextH < sy) {
+                        colIdx = nextCol;
+                        blip.x = nextGx;
+                        blip.gridX = nextGx;
+                        blip.stackY = nextH;
+                        blip.height = nextH + blip.brickH;
+                    }
+                }
             }
+            lastPlacedCol = colIdx;
 
             registerBlipInSeg(destSeg, blip);
 
@@ -1873,16 +2412,36 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         if (leftSeg.x_end === null) {
             leftSeg.color = null;
         }
+        var minLeftGx = Math.ceil(leftSeg.x_start / 5) * 5;
+        var gridShift = Math.round(removedWidth / 5) * 5;
+        // Clamp any inherited leftSeg anchors to actual settled bricks on leftSeg so
+        // merging after a reorg never resurrects a stale pre-compression tail anchor.
+        var leftMaxGx = -1;
+        if (leftSeg._colHeights) {
+            for (var lck in leftSeg._colHeights) {
+                if (leftSeg._colHeights[lck] > 0) {
+                    var lgNum = Number(lck);
+                    if (lgNum >= minLeftGx && lgNum > leftMaxGx) leftMaxGx = lgNum;
+                }
+            }
+        }
         if (typeof rightSeg._carryEndX === 'number') {
-            leftSeg._carryEndX = Math.max(leftSeg.x_start, rightSeg._carryEndX - removedWidth);
+            leftSeg._carryEndX = Math.max(minLeftGx, Math.round((rightSeg._carryEndX - gridShift) / 5) * 5);
+        } else if (typeof leftSeg._carryEndX === 'number') {
+            leftSeg._carryEndX = leftMaxGx >= minLeftGx ? Math.min(leftSeg._carryEndX, leftMaxGx) : undefined;
         }
         if (typeof rightSeg._snapshotEndX === 'number') {
-            leftSeg._snapshotEndX = Math.max(leftSeg.x_start, rightSeg._snapshotEndX - removedWidth);
+            leftSeg._snapshotEndX = Math.max(minLeftGx, Math.round((rightSeg._snapshotEndX - gridShift) / 5) * 5);
+        } else if (typeof leftSeg._snapshotEndX === 'number') {
+            leftSeg._snapshotEndX = leftMaxGx >= minLeftGx ? Math.min(leftSeg._snapshotEndX, leftMaxGx + 5) : undefined;
+        }
+        if (typeof rightSeg._snapshotTailX === 'number') {
+            leftSeg._snapshotTailX = Math.max(minLeftGx, Math.round((rightSeg._snapshotTailX - gridShift) / 5) * 5);
+        } else if (typeof leftSeg._snapshotTailX === 'number') {
+            leftSeg._snapshotTailX = leftMaxGx >= minLeftGx ? Math.min(leftSeg._snapshotTailX, leftMaxGx) : undefined;
         }
         if (rightSeg._hasAbsorbing) leftSeg._hasAbsorbing = true;
 
-        var minLeftGx = Math.ceil(leftSeg.x_start / 5) * 5;
-        var gridShift = Math.round(removedWidth / 5) * 5;
         if (rightSeg.blips && rightSeg.blips.length > 0) {
             for (var rbi = 0; rbi < rightSeg.blips.length; rbi++) {
                 var rb = rightSeg.blips[rbi];
@@ -1920,8 +2479,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
             var rs = _hb.timeline[si];
             rs.x_start -= removedWidth;
             if (rs.x_end !== null) rs.x_end -= removedWidth;
-            if (typeof rs._carryEndX === 'number') rs._carryEndX -= removedWidth;
-            if (typeof rs._snapshotEndX === 'number') rs._snapshotEndX -= removedWidth;
+            shiftSegmentAnchors(rs, -removedWidth);
             if (rs.type === 'flatline') shiftSegmentBlips(rs, -removedWidth);
         }
         _hb.virtualX = Math.max(leftSeg.x_start, _hb.virtualX - removedWidth);
@@ -1950,8 +2508,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         var rs2 = _hb.timeline[si2];
         rs2.x_start -= removedWidth;
         if (rs2.x_end !== null) rs2.x_end -= removedWidth;
-        if (typeof rs2._carryEndX === 'number') rs2._carryEndX -= removedWidth;
-        if (typeof rs2._snapshotEndX === 'number') rs2._snapshotEndX -= removedWidth;
+        shiftSegmentAnchors(rs2, -removedWidth);
         if (rs2.type === 'flatline') shiftSegmentBlips(rs2, -removedWidth);
     }
     var tail = _hb.timeline.length > 0 ? _hb.timeline[_hb.timeline.length - 1] : null;
@@ -3203,18 +3760,30 @@ export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, window
     if (!liveSeg) return;
 
     var buffered = [];
-    var seen = new Set();
+    var byId = new Map();
     var pushUnique = function(tx) {
-        if (!tx || !tx.txid || seen.has(tx.txid)) return;
+        if (!tx || !tx.txid) return;
         if (_hb._removedTxids && _hb._removedTxids.has(tx.txid)) return;
         if (liveSeg._blipsByTxid.has(tx.txid)) return;
-        seen.add(tx.txid);
+        var prev = byId.get(tx.txid);
+        if (prev) {
+            if (tx.fee != null) prev.fee = tx.fee;
+            if (tx.vsize != null) prev.vsize = tx.vsize;
+            if (tx.value != null) prev.value = tx.value;
+            if (tx.flags) prev.flags = (prev.flags || 0) | tx.flags;
+            if (tx.op_return_text) prev.op_return_text = tx.op_return_text;
+            if (!prev.first_seen && tx.first_seen) prev.first_seen = tx.first_seen;
+            return;
+        }
+        byId.set(tx.txid, tx);
         buffered.push(tx);
     };
 
-    if (_hb._hiddenTxMap && _hb._hiddenTxMap.size > 0) {
-        _hb._hiddenTxMap.forEach(function(tx) { pushUnique(tx); });
-        _hb._hiddenTxMap.clear();
+    // Drain oldest -> newest (`_txBatchQueue`, then `_pendingAdds`, then `_hiddenTxMap`)
+    // so same-second peel chains straddling tab hide preserve exact arrival order.
+    if (_hb._txBatchQueue && _hb._txBatchQueue.size > 0) {
+        _hb._txBatchQueue.forEach(function(tx) { pushUnique(tx); });
+        _hb._txBatchQueue.clear();
     }
     if (_hb._pendingAdds && _hb._pendingAdds.size > 0) {
         _hb._pendingAdds.forEach(function(entry) {
@@ -3222,18 +3791,19 @@ export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, window
         });
         _hb._pendingAdds.clear();
     }
-    if (_hb._txBatchQueue && _hb._txBatchQueue.size > 0) {
-        _hb._txBatchQueue.forEach(function(tx) { pushUnique(tx); });
-        _hb._txBatchQueue.clear();
+    if (_hb._hiddenTxMap && _hb._hiddenTxMap.size > 0) {
+        _hb._hiddenTxMap.forEach(function(tx) { pushUnique(tx); });
+        _hb._hiddenTxMap.clear();
     }
 
     if (buffered.length === 0) return;
 
     buffered.sort(function(a, b) {
-        var fa = a.first_seen || 0;
-        var fb = b.first_seen || 0;
-        if (fa !== fb) return fa - fb;
-        return a.txid < b.txid ? -1 : (a.txid > b.txid ? 1 : 0);
+        var aKnown = (a.first_seen || 0) > 0 ? 1 : 0;
+        var bKnown = (b.first_seen || 0) > 0 ? 1 : 0;
+        if (aKnown !== bKnown) return aKnown - bKnown;
+        if (aKnown === 1 && a.first_seen !== b.first_seen) return a.first_seen - b.first_seen;
+        return 0;
     });
 
     var minGridX = Math.ceil(liveSeg.x_start / 5) * 5;
@@ -3242,72 +3812,76 @@ export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, window
     var numCols = Math.max(1, Math.floor((endGx - startGx) / 5) + 1);
     var maxStack = (_hb.height || 400) * 0.35;
     var nowSec = Date.now() / 1000;
+    var drainSoftMax = Math.min(maxStack, 145);
+    var drainHardMax = Math.min(maxStack, 180);
 
-    // Position by each tx's actual first_seen timestamp within [windowStartSec, windowEndSec],
-    // tightening the active span to the actual buffered arrivals whenever windowStartSec is
-    // hours older than the earliest arrival (otherwise all recent txs cram into the rightmost
-    // 2% of columns and carve a wide empty desert to their left).
-    var hasTimeSpan = typeof windowStartSec === 'number' && typeof windowEndSec === 'number'
-        && windowEndSec > windowStartSec;
-    var minTs = Infinity;
-    var maxTs = 0;
-    if (hasTimeSpan) {
-        var floorTs = Math.max(windowEndSec - 1800, windowStartSec - 300);
-        var earliestInWin = Infinity;
-        var latestInWin = 0;
-        for (var ti0 = 0; ti0 < buffered.length; ti0++) {
-            var fts0 = buffered[ti0].first_seen || 0;
-            if (fts0 > floorTs && fts0 <= windowEndSec + 60) {
-                if (fts0 < earliestInWin) earliestInWin = fts0;
-                if (fts0 > latestInWin) latestInWin = fts0;
-            }
-        }
-        if (earliestInWin < Infinity) {
-            minTs = Math.max(floorTs, earliestInWin);
-            maxTs = Math.max(minTs + 1, Math.min(windowEndSec, latestInWin > minTs ? latestInWin : windowEndSec));
-        } else {
-            minTs = windowStartSec;
-            maxTs = windowEndSec;
-        }
-    } else {
-        for (var ti = 0; ti < buffered.length; ti++) {
-            var fts = buffered[ti].first_seen || 0;
-            if (fts > 0) {
-                if (fts < minTs) minTs = fts;
-                if (fts > maxTs) maxTs = fts;
-            }
-        }
-        hasTimeSpan = minTs < Infinity && maxTs > minTs;
+    var bufHeights = new Float32Array(buffered.length);
+    var totalBufH = 0;
+    for (var hi = 0; hi < buffered.length; hi++) {
+        var htx = buffered[hi];
+        var hbh = computeBrickHeight(htx.vsize, anyNotable(notableFlags(htx)), txidJitter(htx.txid));
+        bufHeights[hi] = hbh;
+        totalBufH += hbh;
     }
-    var tsSpan = hasTimeSpan ? Math.max(1, maxTs - minTs) : 1;
 
+    // Calibrate `numCols` to the actual total brick height (~65 px/col target) so
+    // hidden/occluded drains match both snapshot and live density regardless of
+    // average tx vsize: compact over-wide low shelves (>1.35x volume width) and
+    // widen giant-tx bursts (>105 px/col average), never shrinking past existing bricks.
+    var volCols = Math.max(1, Math.ceil(totalBufH / 65));
+    var maxReasonableCols = Math.max(Math.ceil(volCols * 1.35), Math.min(numCols, 10));
+    if (numCols > maxReasonableCols && _hb.virtualX <= endGx + 15) {
+        var existingMaxGx = startGx - 5;
+        if (liveSeg._colHeights) {
+            for (var eck in liveSeg._colHeights) {
+                if (liveSeg._colHeights[eck] > 0) {
+                    var egx = Number(eck);
+                    if (egx > existingMaxGx) existingMaxGx = egx;
+                }
+            }
+        }
+        numCols = maxReasonableCols;
+        endGx = startGx + (numCols - 1) * 5;
+        var compactedVirt = Math.max(endGx + 5.01, existingMaxGx + 5.01);
+        if (compactedVirt < _hb.virtualX) _hb.virtualX = compactedVirt;
+    } else if (volCols > numCols && (totalBufH / numCols) > 105 && liveSeg.x_end === null) {
+        numCols = volCols;
+        endGx = startGx + (numCols - 1) * 5;
+        if (endGx + 5.01 > _hb.virtualX) _hb.virtualX = endGx + 5.01;
+    }
+
+    // Use the same strictly chronological rate-modulated skyline planner as
+    // snapshot & carry so multi-hour hidden/occluded drains never clamp old txs
+    // into a sharp vertical cliff or carve multi-thousand-pixel deserts across
+    // mostly-confirmed intervals.
+    var plannedDrainCols = planOrderedSkylineColumns(buffered, bufHeights, buffered.length, numCols, drainSoftMax);
+    var lastDrainCol = 0;
     for (var i = 0; i < buffered.length; i++) {
         var tx = buffered[i];
-        var colIdx;
-        if (hasTimeSpan && tx.first_seen > 0) {
-            var clampedTs = Math.max(minTs, Math.min(maxTs, tx.first_seen));
-            var frac = (clampedTs - minTs) / tsSpan;
-            var base = Math.round(frac * (numCols - 1));
-            var jitter = numCols > 4 ? Math.round(txidSkylineOffset(tx.txid) * 2) : 0;
-            colIdx = Math.max(0, Math.min(numCols - 1, base + jitter));
-        } else {
-            colIdx = Math.floor((i * numCols) / buffered.length);
-        }
+        var colIdx = plannedDrainCols[i] < lastDrainCol ? lastDrainCol : plannedDrainCols[i];
         var gx = startGx + colIdx * 5;
-        var drainSoftMax = Math.min(maxStack, 145);
-        var drainHardMax = Math.min(maxStack, 180);
-        var drainSearch = Math.max(32, Math.min(120, Math.floor(numCols * 0.25)));
-        var blip = buildBlip(tx, gx, gx, 0, nowSec, false);
-        var dSlot = findColumnWithRoom(
-            _hb, liveSeg, gx, minGridX, endGx, blip.brickH,
-            drainSoftMax, drainHardMax, drainSearch, true
-        );
-        endGx = dSlot.maxGx;
-        blip.x = dSlot.gx;
-        blip.gridX = dSlot.gx;
-        blip.stackY = dSlot.sy;
-        blip.height = dSlot.sy + blip.brickH;
-
+        var sy = liveSeg._colHeights[gx] || 0;
+        var blip = buildBlip(tx, gx, gx, sy, nowSec, false);
+        if (sy > 0 && sy + blip.brickH > drainHardMax) {
+            var nextCol = colIdx + 1;
+            var nextGx = startGx + nextCol * 5;
+            if (nextCol >= numCols) {
+                numCols = nextCol + 1;
+                endGx = nextGx;
+                if (endGx + 5.01 > _hb.virtualX) _hb.virtualX = endGx + 5.01;
+            }
+            var nextH = liveSeg._colHeights[nextGx] || 0;
+            if (nextH < sy) {
+                colIdx = nextCol;
+                gx = nextGx;
+                sy = nextH;
+                blip.x = nextGx;
+                blip.gridX = nextGx;
+                blip.stackY = nextH;
+                blip.height = nextH + blip.brickH;
+            }
+        }
+        lastDrainCol = colIdx;
         registerBlipInSeg(liveSeg, blip);
         if (blip.notableType && window._notableFeed) {
             window._notableFeed(tx);
@@ -3369,44 +3943,47 @@ export function flushTxBatch(nowMsOverride) {
     var maxStack = (_hb.height || 400) * 0.35;
     var minGridX = Math.ceil(liveSeg.x_start / 5) * 5;
     var headGridX = Math.max(minGridX, Math.floor(_hb.virtualX / 5) * 5);
-    var postCarryMinX = liveSeg._carryEndX ? (liveSeg._carryEndX + 5) : minGridX;
-    var liveMinX = Math.min(headGridX, Math.max(minGridX, postCarryMinX));
-    var liveSoftMax = Math.min(maxStack, 130);
-    var liveHardMax = Math.min(maxStack, 155);
-    // Capacity-gate live rAF draining when a narrow post-block strip right after
-    // `_carryEndX` (or a fresh flatline) has limited column room: only pop as many
-    // bricks as fit below `liveSoftMax` (or `liveHardMax` under extreme >600-tx
-    // bursts), leaving the remainder queued in `_txBatchQueue` so `computeLiveAdvanceRate`
-    // smoothly opens fresh columns at up to 2.0x instead of building a 1-3 column skyscraper.
+    var postCarryMinX = typeof liveSeg._carryEndX === 'number'
+        ? (Math.ceil(liveSeg._carryEndX / 5) * 5 + 5)
+        : minGridX;
+    var postSnapMinX = typeof liveSeg._snapshotTailX === 'number'
+        ? (Math.ceil(liveSeg._snapshotTailX / 5) * 5 + 5)
+        : minGridX;
+    var liveMinX = Math.min(headGridX, Math.max(minGridX, postCarryMinX, postSnapMinX));
+    var liveSoftMax = Math.min(maxStack, 150);
+    var liveHardMax = Math.min(maxStack, 175);
+    // Capacity-gate live 60fps draining so incoming SSE bursts land strictly at
+    // the advancing tip column (`headGridX`) below its organic cap, never spilling
+    // backward onto older columns. When the current column fills, leave excess
+    // bricks queued in `_txBatchQueue` so `computeLiveAdvanceRate` smoothly opens
+    // `headGridX + 5`; only sustained floods (>=160 queued outside narrow/reveal
+    // windows) advance strictly rightward column-by-column.
     var isLiveRaf = nowMsOverride === undefined && !(_hb._lastRawFrameDt > 0.35);
+    var isLiveFloodExtend = false;
     var maxDrain = Infinity;
     if (isLiveRaf) {
         var stripNarrow = (headGridX - liveMinX) < 100;
-        if (revealTrickle || stripNarrow || _hb._txBatchQueue.size > 32) {
-            var capMinX = Math.max(liveMinX, headGridX - 80);
-            var capCeil = _hb._txBatchQueue.size > 600 ? liveHardMax : Math.min(liveSoftMax, 110);
-            liveSoftMax = Math.min(liveSoftMax, 105);
-            liveHardMax = Math.min(liveHardMax, 135);
-            var stripRoomPx = 0;
-            for (var rx = capMinX; rx <= headGridX; rx += 5) {
-                var curH = (liveSeg._colHeights && liveSeg._colHeights[rx]) || 0;
-                if (curH < capCeil) stripRoomPx += (capCeil - curH);
+        if (revealTrickle || stripNarrow) {
+            liveSoftMax = Math.min(liveSoftMax, 130);
+            liveHardMax = Math.min(liveHardMax, 155);
+        }
+        if (!revealTrickle && !stripNarrow && _hb._txBatchQueue.size >= 160) {
+            isLiveFloodExtend = true;
+            maxDrain = Math.min(20, _hb._txBatchQueue.size);
+        } else {
+            var curHeadH = (liveSeg._colHeights && liveSeg._colHeights[headGridX]) || 0;
+            var curHeadCap = Math.min(liveSoftMax, organicColCap(headGridX, liveSoftMax));
+            if (curHeadH > 0 && (curHeadH + 3.2) > curHeadCap) {
+                return;
             }
-            // Average live brick height is ~8-10px (higher for high-fee/notable txs),
-            // so dividing by 10 keeps freshly opened post-block columns smoothly
-            // aligned with the ~65-110px carried skyline instead of overshooting.
-            var fitBricks = Math.floor(stripRoomPx / 10);
+            var headRoomPx = Math.max(0, curHeadCap - curHeadH);
+            var fitHeadBricks = Math.max(1, Math.ceil(headRoomPx / 4) + 2);
             if (revealTrickle && _hb._txBatchQueue.size > 6) {
                 var trickleTake = Math.max(4, Math.min(18, Math.ceil(_hb._txBatchQueue.size / 18)));
-                maxDrain = Math.min(trickleTake, fitBricks);
+                maxDrain = Math.min(trickleTake, fitHeadBricks);
             } else {
-                // Cap live rAF backlog drain below the 80-tx wake-dump threshold
-                // so sustained bursts never trigger discrete virtualX jumps.
-                maxDrain = Math.min(64, fitBricks);
+                maxDrain = Math.min(64, fitHeadBricks);
             }
-            // If every available post-carry column is already full, wait cleanly
-            // for drawFrame's smooth virtualX advance to open the next column.
-            if (maxDrain <= 0) return;
         }
     }
 
@@ -3459,6 +4036,26 @@ export function flushTxBatch(nowMsOverride) {
     }
     var spreadCols = Math.max(1, Math.floor(spread / 5));
     var removedSet = _hb._removedTxids;
+    var isCalmLive = !revealTrickle && !isMassiveWakeDump && !isThrottledOrMegaFlush && batch.length <= 8;
+    // Count fresh and aged arrivals in multi-tx bursts so both fan monotonically
+    // left-to-right across trailing columns instead of scrambling order with txidJitter.
+    var burstFreshTotal = 0;
+    var agedBurstTotal = 0;
+    if (!isLiveRaf && !isCalmLive && !revealTrickle) {
+        for (var bci = 0; bci < batch.length; bci++) {
+            var btx0 = batch[bci];
+            if (!btx0 || !btx0.txid) continue;
+            if (removedSet && removedSet.has(btx0.txid)) continue;
+            if (liveSeg._blipsByTxid.has(btx0.txid)) continue;
+            var bAge0 = (btx0.first_seen > 0) ? (nowSec - btx0.first_seen) : 0;
+            if (bAge0 > 30) agedBurstTotal++;
+            else if (bAge0 <= 2.5) burstFreshTotal++;
+        }
+    }
+    var burstSpanColsAll = Math.max(1, Math.min(spreadCols, Math.ceil(Math.max(1, burstFreshTotal) / 8)));
+    var burstStartGxAll = Math.max(liveMinX, headGridX - (burstSpanColsAll - 1) * 5);
+    var burstFreshIdx = 0;
+    var agedBurstIdx = 0;
 
     for (var i = 0; i < batch.length; i++) {
         var tx = batch[i];
@@ -3477,50 +4074,119 @@ export function flushTxBatch(nowMsOverride) {
             continue;
         }
 
-        // If Chrome held SSE deltas while a background tab or sleeping screen was
-        // throttled, back-place moderately aged catch-up txs behind headGridX.
-        // For heavily aged/rebroadcast arrivals (>30s), fan across the trailing window
-        // instead of clamping every old tx onto a single boundary column.
+        // During active 60fps live streaming (`isLiveRaf`), every incoming SSE tx
+        // drops strictly at the advancing live head `headGridX` regardless of queue
+        // wait time, delayed low-fee rebroadcast `first_seen`, or clock skew so new
+        // arrivals never stack backward onto older columns. Only throttled/wake
+        // catch-ups (`!isLiveRaf`) fan aged arrivals across trailing columns.
         var ageSec = (tx.first_seen > 0) ? (nowSec - tx.first_seen) : 0;
         var gridX;
         var animateDrop = true;
-        if (revealTrickle) {
-            // Smooth feathered trickle during/just after reveal return: drop gently
-            // near the live head with animated sky fall instead of popping in abruptly.
-            var trSpread = Math.max(4, Math.min(16, spreadCols));
-            var trOff = Math.floor(txidJitter(tx.txid) * trSpread);
-            gridX = Math.max(liveMinX, headGridX - trOff * 5);
+        var preferDirectHead = false;
+        var preferForward = false;
+        if (isLiveRaf || revealTrickle) {
+            gridX = Math.max(liveMinX, headGridX);
             animateDrop = true;
-        } else if (ageSec > 30) {
+            preferDirectHead = true;
+        } else if (ageSec > 30 && !isCalmLive) {
+            var agedRightGx = burstFreshTotal > 0
+                ? Math.max(liveMinX, burstStartGxAll - 5)
+                : headGridX;
             var agedSpanCols = Math.max(1, Math.min(
-                Math.max(1, Math.floor((headGridX - liveMinX) / 5)),
+                Math.max(1, Math.floor((agedRightGx - liveMinX) / 5) + 1),
                 Math.max(spreadCols, 60)
             ));
-            var agedOff = Math.floor(txidJitter(tx.txid) * agedSpanCols);
-            gridX = Math.max(liveMinX, headGridX - agedOff * 5);
+            var agedStartGx = Math.max(liveMinX, agedRightGx - (agedSpanCols - 1) * 5);
+            var agedColOff = agedBurstTotal > 1
+                ? Math.floor((agedBurstIdx * agedSpanCols) / agedBurstTotal)
+                : 0;
+            gridX = Math.min(agedRightGx, agedStartGx + agedColOff * 5);
+            agedBurstIdx++;
             animateDrop = false;
-        } else if (ageSec > 2.5) {
+            preferForward = true;
+        } else if (ageSec > 2.5 && !isCalmLive) {
             var ageCols = Math.round((ageSec * FLATLINE_PX_PER_SEC) / 5);
-            var catchJit = Math.round(txidSkylineOffset(tx.txid) * Math.max(2, Math.min(12, spreadCols * 0.25)));
-            gridX = Math.max(liveMinX, Math.min(headGridX, headGridX - (ageCols + catchJit) * 5));
+            gridX = Math.max(liveMinX, Math.min(headGridX, headGridX - ageCols * 5));
             animateDrop = ageSec < 4.0;
+            preferForward = true;
+        } else if (isCalmLive) {
+            gridX = Math.max(liveMinX, headGridX);
+            animateDrop = true;
+            preferDirectHead = true;
         } else {
-            // Deterministic trailing spread behind the live head: calm flushes drop
-            // right near the head; bursts fan across trailing columns behind headGridX.
-            var offsetCols = spreadCols > 1 ? Math.floor(txidJitter(tx.txid) * spreadCols) : 0;
-            gridX = Math.max(liveMinX, headGridX - offsetCols * 5);
+            // Non-rAF single-frame bursts fan monotonically left-to-right across the
+            // trailing burst span so chronological order stays intact without needle spires.
+            var bColOff = burstFreshTotal > 1
+                ? Math.floor((burstFreshIdx * burstSpanColsAll) / burstFreshTotal)
+                : (burstSpanColsAll - 1);
+            gridX = Math.min(headGridX, burstStartGxAll + bColOff * 5);
+            burstFreshIdx++;
+            preferForward = true;
         }
-        var dropStamp = revealTrickle ? (nowSec + Math.random() * 0.35) : nowSec;
+        var dropStamp = nowSec;
         var blip = buildBlip(tx, gridX, gridX, 0, dropStamp, animateDrop);
-        var fSlot = findColumnWithRoom(
-            _hb, liveSeg, gridX, liveMinX, headGridX, blip.brickH,
-            liveSoftMax, liveHardMax, Math.max(60, spreadCols), allowFlushExtend
-        );
+        var fSlot;
+        var headH = (liveSeg._colHeights && liveSeg._colHeights[gridX]) || 0;
+        var headCap = Math.min(liveSoftMax, organicColCap(gridX, liveSoftMax));
+        if (preferDirectHead && (headH === 0 || (headH + blip.brickH) <= headCap)) {
+            fSlot = { gx: gridX, sy: headH, maxGx: headGridX };
+        } else if (preferDirectHead && isLiveRaf && isLiveFloodExtend) {
+            // Sustained extreme live flood outrunning 2.0x advance: open the
+            // next column strictly rightward instead of probing older columns
+            // behind the tip. Land `virtualX` just inside `nextFloodGx` so the
+            // next frame keeps filling that column up to its organic cap.
+            var nextFloodGx = Math.max(liveMinX, headGridX + 5);
+            if (nextFloodGx + 0.01 > _hb.virtualX) {
+                _hb.virtualX = nextFloodGx + 0.01;
+            }
+            fSlot = {
+                gx: nextFloodGx,
+                sy: (liveSeg._colHeights && liveSeg._colHeights[nextFloodGx]) || 0,
+                maxGx: nextFloodGx
+            };
+        } else if (preferDirectHead && isLiveRaf) {
+            // Live head hit its organic cap: re-queue the remaining bricks at the
+            // front of `_txBatchQueue` in exact FIFO order so `computeLiveAdvanceRate`
+            // smoothly opens `headGridX + 5` instead of spilling backward and
+            // inverting chronological order or flattening the skyline into a tabletop.
+            var requeued = new Map();
+            for (var rq = i; rq < batch.length; rq++) {
+                if (batch[rq] && batch[rq].txid) requeued.set(batch[rq].txid, batch[rq]);
+            }
+            _hb._txBatchQueue.forEach(function(rv, rk) {
+                if (!requeued.has(rk)) requeued.set(rk, rv);
+            });
+            _hb._txBatchQueue = requeued;
+            break;
+        } else {
+            fSlot = findColumnWithRoom(
+                _hb, liveSeg, gridX, liveMinX, headGridX, blip.brickH,
+                liveSoftMax, liveHardMax, Math.max(60, spreadCols), allowFlushExtend, preferForward || preferDirectHead
+            );
+        }
         headGridX = fSlot.maxGx;
         blip.x = fSlot.gx;
         blip.gridX = fSlot.gx;
         blip.stackY = fSlot.sy;
         blip.height = fSlot.sy + blip.brickH;
+
+        // Stagger live drops landing in the same column so same-second bursts
+        // cascade down as individual bricks from bottom to top instead of
+        // falling glued together as one solid vertical rod.
+        if (animateDrop && liveSeg._colBlips) {
+            var existingCol = liveSeg._colBlips.get(fSlot.gx);
+            if (existingCol && existingCol.length > 0) {
+                var prevTop = existingCol[existingCol.length - 1];
+                if (prevTop && prevTop.isDrop !== false && typeof prevTop.timestamp === 'number') {
+                    var stepSec = (prevTop.timestamp - nowSec) >= 0.30 ? 0.025 : 0.065;
+                    var minNextTs = prevTop.timestamp + stepSec;
+                    var maxCascadeTs = nowSec + 0.50;
+                    if (blip.timestamp < minNextTs) {
+                        blip.timestamp = Math.min(minNextTs, maxCascadeTs);
+                    }
+                }
+            }
+        }
 
         registerBlipInSeg(liveSeg, blip);
 

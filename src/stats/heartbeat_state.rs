@@ -407,11 +407,13 @@ impl HeartbeatStore {
         self.cached_snapshot_with_lag().map(|(snap, _)| snap)
     }
 
-    fn clone_snapshot_for_serialization(&self) -> HeartbeatSnapshot {
+    fn clone_snapshot_for_serialization(
+        &self,
+    ) -> (HeartbeatSnapshot, Vec<(CompactTx, u64)>) {
         let inner = self.read_inner();
         inner
             .mirror
-            .to_snapshot_unsorted(
+            .to_snapshot_unsorted_with_ranks(
                 Uuid::new_v4().to_string(),
                 now_unix_secs(),
                 inner.node_observed_at,
@@ -420,17 +422,15 @@ impl HeartbeatStore {
     }
 
     fn serialize_snapshot(
-        mut snapshot: HeartbeatSnapshot,
+        (mut snapshot, ranked_txs): (HeartbeatSnapshot, Vec<(CompactTx, u64)>),
     ) -> Arc<SerializedSnapshot> {
         use std::io::Write as _;
 
-        // Canonical `(first_seen, txid)` sort runs off-lock (inside `spawn_blocking`
-        // for async callers) so ZMQ writers never stall behind a 50k-tx sort.
-        snapshot.transactions.sort_unstable_by(|a, b| {
-            a.first_seen
-                .cmp(&b.first_seen)
-                .then_with(|| a.txid.cmp(&b.txid))
-        });
+        // Canonical `(first_seen, order_rank, txid)` sort runs off-lock (inside
+        // `spawn_blocking` for async callers) so ZMQ writers never stall behind
+        // a 50k-tx sort while same-second peel chains keep ZMQ admission order.
+        snapshot.transactions =
+            HeartbeatMirror::sort_ranked_transactions(ranked_txs);
         let json_vec = serde_json::to_vec(&snapshot)
             .expect("HeartbeatSnapshot serialization is infallible");
         let mut gz = flate2::write::GzEncoder::new(
@@ -1018,9 +1018,9 @@ impl HeartbeatStore {
             let was_initial = !inner.initialized;
             let new_epoch = Uuid::new_v4().to_string();
 
-            let mut snapshot = inner
+            let (mut snapshot, ranked) = inner
                 .mirror
-                .to_snapshot(
+                .to_snapshot_unsorted_with_ranks(
                     Uuid::new_v4().to_string(),
                     now_unix_secs(),
                     Some(observed_at),
@@ -1031,27 +1031,28 @@ impl HeartbeatStore {
             snapshot.coverage = target_coverage;
             snapshot.node_observed_at = Some(observed_at);
 
-            let mut surviving_by_id: HashMap<String, CompactTx> = snapshot
-                .transactions
+            let mut surviving_by_id: HashMap<String, (CompactTx, u64)> = ranked
                 .into_iter()
-                .filter(|tx| incoming_set.contains(tx.txid.as_str()))
-                .map(|tx| (tx.txid.clone(), tx))
+                .filter(|(tx, _)| incoming_set.contains(tx.txid.as_str()))
+                .map(|(tx, rank)| (tx.txid.clone(), (tx, rank)))
                 .collect();
 
-            let mut tx_by_id: HashMap<&str, CompactTx> =
+            let mut tx_by_id: HashMap<&str, (CompactTx, u64)> =
                 HashMap::with_capacity(incoming_set.len());
             for &txid in &incoming_set {
-                let tx = surviving_by_id
-                    .remove(txid)
-                    .unwrap_or_else(|| CompactTx::pending(txid.to_string(), 0));
-                tx_by_id.insert(txid, tx);
+                let entry = surviving_by_id.remove(txid).unwrap_or_else(|| {
+                    (CompactTx::pending(txid.to_string(), 0), 0)
+                });
+                tx_by_id.insert(txid, entry);
             }
             for entry in initial_hydration {
-                if let Some(tx) = tx_by_id.get_mut(entry.txid.as_str()) {
+                if let Some((tx, _)) = tx_by_id.get_mut(entry.txid.as_str()) {
                     tx.apply_hydration(entry);
                 }
             }
-            snapshot.transactions = tx_by_id.into_values().collect();
+            snapshot.transactions = HeartbeatMirror::sort_ranked_transactions(
+                tx_by_id.into_values().collect(),
+            );
 
             inner
                 .mirror
@@ -2561,5 +2562,88 @@ mod tests {
         store.observe_block(block_hash.clone(), 1_700_000_005);
         store.apply_block_inclusion(block_hash, 900_000, vec![tx_conf.clone()]);
         assert!(!store.should_persist_unconfirmed(&tx_conf));
+    }
+
+    #[test]
+    fn snapshot_and_checkpoint_reset_preserve_same_second_admission_order() {
+        let store = HeartbeatStore::new();
+        let seed_tx = hex_id(1);
+        store.install_checkpoint(&[&seed_tx], true, 1_700_000_000);
+
+        let chain_ts = 1_700_000_500;
+        let expected_chain: Vec<String> =
+            (0..10u64).map(|i| hex_id(0xffff - i)).collect();
+        for txid in &expected_chain {
+            store.observe_add(txid.clone(), chain_ts);
+        }
+
+        let snap = store.snapshot();
+        let parsed: HeartbeatSnapshot =
+            serde_json::from_slice(&snap.json).expect("valid snapshot json");
+        let got_chain: Vec<String> = parsed
+            .transactions
+            .iter()
+            .filter(|t| t.first_seen == chain_ts)
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(got_chain, expected_chain);
+        assert!(parsed.transactions.iter().all(|t| t.observed_order == 0));
+
+        // Force a checkpoint_reset (> CHECKPOINT_RESET_DIFF_THRESHOLD) while
+        // the 10-tx same-second chain survives; relative order must persist.
+        let mut next_members: Vec<String> = expected_chain.clone();
+        for i in 0..(CHECKPOINT_RESET_DIFF_THRESHOLD + 50) {
+            next_members.push(hex_id(100_000 + i as u64));
+        }
+        let member_refs: Vec<&String> = next_members.iter().collect();
+        store.install_checkpoint(&member_refs, true, 1_700_000_600);
+
+        let post_reset = store.snapshot();
+        let parsed_after: HeartbeatSnapshot =
+            serde_json::from_slice(&post_reset.json)
+                .expect("valid post-reset json");
+        let got_after: Vec<String> = parsed_after
+            .transactions
+            .iter()
+            .filter(|t| t.first_seen == chain_ts)
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(got_after, expected_chain);
+
+        // Also test checkpoint_reset with initial_hydration introducing a new
+        // same-second tx alongside surviving ranked ones: surviving chain keeps
+        // its exact relative order.
+        let hydrated_new = hex_id(0x0005);
+        next_members.push(hydrated_new.clone());
+        let mut reset_members2: Vec<String> = expected_chain.clone();
+        reset_members2.push(hydrated_new.clone());
+        for i in 0..(CHECKPOINT_RESET_DIFF_THRESHOLD + 50) {
+            reset_members2.push(hex_id(200_000 + i as u64));
+        }
+        let refs2: Vec<&String> = reset_members2.iter().collect();
+        store.install_checkpoint_with_hydration(
+            &refs2,
+            true,
+            1_700_000_700,
+            &[TxMetadataHydration {
+                txid: hydrated_new.clone(),
+                first_seen: Some(chain_ts),
+                fee: Some(300),
+                vsize: Some(150),
+                value: Some(10_000),
+                flags: 0,
+                op_return_text: None,
+            }],
+        );
+        let parsed_hydrated: HeartbeatSnapshot =
+            serde_json::from_slice(&store.snapshot().json)
+                .expect("valid hydrated reset json");
+        let surviving_after: Vec<String> = parsed_hydrated
+            .transactions
+            .iter()
+            .filter(|t| t.first_seen == chain_ts && t.txid != hydrated_new)
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(surviving_after, expected_chain);
     }
 }

@@ -1118,6 +1118,10 @@ struct MirrorTx {
     /// live `MembershipAdd` and `BlockObserved` advances the counter so
     /// `BlockInclusion` never evicts a tx re-added after `BlockObserved`.
     observed_order: u64,
+    /// Monotonic admission rank used solely to preserve sub-second arrival
+    /// order (e.g. same-second peel chains) across snapshots and mirror
+    /// re-layouts without affecting `BlockInclusion` cutoff semantics.
+    order_rank: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1344,6 +1348,7 @@ pub struct HeartbeatMirror {
     epoch: Option<String>,
     seq: u64,
     clock: u64,
+    order_seq: u64,
     members: HashMap<String, MirrorTx>,
     stats: MirrorStats,
     block_observed_order: HashMap<String, u64>,
@@ -1375,19 +1380,31 @@ impl HeartbeatMirror {
             return Err(MirrorError::EmptyStreamEpoch);
         }
 
+        let preserve_snapshot_order = snapshot
+            .transactions
+            .windows(2)
+            .all(|w| w[0].first_seen <= w[1].first_seen);
         let mut max_order = 0u64;
+        let mut max_rank = 0u64;
         let mut members = HashMap::with_capacity(snapshot.transactions.len());
         let mut stats = MirrorStats::default();
         for mut tx in snapshot.transactions {
             let order = tx.observed_order;
             tx.observed_order = 0;
             max_order = max_order.max(order);
+            let order_rank = if preserve_snapshot_order && tx.first_seen > 0 {
+                max_rank = max_rank.saturating_add(1);
+                max_rank
+            } else {
+                0
+            };
             stats.add_tx(&tx);
             if let Some(prev) = members.insert(
                 tx.txid.clone(),
                 MirrorTx {
                     tx,
                     observed_order: order,
+                    order_rank,
                 },
             ) {
                 stats.remove_tx(&prev.tx);
@@ -1433,6 +1450,7 @@ impl HeartbeatMirror {
         self.epoch = Some(snapshot.stream_epoch);
         self.seq = snapshot.seq;
         self.clock = max_order;
+        self.order_seq = max_rank;
         self.members = members;
         self.stats = stats;
         self.block_observed_order = block_observed_order;
@@ -1530,6 +1548,11 @@ impl HeartbeatMirror {
                 self.confirmed.remove(txid);
                 let mut inserted = false;
                 if !self.members.contains_key(txid) {
+                    let order_rank = if *first_seen > 0 {
+                        self.next_order_rank()
+                    } else {
+                        0
+                    };
                     let pending = CompactTx::pending(txid.clone(), *first_seen);
                     self.stats.add_tx(&pending);
                     self.members.insert(
@@ -1537,6 +1560,7 @@ impl HeartbeatMirror {
                         MirrorTx {
                             tx: pending,
                             observed_order: order,
+                            order_rank,
                         },
                     );
                     inserted = true;
@@ -1879,16 +1903,24 @@ impl HeartbeatMirror {
 
     /// Return all current members ordered deterministically for backlog
     /// placement: unknown-time (`first_seen == 0`) first sorted by `txid`,
-    /// followed by known-time (`first_seen > 0`) sorted by `(first_seen, txid)`.
+    /// followed by known-time (`first_seen > 0`) sorted by
+    /// `(first_seen, order_rank, txid)` so same-second parent/child chains
+    /// preserve ZMQ admission order.
     pub fn ordered_members(&self) -> Vec<&CompactTx> {
-        let mut out: Vec<&CompactTx> =
-            self.members.values().map(|m| &m.tx).collect();
-        out.sort_by(|a, b| {
-            a.first_seen
-                .cmp(&b.first_seen)
-                .then_with(|| a.txid.cmp(&b.txid))
+        let mut out: Vec<&MirrorTx> = self.members.values().collect();
+        out.sort_unstable_by(|a, b| {
+            a.tx.first_seen
+                .cmp(&b.tx.first_seen)
+                .then_with(|| {
+                    if a.tx.first_seen == 0 {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        a.order_rank.cmp(&b.order_rank)
+                    }
+                })
+                .then_with(|| a.tx.txid.cmp(&b.tx.txid))
         });
-        out
+        out.into_iter().map(|m| &m.tx).collect()
     }
 
     /// Materialize the observable state for continuous-vs-rejoining equality
@@ -1948,23 +1980,27 @@ impl HeartbeatMirror {
             .collect()
     }
 
-    /// Export the mirror's current state as a [`HeartbeatSnapshot`] without
-    /// sorting `transactions` so callers holding an in-memory read lock can
-    /// release it before running the `O(N log N)` canonical sort on a worker
-    /// thread.
-    pub fn to_snapshot_unsorted(
+    /// Export the mirror's current state without sorting `transactions`, paired
+    /// with each member's monotonic `order_rank` so callers holding an in-memory
+    /// read lock can release it before running the `O(N log N)` canonical
+    /// `(first_seen, order_rank, txid)` sort on a worker thread with zero extra
+    /// wire bytes.
+    pub fn to_snapshot_unsorted_with_ranks(
         &self,
         snapshot_id: String,
         generated_at: u64,
         node_observed_at: Option<u64>,
-    ) -> Option<HeartbeatSnapshot> {
+    ) -> Option<(HeartbeatSnapshot, Vec<(CompactTx, u64)>)> {
         let stream_epoch = self.epoch.clone()?;
-        let (pending_blocks, transactions) = if self.pending_blocks.is_empty() {
+        let (pending_blocks, ranked_transactions) = if self
+            .pending_blocks
+            .is_empty()
+        {
             (
                 Vec::new(),
                 self.members
                     .values()
-                    .map(|m| m.tx.clone())
+                    .map(|m| (m.tx.clone(), m.order_rank))
                     .collect::<Vec<_>>(),
             )
         } else {
@@ -1998,27 +2034,70 @@ impl HeartbeatMirror {
                     let mut tx = m.tx.clone();
                     tx.observed_order =
                         m.observed_order.saturating_sub(min_pending);
-                    tx
+                    (tx, m.order_rank)
                 })
                 .collect::<Vec<_>>();
             (pending_blocks, transactions)
         };
         let recent_confirmations = self.recent_confirmations();
 
-        Some(HeartbeatSnapshot {
-            protocol_version: PROTOCOL_VERSION,
-            stream_epoch,
+        Some((
+            HeartbeatSnapshot {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch,
+                snapshot_id,
+                seq: self.seq,
+                generated_at,
+                node_observed_at,
+                coverage: self.coverage.clone(),
+                node_mempool: self.node_mempool.clone(),
+                pending_blocks,
+                recent_blocks: self.recent_blocks.clone(),
+                recent_confirmations,
+                transactions: Vec::new(),
+            },
+            ranked_transactions,
+        ))
+    }
+
+    /// Sort `(CompactTx, order_rank)` tuples into canonical snapshot order:
+    /// unknown-time (`first_seen == 0`) first by `txid`, followed by
+    /// known-time (`first_seen > 0`) by `(first_seen, order_rank, txid)`.
+    pub fn sort_ranked_transactions(
+        mut ranked: Vec<(CompactTx, u64)>,
+    ) -> Vec<CompactTx> {
+        ranked.sort_unstable_by(|(a, ra), (b, rb)| {
+            a.first_seen
+                .cmp(&b.first_seen)
+                .then_with(|| {
+                    if a.first_seen == 0 {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        ra.cmp(rb)
+                    }
+                })
+                .then_with(|| a.txid.cmp(&b.txid))
+        });
+        ranked.into_iter().map(|(tx, _)| tx).collect()
+    }
+
+    /// Export the mirror's current state as a [`HeartbeatSnapshot`] without
+    /// sorting `transactions` so callers holding an in-memory read lock can
+    /// release it before running the `O(N log N)` canonical sort on a worker
+    /// thread.
+    pub fn to_snapshot_unsorted(
+        &self,
+        snapshot_id: String,
+        generated_at: u64,
+        node_observed_at: Option<u64>,
+    ) -> Option<HeartbeatSnapshot> {
+        let (mut snapshot, ranked) = self.to_snapshot_unsorted_with_ranks(
             snapshot_id,
-            seq: self.seq,
             generated_at,
             node_observed_at,
-            coverage: self.coverage.clone(),
-            node_mempool: self.node_mempool.clone(),
-            pending_blocks,
-            recent_blocks: self.recent_blocks.clone(),
-            recent_confirmations,
-            transactions,
-        })
+        )?;
+        snapshot.transactions = ranked.into_iter().map(|(tx, _)| tx).collect();
+        Some(snapshot)
     }
 
     /// Export the mirror's current state as a canonically sorted
@@ -2029,19 +2108,15 @@ impl HeartbeatMirror {
         generated_at: u64,
         node_observed_at: Option<u64>,
     ) -> Option<HeartbeatSnapshot> {
-        let mut snapshot = self.to_snapshot_unsorted(
+        let (mut snapshot, ranked) = self.to_snapshot_unsorted_with_ranks(
             snapshot_id,
             generated_at,
             node_observed_at,
         )?;
-        // Canonical `(first_seen, txid)` ordering once on the server (cached across
-        // all clients) so WASM clients can forward the raw snapshot JSON straight to
-        // JS without re-sorting and re-serializing 50k+ transactions on mobile.
-        snapshot.transactions.sort_unstable_by(|a, b| {
-            a.first_seen
-                .cmp(&b.first_seen)
-                .then_with(|| a.txid.cmp(&b.txid))
-        });
+        // Canonical `(first_seen, order_rank, txid)` ordering once on the server
+        // (cached across all clients) so WASM clients can forward the raw snapshot
+        // JSON straight to JS without re-sorting 50k+ transactions on mobile.
+        snapshot.transactions = Self::sort_ranked_transactions(ranked);
         Some(snapshot)
     }
 
@@ -2194,6 +2269,11 @@ impl HeartbeatMirror {
             .checked_add(1)
             .expect("mirror observation clock exhausted");
         self.clock
+    }
+
+    fn next_order_rank(&mut self) -> u64 {
+        self.order_seq = self.order_seq.saturating_add(1);
+        self.order_seq
     }
 
     fn record_confirmed(
@@ -4970,5 +5050,246 @@ mod tests {
         assert_eq!(xr2.notable_counts[2], 0);
         assert_eq!(mirror.count_matching_spotlight(None, pq_only), 0);
         assert_eq!(mirror.count_matching_spotlight(None, pq_or_vm), 1);
+    }
+
+    #[test]
+    fn same_second_peel_chain_preserves_admission_order_across_snapshot_and_mirror_rejoin(
+    ) {
+        let mut mirror = HeartbeatMirror::default();
+        mirror
+            .install_snapshot(base_snapshot(1, Vec::new()))
+            .expect("install empty");
+
+        // Admit a 25-tx peel chain inside the exact same Unix second with
+        // strictly descending txids so alphabetical sorting would invert every hop.
+        let chain_ts = 1_700_000_500;
+        let expected_chain: Vec<String> =
+            (0..25u8).map(|i| hex_id(0xff - i)).collect();
+        for (i, txid) in expected_chain.iter().enumerate() {
+            assert_eq!(
+                mirror.apply_delta(HeartbeatDelta {
+                    protocol_version: PROTOCOL_VERSION,
+                    stream_epoch: EPOCH_A.to_string(),
+                    seq: (i as u64) + 2,
+                    observed_at: chain_ts,
+                    kind: DeltaKind::MembershipAdd {
+                        txid: txid.clone(),
+                        first_seen: chain_ts,
+                    },
+                }),
+                ApplyOutcome::Applied
+            );
+        }
+
+        let ordered_ids: Vec<String> = mirror
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(ordered_ids, expected_chain);
+
+        let snap = mirror
+            .to_snapshot("snap-peel".to_string(), chain_ts + 1, None)
+            .expect("snapshot");
+        let snap_ids: Vec<String> =
+            snap.transactions.iter().map(|t| t.txid.clone()).collect();
+        assert_eq!(snap_ids, expected_chain);
+        // Zero wire bloat: observed_order stays 0 when no pending blocks exist.
+        assert!(snap.transactions.iter().all(|t| t.observed_order == 0));
+
+        // Rejoining mirror installing the server snapshot preserves the exact
+        // same-second chain order and appends subsequent same-second descendants.
+        let mut rejoining = HeartbeatMirror::default();
+        rejoining.install_snapshot(snap).expect("rejoin install");
+        let tail_child = hex_id(0x01);
+        assert_eq!(
+            rejoining.apply_delta(HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: EPOCH_A.to_string(),
+                seq: 27,
+                observed_at: chain_ts,
+                kind: DeltaKind::MembershipAdd {
+                    txid: tail_child.clone(),
+                    first_seen: chain_ts,
+                },
+            }),
+            ApplyOutcome::Applied
+        );
+        let mut expected_with_tail = expected_chain;
+        expected_with_tail.push(tail_child);
+        let rejoined_ids: Vec<String> = rejoining
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(rejoined_ids, expected_with_tail);
+    }
+
+    #[test]
+    fn install_snapshot_handles_u64_max_observed_order_pending_blocks_and_zero_first_seen_parity(
+    ) {
+        // 1. Untrusted/extreme `observed_order == u64::MAX` must not panic in `install_snapshot`.
+        let mut tx_a = CompactTx::pending(hex_id(0xfe), 1_700_000_100);
+        tx_a.observed_order = u64::MAX;
+        let mut tx_b = CompactTx::pending(hex_id(0x01), 1_700_000_100);
+        tx_b.observed_order = u64::MAX;
+        let mut m_max = HeartbeatMirror::default();
+        m_max
+            .install_snapshot(base_snapshot(1, vec![tx_a, tx_b]))
+            .expect("u64::MAX observed_order must not panic");
+        let max_ids: Vec<String> = m_max
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(max_ids, vec![hex_id(0xfe), hex_id(0x01)]);
+
+        // 2. Active pending block + same-second txs before and after BlockObserved
+        //    preserves both admission order and BlockInclusion cutoff fences across rejoin.
+        let ts = 1_700_000_200;
+        let pre_parent = hex_id(0xf0);
+        let pre_child = hex_id(0xe0);
+        let post_tx = hex_id(0x10);
+        let blk_hash = hex_id(0xb1);
+        let mut live = HeartbeatMirror::default();
+        live.install_snapshot(base_snapshot(1, Vec::new()))
+            .expect("init");
+        for (seq, kind) in [
+            (
+                2,
+                DeltaKind::MembershipAdd {
+                    txid: pre_parent.clone(),
+                    first_seen: ts,
+                },
+            ),
+            (
+                3,
+                DeltaKind::MembershipAdd {
+                    txid: pre_child.clone(),
+                    first_seen: ts,
+                },
+            ),
+            (
+                4,
+                DeltaKind::BlockObserved {
+                    hash: blk_hash.clone(),
+                    observed_at: ts,
+                },
+            ),
+            (
+                5,
+                DeltaKind::MembershipAdd {
+                    txid: post_tx.clone(),
+                    first_seen: ts,
+                },
+            ),
+        ] {
+            assert_eq!(
+                live.apply_delta(HeartbeatDelta {
+                    protocol_version: PROTOCOL_VERSION,
+                    stream_epoch: EPOCH_A.to_string(),
+                    seq,
+                    observed_at: ts,
+                    kind,
+                }),
+                ApplyOutcome::Applied
+            );
+        }
+        let pending_snap = live
+            .to_snapshot("snap-pending".to_string(), ts + 1, None)
+            .expect("pending snapshot");
+        let mut rejoined = HeartbeatMirror::default();
+        rejoined
+            .install_snapshot(pending_snap)
+            .expect("rejoin pending snapshot");
+        let rejoined_order: Vec<String> = rejoined
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(
+            rejoined_order,
+            vec![pre_parent.clone(), pre_child.clone(), post_tx.clone()]
+        );
+
+        // BlockInclusion mentioning pre_parent and post_tx must evict ONLY pre_parent (pre-cutoff).
+        let inc = HeartbeatDelta {
+            protocol_version: PROTOCOL_VERSION,
+            stream_epoch: EPOCH_A.to_string(),
+            seq: 6,
+            observed_at: ts + 2,
+            kind: DeltaKind::BlockInclusion {
+                hash: blk_hash,
+                height: 900_001,
+                txids: vec![pre_parent, post_tx.clone()],
+            },
+        };
+        assert_eq!(live.apply_delta(inc.clone()), ApplyOutcome::Applied);
+        assert_eq!(rejoined.apply_delta(inc), ApplyOutcome::Applied);
+        assert_eq!(live.observable_state(), rejoined.observable_state());
+        let after_inc: Vec<String> = rejoined
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(after_inc, vec![pre_child, post_tx]);
+
+        // 3. `MembershipAdd { first_seen: 0 }` followed by snapshot rejoin and `TxDetails`
+        //    hydrating both to the same `first_seen > 0` must yield identical `ordered_members`.
+        let z_hi = hex_id(0xdd);
+        let z_lo = hex_id(0x22);
+        let mut cont = HeartbeatMirror::default();
+        cont.install_snapshot(base_snapshot(1, Vec::new()))
+            .expect("cont init");
+        for (seq, tid) in [(2, &z_hi), (3, &z_lo)] {
+            assert_eq!(
+                cont.apply_delta(HeartbeatDelta {
+                    protocol_version: PROTOCOL_VERSION,
+                    stream_epoch: EPOCH_A.to_string(),
+                    seq,
+                    observed_at: ts,
+                    kind: DeltaKind::MembershipAdd {
+                        txid: tid.clone(),
+                        first_seen: 0,
+                    },
+                }),
+                ApplyOutcome::Applied
+            );
+        }
+        let z_snap = cont
+            .to_snapshot("snap-zero".to_string(), ts + 1, None)
+            .expect("zero snap");
+        let mut z_rejoin = HeartbeatMirror::default();
+        z_rejoin.install_snapshot(z_snap).expect("zero rejoin");
+        for (seq, tid) in [(4, &z_hi), (5, &z_lo)] {
+            let d = HeartbeatDelta {
+                protocol_version: PROTOCOL_VERSION,
+                stream_epoch: EPOCH_A.to_string(),
+                seq,
+                observed_at: ts + 2,
+                kind: DeltaKind::TxDetails {
+                    txid: tid.clone(),
+                    fee: 200,
+                    vsize: 180,
+                    value: Some(50_000),
+                    flags: 0,
+                    op_return_text: None,
+                    first_seen: Some(ts + 10),
+                },
+            };
+            assert_eq!(cont.apply_delta(d.clone()), ApplyOutcome::Applied);
+            assert_eq!(z_rejoin.apply_delta(d), ApplyOutcome::Applied);
+        }
+        let cont_ids: Vec<String> = cont
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        let rejoin_ids: Vec<String> = z_rejoin
+            .ordered_members()
+            .into_iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        assert_eq!(cont_ids, rejoin_ids);
     }
 }

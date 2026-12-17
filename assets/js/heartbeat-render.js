@@ -939,9 +939,9 @@ var GAP_RECOVERY_SECS = 5;
 // Adaptive live flatline advance rate (virtual px/sec).
 // Returns 0 while in history mode, during a block reveal, or while SSE is
 // disconnected/syncing so server restarts or network drops never carve empty
-// voids. During calm traffic, paces smoothly from 1.1 px/s (quiet tip) up to
-// full 5.0 px/s once tip columns reach ~65px so live streaming flows cleanly
-// out of a carried/snapshot skyline instead of dropping off a 10x density cliff.
+// voids. Calibrated to snapshot density (~65 px/col): glides smoothly from
+// 1.0 px/s (quiet tip, avoiding gaps on 1-2s gossip lulls) to 2.4 px/s at
+// ~65px (~5-6 tx/s), then accelerates smoothly up to 10.0 px/s (2.0x) on bursts.
 export function computeLiveAdvanceRate(_hb, liveSeg) {
     if (!_hb || !liveSeg || liveSeg.type !== 'flatline' || liveSeg.x_end !== null) return 0;
     if (_hb._viewMode === 'history' || (_hb._reveal && _hb._reveal.phase !== 'return')) return 0;
@@ -949,6 +949,14 @@ export function computeLiveAdvanceRate(_hb, liveSeg) {
     if (_hb._lastSseEventTs > 0 && ((Date.now() / 1000) - _hb._lastSseEventTs) > 90) return 0;
     var tipGx = Math.floor(_hb.virtualX / 5) * 5;
     var minTipGx = Math.ceil(liveSeg.x_start / 5) * 5;
+    // Exclude pre-seam snapshot/carry columns so a freshly hydrated or post-block
+    // live head doesn't inherit dense historical heights and lurch ahead on second 1.
+    if (typeof liveSeg._carryEndX === 'number') {
+        minTipGx = Math.max(minTipGx, Math.ceil(liveSeg._carryEndX / 5) * 5 + 5);
+    }
+    if (typeof liveSeg._snapshotTailX === 'number') {
+        minTipGx = Math.max(minTipGx, Math.ceil(liveSeg._snapshotTailX / 5) * 5 + 5);
+    }
     var tipSum = 0;
     var tipCols = 0;
     if (liveSeg._colHeights) {
@@ -962,14 +970,14 @@ export function computeLiveAdvanceRate(_hb, liveSeg) {
     var avgTipH = tipCols > 0 ? (tipSum / tipCols) : 0;
     var qSize = (_hb._txBatchQueue && typeof _hb._txBatchQueue.size === 'number') ? _hb._txBatchQueue.size : 0;
     var fillRatio = Math.min(1, Math.max(avgTipH / 65, qSize > 0 ? Math.min(1, qSize / 16) : 0));
-    // Normal tip (65..120px) cruises at exact 1.0x (5.0 px/s). When a fast TX
-    // burst or post-reveal backlog pushes tip columns past 120px (or queues
-    // >16 txs), smoothly scale up to 2.0x (10.0 px/s) so fresh columns open
-    // continuously without discrete virtualX teleports or single-column towers.
-    var tipBoost = avgTipH > 120 ? Math.min(1.0, ((avgTipH - 120) / 80) * 1.0) : 0;
-    var queueBoost = qSize > 16 ? Math.min(1.0, ((qSize - 16) / 64) * 1.0) : 0;
+    // Above the 65px snapshot-parity target (or >16 queued txs), smoothly ramp
+    // up to 2.0x (10.0 px/s) so bursts visibly surge taller and speed up the
+    // sweep head without backing up or teleporting virtualX.
+    var tipOver = avgTipH > 65 ? Math.min(1.0, (avgTipH - 65) / 75) : 0;
+    var tipBoost = 1.52 * (0.40 * tipOver + 0.60 * tipOver * tipOver);
+    var queueBoost = qSize > 16 ? 1.52 * Math.min(1.0, (qSize - 16) / 64) : 0;
     var burstBoost = Math.max(tipBoost, queueBoost);
-    return FLATLINE_PX_PER_SEC * (0.22 + 0.78 * fillRatio + burstBoost);
+    return FLATLINE_PX_PER_SEC * (0.20 + 0.28 * fillRatio + burstBoost);
 }
 
 export function drawFrame(frameTime) {
