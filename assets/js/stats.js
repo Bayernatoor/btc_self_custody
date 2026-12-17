@@ -1449,8 +1449,16 @@
                 body.appendChild(bdRow('Time', b.timestamp ? new Date(b.timestamp * 1000).toLocaleString() : '\u2014'));
                 body.appendChild(bdCopyRow('Hash', hashVal.substring(0, 16) + '\u2026' + hashVal.slice(-8), hashVal));
                 body.appendChild(bdRow('Miner', b.miner || 'Unknown'));
-                body.appendChild(bdRow('Size', fmtSize(b.size)));
-                body.appendChild(bdRow('Weight', b.weight != null ? b.weight.toLocaleString() + ' WU (' + weightUtil + ')' : '\u2014'));
+                var exactBlockSize = b.size != null
+                    ? (b.size >= 1000
+                        ? Number(b.size).toLocaleString() + ' B (' + fmtSize(b.size) + ')'
+                        : Number(b.size).toLocaleString() + ' B')
+                    : '\u2014';
+                body.appendChild(bdRow('Size', exactBlockSize));
+                if (b.weight != null) {
+                    body.appendChild(bdRow('Virtual Size', Math.ceil(b.weight / 4).toLocaleString() + ' vB'));
+                }
+                body.appendChild(bdRow('Weight', b.weight != null ? Number(b.weight).toLocaleString() + ' WU (' + weightUtil + ')' : '\u2014'));
                 body.appendChild(bdRow('Transactions', b.tx_count != null ? b.tx_count.toLocaleString() : '\u2014'));
                 if (b.input_count > 0)
                     body.appendChild(bdRow('Non-coinbase inputs / outputs', b.input_count.toLocaleString() + ' / ' + (b.output_count || 0).toLocaleString()));
@@ -2361,10 +2369,13 @@
             } else {
                 addMetric('Fee Paid', fmtFeeSats(feeVal), rateVal != null ? fmtRate(rateVal) : 'Fee pending');
             }
+            var sizeSubParts = [];
+            if (weightVal) sizeSubParts.push(Number(weightVal).toLocaleString() + ' WU');
+            if (rawSizeVal) sizeSubParts.push(Number(rawSizeVal).toLocaleString() + ' B raw');
             addMetric(
                 'Virtual Size',
                 vsizeVal ? Number(vsizeVal).toLocaleString() + ' vB' : '--',
-                (weightVal ? Number(weightVal).toLocaleString() + ' WU' : '') + (rawSizeVal ? ' \u00b7 ' + fmtSize(rawSizeVal) + ' raw' : '')
+                sizeSubParts.join(' \u00b7 ')
             );
             addMetric(
                 'LockTime',

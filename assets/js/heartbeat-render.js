@@ -269,7 +269,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     }
     lines.push('Fee paid: ' + (blip.fee != null ? blip.fee.toLocaleString() + ' sats' : 'Pending...'));
     if (blip.vsize != null && blip.vsize > 0) {
-        lines.push('Size: ' + Math.round(blip.vsize) + ' vB');
+        lines.push('Size: ' + Math.round(blip.vsize).toLocaleString() + ' vB');
     }
     if (blip.value != null && blip.value > 0) {
         var btcVal = blip.value / 100000000;
