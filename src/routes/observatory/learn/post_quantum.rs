@@ -431,20 +431,20 @@ impl ShrincsTreeMode {
                 AnatomySeg {
                     label: "WOTS+C (32 chains x 16 B)",
                     bytes: 512,
-                    bar_bg: "bg-sky-400",
-                    dot_bg: "bg-sky-400",
+                    bar_bg: "bg-sky-400/80",
+                    dot_bg: "bg-sky-400/80",
                 },
                 AnatomySeg {
                     label: "Auth Path: Sibling H1 (1 x 16 B)",
                     bytes: 16,
-                    bar_bg: "bg-emerald-400",
-                    dot_bg: "bg-emerald-400",
+                    bar_bg: "bg-slate-300/80",
+                    dot_bg: "bg-slate-300/80",
                 },
                 AnatomySeg {
                     label: "Randomizer R (16 B)",
                     bytes: 16,
-                    bar_bg: "bg-violet-400",
-                    dot_bg: "bg-violet-400",
+                    bar_bg: "bg-sky-200/70",
+                    dot_bg: "bg-sky-200/70",
                 },
                 AnatomySeg {
                     label: "Header: 1 B ind + 1 B idx + 2 B grind",
@@ -457,20 +457,20 @@ impl ShrincsTreeMode {
                 AnatomySeg {
                     label: "WOTS+C (32 chains x 16 B)",
                     bytes: 512,
-                    bar_bg: "bg-sky-400",
-                    dot_bg: "bg-sky-400",
+                    bar_bg: "bg-sky-400/80",
+                    dot_bg: "bg-sky-400/80",
                 },
                 AnatomySeg {
                     label: "Auth Path: Key#0 + H2 (2 x 16 B)",
                     bytes: 32,
-                    bar_bg: "bg-emerald-400",
-                    dot_bg: "bg-emerald-400",
+                    bar_bg: "bg-slate-300/80",
+                    dot_bg: "bg-slate-300/80",
                 },
                 AnatomySeg {
                     label: "Randomizer R (16 B)",
                     bytes: 16,
-                    bar_bg: "bg-violet-400",
-                    dot_bg: "bg-violet-400",
+                    bar_bg: "bg-sky-200/70",
+                    dot_bg: "bg-sky-200/70",
                 },
                 AnatomySeg {
                     label: "Header: 1 B ind + 1 B idx + 2 B grind",
@@ -483,20 +483,20 @@ impl ShrincsTreeMode {
                 AnatomySeg {
                     label: "WOTS+C (32 chains x 16 B)",
                     bytes: 512,
-                    bar_bg: "bg-sky-400",
-                    dot_bg: "bg-sky-400",
+                    bar_bg: "bg-sky-400/80",
+                    dot_bg: "bg-sky-400/80",
                 },
                 AnatomySeg {
                     label: "Auth Path: 4 Siblings (4 x 16 B)",
                     bytes: 64,
-                    bar_bg: "bg-emerald-400",
-                    dot_bg: "bg-emerald-400",
+                    bar_bg: "bg-slate-300/80",
+                    dot_bg: "bg-slate-300/80",
                 },
                 AnatomySeg {
                     label: "Randomizer R (16 B)",
                     bytes: 16,
-                    bar_bg: "bg-violet-400",
-                    dot_bg: "bg-violet-400",
+                    bar_bg: "bg-sky-200/70",
+                    dot_bg: "bg-sky-200/70",
                 },
                 AnatomySeg {
                     label: "Header: 1 B ind + 1 B idx + 2 B grind",
@@ -509,20 +509,20 @@ impl ShrincsTreeMode {
                 AnatomySeg {
                     label: "Hypertree: 5 layers x (35 WOTS-TW + 9 auth) x 16 B",
                     bytes: 3520,
-                    bar_bg: "bg-violet-400",
-                    dot_bg: "bg-violet-400",
+                    bar_bg: "bg-[#f7931a]/85",
+                    dot_bg: "bg-[#f7931a]/85",
                 },
                 AnatomySeg {
                     label: "FORS: 10 trees x (1 leaf + 13 auth) x 16 B",
                     bytes: 2240,
-                    bar_bg: "bg-pink-400",
-                    dot_bg: "bg-pink-400",
+                    bar_bg: "bg-slate-300/75",
+                    dot_bg: "bg-slate-300/75",
                 },
                 AnatomySeg {
                     label: "Indicator (1 B) + Randomizer R (16 B)",
                     bytes: 17,
-                    bar_bg: "bg-sky-400",
-                    dot_bg: "bg-sky-400",
+                    bar_bg: "bg-sky-400/80",
+                    dot_bg: "bg-sky-400/80",
                 },
             ],
         }
@@ -638,7 +638,7 @@ const THROUGHPUT_SCHEMES: &[SchemeThroughput] = &[
         sig_bytes: 132,
         // 132 B sig + 69 B script (<67 B pk> OP_CHECK*) + 33 B depth-1 control block + 4 B framing
         witness_bytes_per_in: 238,
-        bar_color: "bg-amber-300",
+        bar_color: "bg-slate-300/80",
         quantum_safe: false,
     },
     SchemeThroughput {
@@ -647,7 +647,7 @@ const THROUGHPUT_SCHEMES: &[SchemeThroughput] = &[
         sig_bytes: 548,
         // 548 B sig + 50 B script (<48 B pk> OP_CHECK*) + 33 B depth-1 control block + 6 B framing
         witness_bytes_per_in: 637,
-        bar_color: "bg-sky-400",
+        bar_color: "bg-sky-400/85",
         quantum_safe: true,
     },
     SchemeThroughput {
@@ -656,7 +656,7 @@ const THROUGHPUT_SCHEMES: &[SchemeThroughput] = &[
         sig_bytes: 5777,
         // 5,777 B sig + 50 B script (<48 B pk> OP_CHECK*) + 33 B depth-1 control block + 6 B framing
         witness_bytes_per_in: 5866,
-        bar_color: "bg-violet-400",
+        bar_color: "bg-slate-400/65",
         quantum_safe: true,
     },
 ];
@@ -1105,7 +1105,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <div class="bg-[#0d2137] border border-white/10 rounded-xl px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs">
                     <div class="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1 text-white/75 font-mono">
                         <span class="inline-flex items-center gap-1.5">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true"></span>
+                            <span class="w-1.5 h-1.5 rounded-full bg-[#6eaa8b]" aria-hidden="true"></span>
                             <span class="text-white/55">"Verified:"</span>
                             <span class="text-white/90">{LAST_VERIFIED}</span>
                         </span>
@@ -1300,10 +1300,10 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
 
                         <div class="relative bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2.5">
                             <div class="flex items-center gap-2.5">
-                                <span class="relative z-10 w-6 h-6 rounded-full bg-[#081525] border border-amber-400/50 text-xs font-mono font-bold text-amber-300 flex items-center justify-center shrink-0">
+                                <span class="relative z-10 w-6 h-6 rounded-full bg-[#081525] border border-white/25 text-xs font-mono font-bold text-white/90 flex items-center justify-center shrink-0">
                                     "2"
                                 </span>
-                                <span class="text-xs font-mono uppercase tracking-wider text-amber-300">
+                                <span class="text-xs font-mono uppercase tracking-wider text-white/70">
                                     "Dec 2 to 5, 2026"
                                 </span>
                             </div>
@@ -1373,20 +1373,20 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </span>
                     </div>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
-                        <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/70 rounded-lg p-3.5 space-y-1.5">
-                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-white">"secp256k1"</p>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"secp256k1"</p>
                             <p class="text-white/80">"Bitcoin's current elliptic-curve signature math. Compact (64 B) and battle-tested since 2009, but breakable by a large quantum computer once a public key is visible."</p>
                         </div>
-                        <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-sky-400/70 rounded-lg p-3.5 space-y-1.5">
-                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-white">"P2MR (BIP-360)"</p>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"P2MR (BIP-360)"</p>
                             <p class="text-white/80">"Pay-to-Merkle-Root (bc1z...). A Taproot-style output without Taproot's exposed key-path spend, hiding all spending scripts behind a SHA-256 hash until you spend."</p>
                         </div>
-                        <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-sky-400/70 rounded-lg p-3.5 space-y-1.5">
-                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-white">"SHRINCS"</p>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"SHRINCS"</p>
                             <p class="text-white/80">"Quantum-resistant signatures built solely from SHA-256 hashes. Combines a compact everyday fast path (548 B) with a seed-phrase-recovery backup (5,777 B) under one 48 B key."</p>
                         </div>
-                        <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-amber-400/70 rounded-lg p-3.5 space-y-1.5">
-                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-white">"P-521 & Tripwire"</p>
+                        <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"P-521 & Tripwire"</p>
                             <p class="text-white/80">"The two contested add-ons in Soft Fork #1: a larger 521-bit classical curve bridge for migration throughput, and a consensus disabling trigger intended to push wallets to build SHRINCS backups."</p>
                         </div>
                     </div>
@@ -1450,8 +1450,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <PlainEnglishBox text="Think of a Bitcoin address as a locked safe deposit box and a public key as showing the shape of the lock. If you never reuse a Native SegWit (bc1q...) address, the lock stays hidden behind a one-way fingerprint (a hash) until the moment you spend. Older P2PK coins, reused addresses, and Taproot (bc1p...) outputs show the lock publicly while sitting still, which is why the debate starts with which outputs expose a public key on chain."/>
 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                    <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-[#f7931a]/70 rounded-xl p-4 sm:p-5 space-y-2">
-                        <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <p class="text-xs font-mono uppercase tracking-wider text-white/60">
                             "Threat A · Quantum (Shor)"
                         </p>
                         <h3 class="text-base font-semibold text-white">
@@ -1471,8 +1471,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </p>
                     </div>
 
-                    <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-amber-400/70 rounded-xl p-4 sm:p-5 space-y-2">
-                        <p class="text-xs font-mono uppercase tracking-wider text-amber-300">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <p class="text-xs font-mono uppercase tracking-wider text-white/60">
                             "Threat B · Dec 2026 Catalyst"
                         </p>
                         <h3 class="text-base font-semibold text-white">
@@ -1487,8 +1487,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </p>
                     </div>
 
-                    <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-emerald-400/70 rounded-xl p-4 sm:p-5 space-y-2">
-                        <p class="text-xs font-mono uppercase tracking-wider text-emerald-300">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
+                        <p class="text-xs font-mono uppercase tracking-wider text-white/60">
                             "Why SHA-256 Survives"
                         </p>
                         <h3 class="text-base font-semibold text-white">
@@ -1563,7 +1563,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                 <tr class="text-left text-white/70 text-xs font-mono uppercase tracking-wider">
                                     <th class="py-3 px-4">"Dimension"</th>
                                     <th class="py-3 px-4 text-[#f7931a]">"Delving #3338"</th>
-                                    <th class="py-3 px-4 text-emerald-300">"Hashcover"</th>
+                                    <th class="py-3 px-4 text-sky-300">"Hashcover"</th>
                                     <th class="py-3 px-4">"BIP-360 (P2MR)"</th>
                                     <th class="py-3 px-4">"BIP-361 (Sunset)"</th>
                                 </tr>
@@ -1594,7 +1594,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             </h3>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/75 rounded-lg p-4 space-y-2">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/55 rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
                                     "The Case for P-521 (Delving #3338 · Wuille, Maxwell, Poinsot, Ruffing et al.)"
                                 </p>
@@ -1619,8 +1619,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     <CiteRef num=6 on_jump=jump_to_ref/>
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-emerald-400/75 rounded-lg p-4 space-y-2">
-                                <p class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-sky-300/45 rounded-lg p-4 space-y-2">
+                                <p class="font-semibold text-sky-300 text-xs uppercase tracking-wider">
                                     "The Case for Staying on secp256k1 (Hashcover · O'Beirne, Black, Atack, Rijndael)"
                                 </p>
                                 <p class="relative text-white/80">
@@ -1640,7 +1640,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
 
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="space-y-1">
-                            <p class="text-xs font-mono uppercase tracking-wider text-sky-300">
+                            <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
                                 "Fault Line 02"
                             </p>
                             <h3 class="text-base font-semibold text-white">
@@ -1648,7 +1648,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             </h3>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/75 rounded-lg p-4 space-y-2">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/55 rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
                                     "The Case for Tripwire (Pieter Wuille · Delving #3485)"
                                 </p>
@@ -1663,8 +1663,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     <CiteRef num=2 on_jump=jump_to_ref/>
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-emerald-400/75 rounded-lg p-4 space-y-2">
-                                <p class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-sky-300/45 rounded-lg p-4 space-y-2">
+                                <p class="font-semibold text-sky-300 text-xs uppercase tracking-wider">
                                     "The Case Against a Mandatory Tripwire (Hashcover · Maxwell · Towns)"
                                 </p>
                                 <p class="text-white/80">
@@ -1693,7 +1693,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             "Because P-521 and Tripwire solve different problems, developers do not fall neatly into two camps. Three distinct design stances are active in the December 2026 threads:"
                         </p>
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-t-2 border-t-[#f7931a]/75 rounded-lg p-4 space-y-1.5">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
                                 <p class="font-semibold text-[#f7931a]">
                                     "Delving #3338"
                                     <CiteRef num=1 on_jump=jump_to_ref/>
@@ -1701,15 +1701,15 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                 </p>
                                 <p class="text-white/80">"P2MR + SHRINCS + P-521 (optional + k1) + mandatory Tripwire on ECC leaves."</p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-t-2 border-t-violet-400/75 rounded-lg p-4 space-y-1.5">
-                                <p class="font-semibold text-violet-300">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
+                                <p class="font-semibold text-white">
                                     "Middle Ground (e.g. Greg Maxwell)"
                                     <CiteRef num=6 on_jump=jump_to_ref/>
                                 </p>
                                 <p class="text-white/80">"P2MR + SHRINCS + optional P-521 (+ k1 hybrid) + hidden k1 branch, with no mandatory Tripwire (opt-in flag bit at most)."</p>
                             </div>
-                            <div class="bg-[#0d2137]/80 border border-white/[0.08] border-t-2 border-t-emerald-400/75 rounded-lg p-4 space-y-1.5">
-                                <p class="font-semibold text-emerald-300">
+                            <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
+                                <p class="font-semibold text-sky-300">
                                     "Hashcover"
                                     <CiteRef num=5 on_jump=jump_to_ref/>
                                     <CiteRef num=8 on_jump=jump_to_ref/>
@@ -1892,20 +1892,20 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                    <a href="/observatory/charts/post-quantum" class="block bg-[#0a1a2e] border border-white/10 border-t-2 border-t-[#f7931a]/70 hover:border-[#f7931a]/60 rounded-xl p-4 sm:p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
-                        <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">"Live Node Charts"</p>
+                    <a href="/observatory/charts/post-quantum" class="block bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/55 rounded-xl p-4 sm:p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
+                        <p class="text-xs font-mono uppercase tracking-wider text-white/55">"Live Node Charts"</p>
                         <p class="text-[15px] font-semibold text-white mt-1.5 group-hover:text-[#f7931a] transition-colors">"Post-Quantum Exposure \u{2192}"</p>
                         <p class="text-[13.5px] text-white/75 mt-1 leading-relaxed">"Unspent exposed BTC over time, creation-year cohorts, and same-tx address reuse."</p>
                     </a>
-                    <a href="/observatory/horizon" class="block bg-[#0a1a2e] border border-white/10 border-t-2 border-t-sky-400/70 hover:border-[#f7931a]/60 rounded-xl p-4 sm:p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
-                        <p class="text-xs font-mono uppercase tracking-wider text-sky-300">"Consensus Tracker"</p>
+                    <a href="/observatory/horizon" class="block bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/55 rounded-xl p-4 sm:p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
+                        <p class="text-xs font-mono uppercase tracking-wider text-white/55">"Consensus Tracker"</p>
                         <p class="text-[15px] font-semibold text-white mt-1.5 group-hover:text-[#f7931a] transition-colors">"Horizon Protocol Debate \u{2192}"</p>
                         <p class="text-[13.5px] text-white/75 mt-1 leading-relaxed">
                             {format!("Live BIP-9 version-bit signaling scanner, soft-fork history, and {horizon_proposal_count} proposal briefs.")}
                         </p>
                     </a>
-                    <a href="/observatory/lookout?type=quantum_safe&window=all" class="block bg-[#0a1a2e] border border-white/10 border-t-2 border-t-emerald-400/70 hover:border-[#f7931a]/60 rounded-xl p-4 sm:p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
-                        <p class="text-xs font-mono uppercase tracking-wider text-emerald-300">"Live Forensics"</p>
+                    <a href="/observatory/lookout?type=quantum_safe&window=all" class="block bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/55 rounded-xl p-4 sm:p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group">
+                        <p class="text-xs font-mono uppercase tracking-wider text-white/55">"Live Forensics"</p>
                         <p class="text-[15px] font-semibold text-white mt-1.5 group-hover:text-[#f7931a] transition-colors">"Observed PQ Spends \u{2192}"</p>
                         <p class="text-[13.5px] text-white/75 mt-1 leading-relaxed">"Experimental Lamport and Winternitz hash-based script spends detected on mainnet."</p>
                     </a>
@@ -1969,7 +1969,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
 
                 // Two-column perspective split: Delving #3338 vs. Hashcover
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-[#f7931a]/75 rounded-xl p-5 space-y-3.5">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                             <div>
                                 <span class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">"Perspective A · [1] to [4]"</span>
@@ -1983,15 +1983,15 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </div>
                         <div class="space-y-3">
                             {READING_DELVING_3338.iter().map(|entry| view! {
-                                <ReadingCard entry=entry accent="text-[#f7931a]" highlighted_ref=highlighted_ref/>
+                                <ReadingCard entry=entry accent="text-white/65" highlighted_ref=highlighted_ref/>
                             }).collect_view()}
                         </div>
                     </div>
 
-                    <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-emerald-400/75 rounded-xl p-5 space-y-3.5">
+                    <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                             <div>
-                                <span class="text-xs font-mono uppercase tracking-wider text-emerald-300">"Perspective B · [5] to [8]"</span>
+                                <span class="text-xs font-mono uppercase tracking-wider text-sky-300">"Perspective B · [5] to [8]"</span>
                                 <h3 class="text-base font-semibold text-white mt-0.5">
                                     "Hashcover & Cross-Cutting Critiques"
                                 </h3>
@@ -2002,17 +2002,17 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </div>
                         <div class="space-y-3">
                             {READING_HASHCOVER.iter().map(|entry| view! {
-                                <ReadingCard entry=entry accent="text-emerald-300" highlighted_ref=highlighted_ref/>
+                                <ReadingCard entry=entry accent="text-white/65" highlighted_ref=highlighted_ref/>
                             }).collect_view()}
                         </div>
                     </div>
                 </div>
 
                 // Foundational Cryptography & BIP Specs
-                <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-sky-400/75 rounded-xl p-5 space-y-3.5">
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                     <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                         <div>
-                            <span class="text-xs font-mono uppercase tracking-wider text-sky-300">"Shared Foundations · [9] to [16]"</span>
+                            <span class="text-xs font-mono uppercase tracking-wider text-white/60">"Shared Foundations · [9] to [16]"</span>
                             <h3 class="text-base font-semibold text-white mt-0.5">
                                 "BIP-363 SHRINCS, Script Integration, Wallet Recovery & Standards"
                             </h3>
@@ -2023,16 +2023,16 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     </div>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                         {READING_FOUNDATIONS.iter().map(|entry| view! {
-                            <ReadingCard entry=entry accent="text-sky-300" highlighted_ref=highlighted_ref/>
+                            <ReadingCard entry=entry accent="text-white/65" highlighted_ref=highlighted_ref/>
                         }).collect_view()}
                     </div>
                 </div>
 
                 // Nov-Dec 2026 Catalyst Statements & Cryptanalysis Context
-                <div class="bg-[#0a1a2e] border border-white/10 border-t-2 border-t-amber-400/75 rounded-xl p-5 space-y-3.5">
+                <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                     <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                         <div>
-                            <span class="text-xs font-mono uppercase tracking-wider text-amber-300">"Nov-Dec 2026 Catalyst & Cryptanalysis · [17] to [22]"</span>
+                            <span class="text-xs font-mono uppercase tracking-wider text-white/60">"Nov-Dec 2026 Catalyst & Cryptanalysis · [17] to [22]"</span>
                             <h3 class="text-base font-semibold text-white mt-0.5">
                                 "Joint Statements, Developer Commitments & L[1/2] Audits"
                             </h3>
@@ -2043,7 +2043,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     </div>
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                         {READING_CATALYST.iter().map(|entry| view! {
-                            <ReadingCard entry=entry accent="text-amber-300" highlighted_ref=highlighted_ref/>
+                            <ReadingCard entry=entry accent="text-white/65" highlighted_ref=highlighted_ref/>
                         }).collect_view()}
                     </div>
                 </div>
@@ -2135,7 +2135,7 @@ fn CiteRef(num: u8, on_jump: Callback<u8>) -> impl IntoView {
             title=tooltip
             aria-label=aria
             on:click=move |_| on_jump.run(num)
-            class="inline-flex items-center px-1 py-0 ml-0.5 align-super text-[10.5px] leading-tight font-mono font-semibold text-[#f7931a] bg-[#f7931a]/12 hover:bg-[#f7931a]/25 border border-[#f7931a]/35 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+            class="inline-flex items-center px-1 py-0 ml-0.5 align-super text-[10.5px] leading-tight font-mono font-semibold text-[#f7931a]/90 bg-[#f7931a]/10 hover:bg-[#f7931a]/20 border border-[#f7931a]/25 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
         >
             {format!("[{num}]")}
         </button>
@@ -2231,9 +2231,9 @@ fn AddressExposureChecker() -> impl IntoView {
                                 if selected.get() == id {
                                     "w-2 h-2 rounded-full bg-[#091829]"
                                 } else if exposed {
-                                    "w-2 h-2 rounded-full bg-amber-400"
+                                    "w-2 h-2 rounded-full bg-[#d99b43]"
                                 } else {
-                                    "w-2 h-2 rounded-full bg-emerald-400"
+                                    "w-2 h-2 rounded-full bg-[#6eaa8b]"
                                 }
                             }></span>
                             {prefix}
@@ -2245,9 +2245,9 @@ fn AddressExposureChecker() -> impl IntoView {
             {move || {
                 let spec = active_spec.get();
                 let badge_cls = if spec.exposed_at_creation {
-                    "bg-amber-400/15 text-amber-300 border-amber-400/35"
+                    "bg-[#e0a858]/10 text-[#e8be7d] border-[#e0a858]/25"
                 } else {
-                    "bg-emerald-400/15 text-emerald-300 border-emerald-400/35"
+                    "bg-[#8cc4a6]/10 text-[#9fd0b6] border-[#8cc4a6]/25"
                 };
                 view! {
                     <div role="tabpanel" class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-3.5">
@@ -2261,7 +2261,7 @@ fn AddressExposureChecker() -> impl IntoView {
                             </span>
                         </div>
 
-                        <div class="bg-[#081525] border border-white/[0.08] rounded-lg px-3.5 py-2.5 font-mono text-xs text-sky-200 overflow-x-auto">
+                        <div class="bg-[#081525] border border-white/[0.08] rounded-lg px-3.5 py-2.5 font-mono text-xs text-white/90 overflow-x-auto">
                             <span class="text-white/65 select-none">"scriptPubKey: "</span>
                             {spec.script_wire}
                         </div>
@@ -2313,9 +2313,9 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                         aria-selected=move || if arch.get() == ProposalArch::Hashcover { "true" } else { "false" }
                         on:click=move |_| set_arch.set(ProposalArch::Hashcover)
                         class=move || if arch.get() == ProposalArch::Hashcover {
-                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-center bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-center bg-[#f7931a] text-[#091829] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         } else {
-                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-center text-white/75 border border-transparent hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-center text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         }
                     >
                         "Hashcover"
@@ -2326,9 +2326,9 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                         aria-selected=move || if arch.get() == ProposalArch::Delving3338 { "true" } else { "false" }
                         on:click=move |_| set_arch.set(ProposalArch::Delving3338)
                         class=move || if arch.get() == ProposalArch::Delving3338 {
-                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-center bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-center bg-[#f7931a] text-[#091829] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         } else {
-                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-center text-white/75 border border-transparent hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-center text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         }
                     >
                         "Delving #3338"
@@ -2337,8 +2337,8 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
             </div>
 
             <div role="tabpanel" class="bg-[#081525] border border-white/[0.08] rounded-xl p-3.5 sm:p-5">
-                <div class="max-w-lg mx-auto bg-[#0d2137] border border-sky-400/45 rounded-xl px-4 sm:px-5 py-3.5 text-center">
-                    <p class="text-xs font-mono uppercase tracking-wider text-sky-300">
+                <div class="max-w-lg mx-auto bg-[#0d2137] border border-white/20 rounded-xl px-4 sm:px-5 py-3.5 text-center">
+                    <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
                         "On-Chain Output (SegWit v2 · bc1z...)"
                     </p>
                     <p class="text-sm sm:text-base font-mono font-bold text-white mt-1 break-words">
@@ -2372,36 +2372,36 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                     ProposalArch::Hashcover => view! {
                         <div class="space-y-3">
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 max-w-4xl mx-auto">
-                                <div class="bg-[#0d2137] border border-sky-400/40 rounded-xl p-4 space-y-2">
+                                <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-bold text-sky-300">"Pure PQ Leaf"</span>
-                                        <span class="text-[11px] font-mono text-white/75">"0xc0 Tapscript"</span>
+                                        <span class="text-sm font-semibold text-white">"Pure PQ Leaf"</span>
+                                        <span class="text-[11px] font-mono text-sky-300">"0xc0 Tapscript"</span>
                                     </div>
-                                    <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-sky-200 overflow-x-auto">
+                                    <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-white/90 overflow-x-auto">
                                         "<48 B shrincs_pk> OP_CHECKSHRINCS"
                                     </div>
                                     <p class="text-[13px] text-white/80 leading-relaxed">
                                         "Pure SHA-256 spending path (548 B stateful fast path, 5,777 B stateless fallback). Zero elliptic-curve dependency."
                                     </p>
                                 </div>
-                                <div class="bg-[#0d2137] border border-violet-400/40 rounded-xl p-4 space-y-2">
+                                <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-bold text-violet-300">"Hybrid Leaf (Additive)"</span>
-                                        <span class="text-[11px] font-mono text-white/75">"Both Required"</span>
+                                        <span class="text-sm font-semibold text-white">"Hybrid Leaf (Additive)"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"Both Required"</span>
                                     </div>
-                                    <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-violet-200 overflow-x-auto">
+                                    <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-white/90 overflow-x-auto">
                                         "<k1> OP_CHECKSIGVERIFY <shrincs> OP_CHECKSHRINCS"
                                     </div>
                                     <p class="text-[13px] text-white/80 leading-relaxed">
                                         "Because OP_CHECKSHRINCS* lives in ordinary Tapscript (leaf 0xc0), wallets can compose secp256k1 + SHRINCS in one script so an attacker must break both."
                                     </p>
                                 </div>
-                                <div class="bg-[#0d2137] border border-emerald-400/40 rounded-xl p-4 space-y-2">
+                                <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-bold text-emerald-300">"Classical Leaf"</span>
-                                        <span class="text-[11px] font-mono text-white/75">"64 B Schnorr"</span>
+                                        <span class="text-sm font-semibold text-white">"Classical Leaf"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"64 B Schnorr"</span>
                                     </div>
-                                    <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-emerald-200 overflow-x-auto">
+                                    <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-white/90 overflow-x-auto">
                                         "<32 B k1_pk> OP_CHECKSIG"
                                     </div>
                                     <p class="text-[13px] text-white/80 leading-relaxed">
@@ -2409,8 +2409,8 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                                     </p>
                                 </div>
                             </div>
-                            <div class="relative max-w-4xl mx-auto bg-emerald-500/[0.08] border border-emerald-400/25 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
-                                <strong class="text-emerald-300">"Single leaf version (0xc0), zero consensus mandates: "</strong>
+                            <div class="relative max-w-4xl mx-auto bg-[#0d2137]/80 border border-white/10 border-l-2 border-l-sky-300/50 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
+                                <strong class="text-white">"Single leaf version (0xc0), zero consensus mandates: "</strong>
                                 "Hashcover adds OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY, and OP_CHECKSHRINCSADD directly to "
                                 <TermTip label="BIP-342 Tapscript" tip="Bitcoin's Taproot scripting engine (leaf version 0xc0). Placing SHRINCS opcodes directly inside 0xc0 lets wallets mix secp256k1 and SHRINCS in one script."/>
                                 " (raising the 520 B element limit to 6,000 B only in scripts using them). No P-521, no new leaf version, and no Tripwire — though an alternative draft, CHECKSIGMUX, proposes a scheme-agnostic leaf version 0xc2 using a 1-byte pubkey flag"
@@ -2424,12 +2424,12 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                     ProposalArch::Delving3338 => view! {
                         <div class="space-y-3">
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-4xl mx-auto">
-                                <div class="bg-[#0d2137] border border-sky-400/40 rounded-xl p-4 space-y-2.5">
+                                <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-bold text-sky-300">"Leaf Version A: PQC Leaf"</span>
-                                        <span class="text-xs font-mono text-white/75">"Permanent"</span>
+                                        <span class="text-sm font-semibold text-white">"Leaf Version A: PQC Leaf"</span>
+                                        <span class="text-xs font-mono text-sky-300">"Permanent"</span>
                                     </div>
-                                    <div class="bg-[#081525] border border-white/10 rounded-lg p-2.5 space-y-1 font-mono text-[12px] text-sky-200">
+                                    <div class="bg-[#081525] border border-white/10 rounded-lg p-2.5 space-y-1 font-mono text-[12px] text-white/90">
                                         <p>"1. SHRINCS  (pure SHA-256)"</p>
                                         <p>"2. SHRINCS + P-521  (hybrid)"</p>
                                         <p>"3. SHRINCS + P-521 + secp256k1  (triple hybrid)"</p>
@@ -2438,23 +2438,23 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                                         "Three allowed signature modes inside the PQC leaf version. Hybrids guard against early stateful SHRINCS wallet bugs while remaining permanently spendable if ECC leaves are later disabled."
                                     </p>
                                 </div>
-                                <div class="bg-[#0d2137] border border-[#f7931a]/45 rounded-xl p-4 space-y-2.5">
+                                <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-bold text-[#f7931a]">"Leaf Version B: ECC Leaf"</span>
-                                        <span class="text-xs font-mono text-white/75">"Transitional"</span>
+                                        <span class="text-sm font-semibold text-white">"Leaf Version B: ECC Leaf"</span>
+                                        <span class="text-xs font-mono text-[#f7931a]">"Transitional"</span>
                                     </div>
-                                    <div class="bg-[#081525] border border-white/10 rounded-lg p-2.5 space-y-1 font-mono text-[12px] text-amber-200">
+                                    <div class="bg-[#081525] border border-white/10 rounded-lg p-2.5 space-y-1 font-mono text-[12px] text-white/90">
                                         <p>"1. P-521  (132 B sig, BIP-32 HD)"</p>
                                         <p>"2. P-521 + secp256k1  (classical hybrid)"</p>
-                                        <p class="text-rose-300/90">"x  No standalone secp256k1-only leaf"</p>
+                                        <p class="text-rose-300">"x  No standalone secp256k1-only leaf"</p>
                                     </div>
                                     <p class="text-[13.5px] text-white/80 leading-relaxed">
                                         "Separated into its own leaf version so a future soft fork (or Tripwire) can disable ECC-only spends cleanly at the leaf level without touching PQC leaves."
                                     </p>
                                 </div>
                             </div>
-                            <div class="relative max-w-4xl mx-auto bg-[#f7931a]/[0.09] border border-[#f7931a]/30 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
-                                <strong class="text-[#f7931a]">"How wallets combine them (and why Tripwire exists): "</strong>
+                            <div class="relative max-w-4xl mx-auto bg-[#0d2137]/80 border border-white/10 border-l-2 border-l-[#f7931a]/60 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
+                                <strong class="text-white">"How wallets combine them (and why Tripwire exists): "</strong>
                                 "Because an unspent P2MR output is only a 32-byte Merkle root, consensus cannot inspect which leaves a wallet puts inside at creation. Pairing a fresh "
                                 <TermTip label="BIP-32 xpub" tip="Extended public key that lets a watch-only wallet or merchant server generate unlimited fresh addresses offline without private keys."/>
                                 " P-521 leaf (for compact everyday spends and watch-only address derivation) with a PQC leaf (for permanent backup) keeps every bc1z... address unique. The P-521 "
@@ -2494,9 +2494,9 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
         if !active {
             "rgba(148,163,184,0.28)"
         } else if m.is_stateless() {
-            "#c084fc"
+            "#f7931a"
         } else {
-            "#38bdf8"
+            "#60a5fa"
         }
     };
 
@@ -2558,15 +2558,15 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
         };
 
         if is_burned {
-            ("#fb7185", "rgba(244,63,94,0.16)", "3 2", "1")
+            ("#f87171", "rgba(248,113,113,0.12)", "3 2", "1")
         } else if is_active {
             if m.is_stateless() {
-                ("#c084fc", "rgba(168,85,247,0.16)", "none", "1")
+                ("#f7931a", "rgba(247,147,26,0.12)", "none", "1")
             } else {
-                ("#38bdf8", "rgba(56,189,248,0.15)", "none", "1")
+                ("#60a5fa", "rgba(96,165,250,0.12)", "none", "1")
             }
         } else if is_sibling {
-            ("#f7931a", "rgba(247,147,26,0.15)", "4 2", "1")
+            ("#cbd5e1", "rgba(203,213,225,0.10)", "4 2", "1")
         } else {
             ("rgba(148,163,184,0.28)", "#0d2137", "none", "0.52")
         }
@@ -2590,13 +2590,9 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                                 on:click=move |_| set_mode.set(m)
                                 class=move || {
                                     if mode.get() == m {
-                                        if m.is_stateless() {
-                                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-violet-500/25 text-violet-200 border border-violet-400/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                                        } else {
-                                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-sky-500/25 text-sky-200 border border-sky-400/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                                        }
+                                        "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-[#f7931a] text-[#091829] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                                     } else {
-                                        "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-white/75 border border-transparent hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                                        "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                                     }
                                 }
                             >
@@ -2609,7 +2605,7 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                 <button
                     type="button"
                     on:click=move |_| on_zoom_wots.run(())
-                    class="text-xs font-semibold text-sky-300 hover:text-[#f7931a] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors"
+                    class="text-xs font-semibold text-white/75 hover:text-[#f7931a] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors"
                 >
                     "Zoom inside a WOTS+C leaf (06) \u{2192}"
                 </button>
@@ -2621,11 +2617,11 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                 </p>
                 <div class="rounded-xl bg-[#071220] border border-white/[0.08] p-2.5 sm:p-3.5 overflow-x-auto">
                 <svg class="w-full max-w-4xl mx-auto min-w-[560px] h-auto block" viewBox="0 0 680 318" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SHRINCS hybrid Merkle tree showing stateful fast path on the left and stateless SLH-DSA parachute on the right">
-                    <rect x="10" y="72" width="322" height="236" rx="8" fill="rgba(56,189,248,0.05)" stroke="rgba(56,189,248,0.38)" stroke-dasharray="4 3" stroke-width="1.2"/>
-                    <text x="22" y="89" fill="#38bdf8" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"STATEFUL FAST PATH (FXMSS / UXMSS CHECKBOOK)"</text>
+                    <rect x="10" y="72" width="322" height="236" rx="8" fill="rgba(96,165,250,0.03)" stroke="rgba(96,165,250,0.32)" stroke-dasharray="4 3" stroke-width="1.2"/>
+                    <text x="22" y="89" fill="#93c5fd" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"STATEFUL FAST PATH (FXMSS / UXMSS CHECKBOOK)"</text>
 
-                    <rect x="348" y="72" width="322" height="236" rx="8" fill="rgba(192,132,252,0.05)" stroke="rgba(192,132,252,0.38)" stroke-dasharray="4 3" stroke-width="1.2"/>
-                    <text x="360" y="89" fill="#c084fc" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"STATELESS PARACHUTE (SLH-DSA · 2^45 LEAVES)"</text>
+                    <rect x="348" y="72" width="322" height="236" rx="8" fill="rgba(247,147,26,0.03)" stroke="rgba(247,147,26,0.32)" stroke-dasharray="4 3" stroke-width="1.2"/>
+                    <text x="360" y="89" fill="#f7931a" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"STATELESS PARACHUTE (SLH-DSA · 2^45 LEAVES)"</text>
 
                     <path d="M 340 50 L 340 62 L 172 62 L 172 102" fill="none" stroke=move || edge_stroke("root-l") stroke-width=move || edge_width("root-l")/>
                     <path d="M 340 50 L 340 62 L 508 62 L 508 102" fill="none" stroke=move || edge_stroke("root-r") stroke-width=move || edge_width("root-r")/>
@@ -2659,7 +2655,7 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                         <rect x="24" y="164" width="124" height="52" rx="6" fill=move || node_style("key0").1 stroke=move || node_style("key0").0 stroke-dasharray=move || node_style("key0").2 stroke-width="1.8"/>
                         <text x="86" y="180" text-anchor="middle" font-size="10.2" font-weight="700" fill="#f8fafc" font-family="system-ui, sans-serif">"Key #0 · WOTS+C"</text>
                         <text x="86" y="194" text-anchor="middle" font-size="8.8" fill="#94a3b8" font-family="ui-monospace, monospace">"Depth 1 · 1st Spend"</text>
-                        <text x="86" y="208" text-anchor="middle" font-size="8.8" font-weight="700" font-family="ui-monospace, monospace" fill=move || if matches!(mode.get(), ShrincsTreeMode::Key1 | ShrincsTreeMode::Key3) { "#fb7185" } else { "#38bdf8" }>
+                        <text x="86" y="208" text-anchor="middle" font-size="8.8" font-weight="700" font-family="ui-monospace, monospace" fill=move || if matches!(mode.get(), ShrincsTreeMode::Key1 | ShrincsTreeMode::Key3) { "#f87171" } else { "#93c5fd" }>
                             {move || if matches!(mode.get(), ShrincsTreeMode::Key1 | ShrincsTreeMode::Key3) { "BURNED (16 B sibling)" } else { "548 B total" }}
                         </text>
                     </g>
@@ -2673,7 +2669,7 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                     <g opacity=move || node_style("key1").3>
                         <rect x="116" y="220" width="108" height="44" rx="6" fill=move || node_style("key1").1 stroke=move || node_style("key1").0 stroke-dasharray=move || node_style("key1").2 stroke-width="1.8"/>
                         <text x="170" y="236" text-anchor="middle" font-size="9.8" font-weight="700" fill="#f8fafc" font-family="system-ui, sans-serif">"Key #1 · WOTS+C"</text>
-                        <text x="170" y="249" text-anchor="middle" font-size="8.4" font-family="ui-monospace, monospace" fill=move || if mode.get() == ShrincsTreeMode::Key3 { "#fb7185" } else { "#94a3b8" }>
+                        <text x="170" y="249" text-anchor="middle" font-size="8.4" font-family="ui-monospace, monospace" fill=move || if mode.get() == ShrincsTreeMode::Key3 { "#f87171" } else { "#94a3b8" }>
                             {move || if mode.get() == ShrincsTreeMode::Key3 { "BURNED (sibling)" } else { "Depth 2 · 564 B" }}
                         </text>
                         <text x="170" y="259" text-anchor="middle" font-size="7.8" fill="#94a3b8" font-family="system-ui, sans-serif">"(e.g. 1 RBF bump)"</text>
@@ -2687,17 +2683,17 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                     <g opacity=move || node_style("key2").3>
                         <rect x="204" y="270" width="72" height="28" rx="5" fill=move || node_style("key2").1 stroke=move || node_style("key2").0 stroke-dasharray=move || node_style("key2").2 stroke-width="1.6"/>
                         <text x="240" y="283" text-anchor="middle" font-size="8.8" font-weight="700" fill="#f8fafc" font-family="system-ui, sans-serif">"Key #2"</text>
-                        <text x="240" y="293" text-anchor="middle" font-size="7.8" fill=move || if mode.get() == ShrincsTreeMode::Key3 { "#fb7185" } else { "#94a3b8" } font-family="ui-monospace, monospace">
+                        <text x="240" y="293" text-anchor="middle" font-size="7.8" fill=move || if mode.get() == ShrincsTreeMode::Key3 { "#f87171" } else { "#94a3b8" } font-family="ui-monospace, monospace">
                             {move || if mode.get() == ShrincsTreeMode::Key3 { "BURNED" } else { "580 B" }}
                         </text>
                     </g>
                     <g opacity=move || node_style("more").3>
                         <rect x="282" y="270" width="44" height="28" rx="5" fill=move || node_style("more").1 stroke=move || node_style("more").0 stroke-dasharray=move || if mode.get() == ShrincsTreeMode::Key3 { "none" } else { "2 2" } stroke-width="1.6"/>
                         <text x="304" y="283" text-anchor="middle" font-size="8.8" font-weight="700" fill="#f8fafc" font-family="ui-monospace, monospace">"#3.."</text>
-                        <text x="304" y="293" text-anchor="middle" font-size="7.6" fill="#38bdf8" font-family="ui-monospace, monospace">"596 B"</text>
+                        <text x="304" y="293" text-anchor="middle" font-size="7.6" fill="#93c5fd" font-family="ui-monospace, monospace">"596 B"</text>
                     </g>
 
-                    <text x="22" y="280" font-size="9" font-weight="700" fill="#38bdf8" font-family="system-ui, sans-serif">"\u{2191} Each leaf = 32-chain WOTS+C"</text>
+                    <text x="22" y="280" font-size="9" font-weight="700" fill="#93c5fd" font-family="system-ui, sans-serif">"\u{2191} Each leaf = 32-chain WOTS+C"</text>
                     <text x="22" y="294" font-size="8.4" fill="#94a3b8" font-family="system-ui, sans-serif">"(explored in Topic 06)"</text>
 
                     <g opacity=move || node_style("slh-root").3>
@@ -2736,15 +2732,15 @@ fn ShrincsMerkleExplorer(on_zoom_wots: Callback<()>) -> impl IntoView {
                     <g opacity=move || node_style("slh-fors").3>
                         <rect x="414" y="258" width="188" height="40" rx="6" fill=move || node_style("slh-fors").1 stroke=move || node_style("slh-fors").0 stroke-width="1.8"/>
                         <text x="508" y="274" text-anchor="middle" font-size="9.8" font-weight="700" fill="#f8fafc" font-family="system-ui, sans-serif">"FORS (10 trees x height 13)"</text>
-                        <text x="508" y="288" text-anchor="middle" font-size="8.4" fill="#c084fc" font-family="ui-monospace, monospace">"Zero state needed · 5,777 B"</text>
+                        <text x="508" y="288" text-anchor="middle" font-size="8.4" fill="#f7931a" font-family="ui-monospace, monospace">"Zero state needed · 5,777 B"</text>
                     </g>
                 </svg>
 
                 <div class="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 pt-2.5 text-xs text-white/75">
-                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-sky-400"></span>"Active signing path"</span>
-                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-[#f7931a]/25 border border-dashed border-[#f7931a]"></span>"Sibling hash in Merkle proof"</span>
-                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-rose-500/25 border border-dashed border-rose-400"></span>"Burned one-time key"</span>
-                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-violet-400"></span>"Stateless parachute"</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-sky-400/80"></span>"Active signing path"</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-slate-300/20 border border-dashed border-slate-300"></span>"Sibling hash in Merkle proof"</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-rose-500/20 border border-dashed border-rose-400"></span>"Burned one-time key"</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-[#f7931a]"></span>"Stateless parachute"</span>
                 </div>
             </div>
 
@@ -2847,9 +2843,9 @@ fn WotsMatrixExplorer() -> impl IntoView {
                         aria-pressed=move || if !reuse_mode.get() { "true" } else { "false" }
                         on:click=move |_| set_reuse_mode.set(false)
                         class=move || if !reuse_mode.get() {
-                            "flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-sky-500/25 text-sky-200 border border-sky-400/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-[#f7931a] text-[#091829] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         } else {
-                            "flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-white/75 border border-transparent hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         }
                     >
                         "Sign Tx #1"
@@ -2857,7 +2853,7 @@ fn WotsMatrixExplorer() -> impl IntoView {
                     <button
                         type="button"
                         on:click=move |_| set_seed.update(|s| *s = s.wrapping_add(131))
-                        class="flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-white/80 border border-transparent hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                        class="flex-1 sm:flex-none px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-white/80 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                     >
                         "New Tx Hash"
                     </button>
@@ -2866,9 +2862,9 @@ fn WotsMatrixExplorer() -> impl IntoView {
                         aria-pressed=move || if reuse_mode.get() { "true" } else { "false" }
                         on:click=move |_| set_reuse_mode.update(|r| *r = !*r)
                         class=move || if reuse_mode.get() {
-                            "w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-rose-500/25 text-rose-200 border border-rose-400/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-rose-500/20 text-rose-200 border border-rose-400/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         } else {
-                            "w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-rose-300/90 border border-transparent hover:bg-rose-500/10 hover:text-rose-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                            "w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-rose-300 border border-transparent hover:bg-rose-500/10 hover:text-rose-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         }
                     >
                         "Reuse Key on Tx #2"
@@ -2880,12 +2876,12 @@ fn WotsMatrixExplorer() -> impl IntoView {
                 if !reuse_mode.get() {
                     let sum1: u16 = tx1.get().iter().map(|&d| u16::from(d)).sum();
                     view! {
-                        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-[#0d2137] border border-sky-400/30 text-xs text-white/85">
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-[#0d2137] border border-white/12 text-xs text-white/85">
                             <span>
-                                <strong class="text-sky-300">"SAFE (1 Spend): "</strong>
+                                <strong class="text-white">"SAFE (1 Spend): "</strong>
                                 "Tx #1 reveals 1 link per chain (32 x 16 B = 512 B). Because the message digits always sum to 240, pushing any chain forward forces another backward, which is impossible with one-way SHA-256."
                             </span>
-                            <span class="font-mono font-bold text-sky-300 whitespace-nowrap">
+                            <span class="font-mono font-bold text-[#9fd0b6] whitespace-nowrap">
                                 {format!("Sum = {} / {} \u{2713}", sum1, WOTS_TARGET_SUM)}
                             </span>
                         </div>
@@ -2893,7 +2889,7 @@ fn WotsMatrixExplorer() -> impl IntoView {
                 } else {
                     let (leaks, floor_sum, slack) = reuse_stats.get();
                     view! {
-                        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-rose-500/15 border border-rose-400/50 text-xs text-white/90">
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-400/40 text-xs text-white/90">
                             <span>
                                 <strong class="text-rose-300">"KEY BROKEN (2 Spends on Same Leaf): "</strong>
                                 {format!("Tx #2 exposed deeper secrets on {}/32 chains, giving an attacker {} steps of slack below 240 to grind and forge a theft transaction.", leaks, slack)}
@@ -2907,11 +2903,11 @@ fn WotsMatrixExplorer() -> impl IntoView {
             }}
 
             <div class="flex flex-col items-center">
-                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0d2137] border border-sky-400/45 font-mono text-[11px] font-semibold text-white">
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0d2137] border border-white/15 font-mono text-[11px] font-semibold text-white/90">
                     "ONE 16-Byte Leaf \u{2192} plugs into Key #0 in the SHRINCS Tree (Topic 05)"
                 </div>
                 <svg class="w-[94%] h-3.5 block" viewBox="0 0 660 16" preserveAspectRatio="none" aria-hidden="true">
-                    <path d="M 6 15 L 6 8 L 330 8 L 330 1 M 654 15 L 654 8 L 330 8" fill="none" stroke="rgba(56,189,248,0.65)" stroke-width="1.4"/>
+                    <path d="M 6 15 L 6 8 L 330 8 L 330 1 M 654 15 L 654 8 L 330 8" fill="none" stroke="rgba(148,163,184,0.45)" stroke-width="1.4"/>
                 </svg>
             </div>
 
@@ -3102,10 +3098,10 @@ fn FootprintAndBlockSpace() -> impl IntoView {
                 <div class="space-y-2.5">
                     { [
                         ("secp256k1 Schnorr", "Bitcoin today (quantum-vulnerable)", 64u32, "1x baseline", "bg-[#f7931a]", None),
-                        ("NIST P-521", "Classical bridge (still quantum-vulnerable)", 132u32, "2.1x Schnorr (~200 B w/ pk)", "bg-amber-300", None),
-                        ("SHRINCS · Key #0", "Stateful 1st spend (fast path)", 548u32, "8.6x Schnorr", "bg-sky-400", None),
-                        ("SHRINCS · Key #3", "Stateful 4th spend (+48 B auth path)", 596u32, "9.3x Schnorr", "bg-emerald-400", None),
-                        ("SHRINCS · Parachute", "Stateless SLH-DSA (zero wallet state)", 5777u32, "90x Schnorr / 10.5x fast", "bg-violet-400/35", Some("2^45 leaves (2^40 budget) · safe after seed restore")),
+                        ("NIST P-521", "Classical bridge (still quantum-vulnerable)", 132u32, "2.1x Schnorr (~200 B w/ pk)", "bg-slate-300/80", None),
+                        ("SHRINCS · Key #0", "Stateful 1st spend (fast path)", 548u32, "8.6x Schnorr", "bg-sky-400/85", None),
+                        ("SHRINCS · Key #3", "Stateful 4th spend (+48 B auth path)", 596u32, "9.3x Schnorr", "bg-sky-400/55", None),
+                        ("SHRINCS · Parachute", "Stateless SLH-DSA (zero wallet state)", 5777u32, "90x Schnorr / 10.5x fast", "bg-slate-400/40", Some("2^45 leaves (2^40 budget) · safe after seed restore")),
                     ].into_iter().map(|(label, sub, bytes, ratio, bg, track_note)| {
                         let width_pct = ((f64::from(bytes) / 5777.0) * 100.0).max(1.2);
                         view! {
@@ -3202,9 +3198,9 @@ fn FootprintAndBlockSpace() -> impl IntoView {
                                             let ratio = tx_vb / base_vb;
                                             let days = estimate_days_for_10m_utxos(ins, outs, sch.witness_bytes_per_in);
                                             let pq_pill = if sch.quantum_safe {
-                                                "bg-sky-400/15 text-sky-300 border-sky-400/30"
+                                                "bg-sky-400/10 text-sky-300 border-sky-400/25"
                                             } else {
-                                                "bg-white/10 text-white/75 border-white/20"
+                                                "bg-white/[0.05] text-white/65 border-white/15"
                                             };
                                             view! {
                                                 <tr class="hover:bg-white/[0.03] transition-colors">
@@ -3414,24 +3410,24 @@ fn ProposalScenarioStressTest() -> impl IntoView {
                         </p>
 
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#0a1a2e]/90 border border-white/10 border-l-2 border-l-[#f7931a]/80 rounded-lg p-4 space-y-2">
+                            <div class="bg-[#0a1a2e]/90 border border-white/10 border-l-2 border-l-[#f7931a]/55 rounded-lg p-4 space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                     <span class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
                                         "Delving #3338 (P-521 + Tripwire)"
                                     </span>
-                                    <span class="text-xs font-mono px-2 py-0.5 rounded-md bg-[#f7931a]/12 text-[#f7931a] border border-[#f7931a]/25">
+                                    <span class="text-xs font-mono px-2 py-0.5 rounded-md bg-white/[0.05] text-white/75 border border-white/12">
                                         {spec.delving_tag}
                                     </span>
                                 </div>
                                 <p class="text-white/80">{spec.delving_outcome}</p>
                             </div>
 
-                            <div class="bg-[#0a1a2e]/90 border border-white/10 border-l-2 border-l-emerald-400/80 rounded-lg p-4 space-y-2">
+                            <div class="bg-[#0a1a2e]/90 border border-white/10 border-l-2 border-l-sky-300/45 rounded-lg p-4 space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <span class="font-semibold text-emerald-300 text-xs uppercase tracking-wider">
+                                    <span class="font-semibold text-sky-300 text-xs uppercase tracking-wider">
                                         "Hashcover (secp256k1 + SHRINCS)"
                                     </span>
-                                    <span class="text-xs font-mono px-2 py-0.5 rounded-md bg-emerald-400/12 text-emerald-300 border border-emerald-400/25">
+                                    <span class="text-xs font-mono px-2 py-0.5 rounded-md bg-white/[0.05] text-white/75 border border-white/12">
                                         {spec.hashcover_tag}
                                     </span>
                                 </div>
@@ -3500,7 +3496,7 @@ fn ShrincsTopicTabs(
                 view! {
                     <div role="tabpanel" class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-6 space-y-5">
                         <div class="space-y-1.5">
-                            <span class="inline-block text-xs font-mono font-bold uppercase tracking-wider text-sky-300">
+                            <span class="inline-block text-xs font-mono font-bold uppercase tracking-wider text-[#f7931a]">
                                 "Mental Model · Tear-Off Tickets + Emergency Backup"
                             </span>
                             <p class="text-sm sm:text-[15px] text-white/90 leading-relaxed max-w-3xl">
@@ -3511,8 +3507,8 @@ fn ShrincsTopicTabs(
                         </div>
 
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#0d2137] border border-white/10 border-t-2 border-t-sky-400/75 rounded-xl p-4 space-y-2">
-                                <p class="text-xs font-mono uppercase tracking-wider text-sky-300">
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-2">
+                                <p class="text-xs font-mono uppercase tracking-wider text-white/60">
                                     "Normal Spend · 548 B"
                                 </p>
                                 <h3 class="text-base font-semibold text-white">"1. Tear off Ticket #0"</h3>
@@ -3522,8 +3518,8 @@ fn ShrincsTopicTabs(
                                     " are only spent once. Your wallet tears off the very first one-time ticket (Key #0), producing a compact 548-byte SHA-256 signature."
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137] border border-white/10 border-t-2 border-t-emerald-400/75 rounded-xl p-4 space-y-2">
-                                <p class="text-xs font-mono uppercase tracking-wider text-emerald-300">
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-2">
+                                <p class="text-xs font-mono uppercase tracking-wider text-white/60">
                                     "Fee Bump (RBF) · 564 B"
                                 </p>
                                 <h3 class="text-base font-semibold text-white">"2. Tear off Ticket #1"</h3>
@@ -3533,8 +3529,8 @@ fn ShrincsTopicTabs(
                                     " fee bump on an unconfirmed spend? You must never reuse Ticket #0, so your wallet tears off Ticket #1 instead (+16 bytes, still tiny)."
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137] border border-white/10 border-t-2 border-t-violet-400/75 rounded-xl p-4 space-y-2">
-                                <p class="text-xs font-mono uppercase tracking-wider text-violet-300">
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-2">
+                                <p class="text-xs font-mono uppercase tracking-wider text-white/60">
                                     "Seed Restore · 5,777 B"
                                 </p>
                                 <h3 class="text-base font-semibold text-white">"3. Emergency Backup Key"</h3>
@@ -3563,9 +3559,10 @@ fn ShrincsTopicTabs(
                             </div>
 
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
-                                <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-emerald-400/75 rounded-lg p-3.5 space-y-1.5">
-                                    <p class="text-xs font-mono font-bold uppercase tracking-wider text-emerald-300">
-                                        "12/24-Word Seed Phrase · Still Works"
+                                <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                                    <p class="text-xs font-mono font-bold uppercase tracking-wider text-white/90">
+                                        "12/24-Word Seed Phrase · "
+                                        <span class="text-[#9fd0b6]">"Still Works"</span>
                                     </p>
                                     <p class="relative text-white/80">
                                         "You still back up one single seed phrase. Your signer uses "
@@ -3577,9 +3574,10 @@ fn ShrincsTopicTabs(
                                         ") let the new device sign statelessly only for older coins while resuming compact 548 B stateful spends for new funds on the same seed."
                                     </p>
                                 </div>
-                                <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-amber-400/75 rounded-lg p-3.5 space-y-1.5">
-                                    <p class="text-xs font-mono font-bold uppercase tracking-wider text-amber-300">
-                                        "Watch-Only BIP-32 xpub · Does Not Work Natively"
+                                <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
+                                    <p class="text-xs font-mono font-bold uppercase tracking-wider text-white/90">
+                                        "Watch-Only BIP-32 xpub · "
+                                        <span class="text-amber-300">"Not Native"</span>
                                     </p>
                                     <p class="relative text-white/80">
                                         "Elliptic curves let a watch-only phone, Sparrow, or BTCPay Server derive unlimited fresh addresses from one "
@@ -3659,7 +3657,7 @@ fn WotsTopicTabs() -> impl IntoView {
                 view! {
                     <div role="tabpanel" class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-6 space-y-5">
                         <div class="space-y-1.5">
-                            <span class="inline-block text-xs font-mono font-bold uppercase tracking-wider text-sky-300">
+                            <span class="inline-block text-xs font-mono font-bold uppercase tracking-wider text-[#f7931a]">
                                 "Mental Model · The 2-Ladder Toy Example"
                             </span>
                             <p class="text-sm sm:text-[15px] text-white/90 leading-relaxed max-w-3xl">
@@ -3679,76 +3677,76 @@ fn WotsTopicTabs() -> impl IntoView {
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div class="rounded-xl bg-[#071220] border border-white/[0.08] p-2.5 sm:p-3">
                                 <svg class="w-full h-auto block" viewBox="0 0 328 214" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Safe single spend on two one-way SHA-256 ladders: Tx #1 reveals rungs 3 and 7 summing to 10, blocking forgery (4, 6)">
-                                    <rect x="4" y="4" width="320" height="206" rx="10" fill="rgba(56,189,248,0.04)" stroke="rgba(56,189,248,0.34)" stroke-width="1.2"/>
-                                    <text x="16" y="25" fill="#38bdf8" font-size="10.2" font-weight="700" font-family="ui-monospace, monospace">"SAFE · 1 SPEND: Tx #1 = (3, 7)"</text>
+                                    <rect x="4" y="4" width="320" height="206" rx="10" fill="rgba(148,163,184,0.03)" stroke="rgba(148,163,184,0.24)" stroke-width="1.2"/>
+                                    <text x="16" y="25" fill="#e2e8f0" font-size="10.2" font-weight="700" font-family="ui-monospace, monospace">"SAFE · 1 SPEND: Tx #1 = (3, 7)"</text>
                                     <text x="312" y="25" text-anchor="end" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">"3 + 7 = 10"</text>
 
-                                    <rect x="34" y="39" width="180" height="22" rx="5" fill="#0d2137" stroke="rgba(56,189,248,0.55)" stroke-width="1.2"/>
+                                    <rect x="34" y="39" width="180" height="22" rx="5" fill="#0d2137" stroke="rgba(148,163,184,0.38)" stroke-width="1.2"/>
                                     <text x="124" y="53" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">"Public Top (Rung 10)"</text>
 
                                     <text x="76" y="75" text-anchor="middle" fill="#cbd5e1" font-size="9.2" font-family="ui-monospace, monospace">"Ladder A"</text>
-                                    <rect x="60" y="81" width="32" height="58" rx="3" fill="rgba(56,189,248,0.22)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>
-                                    <text x="76" y="112" text-anchor="middle" fill="#bae6fd" font-size="8.6" font-family="ui-monospace, monospace">"UP \u{2191}"</text>
-                                    <rect x="55" y="139" width="42" height="18" rx="3" fill="#38bdf8"/>
+                                    <rect x="60" y="81" width="32" height="58" rx="3" fill="rgba(96,165,250,0.18)" stroke="rgba(96,165,250,0.40)" stroke-width="1"/>
+                                    <text x="76" y="112" text-anchor="middle" fill="#bfdbfe" font-size="8.6" font-family="ui-monospace, monospace">"UP \u{2191}"</text>
+                                    <rect x="55" y="139" width="42" height="18" rx="3" fill="#60a5fa"/>
                                     <text x="76" y="151" text-anchor="middle" fill="#091829" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Rung 3"</text>
-                                    <rect x="60" y="159" width="32" height="34" rx="3" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
+                                    <rect x="60" y="159" width="32" height="34" rx="3" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
                                     <text x="76" y="179" text-anchor="middle" fill="#64748b" font-size="8.2" font-family="ui-monospace, monospace">"0..2"</text>
 
                                     <text x="174" y="75" text-anchor="middle" fill="#cbd5e1" font-size="9.2" font-family="ui-monospace, monospace">"Ladder B"</text>
-                                    <rect x="158" y="81" width="32" height="25" rx="3" fill="rgba(56,189,248,0.22)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>
-                                    <text x="174" y="97" text-anchor="middle" fill="#bae6fd" font-size="8.6" font-family="ui-monospace, monospace">"UP \u{2191}"</text>
-                                    <rect x="153" y="106" width="42" height="18" rx="3" fill="#38bdf8"/>
+                                    <rect x="158" y="81" width="32" height="25" rx="3" fill="rgba(96,165,250,0.18)" stroke="rgba(96,165,250,0.40)" stroke-width="1"/>
+                                    <text x="174" y="97" text-anchor="middle" fill="#bfdbfe" font-size="8.6" font-family="ui-monospace, monospace">"UP \u{2191}"</text>
+                                    <rect x="153" y="106" width="42" height="18" rx="3" fill="#60a5fa"/>
                                     <text x="174" y="118" text-anchor="middle" fill="#091829" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Rung 7"</text>
-                                    <rect x="158" y="126" width="32" height="67" rx="3" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
+                                    <rect x="158" y="126" width="32" height="67" rx="3" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
                                     <text x="174" y="162" text-anchor="middle" fill="#64748b" font-size="8.2" font-family="ui-monospace, monospace">"0..6"</text>
 
-                                    <rect x="210" y="86" width="104" height="96" rx="6" fill="#0d2137" stroke="rgba(52,211,153,0.42)" stroke-width="1"/>
-                                    <text x="262" y="104" text-anchor="middle" fill="#6ee7b7" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Forge (4, 6)?"</text>
+                                    <rect x="210" y="86" width="104" height="96" rx="6" fill="#0d2137" stroke="rgba(148,163,184,0.32)" stroke-width="1"/>
+                                    <text x="262" y="104" text-anchor="middle" fill="#e2e8f0" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Forge (4, 6)?"</text>
                                     <text x="262" y="124" text-anchor="middle" fill="#cbd5e1" font-size="8.5" font-family="ui-monospace, monospace">"A: 3 \u{2192} 4 (UP)"</text>
-                                    <text x="262" y="141" text-anchor="middle" fill="#fda4af" font-size="8.5" font-weight="700" font-family="ui-monospace, monospace">"B: 7 \u{2192} 6 (DOWN)"</text>
-                                    <text x="262" y="166" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"BLOCKED"</text>
+                                    <text x="262" y="141" text-anchor="middle" fill="#fca5a5" font-size="8.5" font-weight="700" font-family="ui-monospace, monospace">"B: 7 \u{2192} 6 (DOWN)"</text>
+                                    <text x="262" y="166" text-anchor="middle" fill="#8cc4a6" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"BLOCKED"</text>
                                 </svg>
                             </div>
 
                             <div class="rounded-xl bg-[#071220] border border-white/[0.08] p-2.5 sm:p-3">
                                 <svg class="w-full h-auto block" viewBox="0 0 328 214" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Broken key reuse on two one-way SHA-256 ladders: signing (3, 7) and (6, 4) leaks deeper rung 4 on Ladder B, leaving floor 7 and enabling forgery (5, 5)">
-                                    <rect x="4" y="4" width="320" height="206" rx="10" fill="rgba(244,63,94,0.05)" stroke="rgba(251,113,133,0.42)" stroke-width="1.2"/>
-                                    <text x="16" y="25" fill="#fda4af" font-size="10.2" font-weight="700" font-family="ui-monospace, monospace">"BROKEN · REUSE: (3, 7) + (6, 4)"</text>
-                                    <text x="312" y="25" text-anchor="end" fill="#fda4af" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">"Floor = 7 < 10"</text>
+                                    <rect x="4" y="4" width="320" height="206" rx="10" fill="rgba(248,113,113,0.03)" stroke="rgba(248,113,113,0.32)" stroke-width="1.2"/>
+                                    <text x="16" y="25" fill="#fca5a5" font-size="10.2" font-weight="700" font-family="ui-monospace, monospace">"BROKEN · REUSE: (3, 7) + (6, 4)"</text>
+                                    <text x="312" y="25" text-anchor="end" fill="#fca5a5" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">"Floor = 7 < 10"</text>
 
-                                    <rect x="34" y="39" width="180" height="22" rx="5" fill="#0d2137" stroke="rgba(251,113,133,0.5)" stroke-width="1.2"/>
+                                    <rect x="34" y="39" width="180" height="22" rx="5" fill="#0d2137" stroke="rgba(248,113,113,0.40)" stroke-width="1.2"/>
                                     <text x="124" y="53" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">"Public Top (Rung 10)"</text>
 
                                     <text x="76" y="75" text-anchor="middle" fill="#cbd5e1" font-size="9.2" font-family="ui-monospace, monospace">"Ladder A"</text>
-                                    <rect x="60" y="81" width="32" height="58" rx="3" fill="rgba(56,189,248,0.22)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>
+                                    <rect x="60" y="81" width="32" height="58" rx="3" fill="rgba(96,165,250,0.18)" stroke="rgba(96,165,250,0.40)" stroke-width="1"/>
                                     <line x1="60" y1="113" x2="92" y2="113" stroke="#94a3b8" stroke-dasharray="2 2" stroke-width="1.2"/>
                                     <text x="76" y="109" text-anchor="middle" fill="#cbd5e1" font-size="7.8" font-family="ui-monospace, monospace">"Tx2:6"</text>
-                                    <rect x="55" y="139" width="42" height="18" rx="3" fill="#38bdf8"/>
+                                    <rect x="55" y="139" width="42" height="18" rx="3" fill="#60a5fa"/>
                                     <text x="76" y="151" text-anchor="middle" fill="#091829" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Rung 3"</text>
-                                    <rect x="60" y="159" width="32" height="34" rx="3" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
+                                    <rect x="60" y="159" width="32" height="34" rx="3" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
                                     <text x="76" y="179" text-anchor="middle" fill="#64748b" font-size="8.2" font-family="ui-monospace, monospace">"0..2"</text>
 
                                     <text x="174" y="75" text-anchor="middle" fill="#cbd5e1" font-size="9.2" font-family="ui-monospace, monospace">"Ladder B"</text>
-                                    <rect x="158" y="81" width="32" height="25" rx="3" fill="rgba(56,189,248,0.22)" stroke="rgba(56,189,248,0.45)" stroke-width="1"/>
-                                    <rect x="158" y="106" width="32" height="26" rx="3" fill="rgba(244,63,94,0.28)" stroke="rgba(251,113,133,0.65)" stroke-width="1"/>
+                                    <rect x="158" y="81" width="32" height="25" rx="3" fill="rgba(96,165,250,0.18)" stroke="rgba(96,165,250,0.40)" stroke-width="1"/>
+                                    <rect x="158" y="106" width="32" height="26" rx="3" fill="rgba(244,63,94,0.22)" stroke="rgba(248,113,113,0.55)" stroke-width="1"/>
                                     <text x="174" y="122" text-anchor="middle" fill="#fecdd3" font-size="7.8" font-weight="700" font-family="ui-monospace, monospace">"LEAKED"</text>
-                                    <rect x="153" y="132" width="42" height="18" rx="3" fill="#f43f5e"/>
+                                    <rect x="153" y="132" width="42" height="18" rx="3" fill="#e11d48"/>
                                     <text x="174" y="144" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Rung 4"</text>
-                                    <rect x="158" y="152" width="32" height="41" rx="3" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
+                                    <rect x="158" y="152" width="32" height="41" rx="3" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 2" stroke-width="1"/>
                                     <text x="174" y="176" text-anchor="middle" fill="#64748b" font-size="8.2" font-family="ui-monospace, monospace">"0..3"</text>
 
-                                    <rect x="210" y="86" width="104" height="96" rx="6" fill="#0d2137" stroke="rgba(251,113,133,0.5)" stroke-width="1"/>
-                                    <text x="262" y="104" text-anchor="middle" fill="#fda4af" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Forge (5, 5)?"</text>
+                                    <rect x="210" y="86" width="104" height="96" rx="6" fill="#0d2137" stroke="rgba(248,113,113,0.42)" stroke-width="1"/>
+                                    <text x="262" y="104" text-anchor="middle" fill="#fca5a5" font-size="9" font-weight="700" font-family="ui-monospace, monospace">"Forge (5, 5)?"</text>
                                     <text x="262" y="124" text-anchor="middle" fill="#cbd5e1" font-size="8.5" font-family="ui-monospace, monospace">"A: 3 \u{2192} 5 (UP)"</text>
                                     <text x="262" y="141" text-anchor="middle" fill="#cbd5e1" font-size="8.5" font-family="ui-monospace, monospace">"B: 4 \u{2192} 5 (UP)"</text>
-                                    <text x="262" y="166" text-anchor="middle" fill="#fb7185" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"FORGED!"</text>
+                                    <text x="262" y="166" text-anchor="middle" fill="#f87171" font-size="9.5" font-weight="700" font-family="system-ui, sans-serif">"FORGED!"</text>
                                 </svg>
                             </div>
                         </div>
 
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#0d2137] border border-white/10 border-t-2 border-t-sky-400/75 rounded-xl p-4 space-y-2">
-                                <p class="font-mono text-xs font-bold text-sky-300">"1. Sign Tx #1 · (3, 7) -> sum = 10"</p>
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-2">
+                                <p class="font-mono text-xs font-bold text-white/85">"1. Sign Tx #1 · (3, 7) -> sum = 10"</p>
                                 <p class="text-white/80">
                                     "You publish the hash at "
                                     <strong class="text-white">"rung 3"</strong>
@@ -3757,8 +3755,8 @@ fn WotsTopicTabs() -> impl IntoView {
                                     " (Ladder B). Bitcoin nodes hash rung 3 seven more times and rung 7 three more times to confirm both land on your public top (rung 10)."
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137] border border-white/10 border-t-2 border-t-emerald-400/75 rounded-xl p-4 space-y-2">
-                                <p class="font-mono text-xs font-bold text-emerald-300">"2. Why Forgery Fails · e.g. (4, 6)"</p>
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-2">
+                                <p class="font-mono text-xs font-bold text-white/85">"2. Why Forgery Fails · e.g. (4, 6)"</p>
                                 <p class="text-white/80">
                                     "To forge a different transaction totaling 10 like (4, 6), a thief can climb "
                                     <strong class="text-white">"UP"</strong>
@@ -3767,7 +3765,7 @@ fn WotsTopicTabs() -> impl IntoView {
                                     " 7 to 6 on Ladder B. Because the sum is locked at 10, raising one ladder always forces lowering another, which is impossible."
                                 </p>
                             </div>
-                            <div class="bg-[#0d2137] border border-white/10 border-t-2 border-t-rose-400/80 rounded-xl p-4 space-y-2">
+                            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-4 space-y-2">
                                 <p class="font-mono text-xs font-bold text-rose-300">"3. Reuse on Tx #2 · (6, 4) -> Broken"</p>
                                 <p class="text-white/80">
                                     "If you reuse the same key on (6, 4), the thief now holds "
@@ -3780,7 +3778,7 @@ fn WotsTopicTabs() -> impl IntoView {
                         </div>
 
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
-                            <div class="bg-[#081525] border border-white/10 border-l-2 border-l-rose-400/80 rounded-xl p-4 space-y-1.5">
+                            <div class="bg-[#081525] border border-white/10 rounded-xl p-4 space-y-1.5">
                                 <p class="text-xs font-mono font-bold uppercase tracking-wider text-rose-300">
                                     "Blast Radius · What Breaks on Reuse"
                                 </p>
@@ -3789,8 +3787,8 @@ fn WotsTopicTabs() -> impl IntoView {
                                     " An attacker can forge a new signature for Key #0 and attach the Merkle proof you already published to RBF-steal an unconfirmed spend in the mempool, or drain any remaining coins sent to that reused address."
                                 </p>
                             </div>
-                            <div class="bg-[#081525] border border-white/10 border-l-2 border-l-emerald-400/80 rounded-xl p-4 space-y-1.5">
-                                <p class="text-xs font-mono font-bold uppercase tracking-wider text-emerald-300">
+                            <div class="bg-[#081525] border border-white/10 rounded-xl p-4 space-y-1.5">
+                                <p class="text-xs font-mono font-bold uppercase tracking-wider text-[#9fd0b6]">
                                     "Blast Radius · What Stays Safe"
                                 </p>
                                 <p class="text-white/80">
@@ -3848,7 +3846,7 @@ fn TermTip(
     #[prop(optional)] align_right: bool,
 ) -> impl IntoView {
     let label_cls = if mono {
-        "font-mono text-[13px] text-white border-b border-dotted border-sky-300/65 group-hover/tip:border-[#f7931a] group-hover/tip:text-[#f7931a] group-focus-within/tip:border-[#f7931a] group-focus-within/tip:text-[#f7931a] transition-colors"
+        "font-mono text-[13px] text-white border-b border-dotted border-white/45 group-hover/tip:border-[#f7931a] group-hover/tip:text-[#f7931a] group-focus-within/tip:border-[#f7931a] group-focus-within/tip:text-[#f7931a] transition-colors"
     } else {
         "text-white border-b border-dotted border-white/45 group-hover/tip:border-[#f7931a] group-hover/tip:text-[#f7931a] group-focus-within/tip:border-[#f7931a] group-focus-within/tip:text-[#f7931a] transition-colors"
     };
@@ -3883,8 +3881,8 @@ fn TermTip(
 #[component]
 fn PlainEnglishBox(text: &'static str) -> impl IntoView {
     view! {
-        <div class="bg-[#081525]/85 border border-white/10 border-l-2 border-l-sky-400 rounded-xl px-3.5 sm:px-5 py-3.5 text-sm text-white/85 leading-relaxed">
-            <span class="inline-block text-xs font-mono font-bold uppercase tracking-wider text-sky-300 mr-2">
+        <div class="bg-[#081525]/85 border border-white/10 border-l-2 border-l-white/35 rounded-xl px-3.5 sm:px-5 py-3.5 text-sm text-white/85 leading-relaxed">
+            <span class="inline-block text-xs font-mono font-bold uppercase tracking-wider text-white mr-2">
                 "In Plain English:"
             </span>
             <span>{text}</span>
