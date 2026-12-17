@@ -532,7 +532,7 @@ pub fn HomePage() -> impl IntoView {
             // Single calm rebuilding status row for Hardware & Multisig tiers
             <div class="mt-4 flex flex-wrap items-center justify-between gap-3 sm:gap-4 rounded-xl bg-[#0a1a2e]/45 border border-white/10 px-4 py-3.5">
                 <div class="flex flex-wrap sm:flex-nowrap items-center gap-3 flex-1 min-w-[16rem]">
-                    <span class="font-title text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-[#ffce6b] bg-[#ffce6b]/10 border border-[#ffce6b]/25 rounded-full px-2.5 py-0.5 whitespace-nowrap shrink-0">
+                    <span class="font-title text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-caution-text bg-caution-tint/10 border border-caution-tint/25 rounded-full px-2.5 py-0.5 whitespace-nowrap shrink-0">
                         "Rebuilding"
                     </span>
                     <p class="text-xs sm:text-[0.82rem] text-white/70 leading-relaxed">
@@ -542,7 +542,7 @@ pub fn HomePage() -> impl IntoView {
                 </div>
                 <a
                     href="/coldcard-migration"
-                    class="text-xs sm:text-[0.82rem] font-medium text-[#ffce6b] hover:text-white hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded whitespace-nowrap shrink-0 transition-colors"
+                    class="text-xs sm:text-[0.82rem] font-medium text-caution-text hover:text-white hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded whitespace-nowrap shrink-0 transition-colors"
                 >
                     "Migration advisory \u{2192}"
                 </a>

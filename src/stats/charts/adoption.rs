@@ -6,8 +6,8 @@ use super::*;
 use serde_json::json;
 use std::fmt::Write;
 
-const SEGWIT_V0_COLOR: &str = "#3b82f6"; // Blue for SegWit v0
-const SEGWIT_V1_COLOR: &str = "#22c55e"; // Green for Taproot v1
+const SEGWIT_V0_COLOR: &str = "#3b96c8"; // Cerulean for SegWit v0
+const SEGWIT_V1_COLOR: &str = "#34b37a"; // Viridian for Taproot v1
 
 /// SegWit adoption % chart (per-block).
 pub fn segwit_adoption_chart(blocks: &[BlockSummary]) -> serde_json::Value {
@@ -559,8 +559,8 @@ pub fn witness_version_tx_pct_chart_daily(
     }))
 }
 
-const KEYPATH_COLOR: &str = "#22c55e"; // Green — privacy (indistinguishable from any spend)
-const SCRIPTPATH_COLOR: &str = "#f59e0b"; // Amber — programmability (inscriptions, scripts)
+const KEYPATH_COLOR: &str = "#34b37a"; // Viridian — privacy (indistinguishable from any spend)
+const SCRIPTPATH_COLOR: &str = "#e5b83b"; // Warm gold — programmability (inscriptions, scripts)
 
 /// Taproot key-path vs script-path spends (per-block).
 pub fn taproot_spend_type_chart(blocks: &[BlockSummary]) -> serde_json::Value {
@@ -669,13 +669,13 @@ pub fn cumulative_adoption_chart(blocks: &[BlockSummary]) -> serde_json::Value {
                 "name": "SegWit v0 Outputs", "type": "line", "data": segwit_data,
                 "lineStyle": { "width": 1.5, "color": P2WPKH_COLOR },
                 "itemStyle": { "color": P2WPKH_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(59,130,246,0.08)" }
+                "areaStyle": { "color": "rgba(59,150,200,0.10)" }
             },
             {
                 "name": "Taproot Outputs", "type": "line", "data": taproot_data,
                 "lineStyle": { "width": 1.5, "color": P2TR_COLOR },
                 "itemStyle": { "color": P2TR_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(34,197,94,0.08)" }
+                "areaStyle": { "color": "rgba(52,179,122,0.10)" }
             }
         ]
     }))
@@ -721,13 +721,13 @@ pub fn cumulative_adoption_chart_daily(
                 "name": "SegWit v0 Outputs", "type": "line", "data": segwit_data,
                 "lineStyle": { "width": 1.5, "color": P2WPKH_COLOR },
                 "itemStyle": { "color": P2WPKH_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(59,130,246,0.08)" }
+                "areaStyle": { "color": "rgba(59,150,200,0.10)" }
             },
             {
                 "name": "Taproot Outputs", "type": "line", "data": taproot_data,
                 "lineStyle": { "width": 1.5, "color": P2TR_COLOR },
                 "itemStyle": { "color": P2TR_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(34,197,94,0.08)" }
+                "areaStyle": { "color": "rgba(52,179,122,0.10)" }
             }
         ]
     }))

@@ -2,11 +2,11 @@
 
 // ── Color palette ──────────────────────────────────────────
 export var COLORS = {
-    healthy:  '#00e676',
-    steady:   '#42a5f5',
+    healthy:  '#34b37a',
+    steady:   '#3b96c8',
     elevated: '#f7931a',
-    stressed: '#ff5722',
-    critical: '#f44336'
+    stressed: '#e8643a',
+    critical: '#d94f6b'
 };
 
 export var BG_COLOR = 'rgba(13, 33, 55, 1)'; // matches bg-[#0d2137]

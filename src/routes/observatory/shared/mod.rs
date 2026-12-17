@@ -250,7 +250,7 @@ pub fn ChartSettingsPanel() -> impl IntoView {
                     // pop. Same treatment as the left-side drawer so the
                     // two floating affordances read as a matched pair.
                     <button
-                        class="group bg-[#0d2137] border sm:border-[3px] border-[#f7931a]/70 hover:border-[#ffa534] text-[#f7931a]/80 hover:text-[#ffa534] rounded-full p-2.5 sm:p-3 shadow-lg shadow-black/30 cursor-pointer transition-all hover:scale-105 animate-fadeinone"
+                        class="group bg-[#0d2137] border sm:border-[3px] border-[#f7931a]/70 hover:border-[#f4a949] text-[#f7931a]/80 hover:text-[#f4a949] rounded-full p-2.5 sm:p-3 shadow-lg shadow-black/30 cursor-pointer transition-all hover:scale-105 animate-fadeinone"
                         title="Chart settings"
                         aria-label="Open chart settings"
                         on:click=move |_| state.set_chart_settings_open.set(true)
@@ -341,7 +341,7 @@ fn ScaleSettings() -> impl IntoView {
                 <label class="flex items-center gap-2 cursor-pointer group mt-2.5">
                     <input
                         type="checkbox"
-                        class="accent-[#e6c84e] w-4 h-4 cursor-pointer"
+                        class="accent-[#edc474] w-4 h-4 cursor-pointer"
                         prop:checked=move || state.overlay_right_log_scale.get()
                         on:change=move |_| state.set_overlay_right_log_scale.update(|v| *v = !*v)
                     />
@@ -433,16 +433,16 @@ fn OverlaysTabContent() -> impl IntoView {
     view! {
         <div class="space-y-2.5">
             <OverlayCheckbox label="Halvings" color="#f7931a" icon="- -" checked=state.overlay_halvings on_toggle=state.set_overlay_halvings/>
-            <OverlayCheckbox label="BIP Activations" color="#4ecdc4" icon="\u{2026}" checked=state.overlay_bips on_toggle=state.set_overlay_bips/>
-            <OverlayCheckbox label="Core Releases" color="#a855f7" icon="\u{2026}" checked=state.overlay_core on_toggle=state.set_overlay_core/>
-            <OverlayCheckbox label="Events" color="#ef4444" icon="\u{2605}" checked=state.overlay_events on_toggle=state.set_overlay_events/>
+            <OverlayCheckbox label="BIP Activations" color="#3b96c8" icon="\u{2026}" checked=state.overlay_bips on_toggle=state.set_overlay_bips/>
+            <OverlayCheckbox label="Core Releases" color="#9b6de0" icon="\u{2026}" checked=state.overlay_core on_toggle=state.set_overlay_core/>
+            <OverlayCheckbox label="Events" color="#d96363" icon="\u{2605}" checked=state.overlay_events on_toggle=state.set_overlay_events/>
             <label class="flex items-center gap-2 cursor-pointer group">
                 // Disabled, with the reason in the title, when the window is
                 // shorter than the price sampling interval. Offering a control
                 // that silently draws nothing is worse than not offering it.
                 <input
                     type="checkbox"
-                    class="accent-[#e6c84e] w-4 h-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                    class="accent-[#edc474] w-4 h-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                     prop:checked=move || state.overlay_price.get()
                     prop:disabled=move || state.price_sparse.get()
                     on:change=move |_| state.set_overlay_price.update(|v| *v = !*v)
@@ -461,16 +461,16 @@ fn OverlaysTabContent() -> impl IntoView {
                 >"Price (USD)"</span>
                 {move || if state.price_loading.get() {
                     view! {
-                        <svg class="w-4 h-4 ml-auto animate-spin text-[#e6c84e]/60" fill="none" viewBox="0 0 24 24">
+                        <svg class="w-4 h-4 ml-auto animate-spin text-caution-text/60" fill="none" viewBox="0 0 24 24">
                             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                         </svg>
                     }.into_any()
                 } else {
-                    view! { <span class="text-sm text-[#e6c84e]/60 ml-auto">"$"</span> }.into_any()
+                    view! { <span class="text-sm text-caution-text/70 ml-auto">"$"</span> }.into_any()
                 }}
             </label>
-            <OverlayCheckbox label="Chain Size" color="#10b981" icon="GB" checked=state.overlay_chain_size on_toggle=state.set_overlay_chain_size/>
+            <OverlayCheckbox label="Chain Size" color="#34b37a" icon="GB" checked=state.overlay_chain_size on_toggle=state.set_overlay_chain_size/>
         </div>
     }
 }
@@ -675,7 +675,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                     >
                         <span
                             class=move || if live_ctx.connected.get() {
-                                "w-1.5 h-1.5 rounded-full bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.75)] shrink-0"
+                                "w-1.5 h-1.5 rounded-full bg-safe shadow-[0_0_8px_rgba(60,179,124,0.65)] shrink-0"
                             } else {
                                 "w-1.5 h-1.5 rounded-full bg-white/35 shrink-0"
                             }

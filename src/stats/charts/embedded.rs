@@ -7,7 +7,7 @@ use super::*;
 use serde_json::json;
 use std::fmt::Write;
 
-const INSCRIPTION_COLOR: &str = "#06b6d4"; // Cyan for inscriptions
+const INSCRIPTION_COLOR: &str = "#2daea8"; // Deep teal for inscriptions (distinct from Omni cerulean)
 
 /// OP_RETURN count bar chart (runes vs data carriers).
 pub fn op_return_count_chart(blocks: &[BlockSummary]) -> serde_json::Value {
@@ -658,7 +658,7 @@ pub fn inscription_share_chart_daily(
 // Unified embedded data charts (OP_RETURN + Inscriptions combined)
 // ---------------------------------------------------------------------------
 
-const OPRETURN_COLOR: &str = "#f59e0b"; // Amber for OP_RETURN aggregate
+const OPRETURN_COLOR: &str = "#e5b83b"; // Warm gold for OP_RETURN aggregate
 
 /// All embedded data as % of block size: OP_RETURN + inscriptions stacked (per-block).
 pub fn all_embedded_share_chart(blocks: &[BlockSummary]) -> serde_json::Value {
@@ -844,7 +844,7 @@ pub fn all_embedded_share_chart_daily(
 }
 
 const STAMPS_COLOR: &str = "#94a3b8"; // Slate gray for Stamps/multisig
-const BRC20_COLOR: &str = "#e879f9"; // Fuchsia for BRC-20 tokens
+const BRC20_COLOR: &str = "#d16b9c"; // Berry-mauve for BRC-20 tokens
 
 /// Unified embedded data count: all protocols + inscriptions + stamps (per-block).
 pub fn unified_embedded_count_chart(
@@ -1137,8 +1137,8 @@ pub fn stamps_chart_daily(days: &[DailyAggregate]) -> serde_json::Value {
 // Inscription envelope vs payload charts (v11 backfill)
 // ---------------------------------------------------------------------------
 
-const ENVELOPE_COLOR: &str = "#f97316"; // Orange for envelope overhead
-const PAYLOAD_COLOR: &str = "#06b6d4"; // Cyan for payload (matches inscription)
+const ENVELOPE_COLOR: &str = "#e8643a"; // Vermilion for envelope overhead
+const PAYLOAD_COLOR: &str = "#2daea8"; // Deep teal for payload (matches inscription)
 
 /// Inscription payload vs envelope bytes per block, showing overhead from
 /// witness envelope structure (opcodes, push data, ord marker).
@@ -1465,8 +1465,8 @@ pub fn coinbase_payout_count_chart(
 
     let mut series = vec![json!({
         "name": "Coinbase outputs", "type": "line", "data": raw,
-        "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#f59e0b" },
-        "itemStyle": { "color": "#f59e0b" }, "symbol": "none",
+        "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#e5b83b" },
+        "itemStyle": { "color": "#e5b83b" }, "symbol": "none",
         "opacity": if has_ma { 0.3 } else { 1.0 }
     })];
     if has_ma {
@@ -1514,8 +1514,8 @@ pub fn coinbase_payout_count_chart_daily(
         "legend": { "show": true },
         "series": [
             { "name": "Coinbase outputs", "type": "line", "data": vals,
-              "lineStyle": { "width": 1.0, "color": "#f59e0b" },
-              "itemStyle": { "color": "#f59e0b" }, "symbol": "none", "opacity": 0.35 },
+              "lineStyle": { "width": 1.0, "color": "#e5b83b" },
+              "itemStyle": { "color": "#e5b83b" }, "symbol": "none", "opacity": 0.35 },
             { "name": "7-day MA", "type": "line", "data": ma,
               "lineStyle": { "width": 2, "color": MA_COLOR },
               "itemStyle": { "color": MA_COLOR }, "symbol": "none" }
@@ -1545,8 +1545,8 @@ pub fn coinbase_message_length_chart(
 
     let mut series = vec![json!({
         "name": "Message Length", "type": "line", "data": raw,
-        "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#a78bfa" },
-        "itemStyle": { "color": "#a78bfa" }, "symbol": "none",
+        "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#9b6de0" },
+        "itemStyle": { "color": "#9b6de0" }, "symbol": "none",
         "opacity": if has_ma { 0.3 } else { 1.0 }
     })];
     if has_ma {

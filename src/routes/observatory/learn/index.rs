@@ -52,13 +52,13 @@ pub fn LearnIndexPage() -> impl IntoView {
             description="Educational articles about Bitcoin data analysis and the methodology behind the observatory"
         />
 
-        <div class="max-w-3xl mx-auto space-y-8 pb-16">
-            <div class="space-y-4">
+        <div class="space-y-8 pb-16">
+            <div class="grid gap-4 lg:grid-cols-3">
                 {ARTICLES.iter().map(|article| {
                     view! {
                         <a
                             href=article.href
-                            class="block bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-6 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group"
+                            class="block bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-6 hover:border-[#f7931a]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors group h-full"
                         >
                             <div class="flex items-start gap-3.5 sm:gap-4">
                                 <div class="w-10 h-10 rounded-lg bg-[#f7931a]/10 flex items-center justify-center shrink-0 group-hover:bg-[#f7931a]/20 transition-colors">

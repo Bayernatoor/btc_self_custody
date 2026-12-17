@@ -442,7 +442,7 @@ pub fn fee_rate_band_chart(blocks: &[BlockSummary]) -> serde_json::Value {
                 "name": "90th Percentile", "type": "line", "data": p90_data,
                 "lineStyle": { "width": 1, "color": TARGET_COLOR, "opacity": 0.6 },
                 "itemStyle": { "color": TARGET_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(231,76,60,0.08)" }
+                "areaStyle": { "color": "rgba(217,99,99,0.10)" }
             },
             {
                 "name": "Median", "type": "line", "data": median_data,
@@ -453,7 +453,7 @@ pub fn fee_rate_band_chart(blocks: &[BlockSummary]) -> serde_json::Value {
                 "name": "10th Percentile", "type": "line", "data": p10_data,
                 "lineStyle": { "width": 1, "color": SIGNAL_YES, "opacity": 0.6 },
                 "itemStyle": { "color": SIGNAL_YES }, "symbol": "none",
-                "areaStyle": { "color": "rgba(46,204,113,0.08)" }
+                "areaStyle": { "color": "rgba(52,179,122,0.10)" }
             }
         ]
     }))
@@ -495,14 +495,14 @@ pub fn fee_rate_band_chart_daily(days: &[DailyAggregate]) -> serde_json::Value {
             { "name": "90th Percentile", "type": "line", "data": p90,
               "lineStyle": { "width": 1, "color": TARGET_COLOR, "opacity": 0.6 },
               "itemStyle": { "color": TARGET_COLOR }, "symbol": "none",
-              "areaStyle": { "color": "rgba(231,76,60,0.08)" } },
+              "areaStyle": { "color": "rgba(217,99,99,0.10)" } },
             { "name": "Median", "type": "line", "data": median,
               "lineStyle": { "width": 2, "color": DATA_COLOR },
               "itemStyle": { "color": DATA_COLOR }, "symbol": "none" },
             { "name": "10th Percentile", "type": "line", "data": p10,
               "lineStyle": { "width": 1, "color": SIGNAL_YES, "opacity": 0.6 },
               "itemStyle": { "color": SIGNAL_YES }, "symbol": "none",
-              "areaStyle": { "color": "rgba(46,204,113,0.08)" } }
+              "areaStyle": { "color": "rgba(52,179,122,0.10)" } }
         ]
     }))
 }
@@ -535,7 +535,7 @@ pub fn subsidy_vs_fees_chart(blocks: &[BlockSummary]) -> serde_json::Value {
                 "name": "Subsidy", "type": "line", "stack": "reward", "data": subsidy_data,
                 "lineStyle": { "width": 1, "color": SUBSIDY_COLOR },
                 "itemStyle": { "color": SUBSIDY_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(155,89,182,0.3)" }
+                "areaStyle": { "color": "rgba(155,109,224,0.28)" }
             },
             {
                 "name": "Fees", "type": "line", "stack": "reward", "data": fee_data,
@@ -595,7 +595,7 @@ pub fn subsidy_vs_fees_chart_daily(
                 "name": "Subsidy", "type": "line", "stack": "reward", "data": subsidy_vals,
                 "lineStyle": { "width": 1, "color": SUBSIDY_COLOR },
                 "itemStyle": { "color": SUBSIDY_COLOR }, "symbol": "none",
-                "areaStyle": { "color": "rgba(155,89,182,0.3)" }
+                "areaStyle": { "color": "rgba(155,109,224,0.28)" }
             },
             {
                 "name": "Avg Fees", "type": "line", "stack": "reward", "data": fee_vals,
@@ -1226,12 +1226,12 @@ pub fn fee_rate_heatmap_chart_mode(
     });
     let p90_data = data_array_value(&p90_str);
 
-    // Distinct colors for each percentile band (cool to hot)
-    const P10_COLOR: &str = "#3b82f6"; // blue (cheapest)
-    const P25_COLOR: &str = "#22c55e"; // green
+    // Distinct editorial instrument colors for each percentile band (cool to hot)
+    const P10_COLOR: &str = "#3b96c8"; // cerulean (cheapest)
+    const P25_COLOR: &str = "#34b37a"; // viridian
     const MED_COLOR: &str = "#f7931a"; // bitcoin orange (median)
-    const P75_COLOR: &str = "#f59e0b"; // amber
-    const P90_COLOR: &str = "#ef4444"; // red (most expensive)
+    const P75_COLOR: &str = "#e5b83b"; // warm gold
+    const P90_COLOR: &str = "#d96363"; // coral-crimson (most expensive)
 
     build_option(json!({
         "xAxis": x_axis_for(false, &[]),
@@ -1390,8 +1390,8 @@ pub fn protocol_fee_breakdown_chart_daily(
         "series": [
             {
                 "name": "Inscriptions", "type": "line", "data": insc,
-                "lineStyle": { "width": 1.5, "color": "#06b6d4" },
-                "itemStyle": { "color": "#06b6d4" }, "symbol": "none"
+                "lineStyle": { "width": 1.5, "color": "#2daea8" },
+                "itemStyle": { "color": "#2daea8" }, "symbol": "none"
             },
             {
                 "name": "Runes", "type": "line", "data": runes,
@@ -1452,8 +1452,8 @@ pub fn protocol_fee_breakdown_chart(
         "series": [
             {
                 "name": "Inscriptions", "type": "line", "data": insc_data,
-                "lineStyle": { "width": 1.5, "color": "#06b6d4" },
-                "itemStyle": { "color": "#06b6d4" }, "symbol": "none"
+                "lineStyle": { "width": 1.5, "color": "#2daea8" },
+                "itemStyle": { "color": "#2daea8" }, "symbol": "none"
             },
             {
                 "name": "Runes", "type": "line", "data": runes_data,

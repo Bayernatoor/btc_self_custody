@@ -246,12 +246,12 @@ fn render_under_construction(level: &'static GuideLevelDef) -> impl IntoView {
         <Title text=page_title/>
         <Meta name="robots" content="noindex"/>
         <div class="flex flex-col items-center justify-center min-h-[60vh] max-w-2xl mx-auto px-6 py-16 text-center opacity-0 animate-fadeinone">
-            <div class="w-14 h-14 rounded-2xl bg-[#ffce6b]/10 border border-[#ffce6b]/25 flex items-center justify-center mb-6">
-                <svg class="w-7 h-7 text-[#ffce6b]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div class="w-14 h-14 rounded-2xl bg-caution-tint/10 border border-caution-tint/25 flex items-center justify-center mb-6">
+                <svg class="w-7 h-7 text-caution" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
                 </svg>
             </div>
-            <div class="font-title text-xs uppercase tracking-widest text-[#ffce6b] mb-2">"Under construction"</div>
+            <div class="font-title text-xs uppercase tracking-widest text-caution-text mb-2">"Under construction"</div>
             <h1 class="text-2xl lg:text-3xl font-title text-white mb-4">
                 {level.name}" guide is offline"
             </h1>
@@ -264,7 +264,7 @@ fn render_under_construction(level: &'static GuideLevelDef) -> impl IntoView {
             <div class="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
                 <a
                     href="/coldcard-migration"
-                    class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-[#ffce6b] bg-[#ffce6b]/10 border border-[#ffce6b]/40 hover:bg-[#ffce6b]/20 transition-all duration-200"
+                    class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-caution-text bg-caution-tint/10 border border-caution-tint/40 hover:bg-caution-tint/20 transition-all duration-200"
                 >
                     "Read the COLDCARD migration guide \u{2192}"
                 </a>

@@ -517,9 +517,9 @@ pub fn render_chart_card_svg(data: &ChartCardData) -> String {
             let latest_x_offset =
                 74 + (data.latest_text.chars().count() as u32 * 31).min(420);
             let (bg, stroke, fg) = if *positive {
-                ("rgba(16,185,129,0.20)", "rgba(52,211,153,0.55)", "#6ee7b7")
+                ("rgba(60,179,124,0.20)", "rgba(60,179,124,0.55)", "#7ed4ab")
             } else {
-                ("rgba(244,63,94,0.20)", "rgba(251,113,133,0.55)", "#fda4af")
+                ("rgba(217,99,99,0.20)", "rgba(217,99,99,0.55)", "#efa1a1")
             };
             format!(
                 r##"<rect x="{latest_x_offset}" y="206" width="{approx_w}" height="34" rx="17" fill="{bg}" stroke="{stroke}" stroke-width="1.2"/>
@@ -559,7 +559,7 @@ pub fn render_chart_card_svg(data: &ChartCardData) -> String {
 <line x1="78" y1="454" x2="1122" y2="454" stroke="rgba(255,255,255,0.07)" stroke-dasharray="4 6"/>
 <path d="{area}" fill="url(#amberFill)"/>
 <path d="{line}" fill="none" stroke="#f7931a" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="{px:.1}" cy="{py:.1}" r="5" fill="#38bdf8" stroke="#091726" stroke-width="2"/>
+<circle cx="{px:.1}" cy="{py:.1}" r="5" fill="#3b96c8" stroke="#091726" stroke-width="2"/>
 <circle cx="{lx:.1}" cy="{ly:.1}" r="11" fill="rgba(247,147,26,0.28)"/>
 <circle cx="{lx:.1}" cy="{ly:.1}" r="5.5" fill="#f7931a" stroke="#ffffff" stroke-width="2"/>
 <text x="78" y="514" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">{start_lbl}</text>
@@ -599,7 +599,7 @@ pub fn render_chart_card_svg(data: &ChartCardData) -> String {
   <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0%" stop-color="#f7931a"/>
     <stop offset="65%" stop-color="#f7931a" stop-opacity="0.55"/>
-    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#3b96c8" stop-opacity="0.35"/>
   </linearGradient>
   <clipPath id="cardClip">
     <rect x="28" y="24" width="1144" height="582" rx="22"/>
@@ -705,7 +705,7 @@ pub fn render_network_card_svg(data: &NetworkCardData<'_>) -> String {
   <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0%" stop-color="#f7931a"/>
     <stop offset="65%" stop-color="#f7931a" stop-opacity="0.55"/>
-    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#3b96c8" stop-opacity="0.35"/>
   </linearGradient>
   <clipPath id="cardClip">
     <rect x="28" y="24" width="1144" height="582" rx="22"/>
@@ -735,11 +735,11 @@ pub fn render_network_card_svg(data: &NetworkCardData<'_>) -> String {
 
 <rect x="608" y="184" width="256" height="88" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
 <text x="628" y="210" fill="rgba(255,255,255,0.65)" font-size="13" font-family="Questrial">MEDIAN FEE RATE</text>
-<text x="628" y="252" fill="#38bdf8" font-size="32" font-family="Questrial">{fee_str}</text>
+<text x="628" y="252" fill="#8dc3e6" font-size="32" font-family="Questrial">{fee_str}</text>
 
 <rect x="880" y="184" width="256" height="88" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
 <text x="900" y="210" fill="rgba(255,255,255,0.65)" font-size="13" font-family="Questrial">INDEXED BLOCKS</text>
-<text x="900" y="252" fill="#6ee7b7" font-size="32" font-family="Questrial">{blocks_str}</text>
+<text x="900" y="252" fill="#7ed4ab" font-size="32" font-family="Questrial">{blocks_str}</text>
 
 {plot_svg}
 
@@ -792,7 +792,7 @@ pub fn render_block_card_svg(b: &db::FullBlockRow) -> String {
   <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0%" stop-color="#f7931a"/>
     <stop offset="65%" stop-color="#f7931a" stop-opacity="0.55"/>
-    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#3b96c8" stop-opacity="0.35"/>
   </linearGradient>
   <clipPath id="cardClip">
     <rect x="28" y="24" width="1144" height="582" rx="22"/>
@@ -822,11 +822,11 @@ pub fn render_block_card_svg(b: &db::FullBlockRow) -> String {
 
 <rect x="64" y="354" width="524" height="106" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
 <text x="88" y="386" fill="rgba(255,255,255,0.65)" font-size="14" font-family="Questrial">MEDIAN FEE RATE</text>
-<text x="88" y="436" fill="#38bdf8" font-size="38" font-family="Questrial">{rate_val}</text>
+<text x="88" y="436" fill="#8dc3e6" font-size="38" font-family="Questrial">{rate_val}</text>
 
 <rect x="612" y="354" width="524" height="106" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
 <text x="636" y="386" fill="rgba(255,255,255,0.65)" font-size="14" font-family="Questrial">BLOCK SIZE &amp; WEIGHT UTILIZATION</text>
-<text x="636" y="436" fill="#6ee7b7" font-size="34" font-family="Questrial">{size_val}</text>
+<text x="636" y="436" fill="#7ed4ab" font-size="34" font-family="Questrial">{size_val}</text>
 
 <!-- Fullness Bar -->
 <rect x="64" y="486" width="1072" height="36" rx="10" fill="#091726" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
@@ -1047,7 +1047,7 @@ pub fn render_almanac_card_svg(d: &AlmanacCardData) -> String {
   <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0%" stop-color="#f7931a"/>
     <stop offset="65%" stop-color="#f7931a" stop-opacity="0.55"/>
-    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+    <stop offset="100%" stop-color="#3b96c8" stop-opacity="0.35"/>
   </linearGradient>
   <clipPath id="cardClip">
     <rect x="28" y="24" width="1144" height="582" rx="22"/>
@@ -1089,7 +1089,7 @@ pub fn render_almanac_card_svg(d: &AlmanacCardData) -> String {
 
 <rect x="792" y="{row1_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
 <text x="814" y="{lbl1_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">TOTAL FEES</text>
-<text x="814" y="{val1_y}" fill="#38bdf8" font-size="34" font-family="Questrial">{fees_val}</text>
+<text x="814" y="{val1_y}" fill="#8dc3e6" font-size="34" font-family="Questrial">{fees_val}</text>
 <text x="814" y="{sub1_y}" fill="rgba(255,255,255,0.55)" font-size="13" font-family="Questrial">Paid to miners on this day</text>
 
 <!-- Row 2: Price, Supply, Subsidy -->
@@ -1105,7 +1105,7 @@ pub fn render_almanac_card_svg(d: &AlmanacCardData) -> String {
 
 <rect x="792" y="{row2_y}" width="344" height="{tile_h}" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
 <text x="814" y="{lbl2_y}" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">BLOCK SUBSIDY</text>
-<text x="814" y="{val2_y}" fill="#6ee7b7" font-size="34" font-family="Questrial">{subsidy_val}</text>
+<text x="814" y="{val2_y}" fill="#7ed4ab" font-size="34" font-family="Questrial">{subsidy_val}</text>
 <text x="814" y="{sub2_y}" fill="rgba(255,255,255,0.58)" font-size="13" font-family="Questrial">{fullness_val}</text>
 
 <!-- Footer -->

@@ -184,17 +184,17 @@ for (let i = 0; i < PAYLOADS.length; i++) {
 // renders an unstyled or wrong-coloured badge, and every other assertion in
 // this file would stay green while it happened.
 const BRANCHES = [
-    ['quantum_safe',  { quantum_safe: true, value: 10000 },                 'PQ SCRIPT',         'text-[#2dd4bf] font-bold shrink-0'],
-    ['quantum_safe',  { quantum_safe: true, novel_script: true, value: 10000 }, 'NEW SCRIPT',    'px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 shrink-0'],
-    ['tapscript_vm',  { tapscript_vm: true, value: 50000 },                 'BITVM / TAPSCRIPT', 'text-[#818cf8] font-bold shrink-0'],
-    ['dormant_coin',  { dormant_coin: true, value: 5000000000 },            'DORMANT',           'text-[#fbbf24] font-bold shrink-0'],
-    ['non_standard',  { non_standard: true, value: 25000 },                 'NON-STD',      'text-[#fb7185] font-bold shrink-0'],
-    ['whale',         { whale: true, value: 500000000, value_usd: 250000 }, 'WHALE',       'text-[#ffd700] font-bold shrink-0'],
-    ['inscription',   { large_inscription: true, value: 5000 },             'INSCRIPTION', 'text-[#ff00c8] font-bold shrink-0'],
-    ['consolidation', { consolidation: true, input_count: 60, output_count: 1 }, 'CONSOL',  'text-[#a855f7] font-bold shrink-0'],
-    ['fan_out',       { fan_out: true, input_count: 1, output_count: 40 },  'FAN-OUT',     'text-[#00d2ff] font-bold shrink-0'],
-    ['fee_outlier',   { fee_outlier: true, fee: 50000, vsize: 200 },        'FEE',         'text-[#ff4444] font-bold shrink-0'],
-    ['other',         {},                                                   'NOTABLE',     'text-white/50 font-bold shrink-0'],
+    ['quantum_safe',  { quantum_safe: true, value: 10000 },                 'PQ SCRIPT',         'text-info-text font-bold shrink-0'],
+    ['quantum_safe',  { quantum_safe: true, novel_script: true, value: 10000 }, 'NEW SCRIPT',    'px-1.5 py-0.5 rounded text-[10px] font-bold bg-safe-tint/10 text-safe-text border border-safe-tint/25 shrink-0'],
+    ['tapscript_vm',  { tapscript_vm: true, value: 50000 },                 'BITVM / TAPSCRIPT', 'text-info-text font-bold shrink-0'],
+    ['dormant_coin',  { dormant_coin: true, value: 5000000000 },            'DORMANT',           'text-caution-text font-bold shrink-0'],
+    ['non_standard',  { non_standard: true, value: 25000 },                 'NON-STD',           'text-alert-text font-bold shrink-0'],
+    ['whale',         { whale: true, value: 500000000, value_usd: 250000 }, 'WHALE',             'text-[#f7931a] font-bold shrink-0'],
+    ['inscription',   { large_inscription: true, value: 5000 },             'INSCRIPTION',       'text-white/80 font-bold shrink-0'],
+    ['consolidation', { consolidation: true, input_count: 60, output_count: 1 }, 'CONSOL',       'text-white/80 font-bold shrink-0'],
+    ['fan_out',       { fan_out: true, input_count: 1, output_count: 40 },  'FAN-OUT',           'text-info-text font-bold shrink-0'],
+    ['fee_outlier',   { fee_outlier: true, fee: 50000, vsize: 200 },        'FEE',               'text-alert-text font-bold shrink-0'],
+    ['other',         {},                                                   'NOTABLE',           'text-white/50 font-bold shrink-0'],
 ];
 
 // Cells every row carries regardless of branch.

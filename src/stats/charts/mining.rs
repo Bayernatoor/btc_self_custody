@@ -5,8 +5,8 @@ use super::*;
 use serde_json::json;
 
 const PIE_COLORS: [&str; 10] = [
-    "#4ecdc4", "#f7931a", "#ff6b6b", "#bb8fff", "#2ecc71", "#e74c3c",
-    "#3498db", "#e67e22", "#1abc9c", "#9b59b6",
+    "#3b96c8", "#f7931a", "#d96363", "#9b6de0", "#34b37a", "#e5b83b",
+    "#2daea8", "#e8643a", "#d16b9c", "#2864a8",
 ];
 const OTHER_POOL_COLOR: &str = "#95a5a6";
 const UNKNOWN_POOL_COLOR: &str = "#64748b";
@@ -257,11 +257,11 @@ pub fn mining_diversity_chart(miners: &[MinerShare]) -> serde_json::Value {
 
     // Interpret: <1000 = competitive, 1000-1800 = moderate, >1800 = concentrated
     let (label, color) = if hhi < 1000.0 {
-        ("Competitive", "#22c55e")
+        ("Competitive", "#34b37a")
     } else if hhi < 1800.0 {
-        ("Moderate", "#f59e0b")
+        ("Moderate", "#e5b83b")
     } else {
-        ("Concentrated", "#ef4444")
+        ("Concentrated", "#d96363")
     };
 
     let pool_count = folded.len();
@@ -281,7 +281,7 @@ pub fn mining_diversity_chart(miners: &[MinerShare]) -> serde_json::Value {
             "pointer": { "show": false },
             "axisLine": {
                 "roundCap": true,
-                "lineStyle": { "width": 12, "color": [[0.2, "#22c55e"], [0.36, "#f59e0b"], [1.0, "#ef4444"]] }
+                "lineStyle": { "width": 12, "color": [[0.2, "#34b37a"], [0.36, "#e5b83b"], [1.0, "#d96363"]] }
             },
             "axisTick": { "show": false },
             "splitLine": { "show": false },
@@ -463,10 +463,10 @@ pub fn difficulty_adjustment_chart(
         "series": [
             { "name": "Harder", "type": "bar", "barGap": "-100%",
               "data": split(true), "barMaxWidth": 14,
-              "itemStyle": { "color": "#22c55e" } },
+              "itemStyle": { "color": "#34b37a" } },
             { "name": "Easier", "type": "bar", "barGap": "-100%",
               "data": split(false), "barMaxWidth": 14,
-              "itemStyle": { "color": "#ef4444" } }
+              "itemStyle": { "color": "#d96363" } }
         ]
     }))
 }
@@ -588,10 +588,10 @@ pub fn difficulty_adjustment_chart_daily(
             // stacked chart.
             { "name": "Harder", "type": "bar", "barGap": "-100%",
               "data": series_for(true), "barMaxWidth": 14,
-              "itemStyle": { "color": "#22c55e" } },
+              "itemStyle": { "color": "#34b37a" } },
             { "name": "Easier", "type": "bar", "barGap": "-100%",
               "data": series_for(false), "barMaxWidth": 14,
-              "itemStyle": { "color": "#ef4444" } }
+              "itemStyle": { "color": "#d96363" } }
         ]
     }))
 }

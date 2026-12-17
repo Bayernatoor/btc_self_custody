@@ -221,12 +221,12 @@ pub fn batching_chart(blocks: &[BlockSummary]) -> serde_json::Value {
     let has_ma = show_ma(blocks.len());
 
     let mut series = vec![
-        json!({ "name": "Outputs/Tx", "type": "line", "data": out_raw, "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#22c55e" }, "itemStyle": { "color": "#22c55e" }, "symbol": "none", "opacity": if has_ma { 0.3 } else { 1.0 } }),
-        json!({ "name": "Inputs/Tx", "type": "line", "data": in_raw, "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#ef4444" }, "itemStyle": { "color": "#ef4444" }, "symbol": "none", "opacity": if has_ma { 0.3 } else { 1.0 } }),
+        json!({ "name": "Outputs/Tx", "type": "line", "data": out_raw, "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#34b37a" }, "itemStyle": { "color": "#34b37a" }, "symbol": "none", "opacity": if has_ma { 0.3 } else { 1.0 } }),
+        json!({ "name": "Inputs/Tx", "type": "line", "data": in_raw, "lineStyle": { "width": if has_ma { 1.0 } else { 1.5 }, "color": "#d96363" }, "itemStyle": { "color": "#d96363" }, "symbol": "none", "opacity": if has_ma { 0.3 } else { 1.0 } }),
     ];
     if has_ma {
-        series.push(json!({ "name": "Outputs MA", "type": "line", "data": out_ma_data, "lineStyle": { "width": 2, "color": "#22c55e" }, "itemStyle": { "color": "#22c55e" }, "symbol": "none" }));
-        series.push(json!({ "name": "Inputs MA", "type": "line", "data": in_ma_data, "lineStyle": { "width": 2, "color": "#ef4444" }, "itemStyle": { "color": "#ef4444" }, "symbol": "none" }));
+        series.push(json!({ "name": "Outputs MA", "type": "line", "data": out_ma_data, "lineStyle": { "width": 2, "color": "#34b37a" }, "itemStyle": { "color": "#34b37a" }, "symbol": "none" }));
+        series.push(json!({ "name": "Inputs MA", "type": "line", "data": in_ma_data, "lineStyle": { "width": 2, "color": "#d96363" }, "itemStyle": { "color": "#d96363" }, "symbol": "none" }));
     }
 
     build_option(json!({
@@ -299,10 +299,10 @@ pub fn batching_chart_daily(days: &[DailyAggregate]) -> serde_json::Value {
         "tooltip": tooltip_axis(),
         "legend": { "show": true },
         "series": [
-            { "name": "Outputs/Tx", "type": "line", "data": out_per_tx, "lineStyle": { "width": 1, "color": "#22c55e" }, "itemStyle": { "color": "#22c55e" }, "symbol": "none", "opacity": 0.3 },
-            { "name": "Inputs/Tx", "type": "line", "data": in_per_tx, "lineStyle": { "width": 1, "color": "#ef4444" }, "itemStyle": { "color": "#ef4444" }, "symbol": "none", "opacity": 0.3 },
-            { "name": "Outputs MA", "type": "line", "data": out_ma_vals, "lineStyle": { "width": 2, "color": "#22c55e" }, "itemStyle": { "color": "#22c55e" }, "symbol": "none" },
-            { "name": "Inputs MA", "type": "line", "data": in_ma_vals, "lineStyle": { "width": 2, "color": "#ef4444" }, "itemStyle": { "color": "#ef4444" }, "symbol": "none" }
+            { "name": "Outputs/Tx", "type": "line", "data": out_per_tx, "lineStyle": { "width": 1, "color": "#34b37a" }, "itemStyle": { "color": "#34b37a" }, "symbol": "none", "opacity": 0.3 },
+            { "name": "Inputs/Tx", "type": "line", "data": in_per_tx, "lineStyle": { "width": 1, "color": "#d96363" }, "itemStyle": { "color": "#d96363" }, "symbol": "none", "opacity": 0.3 },
+            { "name": "Outputs MA", "type": "line", "data": out_ma_vals, "lineStyle": { "width": 2, "color": "#34b37a" }, "itemStyle": { "color": "#34b37a" }, "symbol": "none" },
+            { "name": "Inputs MA", "type": "line", "data": in_ma_vals, "lineStyle": { "width": 2, "color": "#d96363" }, "itemStyle": { "color": "#d96363" }, "symbol": "none" }
         ]
     }))
 }
@@ -548,8 +548,8 @@ pub fn utxo_flow_chart(blocks: &[BlockSummary]) -> serde_json::Value {
         "tooltip": tooltip_axis(),
         "legend": { "show": true },
         "series": [
-            { "name": "Inputs (consumed)", "type": "line", "data": inputs, "lineStyle": { "width": 1, "color": "#ef4444" }, "itemStyle": { "color": "#ef4444" }, "symbol": "none", "opacity": 0.5 },
-            { "name": "Outputs (created)", "type": "line", "data": outputs, "lineStyle": { "width": 1, "color": "#22c55e" }, "itemStyle": { "color": "#22c55e" }, "symbol": "none", "opacity": 0.5 }
+            { "name": "Inputs (consumed)", "type": "line", "data": inputs, "lineStyle": { "width": 1, "color": "#d96363" }, "itemStyle": { "color": "#d96363" }, "symbol": "none", "opacity": 0.5 },
+            { "name": "Outputs (created)", "type": "line", "data": outputs, "lineStyle": { "width": 1, "color": "#34b37a" }, "itemStyle": { "color": "#34b37a" }, "symbol": "none", "opacity": 0.5 }
         ]
     }))
 }
@@ -574,8 +574,8 @@ pub fn utxo_flow_chart_daily(days: &[DailyAggregate]) -> serde_json::Value {
         "tooltip": tooltip_axis(),
         "legend": { "show": true },
         "series": [
-            { "name": "Inputs (consumed)", "type": "line", "data": inputs, "lineStyle": { "width": 1, "color": "#ef4444" }, "itemStyle": { "color": "#ef4444" }, "symbol": "none", "opacity": 0.5 },
-            { "name": "Outputs (created)", "type": "line", "data": outputs, "lineStyle": { "width": 1, "color": "#22c55e" }, "itemStyle": { "color": "#22c55e" }, "symbol": "none", "opacity": 0.5 }
+            { "name": "Inputs (consumed)", "type": "line", "data": inputs, "lineStyle": { "width": 1, "color": "#d96363" }, "itemStyle": { "color": "#d96363" }, "symbol": "none", "opacity": 0.5 },
+            { "name": "Outputs (created)", "type": "line", "data": outputs, "lineStyle": { "width": 1, "color": "#34b37a" }, "itemStyle": { "color": "#34b37a" }, "symbol": "none", "opacity": 0.5 }
         ]
     }))
 }

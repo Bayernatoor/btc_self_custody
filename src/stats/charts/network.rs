@@ -1465,7 +1465,7 @@ pub fn weekday_activity_chart(blocks: &[BlockSummary]) -> serde_json::Value {
             {
                 "name": "Avg Fees (BTC)", "type": "bar", "data": avg_fees,
                 "yAxisIndex": 1,
-                "itemStyle": { "color": "#3b82f6" }
+                "itemStyle": { "color": "#3b96c8" }
             }
         ]
     }))
@@ -1548,7 +1548,7 @@ pub fn weekday_activity_chart_daily(
             {
                 "name": "Avg Fees (BTC)", "type": "bar", "data": avg_fees,
                 "yAxisIndex": 1,
-                "itemStyle": { "color": "#3b82f6" }
+                "itemStyle": { "color": "#3b96c8" }
             }
         ]
     }))

@@ -631,10 +631,10 @@ impl HofCategory {
     pub fn color(self) -> &'static str {
         match self {
             Self::Milestones => "#f7931a",
-            Self::Records => "#60a5fa",
-            Self::Attacks => "#ef4444",
-            Self::Protocol => "#a78bfa",
-            Self::Oddities => "#34d399",
+            Self::Records => "#3b96c8",
+            Self::Attacks => "#d96363",
+            Self::Protocol => "#9b6de0",
+            Self::Oddities => "#34b37a",
         }
     }
 }

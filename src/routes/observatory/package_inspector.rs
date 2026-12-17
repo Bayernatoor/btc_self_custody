@@ -1192,7 +1192,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                     markerHeight="7"
                                                     orient="auto-start-reverse"
                                                 >
-                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#6897b8" fill-opacity="0.95"></path>
+                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b96c8" fill-opacity="0.95"></path>
                                                 </marker>
                                                 <marker
                                                     id="pkg-arrow-desc"
@@ -1203,7 +1203,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                     markerHeight="7"
                                                     orient="auto-start-reverse"
                                                 >
-                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#6eaa8b" fill-opacity="0.95"></path>
+                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#34b37a" fill-opacity="0.95"></path>
                                                 </marker>
                                             </defs>
 
@@ -1212,9 +1212,9 @@ pub(super) fn PackageTreeInspectorModal(
                                                 let fill = if col.hop == 0 {
                                                     "#f7931a"
                                                 } else if col.hop < 0 {
-                                                    "#a0c4de"
+                                                    "#8dc3e6"
                                                 } else {
-                                                    "#9fd0b6"
+                                                    "#7ed4ab"
                                                 };
                                                 view! {
                                                     <text
@@ -1234,9 +1234,9 @@ pub(super) fn PackageTreeInspectorModal(
                                             // Directed parent -> child Bezier edges
                                             {layout.edges.into_iter().map(|edge| {
                                                 let stroke = if edge.is_ancestor_side {
-                                                    "#6897b8"
+                                                    "#3b96c8"
                                                 } else {
-                                                    "#6eaa8b"
+                                                    "#34b37a"
                                                 };
                                                 let marker = if edge.is_ancestor_side {
                                                     "url(#pkg-arrow-anc)"

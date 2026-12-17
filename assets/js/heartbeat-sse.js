@@ -961,7 +961,7 @@ export function reservePendingBlockSlot(_hb, hash, observedAt) {
         receivedWallMs: Date.now(),
         x_start: slotStart,
         x_end: slotStart + slotWidth,
-        color: '#38bdf8'
+        color: '#3b96c8'
     };
     _hb.timeline.push(pendingSeg);
     _hb.virtualX = pendingSeg.x_end;
@@ -3738,6 +3738,7 @@ function setupBlockReveal(_hb, pr) {
     var zoomRatio = Math.max(workingZoom / Math.max(_hb.zoom, 0.001), _hb.zoom / workingZoom);
     if (nearHead && zoomRatio <= 1.25) {
         spikeSeg._strikeStart = Date.now() / 1000;
+        spikeSeg._strikePending = false;
     } else {
         _hb._reveal._deferStrike = true;
     }
@@ -4305,68 +4306,68 @@ function _buildNotableRow(tx) {
         feedType = 'quantum_safe';
         labelNodes = isNovelScript
             ? [
-                _feedSpan('px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 shrink-0', 'NEW SCRIPT', 'Rare or first-seen structural script template'),
-                _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
+                _feedSpan('px-1.5 py-0.5 rounded text-[10px] font-bold bg-safe-tint/10 text-safe-text border border-safe-tint/25 shrink-0', 'NEW SCRIPT', 'Rare or first-seen structural script template'),
+                _feedSpan('text-info-text font-bold shrink-0', 'PQ SCRIPT'),
                 _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
             ]
             : [
-                _feedSpan('text-[#2dd4bf] font-bold shrink-0', 'PQ SCRIPT'),
+                _feedSpan('text-info-text font-bold shrink-0', 'PQ SCRIPT'),
                 _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
             ];
     } else if (isTapscriptVm) {
         feedType = 'tapscript_vm';
         labelNodes = isNovelScript
             ? [
-                _feedSpan('px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 shrink-0', 'NEW SCRIPT', 'Rare or first-seen structural script template'),
-                _feedSpan('text-[#818cf8] font-bold shrink-0', 'BITVM / TAPSCRIPT'),
+                _feedSpan('px-1.5 py-0.5 rounded text-[10px] font-bold bg-safe-tint/10 text-safe-text border border-safe-tint/25 shrink-0', 'NEW SCRIPT', 'Rare or first-seen structural script template'),
+                _feedSpan('text-info-text font-bold shrink-0', 'BITVM / TAPSCRIPT'),
                 _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
             ]
             : [
-                _feedSpan('text-[#818cf8] font-bold shrink-0', 'BITVM / TAPSCRIPT'),
+                _feedSpan('text-info-text font-bold shrink-0', 'BITVM / TAPSCRIPT'),
                 _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
             ];
     } else if (isDormantCoin) {
         feedType = 'dormant_coin';
         labelNodes = [
-            _feedSpan('text-[#fbbf24] font-bold shrink-0', 'DORMANT'),
-            _feedSpan('font-mono tabular-nums text-[#fbbf24]/80 shrink-0', fmtBtc(btcVal) + ' BTC')
+            _feedSpan('text-caution-text font-bold shrink-0', 'DORMANT'),
+            _feedSpan('font-mono tabular-nums text-caution-text shrink-0', fmtBtc(btcVal) + ' BTC')
         ];
     } else if (isNonStandard) {
         feedType = 'non_standard';
         labelNodes = [
-            _feedSpan('text-[#fb7185] font-bold shrink-0', 'NON-STD'),
+            _feedSpan('text-alert-text font-bold shrink-0', 'NON-STD'),
             _feedSpan('font-mono tabular-nums text-white/60 shrink-0', fmtBtc(btcVal) + ' BTC')
         ];
     } else if (isWhale) {
         feedType = 'whale';
         labelNodes = [
-            _feedSpan('text-[#ffd700] font-bold shrink-0', 'WHALE'),
-            _feedSpan('font-mono tabular-nums text-[#ffd700]/80 shrink-0', usdStr)
+            _feedSpan('text-[#f7931a] font-bold shrink-0', 'WHALE'),
+            _feedSpan('font-mono tabular-nums text-[#f4a949] shrink-0', usdStr)
         ];
     } else if (isLargeInscription) {
         feedType = 'inscription';
         labelNodes = [
-            _feedSpan('text-[#ff00c8] font-bold shrink-0', 'INSCRIPTION'),
+            _feedSpan('text-white/80 font-bold shrink-0', 'INSCRIPTION'),
             _feedSpan('font-mono tabular-nums text-white/50 shrink-0', fmtBtc(btcVal) + ' BTC')
         ];
     } else if (isConsolidation) {
         feedType = 'consolidation';
         var ioC = (tx.input_count || '?') + '->' + (tx.output_count || '?');
         labelNodes = [
-            _feedSpan('text-[#a855f7] font-bold shrink-0', 'CONSOL'),
+            _feedSpan('text-white/80 font-bold shrink-0', 'CONSOL'),
             _feedSpan('font-mono tabular-nums text-white/50 shrink-0', ioC)
         ];
     } else if (isFanOut) {
         feedType = 'fan_out';
         var ioF = (tx.input_count || '?') + '->' + (tx.output_count || '?');
         labelNodes = [
-            _feedSpan('text-[#00d2ff] font-bold shrink-0', 'FAN-OUT'),
+            _feedSpan('text-info-text font-bold shrink-0', 'FAN-OUT'),
             _feedSpan('font-mono tabular-nums text-white/50 shrink-0', ioF)
         ];
     } else if (isFeeOutlier) {
         feedType = 'fee';
         labelNodes = [
-            _feedSpan('text-[#ff4444] font-bold shrink-0', 'FEE'),
+            _feedSpan('text-alert-text font-bold shrink-0', 'FEE'),
             _feedSpan('font-mono tabular-nums text-white/50 shrink-0', feeRate + ' sat/vB')
         ];
     } else if (isOpReturnMsg) {
@@ -4376,7 +4377,7 @@ function _buildNotableRow(tx) {
         // set as text, so neither can introduce markup.
         var fullMsg = tx.op_return_text || '';
         labelNodes = [
-            _feedSpan('text-[#ffa500] font-bold shrink-0', 'MSG'),
+            _feedSpan('text-caution-text font-bold shrink-0', 'MSG'),
             _feedSpan('text-white/75 min-w-0 truncate flex-1 sm:flex-none sm:max-w-[240px]',
                       fullMsg.substring(0, 30), fullMsg)
         ];
@@ -4485,16 +4486,16 @@ window._notableFilter = 'all';
 // Color map per filter type (matches blip colors)
 var _filterColors = {
     'all': '255,255,255',
-    'whale': '255,215,0',
-    'dormant_coin': '251,191,36',
-    'non_standard': '251,113,133',
-    'quantum_safe': '45,212,191',
-    'tapscript_vm': '129,140,248',
-    'inscription': '255,0,200',
-    'consolidation': '168,85,247',
-    'fan_out': '0,210,255',
-    'fee': '255,68,68',
-    'op_return': '255,165,0'
+    'whale': '247,147,26',
+    'dormant_coin': '229,184,59',
+    'non_standard': '217,99,99',
+    'quantum_safe': '59,150,200',
+    'tapscript_vm': '155,109,224',
+    'inscription': '209,107,156',
+    'consolidation': '120,143,212',
+    'fan_out': '91,160,207',
+    'fee': '217,99,99',
+    'op_return': '232,100,58'
 };
 
 window._filterNotable = function(filter) {

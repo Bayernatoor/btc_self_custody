@@ -63,24 +63,24 @@ pub use utxo_snapshot_data::{
 // Constants
 // ---------------------------------------------------------------------------
 
-// Consistent chart color palette
+// Consistent editorial instrument chart color palette
 pub(crate) const DATA_COLOR: &str = "#f7931a"; // Primary data (bitcoin orange)
 pub(crate) const DATA_COLOR_FADED: &str = "rgba(247,147,26,0.15)"; // Primary data area fill
 pub(crate) const MA_COLOR: &str = "rgba(255,255,255,0.85)"; // Moving average (white)
-pub(crate) const TARGET_COLOR: &str = "#e74c3c"; // Target/reference lines (red)
-pub(crate) const RUNES_COLOR: &str = "#ff6b6b"; // Runes (coral red)
-pub(crate) const OMNI_COLOR: &str = "#3b82f6"; // Omni Layer (blue)
-pub(crate) const COUNTERPARTY_COLOR: &str = "#f59e0b"; // Counterparty (amber)
-pub(crate) const CARRIER_COLOR: &str = "#bb8fff"; // Data carriers / other (purple)
-pub(crate) const SIGNAL_YES: &str = "#2ecc71"; // Signaled (green)
+pub(crate) const TARGET_COLOR: &str = "#d96363"; // Target/reference lines (coral-crimson)
+pub(crate) const RUNES_COLOR: &str = "#d96363"; // Runes (coral-crimson)
+pub(crate) const OMNI_COLOR: &str = "#3b96c8"; // Omni Layer (cerulean)
+pub(crate) const COUNTERPARTY_COLOR: &str = "#e5b83b"; // Counterparty (warm gold)
+pub(crate) const CARRIER_COLOR: &str = "#9b6de0"; // Data carriers / other (amethyst)
+pub(crate) const SIGNAL_YES: &str = "#34b37a"; // Signaled (viridian)
 
 // Address type colors
 pub(crate) const P2PK_COLOR: &str = "#94a3b8"; // Slate gray (ancient/rare)
-pub(crate) const P2PKH_COLOR: &str = "#ef4444"; // Red (legacy dominant)
-pub(crate) const P2SH_COLOR: &str = "#f59e0b"; // Amber (multisig era)
-pub(crate) const P2WPKH_COLOR: &str = "#3b82f6"; // Blue (SegWit v0)
-pub(crate) const P2WSH_COLOR: &str = "#8b5cf6"; // Purple (SegWit v0 multisig)
-pub(crate) const P2TR_COLOR: &str = "#22c55e"; // Green (Taproot)
+pub(crate) const P2PKH_COLOR: &str = "#d96363"; // Coral-crimson (legacy dominant)
+pub(crate) const P2SH_COLOR: &str = "#e5b83b"; // Warm gold (multisig era)
+pub(crate) const P2WPKH_COLOR: &str = "#3b96c8"; // Cerulean (SegWit v0)
+pub(crate) const P2WSH_COLOR: &str = "#9b6de0"; // Amethyst (SegWit v0 multisig)
+pub(crate) const P2TR_COLOR: &str = "#34b37a"; // Viridian (Taproot)
 
 // The two output classes that have no address form. Both are drawn on
 // Adoption Velocity: bare multisig carried the Stamps era, and unclassified
@@ -90,15 +90,15 @@ pub(crate) const P2TR_COLOR: &str = "#22c55e"; // Green (Taproot)
 // picked a darker amber and a darker slate, reasoning that a residual should
 // recede. That put bare multisig 48 units from P2SH in RGB and P2PK 81 from
 // unclassified, so the chart drew two pairs that each read as one colour.
-// Nothing else there is pink or near-white, and the worst remaining pair is
-// the pre-existing P2WPKH against P2WSH at 89.
-pub(crate) const MULTISIG_COLOR: &str = "#f472b6"; // Pink (bare multisig)
-pub(crate) const P2A_COLOR: &str = "#14b8a6"; // Teal (pay-to-anchor)
+// Nothing else there is berry-mauve, deep teal, or near-white, so every output
+// class stays clearly distinct inside the instrument palette.
+pub(crate) const MULTISIG_COLOR: &str = "#d16b9c"; // Berry-mauve (bare multisig)
+pub(crate) const P2A_COLOR: &str = "#2daea8"; // Deep teal (pay-to-anchor)
 pub(crate) const UNCLASSIFIED_COLOR: &str = "#e2e8f0"; // Near-white (residual)
-pub(crate) const RBF_COLOR: &str = "#06b6d4"; // Cyan
+pub(crate) const RBF_COLOR: &str = "#3b96c8"; // Cerulean
 
-pub(crate) const SUBSIDY_COLOR: &str = "#9b59b6";
-pub(crate) const DISK_COLOR: &str = "#e74c3c"; // Red for disk size
+pub(crate) const SUBSIDY_COLOR: &str = "#9b6de0";
+pub(crate) const DISK_COLOR: &str = "#d96363"; // Coral-crimson for disk size
 pub(crate) const TAPROOT_COLOR: &str = "#f7931a";
 
 /// Default right-hand grid margin, in pixels.
@@ -1375,8 +1375,8 @@ pub(crate) fn no_data_chart_with_hint(
         json!({
             "text": title,
             "subtext": hint,
-            "textStyle": { "color": "rgba(255,255,255,0.4)", "fontSize": 14 },
-            "subtextStyle": { "color": "rgba(255,255,255,0.45)", "fontSize": 12 },
+            "textStyle": { "color": "rgba(255,255,255,0.9)", "fontSize": 15 },
+            "subtextStyle": { "color": "rgba(255,255,255,0.75)", "fontSize": 13 },
             "left": "center", "top": "middle",
             "itemGap": 8
         }),
@@ -2665,9 +2665,9 @@ fn accepts_comparison_series(option: &serde_json::Value) -> bool {
     !(percent_axis && series.iter().any(|s| s.get("stack").is_some()))
 }
 
-/// Steel blue, because the two existing right-axis occupants are gold (price) and
-/// green (chain size) and only one of the three is ever on at once.
-const COMPARISON_COLOR: &str = "#6897b8";
+/// Steel blue, because the two existing right-axis occupants are ochre (price) and
+/// sage (chain size) and only one of the three is ever on at once.
+const COMPARISON_COLOR: &str = "#3b96c8";
 
 /// Append a right-hand value axis and return its index.
 ///
@@ -2801,7 +2801,7 @@ pub fn apply_overlays(
             is_daily,
             CORE_RELEASES,
             &MarkLineStyle {
-                color: "#9d8ec4",
+                color: "#9b6de0",
                 line_type: "dotted",
                 width: 1.0,
                 opacity: 0.65,
@@ -2823,7 +2823,7 @@ pub fn apply_overlays(
             is_daily,
             &ts_data,
             &MarkLineStyle {
-                color: "#6897b8",
+                color: "#3b96c8",
                 line_type: "dotted",
                 width: 1.0,
                 opacity: 0.82,
@@ -2844,7 +2844,7 @@ pub fn apply_overlays(
             is_daily,
             &event_markers,
             &MarkLineStyle {
-                color: "#d47878",
+                color: "#d96363",
                 line_type: "dashed",
                 width: 1.5,
                 opacity: 0.85,
@@ -2929,7 +2929,7 @@ pub fn apply_overlays(
             is_daily,
             "Price (USD)",
             "USD",
-            "#e6c84e",
+            "#edc474",
         );
     }
     if !overlays.chain_size_data.is_empty() && primary_axis_unit != "GB" {
@@ -2939,7 +2939,7 @@ pub fn apply_overlays(
             is_daily,
             "Chain Size (GB)",
             "GB",
-            "#10b981",
+            "#34b37a",
         );
     }
 

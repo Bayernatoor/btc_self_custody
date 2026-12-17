@@ -72,11 +72,11 @@ pub fn AdvisoryBanner() -> impl IntoView {
         {move || show.get().then(|| view! {
         <aside
             aria-label="Security advisory"
-            class="w-full bg-[#ffce6b]/10 border-b border-[#ffce6b]/25 px-4 py-2.5 sm:px-6"
+            class="w-full bg-caution-tint/10 border-b border-caution-tint/25 px-4 py-2.5 sm:px-6"
         >
             <div class="max-w-5xl mx-auto flex items-start gap-2.5 lg:max-w-6xl">
                 <svg
-                    class="w-4 h-4 mt-0.5 shrink-0 text-[#ffce6b]"
+                    class="w-4 h-4 mt-0.5 shrink-0 text-caution"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"
@@ -89,8 +89,8 @@ pub fn AdvisoryBanner() -> impl IntoView {
                         d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"
                     />
                 </svg>
-                <p class="text-[0.8rem] leading-relaxed text-[#f0d9a8] sm:text-[0.85rem]">
-                    <span class="font-semibold text-[#ffce6b]">
+                <p class="text-[0.8rem] leading-relaxed text-caution-text/85 sm:text-[0.85rem]">
+                    <span class="font-semibold text-caution-text">
                         "Security advisory: Coldcard seed generation. "
                     </span>
                     // Cut to one line on 2026-09-11, six weeks after the
@@ -103,16 +103,16 @@ pub fn AdvisoryBanner() -> impl IntoView {
                     "If you generated a seed on a Coldcard, treat it as compromised and migrate. "
                     <a
                         href="/coldcard-migration"
-                        class="font-semibold text-[#ffce6b] underline underline-offset-2 whitespace-nowrap hover:text-white transition-colors"
+                        class="font-semibold text-caution-text underline underline-offset-2 whitespace-nowrap hover:text-white transition-colors"
                     >
                         "What to do \u{2192}"
                     </a>
-                    <span class="text-[#ffce6b]/40 px-1.5" aria-hidden="true">"|"</span>
+                    <span class="text-caution-text/40 px-1.5" aria-hidden="true">"|"</span>
                     <a
                         href=BLOCK_REPORT_URL
                         target="_blank"
                         rel="noreferrer"
-                        class="font-semibold text-[#ffce6b] underline underline-offset-2 whitespace-nowrap hover:text-white transition-colors"
+                        class="font-semibold text-caution-text underline underline-offset-2 whitespace-nowrap hover:text-white transition-colors"
                     >
                         "Technical report \u{2192}"
                     </a>

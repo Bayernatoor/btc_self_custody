@@ -256,7 +256,7 @@ export function syncZoomPopover(_hb) {
         var active = !isNaN(num) && Math.abs(_hb.zoom - num) / Math.max(num, 0.01) < 0.14;
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.classList.toggle('bg-[#f7931a]/20', active);
-        btn.classList.toggle('text-[#fdba74]', active);
+        btn.classList.toggle('text-[#f4a949]', active);
         btn.classList.toggle('border-[#f7931a]/50', active);
         btn.classList.toggle('bg-white/[0.05]', !active);
         btn.classList.toggle('text-white/80', !active);
@@ -1075,11 +1075,11 @@ function syncSoundButton() {
             ? 'Sound on: notable txs only (M to mute)'
             : (on ? 'Block sound on (M)' : 'Sound muted (M)'));
         if (mode === 'all') {
-            btn.style.color = '#00e676';
-            btn.style.background = 'rgba(0,230,118,0.14)';
+            btn.style.color = '#7ed4ab';
+            btn.style.background = 'rgba(60,179,124,0.14)';
         } else if (notableOnly) {
-            btn.style.color = '#fbbf24';
-            btn.style.background = 'rgba(251,191,36,0.14)';
+            btn.style.color = '#edc474';
+            btn.style.background = 'rgba(224,165,60,0.14)';
         } else {
             btn.style.color = '';
             btn.style.background = '';
@@ -1092,8 +1092,8 @@ function syncSoundButton() {
             ? 'Notable-only sound active (blocks muted)'
             : 'Switch to sound only on notable txs');
         if (notableOnly) {
-            notableBtn.style.color = '#fbbf24';
-            notableBtn.style.background = 'rgba(251,191,36,0.16)';
+            notableBtn.style.color = '#edc474';
+            notableBtn.style.background = 'rgba(224,165,60,0.14)';
         } else {
             notableBtn.style.color = '';
             notableBtn.style.background = '';

@@ -109,13 +109,13 @@ export function generatePQRST(block) {
 // Continuous RGB interpolation across unmistakable milestones so 30m, 45m, 60m,
 // and 90m+ droughts remain visually distinct.
 var WAIT_COLOR_STOPS = [
-    { sec: 300,  hex: '#00e676', rgb: [0, 230, 118] },    // 0-5m: emerald green
-    { sec: 600,  hex: '#38bdf8', rgb: [56, 189, 248] },   // 10m:  sky-cyan
-    { sec: 1200, hex: '#facc15', rgb: [250, 204, 21] },   // 20m:  warm gold
-    { sec: 1800, hex: '#f97316', rgb: [249, 115, 22] },   // 30m:  vivid amber-orange
-    { sec: 2700, hex: '#ff4500', rgb: [255, 69, 0] },     // 45m:  hot red-orange
-    { sec: 3600, hex: '#dc2626', rgb: [220, 38, 38] },    // 60m:  deep crimson
-    { sec: 5400, hex: '#c026d3', rgb: [192, 38, 211] }    // 90m+: intense magenta-violet
+    { sec: 300,  hex: '#34b37a', rgb: [52, 179, 122] },   // 0-5m: viridian
+    { sec: 600,  hex: '#7ec259', rgb: [126, 194, 89] },   // 10m:  moss green
+    { sec: 1200, hex: '#e5b83b', rgb: [229, 184, 59] },   // 20m:  warm gold
+    { sec: 1800, hex: '#f7931a', rgb: [247, 147, 26] },   // 30m:  bitcoin orange
+    { sec: 2700, hex: '#e8643a', rgb: [232, 100, 58] },   // 45m:  vermilion
+    { sec: 3600, hex: '#d94f6b', rgb: [217, 79, 107] },   // 60m:  crimson-rose
+    { sec: 5400, hex: '#9b6de0', rgb: [155, 109, 224] }   // 90m+: amethyst
 ];
 
 function rgbToHex(r, g, b) {
@@ -153,7 +153,7 @@ export function waitColor(waitSec) {
 }
 
 // Horizontal linear gradient stepping smoothly through every wait milestone
-// from 0s (#00e676) up to waitSec (waitColor(waitSec)). Falls back to a solid
+// from 0s (#34b37a) up to waitSec (waitColor(waitSec)). Falls back to a solid
 // hex color if the span is narrow or createLinearGradient is unavailable.
 export function buildFlatlineGradient(ctx, x1, x2, waitSec) {
     var w = (typeof waitSec === 'number' && isFinite(waitSec)) ? Math.max(0, waitSec) : 0;
@@ -199,11 +199,11 @@ export function hexToRgb(hex) {
     }
     var m = hex.match(/(\d+)\D+(\d+)\D+(\d+)/);
     if (m) return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
-    return [0, 150, 255];
+    return [59, 150, 200];
 }
 
 export function lerpColor(a, b, t) {
-    var ar = hexToRgb(a || '#0096ff'), br = hexToRgb(b || '#0096ff');
+    var ar = hexToRgb(a || '#3b96c8'), br = hexToRgb(b || '#3b96c8');
     return rgbToHex(
         ar[0] + (br[0] - ar[0]) * t,
         ar[1] + (br[1] - ar[1]) * t,
@@ -220,14 +220,14 @@ export var UNKNOWN_INTERVAL_COLOR = '#64748b';
 // Fixed 8-band + pending fee rate to RGBA color prefix (close with opacity + ')')
 export function feeRateColor(feeRate) {
     if (feeRate == null || !isFinite(feeRate)) return PENDING_FEE_COLOR;
-    if (feeRate < 1)   return 'rgba(37, 99, 235, ';   // #2563eb cobalt blue (< 1 sat/vB)
-    if (feeRate < 2)   return 'rgba(56, 189, 248, ';  // #38bdf8 sky cyan (1-2 sat/vB)
-    if (feeRate < 5)   return 'rgba(0, 230, 118, ';   // #00e676 green (2-5 sat/vB)
-    if (feeRate < 15)  return 'rgba(247, 147, 26, ';  // #f7931a amber (5-15 sat/vB)
-    if (feeRate < 50)  return 'rgba(255, 87, 34, ';   // #ff5722 vermilion (15-50 sat/vB)
-    if (feeRate < 100) return 'rgba(225, 29, 72, ';   // #e11d48 crimson-rose (50-100 sat/vB)
-    if (feeRate < 300) return 'rgba(217, 70, 239, ';  // #d946ef electric fuchsia (100-300 sat/vB)
-    return 'rgba(139, 92, 246, ';                     // #8b5cf6 plasma violet (300+ sat/vB)
+    if (feeRate < 1)   return 'rgba(40, 100, 168, ';  // #2864a8 deep cobalt (< 1 sat/vB)
+    if (feeRate < 2)   return 'rgba(59, 150, 200, ';  // #3b96c8 cerulean (1-2 sat/vB)
+    if (feeRate < 5)   return 'rgba(52, 179, 122, ';  // #34b37a viridian (2-5 sat/vB)
+    if (feeRate < 15)  return 'rgba(229, 184, 59, ';  // #e5b83b warm gold (5-15 sat/vB)
+    if (feeRate < 50)  return 'rgba(247, 147, 26, ';  // #f7931a bitcoin orange (15-50 sat/vB)
+    if (feeRate < 100) return 'rgba(232, 100, 58, ';  // #e8643a vermilion (50-100 sat/vB)
+    if (feeRate < 300) return 'rgba(217, 79, 107, ';  // #d94f6b crimson-rose (100-300 sat/vB)
+    return 'rgba(155, 109, 224, ';                    // #9b6de0 amethyst (300+ sat/vB)
 }
 
 // Fixed 8-band + pending fee rate index (0..=8), matching Rust's
@@ -376,32 +376,32 @@ export function blipMatchesSpotlight(blip, spotBand, spotXray) {
 // Accent RGB colors matching `XRAY_PILL_META` in `heartbeat.rs` 1:1 (indices 0..=12).
 var XRAY_PILL_RGB = [
     [247, 147, 26],  // 0: RBF (#f7931a)
-    [56, 189, 248],  // 1: SegWit (#38bdf8)
+    [59, 150, 200],  // 1: SegWit (#3b96c8)
     [148, 163, 184], // 2: Legacy (#94a3b8)
-    [192, 132, 252], // 3: Taproot (#c084fc)
-    [45, 212, 191],  // 4: P2A (#2dd4bf)
-    [129, 140, 248], // 5: v3 / TRUC (#818cf8)
-    [251, 146, 60],  // 6: OP_RETURN (#fb923c)
-    [244, 114, 182], // 7: Runes (#f472b6)
-    [232, 121, 249], // 8: Inscriptions (#e879f9)
-    [250, 204, 21],  // 9: Multisig (#facc15)
-    [255, 215, 0],   // 10: Notables (#ffd700)
-    [34, 211, 238],  // 11: Packages (#22d3ee)
-    [52, 211, 153]   // 12: CoinJoin (#34d399)
+    [155, 109, 224], // 3: Taproot (#9b6de0)
+    [45, 174, 168],  // 4: P2A (#2daea8)
+    [120, 143, 212], // 5: v3 / TRUC (#788fd4)
+    [232, 100, 58],  // 6: OP_RETURN (#e8643a)
+    [217, 99, 99],   // 7: Runes (#d96363)
+    [209, 107, 156], // 8: Inscriptions (#d16b9c)
+    [229, 184, 59],  // 9: Multisig (#e5b83b)
+    [237, 196, 116], // 10: Notables (#edc474)
+    [91, 160, 207],  // 11: Packages (#5ba0cf)
+    [52, 179, 122]   // 12: CoinJoin (#34b37a)
 ];
 
 // Accent RGB colors matching `XRAY_NOTABLE_SUB_META` in `heartbeat.rs` 1:1 (bits 16..=25).
 var XRAY_NOTABLE_SUB_RGB = [
-    [45, 212, 191],  // 16: PQ Script (#2dd4bf)
-    [129, 140, 248], // 17: Tapscript VM (#818cf8)
-    [34, 211, 238],  // 18: New Script (#22d3ee)
-    [255, 215, 0],   // 19: Whale (#ffd700)
-    [251, 191, 36],  // 20: Dormant (#fbbf24)
-    [255, 68, 68],   // 21: Fee Outlier (#ff4444)
-    [168, 85, 247],  // 22: Consolidation (#a855f7)
-    [0, 210, 255],   // 23: Fan-out (#00d2ff)
-    [255, 165, 0],   // 24: OP_RETURN Msg (#ffa500)
-    [255, 0, 200]    // 25: Large Inscription (#ff00c8)
+    [59, 150, 200],  // 16: PQ Script (#3b96c8)
+    [155, 109, 224], // 17: Tapscript VM (#9b6de0)
+    [45, 174, 168],  // 18: New Script (#2daea8)
+    [247, 147, 26],  // 19: Whale (#f7931a)
+    [229, 184, 59],  // 20: Dormant (#e5b83b)
+    [217, 99, 99],   // 21: Fee Outlier (#d96363)
+    [120, 143, 212], // 22: Consolidation (#788fd4)
+    [91, 160, 207],  // 23: Fan-out (#5ba0cf)
+    [232, 100, 58],  // 24: OP_RETURN Msg (#e8643a)
+    [209, 107, 156]  // 25: Large Inscription (#d16b9c)
 ];
 
 // Return `[r, g, b]` accent for the active X-Ray spotlight halo: exact notable
@@ -430,14 +430,14 @@ export function xraySpotlightAccent(xrayMask) {
 // Accent RGB colors matching `feeRateColor` bands (`0..=8`) for sparse fee-band halos.
 var FEE_BAND_RGB = [
     [148, 163, 184], // 0: pending
-    [59, 130, 246],  // 1: < 1 sat/vB
-    [56, 189, 248],  // 2: 1-2 sat/vB
-    [0, 230, 118],   // 3: 2-5 sat/vB
-    [247, 147, 26],  // 4: 5-15 sat/vB
-    [255, 87, 34],   // 5: 15-50 sat/vB
-    [225, 29, 72],   // 6: 50-100 sat/vB
-    [217, 70, 239],  // 7: 100-300 sat/vB
-    [139, 92, 246]   // 8: 300+ sat/vB
+    [40, 100, 168],  // 1: < 1 sat/vB (#2864a8)
+    [59, 150, 200],  // 2: 1-2 sat/vB (#3b96c8)
+    [52, 179, 122],  // 3: 2-5 sat/vB (#34b37a)
+    [229, 184, 59],  // 4: 5-15 sat/vB (#e5b83b)
+    [247, 147, 26],  // 5: 15-50 sat/vB (#f7931a)
+    [232, 100, 58],  // 6: 50-100 sat/vB (#e8643a)
+    [217, 79, 107],  // 7: 100-300 sat/vB (#d94f6b)
+    [155, 109, 224]  // 8: 300+ sat/vB (#9b6de0)
 ];
 
 export function feeBandAccent(band) {

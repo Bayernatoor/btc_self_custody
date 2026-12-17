@@ -136,7 +136,7 @@ pub fn Chart(
 pub fn DataLoadError(#[prop(into)] on_retry: Callback<()>) -> impl IntoView {
     view! {
         <div class="flex flex-col items-center justify-center min-h-[200px] gap-4">
-            <p class="text-white/50 text-sm">"Failed to load data"</p>
+            <p class="text-white/75 text-sm">"Failed to load data"</p>
             <button
                 class="px-4 py-2 bg-white/10 hover:bg-white/20 text-white/70 rounded-lg text-sm font-medium cursor-pointer"
                 on:click=move |_| { on_retry.run(()); }
@@ -311,10 +311,10 @@ pub fn ChartCard(
                         </a>
                     </h3>
                     <div class="flex items-center gap-1.5 mt-0.5">
-                        <p class="text-sm text-white/50 text-pretty">{move || description.get()}</p>
+                        <p class="text-sm text-white/85 text-pretty">{move || description.get()}</p>
                         {about.map(|_| view! {
                             <button
-                                class="text-white/30 hover:text-[#f7931a] transition-colors cursor-pointer shrink-0"
+                                class="text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer shrink-0"
                                 title="How to read this chart"
                                 on:click=move |_| set_info_open.update(|v| *v = !*v)
                             >
@@ -475,7 +475,7 @@ pub fn ChartCard(
                                     </svg>
                                 </div>
                             </div>
-                            <span class="text-xs text-white/30">"Loading chart data..."</span>
+                            <span class="text-xs text-white/70">"Loading chart data..."</span>
                         </div>
                     </div>
                 </Show>

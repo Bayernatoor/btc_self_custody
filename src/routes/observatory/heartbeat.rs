@@ -422,12 +422,12 @@ pub fn HeartbeatPage() -> impl IntoView {
     // Signals for vital signs display
     let (hr_display, set_hr_display) = signal("--:--".to_string());
     let (hr_label, set_hr_label) = signal("Waiting...".to_string());
-    let (hr_color, set_hr_color) = signal("#00e676".to_string());
+    let (hr_color, set_hr_color) = signal("#6eaa8b".to_string());
     let (hr_subtitle, set_hr_subtitle) = signal(String::new());
 
     let (bp_display, set_bp_display) = signal("-- / --".to_string());
     let (bp_label, set_bp_label) = signal("Waiting...".to_string());
-    let (bp_color, set_bp_color) = signal("#00e676".to_string());
+    let (bp_color, set_bp_color) = signal("#6eaa8b".to_string());
 
     // Single source of truth for node-aggregate mempool totals, shared by the
     // bottom info bar and the Temperature tile so they can never disagree.
@@ -438,12 +438,12 @@ pub fn HeartbeatPage() -> impl IntoView {
     let temp_display = Signal::derive(move || mempool_summary.get().tile_vmb);
     let temp_label =
         Signal::derive(move || mempool_summary.get().tile_tx_label);
-    let (temp_color, set_temp_color) = signal("#00e676".to_string());
+    let (temp_color, set_temp_color) = signal("#6eaa8b".to_string());
     let (temp_subtitle, set_temp_subtitle) = signal(String::new());
 
     let (immune_display, set_immune_display) = signal("-- EH/s".to_string());
     let (immune_label, set_immune_label) = signal("Waiting...".to_string());
-    let (immune_color, set_immune_color) = signal("#00e676".to_string());
+    let (immune_color, set_immune_color) = signal("#6eaa8b".to_string());
 
     // Period start `(epoch_start_height, timestamp)` for Heart Rate calculation.
     // Tagging with `epoch_start_height` prevents mixing a prior epoch's timestamp
@@ -725,9 +725,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                     set_hr_subtitle
                         .set(format!("{:.0}% of target rate", bpm * 100.0));
                     let (label, color) = if bpm < BRADYCARDIA_THRESHOLD {
-                        ("Bradycardia", "#42a5f5")
+                        ("Bradycardia", "#6897b8")
                     } else if bpm <= TACHYCARDIA_THRESHOLD {
-                        ("Normal", "#00e676")
+                        ("Normal", "#6eaa8b")
                     } else {
                         ("Tachycardia", "#f7931a")
                     };
@@ -1183,17 +1183,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 </span>
                                 <span class="text-[11px] sm:text-xs font-medium text-white/65">{status_label}</span>
                             </div>
-                            <span class="text-xs sm:text-sm text-[#00e676] font-mono font-semibold tabular-nums">{block_height}</span>
+                            <span class="text-xs sm:text-sm text-safe-text font-mono font-semibold tabular-nums">{block_height}</span>
                         </div>
                         // Mobile/tablet timer + fullscreen sits right of status on row 1
-                        <div class="flex lg:hidden items-center gap-2 text-[11px] sm:text-xs text-[#00e676]">
+                        <div class="flex lg:hidden items-center gap-2 text-[11px] sm:text-xs text-safe-text">
                             <span class="truncate">
                                 <span class="hidden sm:inline text-white/55">"Last block: "</span>
                                 <span class="font-mono tabular-nums">{time_since}</span>
                             </span>
                             <button
                                 id="heartbeat-fullscreen-btn-mobile"
-                                class="text-white/40 hover:text-[#00e676] transition-colors cursor-pointer hidden"
+                                class="text-white/40 hover:text-safe-text transition-colors cursor-pointer hidden"
                                 title="Toggle fullscreen"
                                 on:click=move |_| {
                                     #[cfg(feature = "hydrate")]
@@ -1225,7 +1225,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 spellcheck="false"
                                 placeholder="Search txid, #height, or block hash..."
                                 aria-label="Search transaction ID, block height, or block hash"
-                                class="w-full pl-2.5 pr-7 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-mono text-white/90 placeholder-white/40 placeholder:font-sans focus:border-[#00e676]/60 focus:bg-white/[0.09] focus:outline-none transition-colors"
+                                class="w-full pl-2.5 pr-7 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-mono text-white/90 placeholder-white/40 placeholder:font-sans focus:border-safe/60 focus:bg-white/[0.09] focus:outline-none transition-colors"
                                 prop:value=move || search_query.get()
                                 on:input=move |ev| {
                                     set_search_query.set(event_target_value(&ev));
@@ -1269,7 +1269,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             type="button"
                             aria-label="Search"
                             title="Search transaction or block"
-                            class="inline-flex items-center justify-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-[#00e676]/15 hover:bg-[#00e676]/25 border border-[#00e676]/40 text-xs font-semibold text-[#00e676] transition-colors cursor-pointer shrink-0"
+                            class="inline-flex items-center justify-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/30 text-xs font-semibold text-safe-text transition-colors cursor-pointer shrink-0"
                             on:click=move |_| {
                                 #[cfg(feature = "hydrate")]
                                 {
@@ -1306,7 +1306,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     </div>
 
                     // Desktop-only timer + fullscreen (right on lg+)
-                    <div class="hidden lg:flex items-center gap-2.5 text-xs lg:text-sm text-[#00e676] shrink-0">
+                    <div class="hidden lg:flex items-center gap-2.5 text-xs lg:text-sm text-safe-text shrink-0">
                         <span class="truncate">
                             <span class="text-white/75">"Last block: "</span>
                             <span class="font-mono tabular-nums">{time_since}</span>
@@ -1314,7 +1314,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         // Fullscreen toggle: hidden on iOS where the API isn't supported
                         <button
                             id="heartbeat-fullscreen-btn"
-                            class="text-white/40 hover:text-[#00e676] transition-colors cursor-pointer hidden"
+                            class="text-white/40 hover:text-safe-text transition-colors cursor-pointer hidden"
                             title="Toggle fullscreen"
                             on:click=move |_| {
                                 #[cfg(feature = "hydrate")]
@@ -1340,9 +1340,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                     {move || {
                         search_feedback.get().map(|(is_err, msg)| {
                             let bar_class = if is_err {
-                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-[#f44336]/25 bg-[#f44336]/10 text-[11px] text-[#ff8a80]"
+                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-alert-tint/25 bg-alert-tint/10 text-[11px] text-alert-text"
                             } else {
-                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-[#00e676]/20 bg-[#00e676]/10 text-[11px] text-[#00e676]"
+                                "flex items-center justify-between gap-2 px-3 py-1 border-b border-safe-tint/25 bg-safe-tint/10 text-[11px] text-safe-text"
                             };
                             let title_msg = msg.clone();
                             view! {
@@ -1388,11 +1388,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                             view! {
                                 <div
                                     id="heartbeat-pending-block-banner"
-                                    class="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#0a1929]/95 border border-[#38bdf8]/40 shadow-lg backdrop-blur-md text-xs text-[#bae6fd] tabular-nums whitespace-nowrap max-w-[calc(100%-1.5rem)]"
+                                    class="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#0a1929]/95 border border-info-tint/35 shadow-lg backdrop-blur-md text-xs text-info-text tabular-nums whitespace-nowrap max-w-[calc(100%-1.5rem)]"
                                 >
                                     <span class="relative flex h-2 w-2 shrink-0">
-                                        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#38bdf8] opacity-75"></span>
-                                        <span class="relative inline-flex rounded-full h-2 w-2 bg-[#38bdf8]"></span>
+                                        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-info opacity-75"></span>
+                                        <span class="relative inline-flex rounded-full h-2 w-2 bg-info"></span>
                                     </span>
                                     <span class="truncate">
                                         {move || {
@@ -1409,7 +1409,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             view! {
                                                 <button
                                                     type="button"
-                                                    class="px-2 py-0.5 rounded-md bg-[#38bdf8]/15 hover:bg-[#38bdf8]/30 border border-[#38bdf8]/45 text-[11px] font-semibold text-[#38bdf8] cursor-pointer transition-colors shrink-0"
+                                                    class="px-2 py-0.5 rounded-md bg-info-tint/15 hover:bg-info-tint/25 border border-info-tint/35 text-[11px] font-semibold text-info-text cursor-pointer transition-colors shrink-0"
                                                     on:click=move |_| {
                                                         #[cfg(feature = "hydrate")]
                                                         {
@@ -1496,7 +1496,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         </button>
                                         <button
                                             type="button"
-                                            class="px-2.5 py-0.5 rounded-md bg-[#00e676]/20 hover:bg-[#00e676]/30 border border-[#00e676]/55 text-[11px] font-semibold text-[#00e676] cursor-pointer transition-colors"
+                                            class="px-2.5 py-0.5 rounded-md bg-safe-tint/15 hover:bg-safe-tint/25 border border-safe-tint/35 text-[11px] font-semibold text-safe-text cursor-pointer transition-colors"
                                             on:click=move |_| {
                                                 #[cfg(feature = "hydrate")]
                                                 {
@@ -1697,8 +1697,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                                                 {match status_for_badge {
                                                     PinnedTxStatus::Unconfirmed => view! {
-                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#fbbf24]/12 border border-[#fbbf24]/45 text-[#fbbf24] shrink-0">
-                                                            <span class="w-1.5 h-1.5 rounded-full bg-[#fbbf24]"></span>
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-caution-tint/10 border border-caution-tint/25 text-caution-text shrink-0">
+                                                            <span class="w-1.5 h-1.5 rounded-full bg-caution"></span>
                                                             "IN MEMPOOL"
                                                         </span>
                                                     }.into_any(),
@@ -1712,8 +1712,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             "CONFIRMED".to_string()
                                                         };
                                                         view! {
-                                                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#4ade80]/12 border border-[#4ade80]/45 text-[#4ade80] shrink-0">
-                                                                <span class="w-1.5 h-1.5 rounded-full bg-[#4ade80]"></span>
+                                                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-safe-tint/10 border border-safe-tint/25 text-safe-text shrink-0">
+                                                                <span class="w-1.5 h-1.5 rounded-full bg-safe"></span>
                                                                 {badge_text}
                                                             </span>
                                                         }.into_any()
@@ -1725,7 +1725,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         </span>
                                                     }.into_any(),
                                                     PinnedTxStatus::Removed => view! {
-                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-[#f44336]/15 border border-[#f44336]/35 text-[#ff8a80] shrink-0">
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider bg-alert-tint/10 border border-alert-tint/25 text-alert-text shrink-0">
                                                             "REMOVED"
                                                         </span>
                                                     }.into_any(),
@@ -1754,7 +1754,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     <span class="font-mono text-[11px] sm:text-xs xl:text-[13px] 2xl:text-sm font-semibold truncate">{txid_short}</span>
                                                     {move || if copied_txid.get() {
                                                         view! {
-                                                            <span class="text-[10px] text-[#00e676] font-semibold shrink-0">"Copied"</span>
+                                                            <span class="text-[10px] text-safe-text font-semibold shrink-0">"Copied"</span>
                                                         }.into_any()
                                                     } else {
                                                         view! {
@@ -1828,17 +1828,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         let (badge_txt, badge_cls) = if tpl.seen_count <= 1 {
                                                             (
                                                                 format!("{short} \u{00b7} 1\u{00d7} NEW"),
-                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 hover:brightness-125 transition-all",
+                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-safe-tint/10 text-safe-text border border-safe-tint/25 hover:brightness-125 transition-all",
                                                             )
                                                         } else if tpl.seen_count <= 5 {
                                                             (
                                                                 format!("{short} \u{00b7} {}\u{00d7} RARE", super::helpers::format_number(tpl.seen_count)),
-                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/45 hover:brightness-125 transition-all",
+                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-caution-tint/10 text-caution-text border border-caution-tint/25 hover:brightness-125 transition-all",
                                                             )
                                                         } else {
                                                             (
                                                                 format!("{short} \u{00b7} {}\u{00d7}", super::helpers::format_number(tpl.seen_count)),
-                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-white/[0.06] text-white/80 border border-white/15 hover:border-cyan-400/45 hover:text-cyan-200 transition-all",
+                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-white/[0.06] text-white/80 border border-white/15 hover:border-info-tint/45 hover:text-info-text transition-all",
                                                             )
                                                         };
                                                         let tip = match tpl.first_seen_height {
@@ -1867,7 +1867,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     None if is_novel_script => Some(view! {
                                                         <span
                                                             data-tip="Rare or first-seen structural script template"
-                                                            class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide bg-emerald-500/20 text-emerald-200 border border-emerald-400/45"
+                                                            class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide bg-safe-tint/10 text-safe-text border border-safe-tint/25"
                                                         >
                                                             "NEW SCRIPT"
                                                         </span>
@@ -1891,7 +1891,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                     PinnedTxStatus::Unconfirmed => view! {
                                                         <button
                                                             type="button"
-                                                            class="px-2 py-0.5 rounded-md bg-[#00e676]/12 hover:bg-[#00e676]/22 border border-[#00e676]/35 text-[10px] sm:text-[11px] font-semibold text-[#00e676] cursor-pointer transition-colors"
+                                                            class="px-2 py-0.5 rounded-md bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/30 text-[10px] sm:text-[11px] font-semibold text-safe-text cursor-pointer transition-colors"
                                                             on:click=move |_| {
                                                                 let focused = hb_v2_focus_tx(&txid_locate);
                                                                 if !focused {
@@ -1965,7 +1965,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         <button
                                                             type="button"
                                                             title="Open full Transaction Anatomy inspector (scripts, witness, Raw Hex, audit)"
-                                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[10px] sm:text-[11px] font-medium text-[#f7931a] hover:text-[#ffb74d] cursor-pointer transition-colors"
+                                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[10px] sm:text-[11px] font-medium text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                                                             on:mouseenter=move |_| {
                                                                 super::components::schedule_tx_prefetch(&txid_prefetch);
                                                             }
@@ -2143,7 +2143,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 {overpay_badge.map(|(badge, tip)| view! {
                                                                     <span
                                                                         data-tip=tip
-                                                                        class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#fde047]/15 border border-[#fde047]/45 text-[#fde047] shrink-0 leading-none"
+                                                                        class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-caution-tint/15 border border-caution-tint/40 text-caution-text shrink-0 leading-none"
                                                                     >
                                                                         {badge}
                                                                     </span>
@@ -2238,13 +2238,13 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         </span>
                                                                     }.into_any(),
                                                                     None if matches!(deep_error_for_io, Some(DeepDetailError::Retrying)) => view! {
-                                                                        <span class="text-[11px] text-amber-300/90 animate-pulse">"Node busy..."</span>
+                                                                        <span class="text-[11px] text-caution-text animate-pulse">"Node busy..."</span>
                                                                     }.into_any(),
                                                                     None if deep_loading => view! {
                                                                         <span class="text-[11px] text-white/45 animate-pulse">"Loading..."</span>
                                                                     }.into_any(),
                                                                     None if matches!(deep_error_for_io, Some(DeepDetailError::NodeBusy)) => view! {
-                                                                        <span class="text-[11px] text-amber-300/85">"Node busy"</span>
+                                                                        <span class="text-[11px] text-caution-text">"Node busy"</span>
                                                                     }.into_any(),
                                                                     None => view! {
                                                                         <span class="text-white/50">"--"</span>
@@ -2307,7 +2307,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     </div>
                                                                     <button
                                                                         type="button"
-                                                                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-[11px] font-semibold text-[#fdba74] hover:text-white cursor-pointer transition-colors shrink-0"
+                                                                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-[11px] font-semibold text-[#f4a949] hover:text-white cursor-pointer transition-colors shrink-0"
                                                                         title="Open topological package DAG, sortable hop table, and JSON/CSV/DOT/Mermaid export"
                                                                         on:click=move |_| {
                                                                             if let Some(p) = pinned_tx.get_untracked() {
@@ -2336,7 +2336,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                             <span
                                                                                 tabindex="0"
                                                                                 data-tip="Child-Pays-For-Parent: a higher-fee descendant is lifting this transaction's effective fee rate."
-                                                                                class="text-emerald-300 font-semibold"
+                                                                                class="text-safe-text font-semibold"
                                                                             >
                                                                                 "\u{b7} CPFP boost"
                                                                             </span>
@@ -2345,7 +2345,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                             <span
                                                                                 tabindex="0"
                                                                                 data-tip="This transaction spends a lower-fee unconfirmed parent, pulling its combined ancestor fee rate down."
-                                                                                class="text-amber-300 font-semibold"
+                                                                                class="text-caution-text font-semibold"
                                                                             >
                                                                                 "\u{b7} Paying for parent"
                                                                             </span>
@@ -2353,7 +2353,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         {near_limit.then(|| view! {
                                                                             <span
                                                                                 tabindex="0"
-                                                                                class="font-mono text-[10px] text-amber-300 tabular-nums"
+                                                                                class="font-mono text-[10px] text-caution-text tabular-nums"
                                                                                 data-tip="Bitcoin Core's default mempool relay limit is 25 transactions or 101 kvB per ancestor/descendant package."
                                                                             >
                                                                                 {format!("\u{b7} {peak_count}/25 limit")}
@@ -2382,7 +2382,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 <button
                                                                                     type="button"
                                                                                     title=format!("Pin parent transaction {ptx}")
-                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/12 hover:bg-sky-500/25 border border-sky-400/35 font-mono text-[10px] text-sky-200 hover:text-white cursor-pointer transition-colors"
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info-tint/10 hover:bg-info-tint/20 border border-info-tint/25 font-mono text-[10px] text-info-text hover:text-white cursor-pointer transition-colors"
                                                                                     on:click=move |_| {
                                                                                         #[cfg(feature = "hydrate")]
                                                                                         {
@@ -2395,7 +2395,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                         let _ = &target;
                                                                                     }
                                                                                 >
-                                                                                    <svg class="w-3 h-3 text-sky-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                    <svg class="w-3 h-3 text-info-text shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                                                                         <path d="M12 19V5m-6 6 6-6 6 6"/>
                                                                                     </svg>
                                                                                     <span>{short}</span>
@@ -2409,7 +2409,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 <button
                                                                                     type="button"
                                                                                     title=format!("Pin child transaction {ctx}")
-                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/12 hover:bg-emerald-500/25 border border-emerald-400/35 font-mono text-[10px] text-emerald-200 hover:text-white cursor-pointer transition-colors"
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/25 font-mono text-[10px] text-safe-text hover:text-white cursor-pointer transition-colors"
                                                                                     on:click=move |_| {
                                                                                         #[cfg(feature = "hydrate")]
                                                                                         {
@@ -2422,7 +2422,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                         let _ = &target;
                                                                                     }
                                                                                 >
-                                                                                    <svg class="w-3 h-3 text-emerald-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                    <svg class="w-3 h-3 text-safe-text shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                                                                         <path d="M12 5v14m-6-6 6 6 6-6"/>
                                                                                     </svg>
                                                                                     <span>{short}</span>
@@ -2464,7 +2464,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         {format!("RBF ({total_hops} versions)")}
                                                                     </span>
                                                                     {bump_badge.map(|b| view! {
-                                                                        <span class="font-mono text-[#fdba74] font-semibold tabular-nums">{b}</span>
+                                                                        <span class="font-mono text-[#f4a949] font-semibold tabular-nums">{b}</span>
                                                                     })}
                                                                 </div>
                                                                 <div class="space-y-1 max-h-20 xl:max-h-36 2xl:max-h-44 overflow-y-auto">
@@ -2502,7 +2502,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         let chip_cls = if !is_last {
                                                                             "text-[9px] text-white/45"
                                                                         } else if final_status_for_rows == "confirmed" || final_status_for_rows == "unconfirmed" {
-                                                                            "text-[9px] text-[#00e676] font-semibold"
+                                                                            "text-[9px] text-safe-text font-semibold"
                                                                         } else {
                                                                             "text-[9px] text-[#f7931a]"
                                                                         };
@@ -2547,7 +2547,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         let top_div = if has_lineage || has_rbf { "pt-2 border-t border-white/[0.07] space-y-1" } else { "space-y-1" };
                                                         view! {
                                                             <div class=top_div>
-                                                                <div class="text-[10px] text-[#ffa500] uppercase tracking-wider font-semibold">"OP_RETURN"</div>
+                                                                <div class="text-[10px] text-caution-text uppercase tracking-wider font-semibold">"OP_RETURN"</div>
                                                                 <p class="font-mono text-[11px] text-white/85 break-words line-clamp-3 xl:line-clamp-4 2xl:line-clamp-5 whitespace-pre-wrap">{msg}</p>
                                                             </div>
                                                         }
@@ -2580,16 +2580,16 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             "flex flex-wrap items-center justify-between gap-2"
                                                         };
                                                         let cue_cls = if is_retrying {
-                                                            "text-[11px] text-amber-300/90 animate-pulse"
+                                                            "text-[11px] text-caution-text animate-pulse"
                                                         } else {
-                                                            "text-[11px] text-amber-300/85"
+                                                            "text-[11px] text-caution-text"
                                                         };
                                                         view! {
                                                             <div class=top_div>
                                                                 <span class=cue_cls>{cue_text}</span>
                                                                 <button
                                                                     type="button"
-                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[10px] font-semibold text-amber-200 hover:text-white cursor-pointer transition-colors shrink-0"
+                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-caution-tint/10 hover:bg-caution-tint/20 border border-caution-tint/25 text-[10px] font-semibold text-caution-text hover:text-white cursor-pointer transition-colors shrink-0"
                                                                     on:click=move |_| {
                                                                         #[cfg(feature = "hydrate")]
                                                                         {
@@ -2787,7 +2787,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                             {move || {
                                                                                                 if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
                                                                                                     view! {
-                                                                                                        <span class="font-sans text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
+                                                                                                        <span class="font-sans text-[9px] font-semibold text-safe-text shrink-0">"Copied"</span>
                                                                                                     }.into_any()
                                                                                                 } else {
                                                                                                     view! {
@@ -2817,7 +2817,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     view! {
                                                                         <button
                                                                             type="button"
-                                                                            class="text-[10px] text-[#f7931a] hover:text-[#ffb74d] pt-0.5 cursor-pointer text-left transition-colors"
+                                                                            class="text-[10px] text-[#f7931a] hover:text-[#f4a949] pt-0.5 cursor-pointer text-left transition-colors"
                                                                             on:click=move |_| super::components::show_tx_detail(&tid)
                                                                         >
                                                                             {format!("+ {} more inputs (Inspect \u{2192})", super::helpers::format_number(extra_in))}
@@ -2885,7 +2885,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                             {move || {
                                                                                                 if copied_io.get().as_deref() == Some(row_key_view.as_str()) {
                                                                                                     view! {
-                                                                                                        <span class="font-sans text-[9px] font-semibold text-[#00e676] shrink-0">"Copied"</span>
+                                                                                                        <span class="font-sans text-[9px] font-semibold text-safe-text shrink-0">"Copied"</span>
                                                                                                     }.into_any()
                                                                                                 } else {
                                                                                                     view! {
@@ -2915,7 +2915,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     view! {
                                                                         <button
                                                                             type="button"
-                                                                            class="text-[10px] text-[#f7931a] hover:text-[#ffb74d] pt-0.5 cursor-pointer text-left transition-colors"
+                                                                            class="text-[10px] text-[#f7931a] hover:text-[#f4a949] pt-0.5 cursor-pointer text-left transition-colors"
                                                                             on:click=move |_| super::components::show_tx_detail(&tid)
                                                                         >
                                                                             {format!("+ {} more outputs (Inspect \u{2192})", super::helpers::format_number(extra_out))}
@@ -2938,7 +2938,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     <Show when=move || loading.get()>
                         <div class="absolute inset-0 flex flex-col items-center justify-center bg-[#0d2137]/95 z-10">
                             <svg
-                                class="w-16 h-10 text-[#00e676] animate-pulse drop-shadow-[0_0_10px_rgba(0,230,118,0.55)]"
+                                class="w-16 h-10 text-safe animate-pulse drop-shadow-[0_0_10px_rgba(110,170,139,0.45)]"
                                 viewBox="0 0 64 36"
                                 fill="none"
                                 stroke="currentColor"
@@ -3034,15 +3034,15 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // - <lg: 1 clean single-row control strip + slim mempool/fee strip below
                 <div class="relative z-30 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 border-t border-white/10 bg-[#0a1929]/65">
                     // Mempool total + prominent live 60s tx/s badge (left on lg+, wraps cleanly on narrow phones)
-                    <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-[#00e676] min-w-0">
+                    <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-safe-text min-w-0">
                         <span class="whitespace-nowrap inline-flex items-center gap-1.5 sm:gap-2">
                             <span class="font-mono tabular-nums">{mempool_display}</span>
                             {move || format_arrival_rate(arrival_rate.get()).map(|rate_str| view! {
                                 <span
-                                    class="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#38bdf8]/15 border border-[#38bdf8]/45 text-[11px] sm:text-xs lg:text-sm font-mono font-bold tabular-nums text-[#7dd3fc] shadow-sm"
+                                    class="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-md bg-info-tint/10 border border-info-tint/30 text-[11px] sm:text-xs lg:text-sm font-mono font-bold tabular-nums text-info-text shadow-sm"
                                     data-tip="Rolling 60-second live mempool admission rate observed by my node."
                                 >
-                                    <span class="w-1.5 h-1.5 rounded-full bg-[#38bdf8] animate-pulse shrink-0"></span>
+                                    <span class="w-1.5 h-1.5 rounded-full bg-info animate-pulse shrink-0"></span>
                                     <span>{rate_str}</span>
                                 </span>
                             })}
@@ -3159,8 +3159,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                             <div class="flex items-center gap-1">
                                 <button id="heartbeat-btn-live" aria-label="Follow the live head" onclick="handleControlClick('live')"
                                     class="group relative flex items-center gap-1 h-7 px-2 sm:px-2.5 shrink-0 rounded-md border text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer transition-all"
-                                    style="color:#00e676;background:rgba(0,230,118,0.12);border-color:rgba(0,230,118,0.4)">
-                                    <span id="heartbeat-live-dot" class="w-1.5 h-1.5 rounded-full" style="background:#00e676"></span>
+                                    style="color:#9fd0b6;background:rgba(140,196,166,0.12);border-color:rgba(140,196,166,0.35)">
+                                    <span id="heartbeat-live-dot" class="w-1.5 h-1.5 rounded-full" style="background:#6eaa8b"></span>
                                     "LIVE"
                                     <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-normal tracking-normal text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Follow live head (L)"</span>
                                 </button>
@@ -3182,7 +3182,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     title="Block sound on (M)"
                                     onclick="handleControlClick('sound')"
                                     class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center"
-                                    style="color:#00e676;background:rgba(0,230,118,0.14)"
+                                    style="color:#9fd0b6;background:rgba(140,196,166,0.14)"
                                 >
                                     <svg id="heartbeat-sound-off-svg" class="w-3.5 h-3.5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6m0-6l6 6"/>
@@ -3219,7 +3219,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     </div>
 
                     // Desktop next-block fee (right on lg+)
-                    <span class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-[#00e676]">
+                    <span class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-safe-text">
                         <span class="text-white/75">"Next block: "</span>
                         <span class="font-mono tabular-nums">{fee_display}</span>
                     </span>
@@ -3264,7 +3264,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             >
                                 <span>"X-Ray"</span>
                                 {move || (spotlight_xray.get() != 0).then(|| view! {
-                                    <span class="w-1.5 h-1.5 rounded-full bg-[#38bdf8] shrink-0"></span>
+                                    <span class="w-1.5 h-1.5 rounded-full bg-info shrink-0"></span>
                                 })}
                             </button>
                         </div>
@@ -3319,7 +3319,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         None
                                     }
                                 })
-                                .unwrap_or("#38bdf8");
+                                .unwrap_or("#6897b8");
                             let step_action = move |dir: i32| {
                                 #[cfg(feature = "hydrate")]
                                 if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
@@ -3567,19 +3567,19 @@ pub fn HeartbeatPage() -> impl IntoView {
                         (
                             0u32,
                             "All",
-                            "#22d3ee",
+                            "#7aa8c8",
                             "All unconfirmed parent/child packages (ancestorcount > 1 or descendantcount > 1).",
                         ),
                         (
                             XRAY_PKG_BIT_1P1C,
                             "1P1C (0-fee)",
-                            "#22d3ee",
+                            "#6897b8",
                             "BIP-331 0-fee 1-parent-1-child rescues: a 0-sat parent sponsored by a paying child (both v3/TRUC and v2).",
                         ),
                         (
                             XRAY_PKG_BIT_CPFP,
                             "CPFP Boost",
-                            "#34d399",
+                            "#6eaa8b",
                             "Non-zero-fee CPFP fee-bump rescues where a child lifts the effective package fee rate by at least 1.5x and +1 sat/vB.",
                         ),
                         (
@@ -3688,7 +3688,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }
                         style=move || {
                             if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
-                                "border-color:#ffd700;background:#ffd70024;color:#ffffff"
+                                "border-color:#e8be7d;background:#e8be7d24;color:#ffffff"
                             } else {
                                 ""
                             }
@@ -3709,7 +3709,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     >
                         <span
                             class="w-1.5 h-1.5 rounded-full shrink-0"
-                            style="background-color:#ffd700"
+                            style="background-color:#e8be7d"
                         ></span>
                         <span>"All"</span>
                         <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
@@ -3838,7 +3838,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         type="range"
                         id="rhythm-strip-slider"
                         min="0" max="143" value="143"
-                        class="w-full h-1 accent-[#00e676] cursor-pointer"
+                        class="w-full h-1 accent-safe cursor-pointer"
                         style="opacity: 0.75"
                     />
                     <div id="rhythm-strip-detail" class="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 mt-1.5 min-h-[20px] text-xs font-mono text-white/85 tabular-nums">
@@ -3918,16 +3918,16 @@ pub fn HeartbeatPage() -> impl IntoView {
                 <div class="space-y-1.5">
                     <div
                         class="h-2.5 w-full rounded-full border border-white/10"
-                        style="background: linear-gradient(to right, #00e676 0%, #38bdf8 17%, #facc15 33%, #f97316 50%, #ff4500 67%, #dc2626 83%, #c026d3 100%)"
+                        style="background: linear-gradient(to right, #34b37a 0%, #7ec259 17%, #e5b83b 33%, #f7931a 50%, #e8643a 67%, #d94f6b 83%, #9b6de0 100%)"
                     ></div>
                     <div class="grid grid-cols-7 gap-0.5 text-center text-[10px] sm:text-xs font-mono text-white/90 tabular-nums">
-                        <span class="text-[#00e676]">"0\u{2013}5m"</span>
-                        <span class="text-[#38bdf8]">"10m"</span>
-                        <span class="text-[#facc15]">"20m"</span>
-                        <span class="text-[#f97316]">"30m"</span>
-                        <span class="text-[#ff6a33]">"45m"</span>
-                        <span class="text-[#f87171]">"60m"</span>
-                        <span class="text-[#e879f9]">"90m+"</span>
+                        <span class="text-safe-text">"0\u{2013}5m"</span>
+                        <span class="text-[#9ad47b]">"10m"</span>
+                        <span class="text-caution-text">"20m"</span>
+                        <span class="text-[#f7931a]">"30m"</span>
+                        <span class="text-[#e8643a]">"45m"</span>
+                        <span class="text-alert-text">"60m"</span>
+                        <span class="text-[#b794f4]">"90m+"</span>
                     </div>
                 </div>
                 <p class="text-xs text-white/80 leading-relaxed">
@@ -4189,7 +4189,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 </span>
                                 <a
                                     href="/observatory/archives"
-                                    class="text-[#f7931a] hover:text-[#ffb347] font-medium transition-colors"
+                                    class="text-[#f7931a] hover:text-[#f4a949] font-medium transition-colors"
                                 >
                                     "Browse full stories in The Archives \u{2192}"
                                 </a>
@@ -4287,14 +4287,14 @@ fn VitalTile(
 /// `heartbeat_sync::fee_band_index` (`0..=8`).
 const FEE_BAND_META: [(&str, &str); FEE_BAND_COUNT] = [
     ("Pending", "#64748b"),
-    ("< 1", "#2563eb"),
-    ("1\u{2013}2", "#38bdf8"),
-    ("2\u{2013}5", "#00e676"),
-    ("5\u{2013}15", "#f7931a"),
-    ("15\u{2013}50", "#ff5722"),
-    ("50\u{2013}100", "#e11d48"),
-    ("100\u{2013}300", "#d946ef"),
-    ("300+", "#8b5cf6"),
+    ("< 1", "#2864a8"),
+    ("1\u{2013}2", "#3b96c8"),
+    ("2\u{2013}5", "#34b37a"),
+    ("5\u{2013}15", "#e5b83b"),
+    ("15\u{2013}50", "#f7931a"),
+    ("50\u{2013}100", "#e8643a"),
+    ("100\u{2013}300", "#d94f6b"),
+    ("300+", "#9b6de0"),
 ];
 
 #[derive(Clone, Copy)]
@@ -4323,7 +4323,7 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
     },
     XRayPillMeta {
         label: "SegWit",
-        color: "#38bdf8",
+        color: "#3b96c8",
         denom: XRayDenominator::MetaKnown,
         description: "Segregated Witness transactions with witness data (wtxid != txid; 100% mempool coverage).",
     },
@@ -4335,61 +4335,61 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
     },
     XRayPillMeta {
         label: "Taproot",
-        color: "#c084fc",
+        color: "#9b6de0",
         denom: XRayDenominator::ScriptParsed,
         description: "Contains a Taproot P2TR output (OP_1 <32-byte key>), detected from live raw transactions.",
     },
     XRayPillMeta {
         label: "P2A",
-        color: "#2dd4bf",
+        color: "#2daea8",
         denom: XRayDenominator::ScriptParsed,
         description: "Pay-to-Anchor output (OP_1 0x4e73), Core 28 ephemeral anchor for fee-bumping.",
     },
     XRayPillMeta {
         label: "v3 / TRUC",
-        color: "#818cf8",
+        color: "#788fd4",
         denom: XRayDenominator::ScriptParsed,
         description: "Version 3 topologically restricted transactions (BIP-431).",
     },
     XRayPillMeta {
         label: "OP_RETURN",
-        color: "#fb923c",
+        color: "#e8643a",
         denom: XRayDenominator::ScriptParsed,
         description: "Contains an OP_RETURN (0x6a) provably unspendable data output.",
     },
     XRayPillMeta {
         label: "Runes",
-        color: "#f472b6",
+        color: "#d96363",
         denom: XRayDenominator::ScriptParsed,
         description: "Contains a Runes runestone (OP_RETURN OP_13 / 0x6a5d).",
     },
     XRayPillMeta {
         label: "Inscriptions",
-        color: "#e879f9",
+        color: "#d16b9c",
         denom: XRayDenominator::ScriptParsed,
         description: "Contains an Ordinals inscription envelope inside witness data.",
     },
     XRayPillMeta {
         label: "Multisig",
-        color: "#facc15",
+        color: "#e5b83b",
         denom: XRayDenominator::ScriptParsed,
         description: "Revealed multisig (P2WSH/P2SH spends, Tapscript CHECKSIGADD, or bare outputs).\n\nExcludes unspent P2SH/P2WSH outputs and Taproot MuSig2 keypath spends.",
     },
     XRayPillMeta {
         label: "Notables",
-        color: "#ffd700",
+        color: "#edc474",
         denom: XRayDenominator::Total,
         description: "Whales, PQ scripts, Tapscript VM verifiers, novel script templates, dormant coins, fee outliers, consolidations, fan-outs, OP_RETURN messages, and large inscriptions.\n\nTap to reveal individual notable type toggles.",
     },
     XRayPillMeta {
         label: "Packages",
-        color: "#22d3ee",
+        color: "#5ba0cf",
         denom: XRayDenominator::MetaKnown,
-        description: "Unconfirmed transactions in a multi-tx parent/child package or CPFP chain (100% mempool coverage from Core).\n\nZero-fee 1P1C package-relayed rescues show a cyan ring; click any brick to inspect its full lineage tree.",
+        description: "Unconfirmed transactions in a multi-tx parent/child package or CPFP chain (100% mempool coverage from Core).\n\nZero-fee 1P1C package-relayed rescues show a steel ring; click any brick to inspect its full lineage tree.",
     },
     XRayPillMeta {
         label: "CoinJoin",
-        color: "#34d399",
+        color: "#34b37a",
         denom: XRayDenominator::ScriptParsed,
         description: "Equal-output CoinJoin transactions (5+ inputs, balanced I/O ratio, no OP_RETURN or inscriptions, zero address reuse, and 5+ equal spendable outputs of at least 10,000 sats).",
     },
@@ -4408,61 +4408,61 @@ const XRAY_NOTABLE_SUB_META: [XRayNotableSubMeta; XRAY_NOTABLE_SUB_COUNT] = [
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_PQ,
         label: "PQ Script",
-        color: "#2dd4bf",
+        color: "#3b96c8",
         description: "Script-level post-quantum constructions (Grind-PQ P2WSH, PQB, and hash-based signatures).",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
         label: "Tapscript VM",
-        color: "#818cf8",
+        color: "#9b6de0",
         description: "Tapscript hash-ladder, BitVM2, and Winternitz ZK verifier spends.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_NOVEL_SCRIPT,
         label: "New Script",
-        color: "#22d3ee",
+        color: "#2daea8",
         description: "Rare or first-ever structural script templates with fewer than 5 prior sightings on chain.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_WHALE,
         label: "Whale",
-        color: "#ffd700",
+        color: "#f7931a",
         description: "High-value transactions exceeding the whale USD output threshold.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_DORMANT,
         label: "Dormant",
-        color: "#fbbf24",
+        color: "#e5b83b",
         description: "Ancient coins unmoved for 10+ years waking up in the mempool.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_FEE_OUTLIER,
         label: "Fee Outlier",
-        color: "#ff4444",
+        color: "#d96363",
         description: "Unusually high fee rate or absolute fee paid.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_CONSOLIDATION,
         label: "Consolidation",
-        color: "#a855f7",
+        color: "#788fd4",
         description: "Many inputs (>50) swept into few outputs.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_FAN_OUT,
         label: "Fan-out",
-        color: "#00d2ff",
+        color: "#5ba0cf",
         description: "Few inputs batched out to many outputs (>50).",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_OP_RETURN_MSG,
         label: "OP_RETURN Msg",
-        color: "#ffa500",
+        color: "#e8643a",
         description: "OP_RETURN payload containing readable ASCII text.",
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_LARGE_INSCRIPTION,
         label: "Large Inscription",
-        color: "#ff00c8",
+        color: "#d16b9c",
         description: "Ordinals inscription with over 100 KB of witness data.",
     },
 ];
@@ -4696,11 +4696,11 @@ fn format_mempool_ram(
     let usage_mb = (usage as f64 / 1_000_000.0).round() as u64;
     let max_mb = (max as f64 / 1_000_000.0).round() as u64;
     let color = if pct >= 90.0 {
-        "#f44336"
+        "#d47878"
     } else if pct >= 75.0 {
         "#f7931a"
     } else {
-        "#38bdf8"
+        "#6897b8"
     };
     // Bitcoin Core reports `mempoolminfee` in BTC/kvB (`* 1e5` -> sat/vB).
     let min_sat_vb = live.mempool.mempoolminfee * 100_000.0;
@@ -5011,33 +5011,33 @@ fn compute_network_pulse(
     let (headline, color) = if node_stale {
         ("Node Stale", "#f7931a")
     } else if pending_block_age.is_some_and(|age| age >= 2) {
-        ("Block Received", "#38bdf8")
+        ("Block Received", "#6897b8")
     } else if !mempool_available {
         if elapsed_secs >= 2700 {
-            ("Extended Drought", "#dc2626")
+            ("Extended Drought", "#d47878")
         } else if elapsed_secs >= 1500 {
-            ("Long Wait", "#f97316")
+            ("Long Wait", "#df7e48")
         } else {
             ("Awaiting telemetry", "#94a3b8")
         }
     } else if clean_next_fee >= 30.0 {
-        ("High Fees", "#dc2626")
+        ("High Fees", "#d47878")
     } else if mempool_vmb >= 100.0 || clean_next_fee >= 15.0 {
-        ("Congested", "#f97316")
+        ("Congested", "#df7e48")
     } else if elapsed_secs >= 2700 {
-        ("Extended Drought", "#c026d3")
+        ("Extended Drought", "#9d8ec4")
     } else if elapsed_secs >= 1500 {
-        ("Long Wait", "#f97316")
+        ("Long Wait", "#df7e48")
     } else if mempool_vmb >= 20.0 && clean_next_fee < 5.0 {
-        ("Backlog Building", "#38bdf8")
+        ("Backlog Building", "#6897b8")
     } else if clean_avg.is_some_and(|avg| avg < 420.0) {
-        ("Rapid Blocks", "#00e676")
+        ("Rapid Blocks", "#6eaa8b")
     } else if clean_avg.is_some_and(|avg| avg > 840.0) {
         ("Slow Cadence", "#f7931a")
     } else if mempool_vmb < 5.0 && clean_next_fee <= 2.0 {
-        ("Quiet", "#00e676")
+        ("Quiet", "#6eaa8b")
     } else {
-        ("Steady", "#00e676")
+        ("Steady", "#6eaa8b")
     };
 
     let tx_str = super::helpers::format_number(mempool_tx_count);
@@ -5166,13 +5166,13 @@ fn compute_blood_pressure(
         systolic.max(diastolic)
     };
     let (label, color) = if bp_avg < 10.0 {
-        ("Normal \u{00b7} Low fee pressure", "#00e676")
+        ("Normal \u{00b7} Low fee pressure", "#6eaa8b")
     } else if bp_avg < 30.0 {
         ("Elevated \u{00b7} Moderate fee pressure", "#f7931a")
     } else if bp_avg < 80.0 {
-        ("High \u{00b7} High fee pressure", "#ff5722")
+        ("High \u{00b7} High fee pressure", "#df7e48")
     } else {
-        ("Critical \u{00b7} Extreme fee pressure", "#f44336")
+        ("Critical \u{00b7} Extreme fee pressure", "#d47878")
     };
     (display, label.to_string(), color)
 }
@@ -5264,9 +5264,9 @@ fn format_queue_position(
     };
 
     let color = if q.est_blocks <= 1 {
-        "#00e676"
+        "#9fd0b6"
     } else if q.est_blocks <= 6 {
-        "#38bdf8"
+        "#a0c4de"
     } else if q.est_blocks <= 24 {
         "#f7931a"
     } else {
@@ -5436,7 +5436,7 @@ fn status_for(
 ) -> (&'static str, &'static str, &'static str) {
     match conn {
         "disconnected" => (
-            "#f44336",
+            "#d47878",
             "RECONNECTING",
             "The live connection to this site dropped and is retrying. The chart holds its last known state until it comes back.",
         ),
@@ -5454,7 +5454,7 @@ fn status_for(
             "The connection is fine, but the Bitcoin node behind it did not answer, so these figures are the last values it gave and may be out of date.",
         ),
         "syncing" => (
-            "#42a5f5",
+            "#6897b8",
             "SYNCING",
             "Syncing mempool snapshot from this site's Bitcoin node.",
         ),
@@ -5463,7 +5463,7 @@ fn status_for(
             "PARTIAL",
             "Live stream connected, but mempool coverage is currently partial while syncing with the node.",
         ),
-        _ => ("#00e676", "LIVE", "Live from this site's own Bitcoin node."),
+        _ => ("#6eaa8b", "LIVE", "Live from this site's own Bitcoin node."),
     }
 }
 
@@ -5602,7 +5602,7 @@ mod tests {
             "a live stream over a stale node read {label:?}, which tells a \
              reader the figures are current when they are not"
         );
-        assert_ne!(colour, "#00e676", "green is the all-clear colour");
+        assert_ne!(colour, "#6eaa8b", "sage is the all-clear colour");
         assert!(
             tip.contains("node"),
             "the explanation must name the node, or a reader cannot tell \
@@ -5614,7 +5614,7 @@ mod tests {
     #[test]
     fn live_means_both_the_stream_and_the_node_are_fine() {
         assert_eq!(status_for("live", false).1, "LIVE");
-        assert_eq!(status_for("live", false).0, "#00e676");
+        assert_eq!(status_for("live", false).0, "#6eaa8b");
     }
 
     /// A dropped stream outranks a stale node: with nothing arriving, the
@@ -5652,7 +5652,7 @@ mod tests {
     #[test]
     fn syncing_and_partial_status_precedence() {
         let (sync_col, sync_lbl, sync_tip) = status_for("syncing", false);
-        assert_eq!(sync_col, "#42a5f5");
+        assert_eq!(sync_col, "#6897b8");
         assert_eq!(sync_lbl, "SYNCING");
         assert!(sync_tip.contains("snapshot"));
         // Stale node outranks syncing and partial coverage.
@@ -5928,7 +5928,7 @@ mod tests {
             Some(4),
         );
         assert_eq!(pending.headline, "Block Received");
-        assert_eq!(pending.color, "#38bdf8");
+        assert_eq!(pending.color, "#6897b8");
         assert!(pending.summary.contains("4s ago"));
 
         let sub_grace = compute_network_pulse(
@@ -6048,7 +6048,7 @@ mod tests {
             None,
         );
         assert_eq!(unavail_drought.headline, "Extended Drought");
-        assert_eq!(unavail_drought.color, "#dc2626");
+        assert_eq!(unavail_drought.color, "#d47878");
 
         let unavail_wait = compute_network_pulse(
             false,
@@ -6062,7 +6062,7 @@ mod tests {
             None,
         );
         assert_eq!(unavail_wait.headline, "Long Wait");
-        assert_eq!(unavail_wait.color, "#f97316");
+        assert_eq!(unavail_wait.color, "#df7e48");
     }
 
     #[test]
@@ -6083,7 +6083,7 @@ mod tests {
             super::compute_blood_pressure(1.01, 1.01, 0.000001, true);
         assert_eq!(disp, "1.0 / 1.0");
         assert_eq!(label, "Normal \u{00b7} Low fee pressure");
-        assert_eq!(color, "#00e676");
+        assert_eq!(color, "#6eaa8b");
 
         // Elevated fee market: next block spikes while 6-block sits lower
         let (disp, label, color) =
@@ -6097,21 +6097,21 @@ mod tests {
             super::compute_blood_pressure(75.0, 45.0, 0.00002, true);
         assert_eq!(disp, "75.0 / 45.0");
         assert_eq!(label, "High \u{00b7} High fee pressure");
-        assert_eq!(color, "#ff5722");
+        assert_eq!(color, "#df7e48");
 
         // Critical fee pressure
         let (disp, label, color) =
             super::compute_blood_pressure(140.0, 95.0, 0.00015, true);
         assert_eq!(disp, "140.0 / 95.0");
         assert_eq!(label, "Critical \u{00b7} Extreme fee pressure");
-        assert_eq!(color, "#f44336");
+        assert_eq!(color, "#d47878");
 
         // Regtest / fresh node with no estimatesmartfee(6): falls back to mempoolminfee
         let (disp, label, color) =
             super::compute_blood_pressure(0.0, 0.0, 0.000001, true);
         assert_eq!(disp, "-- / 0.1");
         assert_eq!(label, "Normal \u{00b7} Low fee pressure");
-        assert_eq!(color, "#00e676");
+        assert_eq!(color, "#6eaa8b");
 
         // Both fee estimates & mempool unavailable
         let (disp, label, color) =
@@ -6177,7 +6177,7 @@ mod tests {
         });
         assert_eq!(p, "~Next block");
         assert_eq!(d, "Top of mempool \u{00b7} no higher-fee txs ahead");
-        assert_eq!(c, "#00e676");
+        assert_eq!(c, "#9fd0b6");
 
         let (p, d, c) = super::format_queue_position(QueuePosition {
             txs_ahead: 1,
@@ -6187,7 +6187,7 @@ mod tests {
         });
         assert_eq!(p, "~Next block");
         assert_eq!(d, "<0.01 vMB of higher-fee txs ahead (1 tx)");
-        assert_eq!(c, "#00e676");
+        assert_eq!(c, "#9fd0b6");
 
         let (_, d_many_un, _) = super::format_queue_position(QueuePosition {
             txs_ahead: 1,
@@ -6208,7 +6208,7 @@ mod tests {
         });
         assert_eq!(p, "~4 blocks");
         assert_eq!(d, "3.42 vMB of higher-fee txs ahead (4,200 txs)");
-        assert_eq!(c, "#38bdf8");
+        assert_eq!(c, "#a0c4de");
 
         let (p, d, c) = super::format_queue_position(QueuePosition {
             txs_ahead: 22_000,
@@ -6286,7 +6286,7 @@ mod tests {
         live.mempool.mempoolminfee = 0.00001;
         let m1 = super::format_mempool_ram(Some(&live)).unwrap();
         assert!((m1.pct - 55.333).abs() < 0.1);
-        assert_eq!(m1.color, "#38bdf8");
+        assert_eq!(m1.color, "#6897b8");
         assert_eq!(m1.caption, "RAM 166 / 300 MB (55%)");
 
         // Elevated RAM (>= 75%) and raised min fee (> 1.05 sat/vB)
@@ -6302,7 +6302,7 @@ mod tests {
         // Critical RAM (>= 90%)
         live.mempool.usage = 285_000_000;
         let m3 = super::format_mempool_ram(Some(&live)).unwrap();
-        assert_eq!(m3.color, "#f44336");
+        assert_eq!(m3.color, "#d47878");
 
         // X-Ray honest coverage note, pill formatting & combined spotlight label
         let mut xr = crate::stats::heartbeat_sync::XRaySummary {

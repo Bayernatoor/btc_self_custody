@@ -35,7 +35,7 @@ pub fn MethodologyPage() -> impl IntoView {
             description="Technical specification of how metrics are sourced from Bitcoin Core, parsed, classified, and aggregated"
         />
 
-        <div class="max-w-6xl mx-auto pb-16 space-y-6">
+        <div class="pb-16 space-y-6">
 
             // ── At-a-Glance Specification Strip ──────────────────
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">

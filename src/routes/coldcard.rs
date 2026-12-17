@@ -64,9 +64,9 @@ const SECTIONS: &[(&str, &str)] = &[
 
 fn bits_class(bits: f64) -> &'static str {
     if bits >= 128.0 {
-        "text-[#42d69a]"
+        "text-safe-text"
     } else if bits >= 100.0 {
-        "text-[#ffce6b]"
+        "text-caution-text"
     } else {
         "text-white/35"
     }
@@ -165,7 +165,7 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
 
             // ---------- header ----------
             <header class="mb-10">
-                <div class="font-title text-xs uppercase tracking-widest text-[#ffce6b] mb-2">
+                <div class="font-title text-xs uppercase tracking-widest text-caution-text mb-2">
                     "Security advisory"
                     <span class="text-white/35">{format!("  \u{00b7}  Updated {}", LAST_UPDATED)}</span>
                 </div>
@@ -232,7 +232,7 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
 
             // ---------- my position ----------
             <Section id="position" title="My position">
-                <div class="border-l-2 border-[#ffce6b] pl-4">
+                <div class="border-l-2 border-caution pl-4">
                     <p class="text-base text-white/80 leading-relaxed mb-3">
                         "If your seed was generated on a COLDCARD on firmware from March 2021 or later, move
                          your bitcoin to a new wallet with a new seed. That applies whether or not you rolled
@@ -264,12 +264,12 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
 
                 <div class="flex flex-col gap-4">
                     // right now
-                    <div class="bg-[#ffce6b]/[0.07] border border-[#ffce6b]/30 rounded-xl p-5">
-                        <div class="font-title text-xs uppercase tracking-widest text-[#ffce6b] mb-2">
+                    <div class="bg-caution-tint/[0.07] border border-caution-tint/30 rounded-xl p-5">
+                        <div class="font-title text-xs uppercase tracking-widest text-caution-text mb-2">
                             "Right now, today"
                         </div>
-                        {case_list(CASES_NOW, "bg-[#ffce6b]/15 text-[#ffce6b]")}
-                        <p class="text-sm text-[#ffce6b] mt-3">
+                        {case_list(CASES_NOW, "bg-caution-tint/15 text-caution-text")}
+                        <p class="text-sm text-caution-text mt-3">
                             "Find someone to help you if you need it, but do not wait."
                         </p>
                     </div>
@@ -301,7 +301,7 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
 
             // ---------- scams ----------
             <Section id="scams" title="Nobody legitimate will ask for your seed">
-                <div class="bg-[#ffce6b]/[0.07] border border-[#ffce6b]/30 rounded-xl p-5">
+                <div class="bg-caution-tint/[0.07] border border-caution-tint/30 rounded-xl p-5">
                     <p class="text-sm text-white/80 leading-relaxed mb-3">
                         "Incidents like this bring out people offering to help. Assume every unsolicited offer is
                          a thief. No support agent, no recovery service, no migration tool and no wallet developer
@@ -330,7 +330,7 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
             </Section>
 
             <Section id="address-reuse" title="Reused an address? Move now">
-                <div class="bg-[#ffce6b]/[0.07] border border-[#ffce6b]/30 rounded-xl p-5">
+                <div class="bg-caution-tint/[0.07] border border-caution-tint/30 rounded-xl p-5">
                     <p class="text-sm text-white/80 leading-relaxed">
                         "If you have received to the same address more than once, treat yourself as the most
                          urgent case whichever of the three groups above describes you. Address reuse hands an

@@ -342,11 +342,11 @@ window.initHeartbeat = function(canvasId) {
             var dot = document.getElementById('heartbeat-live-dot');
             if (lb) {
                 if (isFollowing) {
-                    lb.style.color = '#00e676';
-                    lb.style.background = 'rgba(0,230,118,0.12)';
-                    lb.style.borderColor = 'rgba(0,230,118,0.4)';
+                    lb.style.color = '#7ed4ab';
+                    lb.style.background = 'rgba(60,179,124,0.12)';
+                    lb.style.borderColor = 'rgba(60,179,124,0.38)';
                     lb.style.opacity = '1';
-                    if (dot) dot.style.background = '#00e676';
+                    if (dot) dot.style.background = '#3cb37c';
                 } else {
                     lb.style.color = 'rgba(255,255,255,0.55)';
                     lb.style.background = 'rgba(255,255,255,0.05)';

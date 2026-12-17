@@ -29,7 +29,7 @@ pub fn mempool_gauge(usage: u64, max: u64) -> String {
             "axisLine": {
                 "lineStyle": {
                     "width": 12,
-                    "color": [[0.5, "#4ecdc4"], [0.8, "#f7931a"], [1, "#e74c3c"]]
+                    "color": [[0.5, "#34b37a"], [0.8, "#f7931a"], [1, "#d96363"]]
                 }
             },
             "pointer": { "width": 3, "length": "65%" },

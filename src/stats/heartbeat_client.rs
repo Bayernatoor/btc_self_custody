@@ -354,14 +354,14 @@ pub fn fee_band_for_rate(
     match fee_rate {
         None => ("Fee pending", "#64748b"),
         Some(r) if !r.is_finite() => ("Fee pending", "#64748b"),
-        Some(r) if r < 1.0 => ("< 1 sat/vB", "#2563eb"),
-        Some(r) if r < 2.0 => ("1-2 sat/vB", "#38bdf8"),
-        Some(r) if r < 5.0 => ("2-5 sat/vB", "#00e676"),
-        Some(r) if r < 15.0 => ("5-15 sat/vB", "#f7931a"),
-        Some(r) if r < 50.0 => ("15-50 sat/vB", "#ff5722"),
-        Some(r) if r < 100.0 => ("50-100 sat/vB", "#e11d48"),
-        Some(r) if r < 300.0 => ("100-300 sat/vB", "#d946ef"),
-        Some(_) => ("300+ sat/vB", "#8b5cf6"),
+        Some(r) if r < 1.0 => ("< 1 sat/vB", "#2864a8"),
+        Some(r) if r < 2.0 => ("1-2 sat/vB", "#3b96c8"),
+        Some(r) if r < 5.0 => ("2-5 sat/vB", "#34b37a"),
+        Some(r) if r < 15.0 => ("5-15 sat/vB", "#e5b83b"),
+        Some(r) if r < 50.0 => ("15-50 sat/vB", "#f7931a"),
+        Some(r) if r < 100.0 => ("50-100 sat/vB", "#e8643a"),
+        Some(r) if r < 300.0 => ("100-300 sat/vB", "#d94f6b"),
+        Some(_) => ("300+ sat/vB", "#9b6de0"),
     }
 }
 
@@ -416,25 +416,25 @@ pub fn primary_notable_label(
     flags: u32,
 ) -> Option<(&'static str, &'static str)> {
     if TxFlags::contains(flags, TxFlags::QUANTUM_SAFE) {
-        Some(("PQ Script", "#2dd4bf"))
+        Some(("PQ Script", "#3b96c8"))
     } else if TxFlags::contains(flags, TxFlags::TAPSCRIPT_VM) {
-        Some(("BitVM / Tapscript", "#818cf8"))
+        Some(("BitVM / Tapscript", "#9b6de0"))
     } else if TxFlags::contains(flags, TxFlags::DORMANT_COIN) {
-        Some(("Dormant Coin", "#fbbf24"))
+        Some(("Dormant Coin", "#e5b83b"))
     } else if TxFlags::contains(flags, TxFlags::NON_STANDARD) {
-        Some(("Non-Standard", "#fb7185"))
+        Some(("Non-Standard", "#d96363"))
     } else if TxFlags::contains(flags, TxFlags::WHALE) {
-        Some(("Whale", "#ffd700"))
+        Some(("Whale", "#f7931a"))
     } else if TxFlags::contains(flags, TxFlags::LARGE_INSCRIPTION) {
-        Some(("Large Inscription", "#ff00c8"))
+        Some(("Large Inscription", "#d16b9c"))
     } else if TxFlags::contains(flags, TxFlags::CONSOLIDATION) {
-        Some(("Consolidation", "#a855f7"))
+        Some(("Consolidation", "#788fd4"))
     } else if TxFlags::contains(flags, TxFlags::FAN_OUT) {
-        Some(("Fan-out", "#00d2ff"))
+        Some(("Fan-out", "#5ba0cf"))
     } else if TxFlags::contains(flags, TxFlags::FEE_OUTLIER) {
-        Some(("Fee Outlier", "#ff4444"))
+        Some(("Fee Outlier", "#d96363"))
     } else if TxFlags::contains(flags, TxFlags::OP_RETURN_MSG) {
-        Some(("OP_RETURN Msg", "#ffa500"))
+        Some(("OP_RETURN Msg", "#e8643a"))
     } else {
         None
     }
@@ -4536,29 +4536,29 @@ mod tests {
             fee_band_for_rate(Some(f64::NAN)),
             ("Fee pending", "#64748b")
         );
-        assert_eq!(fee_band_for_rate(Some(0.0)), ("< 1 sat/vB", "#2563eb"));
-        assert_eq!(fee_band_for_rate(Some(0.45)), ("< 1 sat/vB", "#2563eb"));
-        assert_eq!(fee_band_for_rate(Some(0.999)), ("< 1 sat/vB", "#2563eb"));
-        assert_eq!(fee_band_for_rate(Some(1.0)), ("1-2 sat/vB", "#38bdf8"));
-        assert_eq!(fee_band_for_rate(Some(1.99)), ("1-2 sat/vB", "#38bdf8"));
-        assert_eq!(fee_band_for_rate(Some(2.0)), ("2-5 sat/vB", "#00e676"));
-        assert_eq!(fee_band_for_rate(Some(4.9)), ("2-5 sat/vB", "#00e676"));
-        assert_eq!(fee_band_for_rate(Some(5.0)), ("5-15 sat/vB", "#f7931a"));
-        assert_eq!(fee_band_for_rate(Some(14.9)), ("5-15 sat/vB", "#f7931a"));
-        assert_eq!(fee_band_for_rate(Some(15.0)), ("15-50 sat/vB", "#ff5722"));
-        assert_eq!(fee_band_for_rate(Some(49.9)), ("15-50 sat/vB", "#ff5722"));
-        assert_eq!(fee_band_for_rate(Some(50.0)), ("50-100 sat/vB", "#e11d48"));
-        assert_eq!(fee_band_for_rate(Some(99.9)), ("50-100 sat/vB", "#e11d48"));
+        assert_eq!(fee_band_for_rate(Some(0.0)), ("< 1 sat/vB", "#2864a8"));
+        assert_eq!(fee_band_for_rate(Some(0.45)), ("< 1 sat/vB", "#2864a8"));
+        assert_eq!(fee_band_for_rate(Some(0.999)), ("< 1 sat/vB", "#2864a8"));
+        assert_eq!(fee_band_for_rate(Some(1.0)), ("1-2 sat/vB", "#3b96c8"));
+        assert_eq!(fee_band_for_rate(Some(1.99)), ("1-2 sat/vB", "#3b96c8"));
+        assert_eq!(fee_band_for_rate(Some(2.0)), ("2-5 sat/vB", "#34b37a"));
+        assert_eq!(fee_band_for_rate(Some(4.9)), ("2-5 sat/vB", "#34b37a"));
+        assert_eq!(fee_band_for_rate(Some(5.0)), ("5-15 sat/vB", "#e5b83b"));
+        assert_eq!(fee_band_for_rate(Some(14.9)), ("5-15 sat/vB", "#e5b83b"));
+        assert_eq!(fee_band_for_rate(Some(15.0)), ("15-50 sat/vB", "#f7931a"));
+        assert_eq!(fee_band_for_rate(Some(49.9)), ("15-50 sat/vB", "#f7931a"));
+        assert_eq!(fee_band_for_rate(Some(50.0)), ("50-100 sat/vB", "#e8643a"));
+        assert_eq!(fee_band_for_rate(Some(99.9)), ("50-100 sat/vB", "#e8643a"));
         assert_eq!(
             fee_band_for_rate(Some(100.0)),
-            ("100-300 sat/vB", "#d946ef")
+            ("100-300 sat/vB", "#d94f6b")
         );
         assert_eq!(
             fee_band_for_rate(Some(250.5)),
-            ("100-300 sat/vB", "#d946ef")
+            ("100-300 sat/vB", "#d94f6b")
         );
-        assert_eq!(fee_band_for_rate(Some(300.0)), ("300+ sat/vB", "#8b5cf6"));
-        assert_eq!(fee_band_for_rate(Some(850.0)), ("300+ sat/vB", "#8b5cf6"));
+        assert_eq!(fee_band_for_rate(Some(300.0)), ("300+ sat/vB", "#9b6de0"));
+        assert_eq!(fee_band_for_rate(Some(850.0)), ("300+ sat/vB", "#9b6de0"));
     }
 
     #[test]

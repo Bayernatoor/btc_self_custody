@@ -385,7 +385,7 @@ pub fn snapshot_composition_chart() -> Value {
                 "name": "Share of outputs",
                 "type": "bar",
                 "data": by_count,
-                "itemStyle": { "color": "#4a6fa5" }
+                "itemStyle": { "color": "#3b96c8" }
             }
         ]
     })

@@ -1437,7 +1437,7 @@
                     badgeWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;';
                     for (var bi = 0; bi < badges.length; bi++) {
                         var pill = document.createElement('span');
-                        pill.style.cssText = 'padding:2px 8px;border-radius:999px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.35);color:#38bdf8;font-size:10px;font-family:monospace;';
+                        pill.style.cssText = 'padding:2px 8px;border-radius:999px;background:rgba(76,148,196,0.12);border:1px solid rgba(76,148,196,0.38);color:#8dc3e6;font-size:10px;font-family:monospace;';
                         pill.textContent = badges[bi];
                         badgeWrap.appendChild(pill);
                     }
@@ -1598,7 +1598,7 @@
                     copyToClipboard(String(b.height));
                     var orig = titleEl.textContent;
                     titleEl.textContent = 'Copied!';
-                    titleEl.style.color = '#22c55e';
+                    titleEl.style.color = '#7ed4ab';
                     setTimeout(function() {
                         titleEl.textContent = orig;
                         titleEl.style.color = '';
@@ -2057,10 +2057,10 @@
             var resolvedTags = (localData && Array.isArray(localData.tags) && localData.tags.length > 0) ? localData.tags : null;
             if (!resolvedTags && lk && lk.notable_type) {
                 var ntLabelMap = {
-                    quantum_safe: { label: 'PQ Script', color: '#2dd4bf' },
-                    tapscript_vm: { label: 'BitVM / Tapscript', color: '#818cf8' },
-                    dormant_coin: { label: 'Dormant Coin', color: '#fbbf24' },
-                    non_standard: { label: 'Non-Standard', color: '#fb7185' },
+                    quantum_safe: { label: 'PQ Script', color: '#3b96c8' },
+                    tapscript_vm: { label: 'BitVM / Tapscript', color: '#9b6de0' },
+                    dormant_coin: { label: 'Dormant Coin', color: '#e5b83b' },
+                    non_standard: { label: 'Non-Standard', color: '#d96363' },
                     whale: { label: 'Whale', color: '#f7931a' },
                     large_inscription: { label: 'Inscription', color: '#f7931a' },
                     consolidation: { label: 'Consolidation', color: '#f7931a' },
@@ -2130,13 +2130,13 @@
                 };
                 if (resolvedAgeBlocks > 0 || (lMeta && lMeta.dormant_tier)) {
                     var dBox = document.createElement('div');
-                    dBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(251,191,36,0.09);border:1px solid rgba(251,191,36,0.36);display:flex;flex-direction:column;gap:4px;';
+                    dBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(224,165,60,0.09);border:1px solid rgba(224,165,60,0.36);display:flex;flex-direction:column;gap:4px;';
                     var tierMap = { satoshi_coinbase: 'Satoshi-era Coinbase', p2pk_spend: 'P2PK Spend', '10y_plus': '10y+ Dormant' };
                     if (resolvedAgeBlocks > 0) {
                         var yrs = resolvedAgeBlocks / 52596;
                         var ageLabel = yrs >= 1 ? (yrs.toFixed(1) + 'y') : (Math.round(resolvedAgeBlocks / 144) + 'd');
                         var tierTxt = (lMeta && lMeta.dormant_tier && tierMap[lMeta.dormant_tier]) ? (' \u00b7 ' + tierMap[lMeta.dormant_tier]) : '';
-                        addSignalLine(dBox, 'Dormant Age', ageLabel + ' (' + resolvedAgeBlocks.toLocaleString() + ' blocks)' + tierTxt, '#fde68a');
+                        addSignalLine(dBox, 'Dormant Age', ageLabel + ' (' + resolvedAgeBlocks.toLocaleString() + ' blocks)' + tierTxt, '#edc474');
                     }
                     if (lMeta && typeof lMeta.origin_height === 'number') {
                         var origBtn = document.createElement('button');
@@ -2173,14 +2173,14 @@
                         zero_fee_solo: '0-Fee Out-of-Band: confirmed paying 0 sats with no in-block CPFP child sponsor, below Bitcoin Core default minimum relay fee. Typically mined directly by a pool or via an out-of-band accelerator.'
                     };
                     var nsBox = document.createElement('div');
-                    nsBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(251,113,133,0.09);border:1px solid rgba(251,113,133,0.36);';
+                    nsBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(217,99,99,0.09);border:1px solid rgba(217,99,99,0.38);';
                     var nsChipWrap = document.createElement('span');
                     nsChipWrap.style.cssText = 'display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:5px;';
                     for (var nsi = 0; nsi < nsList.length; nsi++) {
                         var nsCode = String(nsList[nsi]);
                         var nsChip = document.createElement('span');
                         nsChip.textContent = nsLabels[nsCode] || nsCode;
-                        nsChip.style.cssText = 'padding:1px 7px;border-radius:6px;background:rgba(251,113,133,0.16);border:1px dashed rgba(251,113,133,0.5);color:#fecdd3;font-weight:600;cursor:help;';
+                        nsChip.style.cssText = 'padding:1px 7px;border-radius:6px;background:rgba(217,99,99,0.16);border:1px dashed rgba(217,99,99,0.50);color:#efa1a1;font-weight:600;cursor:help;';
                         nsChip.setAttribute('data-tip', nsTips[nsCode] || 'Violates Bitcoin Core default IsStandardTx() mempool relay policy while remaining consensus-valid.');
                         nsChipWrap.appendChild(nsChip);
                     }
@@ -2281,7 +2281,7 @@
                     var tplHash = String(stpl.template_hash);
                     var tplShort = '#' + tplHash.substring(0, 8);
                     var tplSeen = Number(stpl.seen_count || 1);
-                    var tplColor = tplSeen <= 1 ? '#34d399' : (tplSeen <= 5 ? '#fbbf24' : '#67e8f9');
+                    var tplColor = tplSeen <= 1 ? '#7ed4ab' : (tplSeen <= 5 ? '#edc474' : '#8dc3e6');
                     var tplLink = document.createElement('a');
                     tplLink.href = '/observatory/lookout?template=' + encodeURIComponent(tplHash);
                     tplLink.style.cssText = 'padding:1px 8px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:700;text-decoration:none;background:' + tplColor + '22;color:' + tplColor + ';border:1px solid ' + tplColor + '66;';
@@ -2428,7 +2428,7 @@
                 wTop.appendChild(wSave);
             } else {
                 var wNoSave = document.createElement('span');
-                wNoSave.style.cssText = 'color:#fbbf24;font-family:monospace;font-weight:600;';
+                wNoSave.style.cssText = 'color:#edc474;font-family:monospace;font-weight:600;';
                 wNoSave.textContent = 'No SegWit witness discount (0% saved)';
                 wTop.appendChild(wNoSave);
             }
@@ -2460,7 +2460,7 @@
                 return s;
             };
             wLeg.appendChild(makeLegItem('#f7931a', 'Base ' + Number(wData.base_bytes).toLocaleString() + ' B (4 WU/B)'));
-            wLeg.appendChild(makeLegItem('#38bdf8', 'Witness ' + Number(wData.witness_bytes).toLocaleString() + ' B (1 WU/B)'));
+            wLeg.appendChild(makeLegItem('#3b96c8', 'Witness ' + Number(wData.witness_bytes).toLocaleString() + ' B (1 WU/B)'));
             wWrap.appendChild(wLeg);
             root.appendChild(wWrap);
         }
@@ -2496,7 +2496,7 @@
                 var lSp = document.createElement('span');
                 lSp.textContent = 'v' + (hi + 1) + ' \u00b7 ' + hopId.substring(0, 10) + '\u2026' + hopId.slice(-6);
                 var rSp = document.createElement('span');
-                rSp.style.color = !isLast ? 'rgba(241,245,249,0.72)' : ((rbf.final_status === 'confirmed' || rbf.final_status === 'unconfirmed') ? '#4ade80' : '#f7931a');
+                rSp.style.color = !isLast ? 'rgba(241,245,249,0.72)' : ((rbf.final_status === 'confirmed' || rbf.final_status === 'unconfirmed') ? '#7ed4ab' : '#f7931a');
                 rSp.textContent = fmtRate(hRate) + ' \u00b7 ' + hStatus;
                 hopBtn.appendChild(lSp);
                 hopBtn.appendChild(rSp);
@@ -2635,7 +2635,7 @@
                 if (foldedAsm) {
                     foldToggleBtn = document.createElement('button');
                     foldToggleBtn.type = 'button';
-                    foldToggleBtn.style.cssText = 'padding:1px 8px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:600;background:rgba(34,211,238,0.14);color:#a5f3fc;border:1px solid rgba(34,211,238,0.4);cursor:pointer;';
+                    foldToggleBtn.style.cssText = 'padding:1px 8px;border-radius:9999px;font-family:monospace;font-size:10.5px;font-weight:600;background:rgba(76,148,196,0.14);color:#8dc3e6;border:1px solid rgba(76,148,196,0.42);cursor:pointer;';
                     foldToggleBtn.title = 'Toggle between folded run-length script view and raw opcode view';
                     scRight.appendChild(foldToggleBtn);
                 }
@@ -3322,7 +3322,7 @@
             idxEl.textContent = '#' + out.index;
             var bdg = document.createElement('span');
             bdg.className = 'txa-io-badge';
-            if (out.is_reused) bdg.style.color = '#f87171';
+            if (out.is_reused) bdg.style.color = '#efa1a1';
             bdg.textContent = out.badge;
             left.appendChild(idxEl);
             left.appendChild(bdg);
@@ -3384,7 +3384,7 @@
                     var utxoLbl = document.createElement('span');
                     utxoLbl.textContent = 'UTXO Status: ';
                     var utxoVal = document.createElement('strong');
-                    utxoVal.style.color = out.spent ? 'rgba(241,245,249,0.82)' : '#4ade80';
+                    utxoVal.style.color = out.spent ? 'rgba(241,245,249,0.82)' : '#7ed4ab';
                     utxoVal.textContent = out.spent
                         ? (tx.confirmed ? 'Spent' : 'Spent in mempool')
                         : (tx.confirmed ? 'Unspent' : 'Unspent in mempool');
@@ -3822,8 +3822,8 @@
             var legItems = document.createElement('div');
             legItems.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;align-items:center;';
             var legendDefs = [
-                ['#fbbf24', 'Version'], ['#38bdf8', 'SegWit'], ['#7dd3fc', 'Inputs'],
-                ['#4ade80', 'Outputs'], ['#c4b5fd', 'Witness'], ['#fb923c', 'LockTime']
+                ['#edc474', 'Version'], ['#5ba0cf', 'SegWit'], ['#8dc3e6', 'Inputs'],
+                ['#7ed4ab', 'Outputs'], ['#b794f4', 'Witness'], ['#e8643a', 'LockTime']
             ];
             for (var ldi = 0; ldi < legendDefs.length; ldi++) {
                 if (legendDefs[ldi][1] === 'SegWit' && !wh.is_segwit) continue;

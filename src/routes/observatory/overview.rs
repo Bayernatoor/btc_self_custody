@@ -169,12 +169,12 @@ fn next_block_pulse(wait_secs: u64, next_fee_sat_vb: f64) -> NextBlockPulse {
     };
     let level = wait_tier.max(fee_tier);
     let (hex, rgb, duration_secs) = match level {
-        0 => ("#6eaa8b", "110, 170, 139", 3.0),
-        1 => ("#d99b43", "217, 155, 67", 2.6),
-        2 => ("#e6a94e", "230, 169, 78", 2.2),
+        0 => ("#34b37a", "52, 179, 122", 3.0),
+        1 => ("#e0a53c", "224, 165, 60", 2.6),
+        2 => ("#e5b83b", "229, 184, 59", 2.2),
         3 => ("#f7931a", "247, 147, 26", 1.85),
-        4 => ("#df7e48", "223, 126, 72", 1.55),
-        _ => ("#d47878", "212, 120, 120", 1.3),
+        4 => ("#e8643a", "232, 100, 58", 1.55),
+        _ => ("#d96363", "217, 99, 99", 1.3),
     };
     let wait_progress_pct =
         (wait_secs as f64 / 600.0 * 100.0).clamp(5.0, 100.0);
@@ -1666,7 +1666,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                             let stale = unhealthy
                                 && cached.as_ref().map(|s| s.stale).unwrap_or(false);
                             if !unhealthy || (connected && !stale) {
-                                "w-2 h-2 rounded-full bg-safe shadow-[0_0_0_3px_rgba(110,170,139,0.20)] shrink-0"
+                                "w-2 h-2 rounded-full bg-safe shadow-[0_0_0_3px_rgba(60,179,124,0.22)] shrink-0"
                             } else if cached.is_some() {
                                 "w-2 h-2 rounded-full bg-caution animate-pulse shrink-0"
                             } else {
@@ -2655,9 +2655,9 @@ mod tests {
 
     #[test]
     fn next_block_pulse_escalates_on_wait_time_or_fee_pressure() {
-        // Fresh block + calm fee -> calm sage, slow 3.0s cadence
+        // Fresh block + calm fee -> calm viridian, slow 3.0s cadence
         let calm = next_block_pulse(90, 1.0);
-        assert_eq!(calm.hex, "#6eaa8b");
+        assert_eq!(calm.hex, "#34b37a");
         assert_eq!(calm.duration_secs, 3.0);
 
         // Fresh block + high fee spike -> fee pressure overrides color & speeds cadence
@@ -2665,15 +2665,15 @@ mod tests {
         assert_eq!(fee_spike.hex, "#f7931a");
         assert!(fee_spike.duration_secs < calm.duration_secs);
 
-        // Calm fee + 45-minute drought -> wait time drives urgent burnt-orange pulse
+        // Calm fee + 45-minute drought -> wait time drives urgent vermilion pulse
         let drought = next_block_pulse(2_700, 1.0);
-        assert_eq!(drought.hex, "#df7e48");
+        assert_eq!(drought.hex, "#e8643a");
         assert_eq!(drought.wait_progress_pct, 100.0);
 
-        // 1h+ drought or 100+ sat/vB -> terracotta alert, fastest cadence
+        // 1h+ drought or 100+ sat/vB -> coral-crimson alert, fastest cadence
         let severe = next_block_pulse(4_000, 1.0);
-        assert_eq!(severe.hex, "#d47878");
-        assert_eq!(next_block_pulse(60, 120.0).hex, "#d47878");
+        assert_eq!(severe.hex, "#d96363");
+        assert_eq!(next_block_pulse(60, 120.0).hex, "#d96363");
 
         assert_eq!(fmt_elapsed_live(374), "6m 14s");
         assert_eq!(fmt_elapsed_live(3_840), "1h 04m");
@@ -2698,7 +2698,7 @@ mod tests {
         );
         assert_eq!(
             next_block_pulse_or_syncing(real_drought_wait, 1.0, false).hex,
-            "#d47878"
+            "#d96363"
         );
         assert_eq!(
             hero_tip_age_text(tip_ts, tip_ts + real_drought_wait, false),

@@ -430,10 +430,10 @@ The site uses a dark editorial palette anchored by the navy surface ladder (`#07
 `#0a1a2e`, `#0d2137`) and Bitcoin orange (`#f7931a`, hover `#f4a949`). Semantic status tokens live
 in `@theme` inside `style/tailwind.css`:
 
-- `safe` (`#6eaa8b` dot / `#9fd0b6` text / `#8cc4a6` tint): confirmed, active, live, safe
-- `caution` (`#d99b43` dot / `#e8be7d` text / `#e0a858` tint): pending, exposed, warning
-- `alert` (`#d47878` dot / `#ebb0b0` text / `#d47878` tint): negative, evicted, broken, error
-- `info` (`#6897b8` dot / `#a0c4de` text / `#7aa8c8` tint): neutral secondary comparison, info
+- `safe` (`#3cb37c` dot / `#7ed4ab` text / `#3cb37c` tint): confirmed, active, live, safe
+- `caution` (`#e0a53c` dot / `#edc474` text / `#e0a53c` tint): pending, exposed, warning
+- `alert` (`#d96363` dot / `#efa1a1` text / `#d96363` tint): negative, evicted, broken, error
+- `info` (`#4c94c4` dot / `#8dc3e6` text / `#5ba0cf` tint): neutral secondary comparison, info
 
 Rules for UI chrome (cards, pills, badges, callouts, navigation):
 
@@ -444,7 +444,7 @@ Rules for UI chrome (cards, pills, badges, callouts, navigation):
   Color is reserved for interactive state (`#f7931a`), genuine status (`safe` / `caution` / `alert`),
   or neutral two-way comparisons (`btc` vs. `info`).
 - **Multi-series charts and diagrams** may use distinct data colors from the curated 6-series
-  editorial palette (`#f7931a`, `#6897b8`, `#6eaa8b`, `#d99b43`, `#d47878`, `#9d8ec4`), never
+  editorial instrument palette (`#f7931a`, `#3b96c8`, `#34b37a`, `#e5b83b`, `#d96363`, `#9b6de0`), never
   for decorative UI chrome.
 
 ## Conventions

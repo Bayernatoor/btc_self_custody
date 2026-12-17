@@ -21,10 +21,10 @@ var CTRL_BTN_GAP = 6;
 // Crisp fee-neutral platinum frame for Lookout Notables at detailed zoom (> 4x)
 // so brick fill always communicates true fee rate while overview zoom stays clean.
 var NOTABLE_FRAME_STROKE = 'rgba(248, 250, 252, ';
-// Distinct warm electric-yellow vertical left-edge stripe for live relative
+// Distinct warm ochre vertical left-edge stripe for live relative
 // fee overpayments (>= 4x current next-block fee & >= 15 sat/vB) — orthogonal
 // in both color and orientation to Notable platinum outer frames & top crowns.
-var OVERPAY_STRIPE_FILL = 'rgba(253, 224, 71, ';
+var OVERPAY_STRIPE_FILL = 'rgba(237, 196, 116, ';
 
 // Cache prefers-reduced-motion once so the 60 FPS canvas loop never calls matchMedia every frame.
 var _prefersReducedMotion = false;
@@ -188,7 +188,7 @@ export function drawTooltip(ctx, seg, canvasX, canvasY, baseline) {
         }
     }
     if (seg.miner && seg.miner !== 'Unknown') {
-        lines.push({ text: 'Miner: ' + seg.miner, color: '#38bdf8' });
+        lines.push({ text: 'Miner: ' + seg.miner, color: '#8dc3e6' });
     }
     lines.push('Txns: ' + (seg.tx_count != null ? seg.tx_count.toLocaleString() : '0'));
     if (seg.weight && seg.weight > 0) {
@@ -219,7 +219,7 @@ export function drawPendingBlockTooltip(ctx, seg, canvasX, canvasY) {
         'Observed ' + formatDuration(ago) + ' ago',
         'Fetching block details...'
     ];
-    drawTooltipBox(ctx, lines, canvasX, canvasY - 12, (seg && seg.color) || '#38bdf8');
+    drawTooltipBox(ctx, lines, canvasX, canvasY - 12, (seg && seg.color) || '#3b96c8');
 }
 
 // Blip tooltip: shows fee rate and tx info for a single blip/brick
@@ -235,15 +235,15 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
             if (blip.txid === tipLin.pinned) {
                 lines.push({ text: '\u2605 Selected transaction', color: '#f7931a' });
             } else if (tipLin.directParents && tipLin.directParents.has(blip.txid)) {
-                lines.push({ text: '\u2191 Direct unconfirmed parent (-1) \u00b7 Click to trace', color: '#38bdf8' });
+                lines.push({ text: '\u2191 Direct unconfirmed parent (-1) \u00b7 Click to trace', color: '#3b96c8' });
             } else if (tipLin.directChildren && tipLin.directChildren.has(blip.txid)) {
-                lines.push({ text: '\u2193 Direct unconfirmed child (+1) \u00b7 Click to trace', color: '#34d399' });
+                lines.push({ text: '\u2193 Direct unconfirmed child (+1) \u00b7 Click to trace', color: '#34b37a' });
             } else if (tipLin.ancestors && tipLin.ancestors.has(blip.txid)) {
                 var aHop = (typeof hop === 'number' && hop < 0) ? ' (' + hop + ' hops)' : '';
-                lines.push({ text: '\u2191 Unconfirmed ancestor' + aHop + ' \u00b7 Click to trace', color: '#7dd3fc' });
+                lines.push({ text: '\u2191 Unconfirmed ancestor' + aHop + ' \u00b7 Click to trace', color: '#8dc3e6' });
             } else if (tipLin.descendants && tipLin.descendants.has(blip.txid)) {
                 var dHop = (typeof hop === 'number' && hop > 0) ? ' (+' + hop + ' hops)' : '';
-                lines.push({ text: '\u2193 Unconfirmed descendant' + dHop + ' \u00b7 Click to trace', color: '#6ee7b7' });
+                lines.push({ text: '\u2193 Unconfirmed descendant' + dHop + ' \u00b7 Click to trace', color: '#7ed4ab' });
             }
         }
     } else {
@@ -262,7 +262,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
             if (opMult > 0) {
                 lines.push({
                     text: 'Overpay: ' + formatOverpayBadge(opMult) + ' next block (~' + formatFeeRate(_hb.nextBlockFee) + ' sat/vB)',
-                    color: '#fde047'
+                    color: '#edc474'
                 });
             }
         }
@@ -334,13 +334,13 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var bFlags = blip.flags || 0;
     if (bFlags & TX_PACKAGE) {
         if (bFlags & TX_PACKAGE_1P1C) {
-            lines.push({ text: 'Package: 0-fee 1P1C rescue (click to inspect tree)', color: '#22d3ee' });
+            lines.push({ text: 'Package: 0-fee 1P1C rescue (click to inspect tree)', color: '#8dc3e6' });
         } else if (bFlags & TX_PACKAGE_CPFP) {
-            lines.push({ text: 'Package: CPFP fee boost (click to inspect tree)', color: '#34d399' });
+            lines.push({ text: 'Package: CPFP fee boost (click to inspect tree)', color: '#7ed4ab' });
         } else if (bFlags & TX_PACKAGE_CHAIN) {
             lines.push({ text: 'Package: multi-tx chain 3+ (click to inspect tree)', color: '#94a3b8' });
         } else {
-            lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#22d3ee' });
+            lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#8dc3e6' });
         }
     }
     // When a script-level X-Ray filter (bits 3..9, CoinJoin bit 12, or script
@@ -356,20 +356,20 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
         lines.push(_hb._isTouch ? '\u2192 Tap again for details' : '\u2192 Click again to view on mempool.space');
     }
     var tooltipColors = {
-        'quantum_safe': 'rgba(45,212,191,0.9)',
-        'tapscript_vm': 'rgba(129,140,248,0.9)',
-        'dormant_coin': 'rgba(251,191,36,0.85)',
-        'non_standard': 'rgba(251,113,133,0.85)',
-        'whale': 'rgba(255,215,0,0.8)',
-        'fee_outlier': 'rgba(255,68,68,0.8)',
-        'consolidation': 'rgba(168,85,247,0.8)',
-        'fan_out': 'rgba(0,210,255,0.8)',
-        'large_inscription': 'rgba(255,0,200,0.8)',
-        'op_return_msg': 'rgba(255,165,0,0.8)'
+        'quantum_safe': 'rgba(59,150,200,0.9)',
+        'tapscript_vm': 'rgba(155,109,224,0.9)',
+        'dormant_coin': 'rgba(229,184,59,0.85)',
+        'non_standard': 'rgba(217,99,99,0.85)',
+        'whale': 'rgba(247,147,26,0.85)',
+        'fee_outlier': 'rgba(217,99,99,0.85)',
+        'consolidation': 'rgba(120,143,212,0.85)',
+        'fan_out': 'rgba(91,160,207,0.85)',
+        'large_inscription': 'rgba(209,107,156,0.85)',
+        'op_return_msg': 'rgba(232,100,58,0.85)'
     };
     var blipColor = (blip.notableType && tooltipColors[blip.notableType])
         ? tooltipColors[blip.notableType]
-        : (blip.color ? blip.color + '0.6)' : 'rgba(0,230,118,0.6)');
+        : (blip.color ? blip.color + '0.6)' : 'rgba(52,179,122,0.6)');
     // Position tooltip above the brick
     var heightScale = brickHeightScale(_hb.zoom);
     var tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
@@ -690,6 +690,7 @@ function endBlockReveal(_hb, restoreLiveCamera) {
     // Fire a still-deferred strike so an aborted-mid-travel spike doesn't stay flat.
     if (r._deferStrike && r.spikeSeg && !r.spikeSeg._strikeStart) {
         r.spikeSeg._strikeStart = now;
+        r.spikeSeg._strikePending = false;
     }
     startRevealHarvest(r, now);     // shatter confirmed if we hadn't yet
     relayRevealLeftovers(_hb, r, 0); // lay leftovers instantly if we hadn't yet
@@ -769,6 +770,7 @@ export function runBlockReveal(_hb, dt, now, w) {
             // travel here), fire it NOW so the spike pops on arrival, then harvest.
             if (r._deferStrike && r.spikeSeg && !r.spikeSeg._strikeStart) {
                 r.spikeSeg._strikeStart = now;
+                r.spikeSeg._strikePending = false;
             }
             startRevealHarvest(r, now); // the shatter begins as the harvest beat opens
             r.phase = 'harvest'; r.start = now; r.fromZoom = undefined;
@@ -1294,17 +1296,17 @@ export function drawFrame(frameTime) {
             // 1. Subtle vertical beacon column from baseline up above the target brick
             var beaconTop = Math.max(12, shTop - 36);
             var beaconGrad = ctx.createLinearGradient(0, beaconTop, 0, baseline);
-            beaconGrad.addColorStop(0, 'rgba(0, 230, 118, 0)');
-            beaconGrad.addColorStop(0.55, 'rgba(0, 230, 118, ' + (0.14 * fadeOut).toFixed(3) + ')');
-            beaconGrad.addColorStop(1, 'rgba(0, 230, 118, ' + (0.04 * fadeOut).toFixed(3) + ')');
+            beaconGrad.addColorStop(0, 'rgba(52, 179, 122, 0)');
+            beaconGrad.addColorStop(0.55, 'rgba(52, 179, 122, ' + (0.14 * fadeOut).toFixed(3) + ')');
+            beaconGrad.addColorStop(1, 'rgba(52, 179, 122, ' + (0.04 * fadeOut).toFixed(3) + ')');
             ctx.fillStyle = beaconGrad;
             ctx.fillRect(shLeft - 2, beaconTop, shBW + 4, Math.max(0, baseline - beaconTop));
 
             // 2. Crisp 4-corner viewfinder brackets around the brick
-            ctx.strokeStyle = 'rgba(0, 230, 118, ' + (0.95 * fadeOut).toFixed(3) + ')';
+            ctx.strokeStyle = 'rgba(52, 179, 122, ' + (0.95 * fadeOut).toFixed(3) + ')';
             ctx.lineWidth = 2;
             ctx.lineCap = 'round';
-            ctx.shadowColor = '#00e676';
+            ctx.shadowColor = '#34b37a';
             ctx.shadowBlur = 10 * fadeOut;
             ctx.beginPath();
             // Top-left
@@ -1320,7 +1322,7 @@ export function drawFrame(frameTime) {
             // 3. Gently bobbing downward chevron directly above the brick
             var chevY = by1 - 8 - breathe * 3.5;
             if (chevY > 10) {
-                ctx.fillStyle = 'rgba(0, 230, 118, ' + (0.95 * fadeOut).toFixed(3) + ')';
+                ctx.fillStyle = 'rgba(52, 179, 122, ' + (0.95 * fadeOut).toFixed(3) + ')';
                 ctx.beginPath();
                 ctx.moveTo(shCX, chevY + 5);
                 ctx.lineTo(shCX - 5, chevY - 2);
@@ -1539,6 +1541,7 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
             amp = 0;
         } else {
             seg._strikeStart = now;
+            seg._strikePending = false;
             amp = 0; // = spikeStrike(0); animates from the next frame
         }
     }
@@ -1551,7 +1554,7 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
         if (we >= 0 && we < SPIKE_SHOCKWAVE_SECS) shockT = we / SPIKE_SHOCKWAVE_SECS;
     }
 
-    var isStriking = !!seg._strikePending
+    var isStriking = (!!seg._strikePending && !seg._strikeStart)
         || !!(seg._strikeStart && (!now || (now - seg._strikeStart) < (SPIKE_STRIKE_SECS * SPIKE_BAM_AT + SPIKE_SHOCKWAVE_SECS)));
 
     // Zoomed-out LOD: draw a crisp 4-point peak/trough polyline with zero blur
@@ -1646,7 +1649,7 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
         ctx.save();
         ctx.fillStyle = 'rgba(247, 147, 26, 0.08)';
         ctx.fillRect(hcx1, 8, Math.max(2, hcx2 - hcx1), (_hb ? _hb.height : 400) - 16);
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+        ctx.strokeStyle = 'rgba(59, 150, 200, 0.85)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(hPeakX, hPeakScreenY, 6, 0, Math.PI * 2);
@@ -1672,7 +1675,7 @@ export function drawPendingBlockSegment(ctx, seg, baseline, nowSec) {
     var slotW = Math.max(2, cx2 - cx1);
     var ageMs = seg.receivedWallMs ? (Date.now() - seg.receivedWallMs) : 0;
     var showPendingCue = ageMs >= 2000;
-    var color = showPendingCue ? (seg.color || '#38bdf8') : ((_hb && _hb.currentColor) || COLORS.healthy);
+    var color = showPendingCue ? (seg.color || '#3b96c8') : ((_hb && _hb.currentColor) || COLORS.healthy);
     var pulse = 0.5 + 0.5 * Math.sin((nowSec || Date.now() / 1000) * 3.0);
 
     ctx.save();
@@ -1692,7 +1695,7 @@ export function drawPendingBlockSegment(ctx, seg, baseline, nowSec) {
         var midX = (cx1 + cx2) / 2;
         ctx.beginPath();
         ctx.arc(midX, baseline, 4 + pulse * 2.5, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(56, 189, 248, ' + (0.45 + pulse * 0.45).toFixed(3) + ')';
+        ctx.strokeStyle = 'rgba(91, 160, 207, ' + (0.45 + pulse * 0.45).toFixed(3) + ')';
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
@@ -1704,7 +1707,7 @@ export function drawPendingBlockSegment(ctx, seg, baseline, nowSec) {
         if (slotW >= 24) {
             ctx.font = '10px monospace';
             ctx.textAlign = 'center';
-            ctx.fillStyle = 'rgba(56, 189, 248, ' + (0.6 + pulse * 0.25).toFixed(3) + ')';
+            ctx.fillStyle = 'rgba(141, 195, 230, ' + (0.65 + pulse * 0.25).toFixed(3) + ')';
             ctx.fillText('Pending block', midX, baseline + 20);
             ctx.textAlign = 'left';
         }
@@ -2194,7 +2197,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     var fbh = Math.max(3.0, fb.brickH || fb.height || 6);
                     var fColor = (ftxid === linObjLod.pinned)
                         ? 'rgba(247, 147, 26, '
-                        : (linObjLod.descendants && linObjLod.descendants.has(ftxid) ? 'rgba(52, 211, 153, ' : 'rgba(56, 189, 248, ');
+                        : (linObjLod.descendants && linObjLod.descendants.has(ftxid) ? 'rgba(52, 179, 122, ' : 'rgba(59, 150, 200, ');
                     pushColorRect(_poolNotable, fColor, fcx - Math.max(colW, 2.0) * 0.5, baseline - fsy - fbh, Math.max(colW, 2.0), fbh);
                 });
             }
@@ -2506,11 +2509,11 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         flushSpotlightHalos(ctx, _poolSpotHalos, spotBand, spotXray, rf, 40);
     }
 
-    // 3. Batched cyan accent rings for provable 0-fee 1P1C package rescues
+    // 3. Batched steel accent rings for provable 0-fee 1P1C package rescues
     var pkg1p1cLen = _poolPkg1p1cRings.len;
     if (pkg1p1cLen > 0) {
         var pkgBuf = _poolPkg1p1cRings.buf;
-        ctx.strokeStyle = 'rgba(34, 211, 238, ' + (0.92 * rf).toFixed(2) + ')';
+        ctx.strokeStyle = 'rgba(91, 160, 207, ' + (0.92 * rf).toFixed(2) + ')';
         ctx.lineWidth = Math.max(1.0, Math.min(1.8, zoom * 0.45));
         ctx.beginPath();
         for (var pi = 0; pi < pkg1p1cLen; pi += 4) {
@@ -2530,7 +2533,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         ctx.save();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = Math.max(2, Math.min(3.5, zoom * 0.35));
-        ctx.shadowColor = '#00e676';
+        ctx.shadowColor = '#34b37a';
         ctx.shadowBlur = 10;
         ctx.strokeRect(pinnedRx - 2, pinnedRy - 2, pinnedRw + 4, pinnedRh + 4);
         ctx.restore();
@@ -2689,7 +2692,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
 
                 var targetCX = virtualToCanvas(blip.absorbTargetX);
                 var originCX = virtualToCanvas(blip.absorbOriginX);
-                var blipColor = blip.color || 'rgba(0, 230, 118, ';
+                var blipColor = blip.color || 'rgba(52, 179, 122, ';
 
                 // Spike height: cached per flatline per frame to avoid re-scanning
                 // the timeline for every blip (was O(blips * segments) per frame)
@@ -2760,7 +2763,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             // In line mode, blips are drawn as notches in the flatline path
             if (!isAbsorbing) {
                 var bx = virtualToCanvas(blip.gridX || blipX);
-                var blipColor = blip.color || 'rgba(0, 230, 118, ';
+                var blipColor = blip.color || 'rgba(52, 179, 122, ';
                 // Both width and height scale with zoom so bricks become large tiles
                 var bw = (blip.brickW || 4) * zoom;
                 var bh = (blip.brickH || blipH) * heightScale;
@@ -2972,12 +2975,12 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         }
                     }
 
-                    // Cyan accent ring on BIP-331 0-fee 1P1C package rescues when
+                    // Steel accent ring on BIP-331 0-fee 1P1C package rescues when
                     // the Packages X-Ray pill (bit 11) is active at zoom >= 4.
                     if (!dimmedZoom && (spotXrayZoom & (1 << 11)) !== 0 && ((blip.flags || 0) & TX_PACKAGE_1P1C) !== 0) {
                         var pkgLw = Math.max(1.5, Math.min(2.5, zoom * 0.35));
                         var pkgIns = pkgLw / 2;
-                        ctx.strokeStyle = 'rgba(34, 211, 238, 0.95)';
+                        ctx.strokeStyle = 'rgba(91, 160, 207, 0.95)';
                         ctx.lineWidth = pkgLw;
                         if (useRound) {
                             ctx.beginPath();
@@ -3071,7 +3074,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                                 ctx.font = 'bold ' + badgeFs + 'px monospace';
                                 ctx.textAlign = 'center';
                                 ctx.textBaseline = 'middle';
-                                ctx.fillStyle = '#fde047';
+                                ctx.fillStyle = '#edc474';
                                 ctx.fillText(badgeStr, bxBadge + badgeW * 0.5, byBadge + badgeH * 0.5 + 0.5);
                                 ctx.textAlign = 'left';
                                 ctx.textBaseline = 'top';
@@ -3116,7 +3119,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         var pLw = Math.max(2, Math.min(3.5, zoom * 0.3));
                         ctx.strokeStyle = '#ffffff';
                         ctx.lineWidth = pLw;
-                        ctx.shadowColor = '#00e676';
+                        ctx.shadowColor = '#34b37a';
                         ctx.shadowBlur = 10;
                         if (useRound) {
                             ctx.beginPath();
@@ -3125,7 +3128,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         } else {
                             ctx.strokeRect(rx - pPad, ry - pPad, rw + pPad * 2, rh + pPad * 2);
                         }
-                        ctx.strokeStyle = '#00e676';
+                        ctx.strokeStyle = '#34b37a';
                         ctx.lineWidth = Math.max(1, pLw * 0.5);
                         ctx.shadowBlur = 0;
                         var outerPad = pPad + 1.5;
@@ -3354,13 +3357,13 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
                 var isDescEdge = isFromPinned || (lin.descendants && lin.descendants.has(toId) && !isToPinned);
                 var arcColor;
                 if (isHoverLinked && !isDirect) {
-                    arcColor = isDescEdge ? 'rgba(52, 211, 153, 0.92)' : 'rgba(56, 189, 248, 0.92)';
+                    arcColor = isDescEdge ? 'rgba(52, 179, 122, 0.92)' : 'rgba(59, 150, 200, 0.92)';
                 } else if (isFromPinned) {
-                    arcColor = 'rgba(52, 211, 153, 0.95)';
+                    arcColor = 'rgba(52, 179, 122, 0.95)';
                 } else if (isToPinned) {
-                    arcColor = 'rgba(56, 189, 248, 0.95)';
+                    arcColor = 'rgba(59, 150, 200, 0.95)';
                 } else {
-                    arcColor = isDescEdge ? 'rgba(52, 211, 153, 0.24)' : 'rgba(56, 189, 248, 0.24)';
+                    arcColor = isDescEdge ? 'rgba(52, 179, 122, 0.24)' : 'rgba(59, 150, 200, 0.24)';
                 }
 
                 // Crisp double-stroke glow (zero ctx.shadowBlur offscreen passes)
@@ -3368,7 +3371,7 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
                 ctx.moveTo(pPos.cx, pPos.cy);
                 ctx.quadraticCurveTo(midX, midY, cPos.cx, cPos.cy);
                 if (isPrimary) {
-                    ctx.strokeStyle = isDescEdge ? 'rgba(52, 211, 153, 0.22)' : 'rgba(56, 189, 248, 0.22)';
+                    ctx.strokeStyle = isDescEdge ? 'rgba(52, 179, 122, 0.22)' : 'rgba(59, 150, 200, 0.22)';
                     ctx.lineWidth = 6.0;
                     ctx.stroke();
                 }
@@ -3389,11 +3392,11 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
                     ctx.save();
                     ctx.translate(px, py);
                     ctx.rotate(ang);
-                    ctx.fillStyle = isDescEdge ? 'rgba(52, 211, 153, 0.28)' : 'rgba(56, 189, 248, 0.28)';
+                    ctx.fillStyle = isDescEdge ? 'rgba(52, 179, 122, 0.28)' : 'rgba(59, 150, 200, 0.28)';
                     ctx.beginPath();
                     ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
                     ctx.fill();
-                    ctx.fillStyle = isDescEdge ? '#6ee7b7' : '#7dd3fc';
+                    ctx.fillStyle = isDescEdge ? '#7ed4ab' : '#8dc3e6';
                     ctx.beginPath();
                     ctx.moveTo(5.5, 0);
                     ctx.lineTo(-3.5, -3.5);
@@ -3403,7 +3406,7 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
                     ctx.fill();
                     ctx.restore();
                 } else if (!_prefersReducedMotion) {
-                    ctx.fillStyle = isDescEdge ? 'rgba(110, 231, 183, 0.55)' : 'rgba(125, 211, 252, 0.55)';
+                    ctx.fillStyle = isDescEdge ? 'rgba(126, 212, 171, 0.55)' : 'rgba(141, 195, 230, 0.55)';
                     ctx.beginPath();
                     ctx.arc(px, py, 1.8, 0, Math.PI * 2);
                     ctx.fill();
@@ -3472,20 +3475,20 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
             if (lin.directParents && lin.directParents.has(txid)) return;
             var pos = getPos(txid);
             var isHov = hoveredTxid === txid;
-            drawRing(pos, isHov ? '#38bdf8' : 'rgba(56, 189, 248, 0.52)', 'rgba(56, 189, 248, 0.65)', isHov ? 2.2 : 1.3, isHov ? 9 : 4);
+            drawRing(pos, isHov ? '#3b96c8' : 'rgba(59, 150, 200, 0.55)', 'rgba(59, 150, 200, 0.68)', isHov ? 2.2 : 1.3, isHov ? 9 : 4);
             if (isHov) {
                 var hDepth = lin.hopDepth && lin.hopDepth.get(txid);
-                drawRolePill(pos, typeof hDepth === 'number' ? String(hDepth) : 'ANC', 'rgba(10, 26, 46, 0.94)', '#38bdf8', '#7dd3fc');
+                drawRolePill(pos, typeof hDepth === 'number' ? String(hDepth) : 'ANC', 'rgba(10, 26, 46, 0.94)', '#3b96c8', '#8dc3e6');
             }
         });
         lin.descendants.forEach(function(txid) {
             if (lin.directChildren && lin.directChildren.has(txid)) return;
             var pos = getPos(txid);
             var isHov = hoveredTxid === txid;
-            drawRing(pos, isHov ? '#34d399' : 'rgba(52, 211, 153, 0.52)', 'rgba(52, 211, 153, 0.65)', isHov ? 2.2 : 1.3, isHov ? 9 : 4);
+            drawRing(pos, isHov ? '#34b37a' : 'rgba(52, 179, 122, 0.55)', 'rgba(52, 179, 122, 0.68)', isHov ? 2.2 : 1.3, isHov ? 9 : 4);
             if (isHov) {
                 var dDepth = lin.hopDepth && lin.hopDepth.get(txid);
-                drawRolePill(pos, typeof dDepth === 'number' ? ('+' + dDepth) : 'DESC', 'rgba(10, 26, 46, 0.94)', '#34d399', '#6ee7b7');
+                drawRolePill(pos, typeof dDepth === 'number' ? ('+' + dDepth) : 'DESC', 'rgba(10, 26, 46, 0.94)', '#34b37a', '#7ed4ab');
             }
         });
     }
@@ -3494,8 +3497,8 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     if (lin.directParents) {
         lin.directParents.forEach(function(txid) {
             var pos = getPos(txid);
-            drawRing(pos, '#38bdf8', 'rgba(56, 189, 248, 0.9)', 2.2, 9);
-            drawRolePill(pos, multiParents ? '-1' : 'PARENT', 'rgba(10, 26, 46, 0.94)', 'rgba(56, 189, 248, 0.85)', '#7dd3fc');
+            drawRing(pos, '#3b96c8', 'rgba(59, 150, 200, 0.9)', 2.2, 9);
+            drawRolePill(pos, multiParents ? '-1' : 'PARENT', 'rgba(10, 26, 46, 0.94)', 'rgba(59, 150, 200, 0.85)', '#8dc3e6');
         });
     }
 
@@ -3503,20 +3506,20 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     if (lin.directChildren) {
         lin.directChildren.forEach(function(txid) {
             var pos = getPos(txid);
-            drawRing(pos, '#34d399', 'rgba(52, 211, 153, 0.9)', 2.2, 9);
-            drawRolePill(pos, multiChildren ? '+1' : 'CHILD', 'rgba(10, 26, 46, 0.94)', 'rgba(52, 211, 153, 0.85)', '#6ee7b7');
+            drawRing(pos, '#34b37a', 'rgba(52, 179, 122, 0.9)', 2.2, 9);
+            drawRolePill(pos, multiChildren ? '+1' : 'CHILD', 'rgba(10, 26, 46, 0.94)', 'rgba(52, 179, 122, 0.85)', '#7ed4ab');
         });
     }
 
     var pinnedPos = getPos(lin.pinned);
     drawRing(pinnedPos, '#f7931a', 'rgba(247, 147, 26, 0.95)', 2.5, 11);
-    drawRolePill(pinnedPos, 'THIS TX', 'rgba(247, 147, 26, 0.95)', '#fde68a', '#0a1929');
+    drawRolePill(pinnedPos, 'THIS TX', 'rgba(247, 147, 26, 0.95)', '#edc474', '#0a1929');
 
     // 3. Compact floating canvas legend (bottom-left, only while lineage is active)
     var legItems = [
-        { color: '#38bdf8', text: lin.directOnly ? 'Parent (-1)' : ('Ancestors (' + lin.ancestors.size + ')') },
+        { color: '#3b96c8', text: lin.directOnly ? 'Parent (-1)' : ('Ancestors (' + lin.ancestors.size + ')') },
         { color: '#f7931a', text: 'This TX' },
-        { color: '#34d399', text: lin.directOnly ? 'Child (+1)' : ('Descendants (' + lin.descendants.size + ')') },
+        { color: '#34b37a', text: lin.directOnly ? 'Child (+1)' : ('Descendants (' + lin.descendants.size + ')') },
         { color: null, text: 'Flow: Parent \u2192 Child' }
     ];
     ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
@@ -3528,7 +3531,7 @@ function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
         var lx = 14;
         var ly = h - 38;
         ctx.fillStyle = 'rgba(10, 25, 43, 0.88)';
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.30)';
+        ctx.strokeStyle = 'rgba(59, 150, 200, 0.34)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         roundRect(ctx, lx, ly, totalLegW, 24, 8);

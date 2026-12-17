@@ -355,9 +355,7 @@ pub fn HallOfFamePage() -> impl IntoView {
 fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
     let cat_color = entry.category.color();
     let cat_label = entry.category.label();
-    let border_style = format!("border-left: 3px solid {cat_color}");
-    let badge_style =
-        format!("background: {}24; color: {cat_color}", cat_color);
+    let dot_style = format!("background: {cat_color}");
 
     // Format date nicely + build the Almanac link
     let parsed_date =
@@ -388,14 +386,17 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
         <div
             id=entry.slug
             class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/25 transition-all flex flex-col scroll-mt-24"
-            style=border_style
         >
             // Header: badge + date
             <div class="flex items-center justify-between gap-2 mb-2">
-                <span
-                    class="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full"
-                    style=badge_style
-                >{cat_label}</span>
+                <span class="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#d5e1ee] border border-white/15">
+                    <span
+                        class="w-1.5 h-1.5 rounded-full shrink-0"
+                        style=dot_style
+                        aria-hidden="true"
+                    ></span>
+                    {cat_label}
+                </span>
                 {match on_this_day_link {
                     Some(href) => view! {
                         <a

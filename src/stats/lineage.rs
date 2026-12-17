@@ -263,12 +263,12 @@ pub fn short_txid(txid: &str) -> String {
 pub const fn fee_rate_tier_color(rate: Option<f64>) -> &'static str {
     match rate {
         None => "#64748b",
-        Some(r) if r < 1.0 => "#2563eb",
-        Some(r) if r < 3.0 => "#0ea5e9",
-        Some(r) if r < 8.0 => "#10b981",
-        Some(r) if r < 20.0 => "#f59e0b",
-        Some(r) if r < 50.0 => "#f97316",
-        Some(_) => "#ef4444",
+        Some(r) if r < 1.0 => "#2864a8",
+        Some(r) if r < 3.0 => "#3b96c8",
+        Some(r) if r < 8.0 => "#34b37a",
+        Some(r) if r < 20.0 => "#e5b83b",
+        Some(r) if r < 50.0 => "#f7931a",
+        Some(_) => "#d94f6b",
     }
 }
 
@@ -1069,7 +1069,7 @@ pub fn export_lineage_dot(root_txid: &str, lineage: &TxLineage) -> String {
         synthesize_fallback_nodes(root_txid, lineage)
     };
     let mut out = String::from(
-        "digraph mempool_package {\n  rankdir=LR;\n  node [shape=box, style=\"rounded,filled\", fontname=\"monospace\", fontsize=10, fontcolor=\"#ffffff\"];\n  edge [color=\"#38bdf8\"];\n",
+        "digraph mempool_package {\n  rankdir=LR;\n  node [shape=box, style=\"rounded,filled\", fontname=\"monospace\", fontsize=10, fontcolor=\"#ffffff\"];\n  edge [color=\"#6897b8\"];\n",
     );
     let mut by_hop: BTreeMap<i32, Vec<&LineageNode>> = BTreeMap::new();
     for n in &nodes {
@@ -1092,9 +1092,9 @@ pub fn export_lineage_dot(root_txid: &str, lineage: &TxLineage) -> String {
         let border = if n.txid == root_txid {
             "#f7931a"
         } else if n.hop < 0 {
-            "#38bdf8"
+            "#3b96c8"
         } else {
-            "#34d399"
+            "#34b37a"
         };
         let hop_tag = if n.hop > 0 {
             format!("+{}", n.hop)
@@ -1171,7 +1171,7 @@ pub fn export_lineage_mermaid(root_txid: &str, lineage: &TxLineage) -> String {
         }
     }
     out.push_str(
-        "  classDef selected fill:#b45309,stroke:#f7931a,color:#fff\n  classDef ancestor fill:#0c4a6e,stroke:#38bdf8,color:#fff\n  classDef descendant fill:#065f46,stroke:#34d399,color:#fff\n",
+        "  classDef selected fill:#b45309,stroke:#f7931a,color:#fff\n  classDef ancestor fill:#0c4a6e,stroke:#6897b8,color:#fff\n  classDef descendant fill:#065f46,stroke:#6eaa8b,color:#fff\n",
     );
     out
 }

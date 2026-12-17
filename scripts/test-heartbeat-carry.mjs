@@ -780,8 +780,8 @@ runScenario('9. inter_block_seconds (0s & negative MTP), progressive compression
     const c45 = timeline.waitColor(2700);
     const c60 = timeline.waitColor(3600);
     const c90 = timeline.waitColor(5400);
-    assert(c5 === '#00e676' && c10 === '#38bdf8' && c20 === '#facc15' && c30 === '#f97316'
-        && c45 === '#ff4500' && c60 === '#dc2626' && c90 === '#c026d3',
+    assert(c5 === '#34b37a' && c10 === '#7ec259' && c20 === '#e5b83b' && c30 === '#f7931a'
+        && c45 === '#e8643a' && c60 === '#d94f6b' && c90 === '#9b6de0',
         `waitColor stops mismatch: ${[c5, c10, c20, c30, c45, c60, c90].join(', ')}`);
     assert(c30 !== c60 && c60 !== c90 && c30 !== c90, '30m, 60m, and 90m colors must be distinct');
     assert(timeline.buildFlatlineGradient(null, 0, 500, 3600) === c60,
@@ -2426,26 +2426,49 @@ runScenario('25. Reliability invariants (pinch re-anchor, touchcancel, mid-revea
         vitals.heartbeatFlash();
         assert(sf._flashColor === '#facc15' && sf._preFlashColor === '#facc15',
             `25b: overlapping flash overwrote saved color with ${sf._flashColor}`);
-        // Fire active 200ms callback -> must clear _flashTimer and snap to fresh green (#00e676)
+        // Fire active 200ms callback -> must clear _flashTimer and snap to fresh viridian (#34b37a)
         const active1 = scheduledFlashes.filter((e) => !e.cleared);
         assert(active1.length === 1, `25b: expected 1 active timer, got ${active1.length}`);
         active1[0].fn();
         assert(sf._flashTimer === null, '25b: flash callback must clear _flashTimer');
-        assert(sf.currentColor === '#00e676' && sf.prevColor === '#00e676' && sf.targetColor === '#00e676',
-            `25b: post-block flash should restore live green #00e676, got ${sf.currentColor}`);
+        assert(sf.currentColor === '#34b37a' && sf.prevColor === '#34b37a' && sf.targetColor === '#34b37a',
+            `25b: post-block flash should restore live viridian #34b37a, got ${sf.currentColor}`);
 
         // Sequential Block #2 flash AFTER Block #1 timer finished
         vitals.heartbeatFlash();
-        assert(sf._flashColor === '#00e676' && sf.currentColor === '#ffffff',
+        assert(sf._flashColor === '#34b37a' && sf.currentColor === '#ffffff',
             `25b: sequential second block flash must re-arm _flashColor, got ${sf._flashColor}`);
         const active2 = scheduledFlashes.slice(2).filter((e) => !e.cleared);
         assert(active2.length === 1, `25b: expected 1 timer for sequential flash, got ${active2.length}`);
         active2[0].fn();
-        assert(sf._flashTimer === null && sf.currentColor === '#00e676',
+        assert(sf._flashTimer === null && sf.currentColor === '#34b37a',
             `25b: sequential second block flash stayed stuck at ${sf.currentColor}`);
     } finally {
         globalThis.setTimeout = origSetTimeout;
         globalThis.clearTimeout = origClearTimeout;
+    }
+
+    // 25b2. Settled reveal block clears _strikePending and uses zoomed-out LOD (shadowBlur === 0)
+    {
+        const sGlow = resetState({ zoom: 0.15, viewOffset: 0, width: 1000, height: 400 });
+        const seg = timeline.createBlockSegment(
+            { height: 980571, timestamp: 1797528638, tx_count: 3000, total_fees: 4000000, size: 1600000, weight: 3994000, inter_block_seconds: 1000 },
+            200,
+        );
+        seg._strikePending = true;
+        seg._strikeStart = 100;
+        let maxBlur = 0;
+        let lastLineW = 0;
+        const glowSpy = {
+            beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+            set strokeStyle(_) {}, set shadowColor(_) {},
+            set lineWidth(v) { lastLineW = v; },
+            set shadowBlur(v) { if (v > maxBlur) maxBlur = v; },
+        };
+        // 20 seconds after strike started -> must render as settled LOD (1.25px, shadowBlur 0)
+        render.drawBlockSegment(glowSpy, seg, 0, 200, '#34b37a', 120, true, true);
+        assert(maxBlur === 0 && lastLineW === 1.25,
+            `25b2: settled reveal block must not stay glowing (maxBlur=${maxBlur}, lineWidth=${lastLineW})`);
     }
 
     // 25c. maybeClearRemovedTxids clears even while _pendingAdds has live txs
@@ -3032,8 +3055,8 @@ runScenario('31. Packages X-Ray pill & sub-filters (All/1P1C/CPFP/Chains) match 
     s._spotlightXray = 1 << 11;
     render.drawFlatlineSegment(spyCtx, seg, 500, -500, 1000, 300, '#00e676', true, nowSec, 60, false);
     assert(
-        strokes.some((st) => st.style.includes('34, 211, 238') && st.rects.length === 1),
-        'Packages X-Ray spotlight must render cyan ring for TX_PACKAGE_1P1C bricks',
+        strokes.some((st) => st.style.includes('91, 160, 207') && st.rects.length === 1),
+        'Packages X-Ray spotlight must render steel ring for TX_PACKAGE_1P1C bricks',
     );
     s._spotlightXray = 0;
 
@@ -3082,7 +3105,7 @@ runScenario('32. Log-vsize brick heights, fee-truthful Notable fill, sparse X-Ra
     sse.registerBlipInSeg(seg, bWhale);
     sse.registerBlipInSeg(seg, bWabi);
 
-    // Sparse CoinJoin X-Ray spotlight should draw emerald (52, 211, 153) beacon halos around the 2 CoinJoins
+    // Sparse CoinJoin X-Ray spotlight should draw viridian (52, 179, 122) beacon halos around the 2 CoinJoins
     const strokes = [];
     let curStroke = '';
     let curPathRects = [];
@@ -3103,8 +3126,8 @@ runScenario('32. Log-vsize brick heights, fee-truthful Notable fill, sparse X-Ra
     s._spotlightXray = 1 << 12; // CoinJoin
     render.drawFlatlineSegment(spyCtx, seg, 800, -500, 1200, 300, '#00e676', true, nowSec, 60, false);
     assert(
-        strokes.some((st) => st.style.includes('52, 211, 153') && st.rects.length === 2),
-        'sparse CoinJoin X-Ray spotlight must render emerald beacon halos on both matching bricks',
+        strokes.some((st) => st.style.includes('52, 179, 122') && st.rects.length === 2),
+        'sparse CoinJoin X-Ray spotlight must render sage beacon halos on both matching bricks',
     );
 
     // Stepping forward/backward wraps cleanly across the 2 CoinJoins in left-to-right order
@@ -3138,15 +3161,23 @@ runScenario('33. Extended 9-band log fee colors (50-100 / 100-300 / 300+) & rela
     assert(timeline.feeBandIndex(299.9, false) === 7, '299.9 -> band 7 (100-300)');
     assert(timeline.feeBandIndex(300.0, false) === 8, '300.0 -> band 8 (300+)');
 
-    assert(timeline.feeRateColor(60) === 'rgba(225, 29, 72, ', '50-100 crimson-rose');
-    assert(timeline.feeRateColor(130.6) === 'rgba(217, 70, 239, ', '100-300 electric fuchsia');
-    assert(timeline.feeRateColor(420) === 'rgba(139, 92, 246, ', '300+ plasma violet');
+    assert(timeline.feeRateColor(0.5) === 'rgba(40, 100, 168, ', '< 1 deep cobalt');
+    assert(timeline.feeRateColor(1.5) === 'rgba(59, 150, 200, ', '1-2 cerulean');
+    assert(timeline.feeRateColor(8) === 'rgba(229, 184, 59, ', '5-15 warm gold');
+    assert(timeline.feeRateColor(25) === 'rgba(247, 147, 26, ', '15-50 bitcoin orange');
+    assert(timeline.feeRateColor(60) === 'rgba(232, 100, 58, ', '50-100 vermilion');
+    assert(timeline.feeRateColor(130.6) === 'rgba(217, 79, 107, ', '100-300 crimson-rose');
+    assert(timeline.feeRateColor(420) === 'rgba(155, 109, 224, ', '300+ amethyst');
     assert(timeline.feeBandLabel(60) === '50-100 sat/vB', '50-100 label');
     assert(timeline.feeBandLabel(130.6) === '100-300 sat/vB', '100-300 label');
     assert(timeline.feeBandLabel(420) === '300+ sat/vB', '300+ label');
-    assert(timeline.feeBandAccent(6)[0] === 225, 'band 6 accent');
+    assert(timeline.feeBandAccent(1)[0] === 40, 'band 1 accent');
+    assert(timeline.feeBandAccent(2)[0] === 59, 'band 2 accent');
+    assert(timeline.feeBandAccent(4)[0] === 229, 'band 4 accent');
+    assert(timeline.feeBandAccent(5)[0] === 247, 'band 5 accent');
+    assert(timeline.feeBandAccent(6)[0] === 232, 'band 6 accent');
     assert(timeline.feeBandAccent(7)[0] === 217, 'band 7 accent');
-    assert(timeline.feeBandAccent(8)[0] === 139, 'band 8 accent');
+    assert(timeline.feeBandAccent(8)[0] === 155, 'band 8 accent');
 
     // 2. Relative overpay threshold & multiple across calm / busy / storm / unknown regimes
     assert(timeline.overpayThreshold(0) === Infinity, 'unknown nextBlockFee disables overpay');
@@ -3190,7 +3221,7 @@ runScenario('33. Extended 9-band log fee colors (50-100 / 100-300 / 300+) & rela
         set lineWidth(_) {},
     };
     render.drawFlatlineSegment(spyCtx, seg, 1000, 0, 800, 300, '#00e676', true, nowSec, 60, false);
-    const overpayPasses = fills.filter((f) => f.style.includes('253, 224, 71'));
+    const overpayPasses = fills.filter((f) => f.style.includes('237, 196, 116'));
     assert(
         overpayPasses.length === 1 && overpayPasses[0].rects.length === 2,
         `expected 2 overpay stripes (130.6 & 400 sat/vB), got ${overpayPasses.map((p) => p.rects.length).join(',') || 'none'}`,
@@ -3530,13 +3561,13 @@ runScenario('36. Notables X-Ray sub-filters (PQ Script / Tapscript VM / New Scri
     assert((timeline.txXRayPillMask(fWhale) & timeline.XRAY_NOTABLE_BIT_PQ) === 0,
         '36d: Whale mask must not set PQ bit');
 
-    // Accent RGB: isolating PQ Script uses PQ teal (#2dd4bf); multi-select OR stays Notables gold (#ffd700)
+    // Accent RGB: isolating PQ Script uses PQ cerulean (#3b96c8); multi-select OR stays Notables warm gold (#edc474)
     const pqAccent = timeline.xraySpotlightAccent(PQ_ONLY);
-    assert(pqAccent[0] === 45 && pqAccent[1] === 212 && pqAccent[2] === 191,
-        `36e: PQ Script spotlight accent should be teal [45,212,191], got [${pqAccent}]`);
+    assert(pqAccent[0] === 59 && pqAccent[1] === 150 && pqAccent[2] === 200,
+        `36e: PQ Script spotlight accent should be cerulean [59,150,200], got [${pqAccent}]`);
     const orAccent = timeline.xraySpotlightAccent(PQ_OR_VM);
-    assert(orAccent[0] === 255 && orAccent[1] === 215 && orAccent[2] === 0,
-        `36e: multi-notable OR accent should stay gold [255,215,0], got [${orAccent}]`);
+    assert(orAccent[0] === 237 && orAccent[1] === 196 && orAccent[2] === 116,
+        `36e: multi-notable OR accent should stay warm gold [237,196,116], got [${orAccent}]`);
 
     // Zoomed-out LOD rendering: column with only PQ Script must stay bright (not dimmed) under PQ OR Tapscript VM
     const nowSec = Math.floor(Date.now() / 1000);
