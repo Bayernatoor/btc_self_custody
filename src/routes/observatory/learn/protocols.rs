@@ -34,7 +34,7 @@ const PROTOCOLS: &[Protocol] = &[
         start_height: None,
         storage: "OP_RETURN",
         signature: "OP_RETURN ... 6f6d6e69 (\"omni\")",
-        color: "#3b82f6",
+        color: "#6897b8",
         summary: "One of the earliest token protocols on Bitcoin, originally launched as Mastercoin in 2013. Tether (USDT) first launched on Omni in 2014 before volume migrated primarily to Ethereum and Tron.",
         mechanism: "Encodes binary token commands (send, issue, trade) inside OP_RETURN outputs prefixed by the 4-byte ASCII marker \"omni\". Early pre-OP_RETURN versions used Class A/B bare multisig encodings. Omni-aware indexers replay these messages to derive balances.",
         chain_note: "During 2017–2018, Omni accounted for a large share of all Bitcoin OP_RETURN traffic, driven predominantly by Tether settlements.",
@@ -50,7 +50,7 @@ const PROTOCOLS: &[Protocol] = &[
         start_height: None,
         storage: "OP_RETURN",
         signature: "OP_RETURN: cleartext or RC4(vin[0].txid) -> \"CNTRPRTY\"",
-        color: "#f59e0b",
+        color: "#d99b43",
         summary: "Bootstrapped XCP via proof-of-burn (~2,100 BTC sent to a provably unspendable address) and enabled user-issued assets, a built-in decentralized exchange, and early digital collectibles on Bitcoin.",
         mechanism: "Embeds protocol payloads prefixed with \"CNTRPRTY\" inside OP_RETURN outputs (and historically bare multisig or pubkeyhash encodings). Since 2014, mainnet payloads are typically RC4-obfuscated using vin[0].txid as the decryption key.",
         chain_note: "The ~2,100 BTC burned to create XCP was worth roughly $1.8M in early 2014. The Observatory detects both cleartext and RC4-encrypted OP_RETURN payloads.",
@@ -66,7 +66,7 @@ const PROTOCOLS: &[Protocol] = &[
         start_height: Some("#767,430"),
         storage: "Witness Data",
         signature: "OP_FALSE OP_IF OP_PUSH3 \"ord\" [mime] OP_0 [data] OP_ENDIF",
-        color: "#ec4899",
+        color: "#9d8ec4",
         summary: "Created by Casey Rodarmor. Pairs ordinal numbering of individual satoshis with arbitrary payloads (images, text, HTML, audio) inscribed inside Taproot witness scripts.",
         mechanism: "A commit transaction funds a Taproot script-path output; the reveal transaction spends it, placing the payload inside an unexecuted OP_FALSE OP_IF ... OP_ENDIF witness envelope. Because witness bytes count at 1/4 weight, inscriptions receive the 75% SegWit weight discount.",
         chain_note: "The earliest inscription detected on this node sits in block #767,430 (14 Dec 2022, 833 bytes). Seven weeks later, block #774,628 carried a single 3,938,161-byte inscription filling nearly the entire block.",
@@ -82,7 +82,7 @@ const PROTOCOLS: &[Protocol] = &[
         start_height: None,
         storage: "Witness (JSON)",
         signature: "Ordinals envelope containing {\"p\":\"brc-20\",\"op\":...}",
-        color: "#f472b6",
+        color: "#6eaa8b",
         summary: "An experimental fungible-token convention layered on top of Ordinals inscriptions using plain-text JSON messages for deploy, mint, and transfer operations.",
         mechanism: "Each operation is a standard Ordinals inscription carrying JSON text (e.g., {\"p\":\"brc-20\",\"op\":\"mint\",\"tick\":\"ordi\",\"amt\":\"1000\"}). Bitcoin consensus does not validate BRC-20 state; off-chain indexers interpret inscription order to compute account balances.",
         chain_note: "BRC-20 is a strict subset of Inscriptions and was a primary driver of mempool congestion and elevated fee rates in mid-2023. Indexer rule divergence can produce conflicting balance views.",
@@ -114,7 +114,7 @@ const PROTOCOLS: &[Protocol] = &[
         start_height: Some("#840,000"),
         storage: "OP_RETURN",
         signature: "OP_RETURN OP_13 (0x6a 0x5d) [LEB128 runestone payload]",
-        color: "#ff6b6b",
+        color: "#d47878",
         summary: "A UTXO-native fungible token protocol created by Casey Rodarmor as a lighter-footprint alternative to BRC-20, activating at Bitcoin's fourth halving (block #840,000).",
         mechanism: "Stores a compact varint-encoded \"runestone\" message in an OP_RETURN OP_13 output specifying etchings, mints, and edicts. Balances live directly on UTXOs and move through standard UTXO spending rather than account-style inscription parsing.",
         chain_note: "The simultaneous fourth halving and Runes launch at block #840,000 triggered a historic fee spike above 1,000 sat/vB as users competed to etch the earliest token tickers.",
@@ -285,9 +285,9 @@ pub fn ProtocolGuidePage() -> impl IntoView {
                                 <tbody class="divide-y divide-white/5 text-white/75">
                                     {PROTOCOLS.iter().map(|p| {
                                         let utxo_cls = if p.utxo_prunable {
-                                            "text-emerald-300 bg-emerald-500/12 border-emerald-400/25"
+                                            "text-safe-text bg-safe-tint/10 border-safe-tint/25"
                                         } else {
-                                            "text-rose-300 bg-rose-500/12 border-rose-400/25"
+                                            "text-alert-text bg-alert-tint/10 border-alert-tint/25"
                                         };
                                         view! {
                                             <tr class="hover:bg-white/[0.03] transition-colors">
@@ -340,8 +340,7 @@ pub fn ProtocolGuidePage() -> impl IntoView {
                                         {p.name}
                                     </span>
                                     <span
-                                        class="text-[11px] font-mono px-2 py-0.5 rounded-full border text-white/65 shrink-0"
-                                        style=format!("border-color: {}55", p.color)
+                                        class="text-[11px] font-mono px-2 py-0.5 rounded-full border border-white/10 bg-white/[0.04] text-white/70 shrink-0"
                                     >
                                         {p.storage}
                                     </span>
@@ -360,9 +359,9 @@ pub fn ProtocolGuidePage() -> impl IntoView {
                     <div class="space-y-5">
                         {PROTOCOLS.iter().map(|p| {
                             let utxo_badge = if p.utxo_prunable {
-                                "bg-emerald-500/12 text-emerald-300 border-emerald-400/25"
+                                "bg-safe-tint/10 text-safe-text border-safe-tint/25"
                             } else {
-                                "bg-rose-500/12 text-rose-300 border-rose-400/25"
+                                "bg-alert-tint/10 text-alert-text border-alert-tint/25"
                             };
                             view! {
                                 <article

@@ -157,7 +157,7 @@ pub fn AboutPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class=move || if ln_copied.get() {
-                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-safe-tint/10 text-safe-text border border-safe-tint/25 cursor-pointer transition-all duration-200"
                                     } else {
                                         "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
                                     }
@@ -195,7 +195,7 @@ pub fn AboutPage() -> impl IntoView {
                         </div>
 
                         <a
-                            class="block w-full text-center font-mono text-xs text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors break-all"
+                            class="block w-full text-center font-mono text-xs text-white/85 hover:text-[#f7931a] bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors break-all"
                             href=format!("lightning:{LIGHTNING_ADDRESS}")
                         >
                             {LIGHTNING_ADDRESS}
@@ -217,7 +217,7 @@ pub fn AboutPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class=move || if sp_copied.get() {
-                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-safe-tint/10 text-safe-text border border-safe-tint/25 cursor-pointer transition-all duration-200"
                                     } else {
                                         "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
                                     }
@@ -256,7 +256,7 @@ pub fn AboutPage() -> impl IntoView {
 
                         <button
                             type="button"
-                            class="w-full text-left font-mono text-[10.5px] leading-snug text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-2.5 py-2 break-all cursor-pointer transition-colors"
+                            class="w-full text-left font-mono text-[10.5px] leading-snug text-white/85 hover:text-[#f7931a] bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-2.5 py-2 break-all cursor-pointer transition-colors"
                             title="Click to copy Silent Payment address"
                             on:click=move |_| {
                                 #[cfg(feature = "hydrate")]
@@ -292,7 +292,7 @@ pub fn AboutPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class=move || if pn_copied.get() {
-                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-all duration-200"
+                                        "px-2.5 py-1 rounded-lg text-xs font-medium bg-safe-tint/10 text-safe-text border border-safe-tint/25 cursor-pointer transition-all duration-200"
                                     } else {
                                         "px-2.5 py-1 rounded-lg text-xs font-medium text-[#f7931a] bg-[#f7931a]/10 border border-[#f7931a]/40 hover:bg-[#f7931a]/20 hover:border-[#f7931a]/60 cursor-pointer transition-all duration-200"
                                     }
@@ -330,7 +330,7 @@ pub fn AboutPage() -> impl IntoView {
                         </div>
 
                         <a
-                            class="block w-full text-center font-mono text-xs text-blue-300 hover:text-blue-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors"
+                            class="block w-full text-center font-mono text-xs text-white/85 hover:text-[#f7931a] bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-lg px-3 py-2.5 transition-colors"
                             href="https://paynym.rs/+questionablebrother85"
                             target="_blank"
                             rel="noopener noreferrer"
@@ -349,7 +349,7 @@ pub fn AboutPage() -> impl IntoView {
                 >
                     <div class="flex items-center justify-between gap-2 mb-1">
                         <span class="text-[#f7931a] text-xs font-semibold uppercase tracking-widest">"Self-Custody"</span>
-                        <span class="text-[10px] font-medium uppercase tracking-wider text-emerald-300 bg-emerald-500/10 border border-emerald-400/25 rounded-full px-2 py-0.5">
+                        <span class="text-[10px] font-medium uppercase tracking-wider text-safe-text bg-safe-tint/10 border border-safe-tint/25 rounded-full px-2 py-0.5">
                             "Basic Live"
                         </span>
                     </div>

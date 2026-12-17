@@ -206,7 +206,7 @@ fn ProposalCard(
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-white/10 text-white/80">
                     {proposal.category}
                 </span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.05] text-white/75 border border-white/10">
                     {if proposal.status.starts_with("Pre-BIP") {
                         format!("Status: {}", proposal.status)
                     } else {
@@ -217,9 +217,9 @@ fn ProposalCard(
                     <button
                         type="button"
                         on:click=move |_| on_jump_live.run(())
-                        class="ml-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                        class="ml-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-safe-tint/10 text-safe-text border border-safe-tint/25 hover:bg-safe-tint/20 transition-colors cursor-pointer"
                     >
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                        <span class="w-1.5 h-1.5 rounded-full bg-safe"></span>
                         "View live tracker \u{2192}"
                     </button>
                 })}
@@ -239,7 +239,7 @@ fn ProposalCard(
                 <button
                     type="button"
                     aria-expanded=move || if expanded.get() { "true" } else { "false" }
-                    class="inline-flex items-center gap-1.5 text-xs font-medium text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                    class="inline-flex items-center gap-1.5 text-xs font-medium text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                     on:click=move |_| set_expanded.update(|v| *v = !*v)
                 >
                     <span>{move || if expanded.get() { "Hide technical breakdown" } else { "Read what it enables, trade-offs & technical spec" }}</span>
@@ -255,7 +255,7 @@ fn ProposalCard(
                         href=proposal.spec_link.1
                         target="_blank"
                         rel="noopener"
-                        class="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 transition-colors"
+                        class="inline-flex items-center gap-1 text-white/75 hover:text-[#f7931a] transition-colors"
                     >
                         {proposal.spec_link.0}
                         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
@@ -267,15 +267,15 @@ fn ProposalCard(
 
             <div class=move || if expanded.get() { "mt-4 pt-4 border-t border-white/10 grid grid-cols-1 lg:grid-cols-3 gap-4" } else { "hidden" }>
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
-                    <div class="text-[10px] font-bold uppercase tracking-widest text-emerald-300 mb-1.5">"What it enables"</div>
+                    <div class="text-[10px] font-bold uppercase tracking-widest text-safe-text mb-1.5">"What it enables"</div>
                     <p class="text-xs text-white/80 leading-relaxed">{proposal.enables}</p>
                 </div>
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
-                    <div class="text-[10px] font-bold uppercase tracking-widest text-amber-300 mb-1.5">"Trade-offs & debate"</div>
+                    <div class="text-[10px] font-bold uppercase tracking-widest text-caution-text mb-1.5">"Trade-offs & debate"</div>
                     <p class="text-xs text-white/80 leading-relaxed">{proposal.tradeoffs}</p>
                 </div>
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4">
-                    <div class="text-[10px] font-bold uppercase tracking-widest text-sky-300 mb-1.5">"Technical & measurement"</div>
+                    <div class="text-[10px] font-bold uppercase tracking-widest text-info-text mb-1.5">"Technical & measurement"</div>
                     <p class="text-xs text-white/80 leading-relaxed">{proposal.technical}</p>
                 </div>
             </div>
@@ -481,7 +481,7 @@ pub fn SignalingPage() -> impl IntoView {
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
                                 "Delving #3338"
                             </span>
-                            <span class="text-[10px] text-sky-300 font-medium">"Pre-BIP"</span>
+                            <span class="text-[10px] text-white/60 font-medium">"Pre-BIP"</span>
                         </div>
                         <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
                             "Core Cryptography Upgrade"
@@ -494,7 +494,7 @@ pub fn SignalingPage() -> impl IntoView {
                         <button
                             type="button"
                             on:click=move |_| jump_to_proposal("crypto-upgrade-shrincs-p521")
-                            class="font-semibold text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                            class="font-semibold text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                         >
                             "Read full brief \u{2192}"
                         </button>
@@ -502,7 +502,7 @@ pub fn SignalingPage() -> impl IntoView {
                             href="https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338"
                             target="_blank"
                             rel="noopener"
-                            class="text-emerald-300 hover:text-emerald-200 transition-colors"
+                            class="text-white/70 hover:text-[#f7931a] transition-colors"
                         >
                             "Delving \u{2197}"
                         </a>
@@ -516,7 +516,7 @@ pub fn SignalingPage() -> impl IntoView {
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
                                 "Hashcover"
                             </span>
-                            <span class="text-[10px] text-emerald-300 font-medium">"Signet Impl"</span>
+                            <span class="text-[10px] text-safe-text font-medium">"Signet Impl"</span>
                         </div>
                         <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
                             "Minimalist P2MR + SHRINCS"
@@ -529,7 +529,7 @@ pub fn SignalingPage() -> impl IntoView {
                         <button
                             type="button"
                             on:click=move |_| jump_to_proposal("hashcover")
-                            class="font-semibold text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                            class="font-semibold text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                         >
                             "Read full brief \u{2192}"
                         </button>
@@ -537,7 +537,7 @@ pub fn SignalingPage() -> impl IntoView {
                             href="https://hashcover.org/"
                             target="_blank"
                             rel="noopener"
-                            class="text-emerald-300 hover:text-emerald-200 transition-colors"
+                            class="text-white/70 hover:text-[#f7931a] transition-colors"
                         >
                             "hashcover.org \u{2197}"
                         </a>
@@ -564,7 +564,7 @@ pub fn SignalingPage() -> impl IntoView {
                         <button
                             type="button"
                             on:click=move |_| jump_to_proposal("bip-360")
-                            class="font-semibold text-[#f7931a] hover:text-[#fbbf24] cursor-pointer transition-colors"
+                            class="font-semibold text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                         >
                             "BIP-360 \u{2192}"
                         </button>
@@ -620,7 +620,7 @@ pub fn SignalingPage() -> impl IntoView {
                         "inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-white/70 hover:text-white border-b-2 border-transparent pb-2.5 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors"
                     }
                 >
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-safe"></span>
                     "Live Chain Telemetry"
                 </button>
                 <button
@@ -839,9 +839,27 @@ pub fn SignalingPage() -> impl IntoView {
                                 let pct = period_stats.signaled_pct;
                                 let bar_width = format!("{}%", (mined as f64 / 2016.0 * 100.0).min(100.0));
                                 let activated = pct >= threshold;
-                                let bar_color = if activated { "#22c55e" } else if pct >= threshold * 0.7 { "#f7931a" } else { "#ef4444" };
-                                let status_text = if activated { "Threshold reached" } else if is_current { "In progress" } else { "Below 95% compatibility" };
-                                let status_color = if activated { "text-green-400" } else if pct >= threshold * 0.7 { "text-[#f7931a]" } else { "text-red-400" };
+                                let bar_color = if activated {
+                                    "#6eaa8b"
+                                } else if is_current || pct >= threshold * 0.7 {
+                                    "#d99b43"
+                                } else {
+                                    "#d47878"
+                                };
+                                let status_text = if activated {
+                                    "Threshold reached"
+                                } else if is_current {
+                                    "In progress"
+                                } else {
+                                    "Below 95% compatibility"
+                                };
+                                let status_color = if activated {
+                                    "text-safe-text"
+                                } else if is_current || pct >= threshold * 0.7 {
+                                    "text-caution-text"
+                                } else {
+                                    "text-alert-text"
+                                };
 
                                 let bip_desc: (&str, &str, &str) = (
                                     "BIP-54 Coinbase Compatibility",
@@ -866,7 +884,11 @@ pub fn SignalingPage() -> impl IntoView {
 
                                 let grid_cells = blocks.iter().map(|b| {
                                     let signaled = b.signaled;
-                                    let color = if signaled { "bg-green-500/75" } else { "bg-red-500/35" };
+                                    let color = if signaled {
+                                        "bg-safe/80 text-white/85"
+                                    } else {
+                                        "bg-white/[0.08] text-white/35"
+                                    };
                                     let marker = if signaled { "\u{2713}" } else { "\u{2717}" };
                                     let sig_label = if signaled { "compatible" } else { "not compatible" };
                                     let label = format!("Block {} by {}, {}", b.height, b.miner, sig_label);
@@ -877,7 +899,7 @@ pub fn SignalingPage() -> impl IntoView {
                                             role="button"
                                             tabindex="0"
                                             aria-label=label
-                                            class=format!("w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-sm cursor-pointer hover:ring-1 hover:ring-white/70 flex items-center justify-center text-[6px] lg:text-[7px] text-white/70 {color}")
+                                            class=format!("w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-sm cursor-pointer hover:ring-1 hover:ring-white/70 flex items-center justify-center text-[6px] lg:text-[7px] {color}")
                                             title=title
                                             on:click=move |_| { show_block_detail(h); }
                                             on:keydown=move |ev: leptos::ev::KeyboardEvent| {
@@ -950,7 +972,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                         <button
                                                             type="button"
                                                             on:click=move |_| select_tab(HorizonTab::Proposals)
-                                                            class="inline-flex items-center gap-1 text-xs font-medium text-sky-300 hover:text-sky-200 cursor-pointer transition-colors"
+                                                            class="inline-flex items-center gap-1 text-xs font-medium text-white/80 hover:text-[#f7931a] cursor-pointer transition-colors"
                                                         >
                                                             "Read BIP-54 brief \u{2192}"
                                                         </button>
@@ -958,7 +980,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                             href=bip_desc.2
                                                             target="_blank"
                                                             rel="noopener"
-                                                            class="inline-flex items-center gap-1 text-xs text-[#f7931a] hover:text-[#fbbf24] transition-colors"
+                                                            class="inline-flex items-center gap-1 text-xs text-[#f7931a] hover:text-[#f4a949] transition-colors"
                                                         >
                                                             "BIP-54 spec"
                                                             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
@@ -977,7 +999,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                 {miner_list.iter().map(|(name, signaled, total)| {
                                                     let pct = if *total > 0 { *signaled as f64 / *total as f64 * 100.0 } else { 0.0 };
                                                     let bar_w = format!("{}%", pct.min(100.0));
-                                                    let color = if pct >= 90.0 { "#22c55e" } else if pct >= 50.0 { "#f7931a" } else if *signaled > 0 { "#ef4444" } else { "#475569" };
+                                                    let color = if pct >= 90.0 { "#6eaa8b" } else if pct >= 50.0 { "#f7931a" } else if *signaled > 0 { "#d47878" } else { "#475569" };
                                                     let name_display = if name.len() > 22 { format!("{}...", &name[..20]) } else { name.clone() };
                                                     view! {
                                                         <div class="bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2.5">
@@ -1002,8 +1024,8 @@ pub fn SignalingPage() -> impl IntoView {
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                                                 <h3 class="text-sm text-white font-semibold">"Block Grid (click any block to inspect)"</h3>
                                                 <div class="flex items-center gap-3 text-[11px] text-white/75">
-                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-green-500/75"></span>"Compatible"</span>
-                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-red-500/35"></span>"Not compatible"</span>
+                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-safe/80"></span>"Compatible"</span>
+                                                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-white/[0.12] border border-white/15"></span>"Not compatible"</span>
                                                 </div>
                                             </div>
                                             <div class="flex flex-wrap gap-1">
@@ -1060,9 +1082,9 @@ pub fn SignalingPage() -> impl IntoView {
                                 .cloned()
                                 .unwrap();
                             let outcome_cls = if active.outcome == "Activated" {
-                                "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35"
+                                "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-safe-tint/10 text-safe-text border border-safe-tint/25"
                             } else {
-                                "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-300 border border-red-400/35"
+                                "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-alert-tint/10 text-alert-text border border-alert-tint/25"
                             };
                             let act_height = active.activation_height;
                             let periods_label = active
@@ -1114,7 +1136,7 @@ pub fn SignalingPage() -> impl IntoView {
                                             let cls = if is_sel {
                                                 "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black cursor-pointer transition-colors"
                                             } else if is_failed {
-                                                "px-3 py-1.5 rounded-full text-xs font-medium bg-red-500/10 text-red-200 hover:bg-red-500/20 border border-red-400/25 cursor-pointer transition-colors"
+                                                "px-3 py-1.5 rounded-full text-xs font-medium bg-alert-tint/10 text-alert-text hover:bg-alert-tint/20 border border-alert-tint/25 cursor-pointer transition-colors"
                                             } else {
                                                 "px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] text-white/80 hover:bg-white/15 hover:text-white border border-white/10 cursor-pointer transition-colors"
                                             };
@@ -1148,7 +1170,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                             href=*href
                                                             target="_blank"
                                                             rel="noopener noreferrer"
-                                                            class="inline-flex items-center gap-1 text-xs font-medium text-[#f7931a] hover:text-[#fbbf24] transition-colors"
+                                                            class="inline-flex items-center gap-1 text-xs font-medium text-[#f7931a] hover:text-[#f4a949] transition-colors"
                                                         >
                                                             {*lbl}
                                                             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">

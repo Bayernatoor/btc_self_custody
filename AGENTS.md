@@ -424,6 +424,29 @@ of a typed struct spikes proportionally to the response (`rpc::call_typed` exist
 that reason). This lives here rather than only in `docs/ARCHITECTURE.md` because `docs/` is
 gitignored, so nothing in it reaches a fresh clone or another machine.
 
+## Color discipline
+
+The site uses a dark editorial palette anchored by the navy surface ladder (`#071320`, `#081525`,
+`#0a1a2e`, `#0d2137`) and Bitcoin orange (`#f7931a`, hover `#f4a949`). Semantic status tokens live
+in `@theme` inside `style/tailwind.css`:
+
+- `safe` (`#6eaa8b` dot / `#9fd0b6` text / `#8cc4a6` tint): confirmed, active, live, safe
+- `caution` (`#d99b43` dot / `#e8be7d` text / `#e0a858` tint): pending, exposed, warning
+- `alert` (`#d47878` dot / `#ebb0b0` text / `#d47878` tint): negative, evicted, broken, error
+- `info` (`#6897b8` dot / `#a0c4de` text / `#7aa8c8` tint): neutral secondary comparison, info
+
+Rules for UI chrome (cards, pills, badges, callouts, navigation):
+
+- **No raw Tailwind rainbow utilities** (`emerald-*`, `cyan-*`, `sky-*`, `indigo-*`, `violet-*`,
+  `purple-*`, `fuchsia-*`, `pink-*`, `rose-*`, `lime-*`, `teal-*`, `red-*`, `green-*`, `blue-*`)
+  and **no `#00e676`** in UI chrome. Use the `@theme` tokens above.
+- **Categories and tags stay monochrome** (`bg-white/[0.05] text-white/75 border-white/10`).
+  Color is reserved for interactive state (`#f7931a`), genuine status (`safe` / `caution` / `alert`),
+  or neutral two-way comparisons (`btc` vs. `info`).
+- **Multi-series charts and diagrams** may use distinct data colors from the curated 6-series
+  editorial palette (`#f7931a`, `#6897b8`, `#6eaa8b`, `#d99b43`, `#d47878`, `#9d8ec4`), never
+  for decorative UI chrome.
+
 ## Conventions
 
 - **No infrastructure scripts in this repo.** iptables rules, cron jobs, systemd units, WireGuard

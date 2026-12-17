@@ -156,15 +156,15 @@ const fn shape_tooltip(shape: PackageShape) -> &'static str {
 }
 
 /// Restrained badge color classes for each structural `PackageShape`.
-/// Reserves color strictly for semantic meaning (emerald = CPFP boost,
-/// sky = ancestor chain, neutral white ramp for structural shapes).
+/// Reserves color strictly for semantic meaning (safe = CPFP boost,
+/// info = ancestor chain, neutral white ramp for structural shapes).
 pub(super) const fn shape_badge_classes(shape: PackageShape) -> &'static str {
     match shape {
         PackageShape::CpfpRescue => {
-            "bg-emerald-500/12 border-emerald-400/35 text-emerald-300"
+            "bg-safe-tint/10 border-safe-tint/25 text-safe-text"
         }
         PackageShape::PeelChain => {
-            "bg-sky-500/12 border-sky-400/35 text-sky-300"
+            "bg-info-tint/10 border-info-tint/25 text-info-text"
         }
         PackageShape::FanOutTree
         | PackageShape::Consolidation
@@ -716,13 +716,13 @@ pub(super) fn PackageTreeInspectorModal(
                     if lin.cpfp_boosted {
                         (
                             label,
-                            "bg-emerald-500/12 border-emerald-400/35 text-emerald-300",
+                            "bg-safe-tint/10 border-safe-tint/25 text-safe-text",
                             "Child-Pays-For-Parent: a higher-fee descendant lifts this transaction's effective fee rate so miners have an incentive to confirm it.",
                         )
                     } else {
                         (
                             label,
-                            "bg-amber-500/12 border-amber-400/35 text-amber-300",
+                            "bg-caution-tint/10 border-caution-tint/25 text-caution-text",
                             "This transaction spends a lower-fee unconfirmed parent, pulling its combined ancestor fee rate down until both confirm together.",
                         )
                     }
@@ -731,7 +731,7 @@ pub(super) fn PackageTreeInspectorModal(
             let walked_n = lin.walked_node_count();
             let total_reported = lin.total_reported_txs();
 
-            // Core package limit percentages (warning amber strictly at >=80%).
+            // Core package limit percentages (warning caution strictly at >=80%).
             let anc_cnt_pct = ((lin.ancestor_count as f64 / CORE_DEFAULT_ANCESTOR_LIMIT as f64) * 100.0).clamp(0.0, 100.0);
             let desc_cnt_pct = ((lin.descendant_count as f64 / CORE_DEFAULT_DESCENDANT_LIMIT as f64) * 100.0).clamp(0.0, 100.0);
             let anc_vb_pct = ((lin.ancestor_vsize as f64 / CORE_DEFAULT_PACKAGE_VSIZE_LIMIT as f64) * 100.0).clamp(0.0, 100.0);
@@ -739,18 +739,18 @@ pub(super) fn PackageTreeInspectorModal(
             let anc_bar_pct = anc_cnt_pct.max(anc_vb_pct);
             let desc_bar_pct = desc_cnt_pct.max(desc_vb_pct);
             let anc_bar_cls = if anc_bar_pct >= 95.0 {
-                "bg-orange-400"
+                "bg-[#f7931a]"
             } else if anc_bar_pct >= 80.0 {
-                "bg-amber-400"
+                "bg-caution"
             } else {
-                "bg-sky-400/85"
+                "bg-info/85"
             };
             let desc_bar_cls = if desc_bar_pct >= 95.0 {
-                "bg-orange-400"
+                "bg-[#f7931a]"
             } else if desc_bar_pct >= 80.0 {
-                "bg-amber-400"
+                "bg-caution"
             } else {
-                "bg-emerald-400/85"
+                "bg-safe/85"
             };
 
             let bottleneck_info = lin
@@ -865,7 +865,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                 view! {
                                                     <button
                                                         type="button"
-                                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/[0.08] hover:bg-amber-500/15 border border-amber-400/30 text-amber-200 hover:text-white cursor-pointer transition-colors"
+                                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-caution-tint/10 hover:bg-caution-tint/20 border border-caution-tint/25 text-caution-text hover:text-white cursor-pointer transition-colors"
                                                         data-tip="Lowest-fee unconfirmed ancestor dragging down this package's effective fee rate. Click to center it in the graph."
                                                         on:click=move |_| {
                                                             set_focused_txid.set(Some(bn_jump.clone()));
@@ -873,10 +873,10 @@ pub(super) fn PackageTreeInspectorModal(
                                                             scroll_table_row_into_view(&bn_jump);
                                                         }
                                                     >
-                                                        <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span>
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-caution shrink-0"></span>
                                                         <span class="text-white/80 font-medium">"Bottleneck"</span>
                                                         <span class="font-mono text-white font-medium">{short_txid(&bn_tx)}</span>
-                                                        <span class="font-mono text-amber-300 tabular-nums">{format_fee_rate_compact(bn_rate)}</span>
+                                                        <span class="font-mono text-caution-text tabular-nums">{format_fee_rate_compact(bn_rate)}</span>
                                                     </button>
                                                 }
                                             })}
@@ -885,7 +885,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                 view! {
                                                     <button
                                                         type="button"
-                                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/[0.08] hover:bg-emerald-500/15 border border-emerald-400/25 text-emerald-200 hover:text-white cursor-pointer transition-colors"
+                                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/25 text-safe-text hover:text-white cursor-pointer transition-colors"
                                                         data-tip="Higher-fee descendant paying enough to pull this transaction into a block via CPFP. Click to center it in the graph."
                                                         on:click=move |_| {
                                                             set_focused_txid.set(Some(bs_jump.clone()));
@@ -893,10 +893,10 @@ pub(super) fn PackageTreeInspectorModal(
                                                             scroll_table_row_into_view(&bs_jump);
                                                         }
                                                     >
-                                                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-safe shrink-0"></span>
                                                         <span class="text-white/80 font-medium">"CPFP boost"</span>
                                                         <span class="font-mono text-white font-medium">{short_txid(&bs_tx)}</span>
-                                                        <span class="font-mono text-emerald-300 tabular-nums">{format_fee_rate_compact(bs_rate)}</span>
+                                                        <span class="font-mono text-safe-text tabular-nums">{format_fee_rate_compact(bs_rate)}</span>
                                                     </button>
                                                 }
                                             })}
@@ -913,7 +913,7 @@ pub(super) fn PackageTreeInspectorModal(
                                     >
                                         <div class="flex items-center justify-between gap-2">
                                             <span class="inline-flex items-center gap-1.5 text-white/80 font-semibold uppercase tracking-wider text-[10px]">
-                                                <span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
+                                                <span class="w-1.5 h-1.5 rounded-full bg-info"></span>
                                                 "Ancestors"
                                             </span>
                                             <span class="font-mono text-white/90 tabular-nums">
@@ -939,7 +939,7 @@ pub(super) fn PackageTreeInspectorModal(
                                     >
                                         <div class="flex items-center justify-between gap-2">
                                             <span class="inline-flex items-center gap-1.5 text-white/80 font-semibold uppercase tracking-wider text-[10px]">
-                                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                                                <span class="w-1.5 h-1.5 rounded-full bg-safe"></span>
                                                 "Descendants"
                                             </span>
                                             <span class="font-mono text-white/90 tabular-nums">
@@ -992,7 +992,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                             <button
                                                                 type="button"
                                                                 data-tip=format!("Jump to earliest ancestor (hop {hop})")
-                                                                class="px-1.5 py-0.5 text-sky-300 hover:bg-sky-400/15 hover:text-sky-200 cursor-pointer transition-colors"
+                                                                class="px-1.5 py-0.5 text-info-text hover:bg-info-tint/15 hover:text-white cursor-pointer transition-colors"
                                                                 on:click=move |_| {
                                                                     set_focused_txid.set(Some(txid.clone()));
                                                                     scroll_dag_to_txid(&txid, true);
@@ -1006,7 +1006,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                     <button
                                                         type="button"
                                                         data-tip="Center on selected transaction (hop 0)"
-                                                        class="px-1.5 py-0.5 text-[#f7931a] font-semibold hover:bg-[#f7931a]/15 hover:text-[#fdba74] cursor-pointer transition-colors"
+                                                        class="px-1.5 py-0.5 text-[#f7931a] font-semibold hover:bg-[#f7931a]/15 hover:text-[#f4a949] cursor-pointer transition-colors"
                                                         on:click=move |_| {
                                                             set_focused_txid.set(Some(root_btn.clone()));
                                                             scroll_dag_to_txid(&root_btn, true);
@@ -1020,7 +1020,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                             <button
                                                                 type="button"
                                                                 data-tip=format!("Jump to furthest descendant (hop +{hop})")
-                                                                class="px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-400/15 hover:text-emerald-200 cursor-pointer transition-colors"
+                                                                class="px-1.5 py-0.5 text-safe-text hover:bg-safe-tint/15 hover:text-white cursor-pointer transition-colors"
                                                                 on:click=move |_| {
                                                                     set_focused_txid.set(Some(txid.clone()));
                                                                     scroll_dag_to_txid(&txid, true);
@@ -1044,7 +1044,7 @@ pub(super) fn PackageTreeInspectorModal(
                                             data-tip="Unconfirmed transactions that must confirm before the selected transaction (negative hops)."
                                             class="inline-flex items-center gap-1.5"
                                         >
-                                            <span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
+                                            <span class="w-1.5 h-1.5 rounded-full bg-info"></span>
                                             "Ancestors"
                                         </span>
                                         <span
@@ -1060,7 +1060,7 @@ pub(super) fn PackageTreeInspectorModal(
                                             data-tip="Unconfirmed transactions spending outputs from the selected transaction (positive hops)."
                                             class="inline-flex items-center gap-1.5"
                                         >
-                                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                                            <span class="w-1.5 h-1.5 rounded-full bg-safe"></span>
                                             "Descendants"
                                         </span>
                                         {move || {
@@ -1077,7 +1077,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                 <button
                                                     type="button"
                                                     title="Pin this transaction on Heartbeat"
-                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[10px] font-semibold text-[#fdba74] hover:text-white cursor-pointer transition-colors"
+                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[10px] font-semibold text-[#f4a949] hover:text-white cursor-pointer transition-colors"
                                                     on:click=move |_| on_jump_tx.run(target.clone())
                                                 >
                                                     <span>"Pin"</span>
@@ -1192,7 +1192,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                     markerHeight="7"
                                                     orient="auto-start-reverse"
                                                 >
-                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" fill-opacity="0.95"></path>
+                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#6897b8" fill-opacity="0.95"></path>
                                                 </marker>
                                                 <marker
                                                     id="pkg-arrow-desc"
@@ -1203,7 +1203,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                     markerHeight="7"
                                                     orient="auto-start-reverse"
                                                 >
-                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" fill-opacity="0.95"></path>
+                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#6eaa8b" fill-opacity="0.95"></path>
                                                 </marker>
                                             </defs>
 
@@ -1212,9 +1212,9 @@ pub(super) fn PackageTreeInspectorModal(
                                                 let fill = if col.hop == 0 {
                                                     "#f7931a"
                                                 } else if col.hop < 0 {
-                                                    "#7dd3fc"
+                                                    "#a0c4de"
                                                 } else {
-                                                    "#6ee7b7"
+                                                    "#9fd0b6"
                                                 };
                                                 view! {
                                                     <text
@@ -1234,9 +1234,9 @@ pub(super) fn PackageTreeInspectorModal(
                                             // Directed parent -> child Bezier edges
                                             {layout.edges.into_iter().map(|edge| {
                                                 let stroke = if edge.is_ancestor_side {
-                                                    "#38bdf8"
+                                                    "#6897b8"
                                                 } else {
-                                                    "#34d399"
+                                                    "#6eaa8b"
                                                 };
                                                 let marker = if edge.is_ancestor_side {
                                                     "url(#pkg-arrow-anc)"
@@ -1259,17 +1259,17 @@ pub(super) fn PackageTreeInspectorModal(
                                             {[layout.left_stub, layout.right_stub].into_iter().flatten().map(|stub| {
                                                 let (accent, fill_tint, stroke_col, marker, sub_label) = if stub.is_ancestor_side {
                                                     (
-                                                        "#7dd3fc",
-                                                        "rgba(56,189,248,0.06)",
-                                                        "rgba(56,189,248,0.5)",
+                                                        "#a0c4de",
+                                                        "rgba(122,168,200,0.06)",
+                                                        "rgba(122,168,200,0.45)",
                                                         "url(#pkg-arrow-anc)",
                                                         if stub.count == 1 { "earlier ancestor" } else { "earlier ancestors" },
                                                     )
                                                 } else {
                                                     (
-                                                        "#6ee7b7",
-                                                        "rgba(52,211,153,0.06)",
-                                                        "rgba(52,211,153,0.5)",
+                                                        "#9fd0b6",
+                                                        "rgba(140,196,166,0.06)",
+                                                        "rgba(140,196,166,0.45)",
                                                         "url(#pkg-arrow-desc)",
                                                         if stub.count == 1 { "later descendant" } else { "later descendants" },
                                                     )
@@ -1337,9 +1337,9 @@ pub(super) fn PackageTreeInspectorModal(
                                                 let (role_bar, base_fill, base_stroke) = if node.is_root {
                                                     ("#f7931a", "#1d160c", "#f7931a")
                                                 } else if node.hop < 0 {
-                                                    ("#38bdf8", "#071a2d", "rgba(56,189,248,0.55)")
+                                                    ("#6897b8", "#071a2d", "rgba(122,168,200,0.48)")
                                                 } else {
-                                                    ("#34d399", "#061f1b", "rgba(52,211,153,0.55)")
+                                                    ("#6eaa8b", "#071f1d", "rgba(140,196,166,0.48)")
                                                 };
                                                 let tx_label_y = format!("{:.1}", node.y + 18.0);
                                                 let meta_label_y = format!("{:.1}", node.y + 35.0);
@@ -1430,9 +1430,9 @@ pub(super) fn PackageTreeInspectorModal(
                                                         </text>
                                                         {(node.is_booster || node.is_bottleneck).then(|| {
                                                             let (pill_w, pill_fill, pill_stroke, pill_text_col, pill_label) = if node.is_booster {
-                                                                (40.0, "rgba(52,211,153,0.16)", "rgba(52,211,153,0.55)", "#6ee7b7", "BOOST")
+                                                                (40.0, "rgba(140,196,166,0.14)", "rgba(140,196,166,0.45)", "#9fd0b6", "BOOST")
                                                             } else {
-                                                                (36.0, "rgba(251,191,36,0.16)", "rgba(251,191,36,0.55)", "#fcd34d", "SLOW")
+                                                                (36.0, "rgba(224,168,88,0.14)", "rgba(224,168,88,0.45)", "#e8be7d", "SLOW")
                                                             };
                                                             let px = node.x + node.w - pill_w - 6.0;
                                                             let py = node.y + 6.0;
@@ -1679,9 +1679,9 @@ pub(super) fn PackageTreeInspectorModal(
                                                     let hop_cls = if n.hop == 0 {
                                                         "text-[#f7931a] font-bold"
                                                     } else if n.hop < 0 {
-                                                        "text-sky-300"
+                                                        "text-info-text"
                                                     } else {
-                                                        "text-emerald-300"
+                                                        "text-safe-text"
                                                     };
                                                     let tier_hex = crate::stats::lineage::fee_rate_tier_color(n.fee_rate);
                                                     let fee_str = n.fee_rate.map(format_fee_rate_compact).unwrap_or_else(|| "--".to_string());
@@ -1742,7 +1742,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                                 >
                                                                     <span>{short_id}</span>
                                                                     {move || (copied_row_txid.get().as_deref() == Some(row_tx_copied_cmp.as_str())).then(|| view! {
-                                                                        <span class="font-sans text-[10px] text-emerald-300 font-semibold">"Copied"</span>
+                                                                        <span class="font-sans text-[10px] text-safe-text font-semibold">"Copied"</span>
                                                                     })}
                                                                 </button>
                                                             </td>
@@ -1761,7 +1761,7 @@ pub(super) fn PackageTreeInspectorModal(
                                                                     <button
                                                                         type="button"
                                                                         title="Open Transaction Anatomy (scripts, witness, raw hex, audit)"
-                                                                        class="inline-flex items-center px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[11px] font-medium text-[#f7931a] hover:text-[#ffb74d] cursor-pointer transition-colors"
+                                                                        class="inline-flex items-center px-2 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[11px] font-medium text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                                                                         on:mouseenter=move |_| {
                                                                             super::components::schedule_tx_prefetch(&row_tx_prefetch);
                                                                         }
@@ -1867,7 +1867,7 @@ pub(super) fn PackageTreeInspectorModal(
                                 </button>
                                 <button
                                     type="button"
-                                    class="px-3 py-1.5 rounded-lg bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[#fdba74] hover:text-white font-medium cursor-pointer transition-colors"
+                                    class="px-3 py-1.5 rounded-lg bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/45 text-[#f4a949] hover:text-white font-medium cursor-pointer transition-colors"
                                     on:click=move |_| {
                                         let fmt = export_fmt.get_untracked();
                                         let payload = build_export_payload(fmt, &root_for_dl, &lin_for_dl);

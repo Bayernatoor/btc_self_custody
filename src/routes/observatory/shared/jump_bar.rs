@@ -49,17 +49,8 @@ impl JumpKind {
             Self::Action => {
                 "bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/40"
             }
-            Self::Wing => {
-                "bg-sky-500/15 text-sky-300 border border-sky-400/25"
-            }
-            Self::Chart => {
-                "bg-emerald-500/15 text-emerald-300 border border-emerald-400/25"
-            }
-            Self::Archive => {
-                "bg-amber-500/15 text-amber-300 border border-amber-400/25"
-            }
-            Self::Proposal => {
-                "bg-violet-500/15 text-violet-300 border border-violet-400/25"
+            Self::Wing | Self::Chart | Self::Archive | Self::Proposal => {
+                "bg-white/[0.05] text-white/75 border border-white/10"
             }
         }
     }

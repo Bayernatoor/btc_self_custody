@@ -20,47 +20,20 @@ use crate::stats::server_fns::*;
 use crate::stats::types::{calc_supply, AlmanacNotableTx, OnThisDayYear};
 
 fn almanac_notable_badge(slug: &str) -> (&'static str, &'static str) {
-    match slug {
-        "quantum_safe" => (
-            "PQ Spend",
-            "bg-cyan-500/15 text-cyan-200 border-cyan-400/35",
-        ),
-        "tapscript_vm" => (
-            "BitVM / Tapscript",
-            "bg-indigo-500/15 text-indigo-200 border-indigo-400/35",
-        ),
-        "dormant_coin" => (
-            "Dormant",
-            "bg-amber-500/15 text-amber-200 border-amber-400/35",
-        ),
-        "non_standard" => {
-            ("Non-Std", "bg-rose-500/15 text-rose-200 border-rose-400/35")
-        }
-        "whale" => (
-            "Whale",
-            "bg-[#f7931a]/15 text-[#f7931a] border-[#f7931a]/35",
-        ),
-        "fee_outlier" => (
-            "Fee Outlier",
-            "bg-red-500/15 text-red-200 border-red-400/35",
-        ),
-        "large_inscription" => (
-            "Inscription",
-            "bg-fuchsia-500/15 text-fuchsia-200 border-fuchsia-400/35",
-        ),
-        "op_return_msg" => (
-            "Message",
-            "bg-orange-500/15 text-orange-200 border-orange-400/35",
-        ),
-        "consolidation" => (
-            "Consolidation",
-            "bg-purple-500/15 text-purple-200 border-purple-400/35",
-        ),
-        "fan_out" => {
-            ("Fan-out", "bg-sky-500/15 text-sky-200 border-sky-400/35")
-        }
-        _ => ("Notable", "bg-white/10 text-white/80 border-white/15"),
-    }
+    let label = match slug {
+        "quantum_safe" => "PQ Spend",
+        "tapscript_vm" => "BitVM / Tapscript",
+        "dormant_coin" => "Dormant",
+        "non_standard" => "Non-Std",
+        "whale" => "Whale",
+        "fee_outlier" => "Fee Outlier",
+        "large_inscription" => "Inscription",
+        "op_return_msg" => "Message",
+        "consolidation" => "Consolidation",
+        "fan_out" => "Fan-out",
+        _ => "Notable",
+    };
+    (label, "bg-white/[0.05] text-white/75 border-white/10")
 }
 
 fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
@@ -119,24 +92,24 @@ fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
 }
 
 /// Color temperature based on fee density (fees per block in BTC).
-/// Returns a CSS color ranging from cold blue (low fees) to hot red (high fees).
+/// Returns an editorial ramp from muted steel (low fees) to terracotta (extreme fees).
 fn fee_color(total_fees: u64, block_count: u64) -> &'static str {
     if block_count == 0 {
-        return "#3b82f6"; // cold blue
+        return "#6897b8"; // muted steel
     }
     let btc_per_block = total_fees as f64 / block_count as f64 / 100_000_000.0;
     if btc_per_block >= 1.0 {
-        "#ef4444" // hot red
+        "#d47878" // terracotta (extreme)
     } else if btc_per_block >= 0.3 {
-        "#f97316" // orange
+        "#e07b42" // burnt orange
     } else if btc_per_block >= 0.1 {
         "#f7931a" // bitcoin orange
     } else if btc_per_block >= 0.01 {
-        "#eab308" // warm yellow
+        "#d99b43" // ochre
     } else if btc_per_block > 0.0 {
-        "#60a5fa" // light blue
+        "#7aa8c8" // light steel
     } else {
-        "#3b82f6" // cold blue
+        "#6897b8" // muted steel
     }
 }
 
@@ -1199,7 +1172,7 @@ pub fn OnThisDayPage() -> impl IntoView {
                         // Append a 2009 placeholder if date is after genesis but no 2009 data
                         if is_after_genesis && !has_2009 {
                             cards.push(view! {
-                                <div id="year-2009" class="bg-[#0d2137] border border-white/10 rounded-xl overflow-hidden" style="border-left: 4px solid #3b82f6">
+                                <div id="year-2009" class="bg-[#0d2137] border border-white/10 rounded-xl overflow-hidden" style="border-left: 4px solid #6897b8">
                                     <div class="p-4 sm:p-5">
                                         <div class="flex items-center gap-3 mb-2">
                                             <span class="text-2xl sm:text-3xl font-title text-white font-bold">"2009"</span>

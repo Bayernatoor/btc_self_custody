@@ -519,11 +519,11 @@ fn DetectionRow(
     #[prop(into)] note: &'static str,
 ) -> impl IntoView {
     let badge_color = match confidence {
-        "High" => {
-            "bg-emerald-500/15 text-emerald-300 border border-emerald-400/25"
+        "High" => "bg-safe-tint/10 text-safe-text border border-safe-tint/25",
+        "Medium" => {
+            "bg-caution-tint/10 text-caution-text border border-caution-tint/25"
         }
-        "Medium" => "bg-amber-500/15 text-amber-300 border border-amber-400/25",
-        _ => "bg-red-500/15 text-red-300 border border-red-400/25",
+        _ => "bg-alert-tint/10 text-alert-text border border-alert-tint/25",
     };
     view! {
         <div class="py-3">

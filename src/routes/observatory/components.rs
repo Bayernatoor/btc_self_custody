@@ -188,15 +188,15 @@ pub fn NodeStatusBanner() -> impl IntoView {
             <div
                 role="status"
                 aria-live="polite"
-                class="flex items-center gap-3 mb-4 px-4 py-2.5 rounded-xl border border-amber-400/30 bg-amber-400/10 text-amber-200/90"
+                class="flex items-center gap-3 mb-4 px-4 py-2.5 rounded-xl border border-caution-tint/25 bg-caution-tint/10 text-caution-text"
             >
-                <svg class="w-4 h-4 shrink-0 text-amber-300/80" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                <svg class="w-4 h-4 shrink-0 text-caution" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.007M5.13 19.5h13.74c1.54 0 2.5-1.67 1.73-3L13.73 4.5c-.77-1.33-2.69-1.33-3.46 0L3.4 16.5c-.77 1.33.19 3 1.73 3z"/>
                 </svg>
                 <span class="text-xs sm:text-sm">
                     "Home node not currently responding. Live readings may be stale; historical data is unaffected."
                 </span>
-                <span class="ml-auto text-[10px] sm:text-xs text-amber-200/50 font-mono whitespace-nowrap">
+                <span class="ml-auto text-[10px] sm:text-xs text-caution-text/75 font-mono whitespace-nowrap">
                     {move || last_updated.get()}
                 </span>
             </div>

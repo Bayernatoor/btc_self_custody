@@ -487,7 +487,7 @@ fn render_level_intro(
                 <p class="text-[0.85rem] text-white/80 leading-relaxed lg:text-[0.95rem]">
                     {level.intro}
                     " If you originally chose a mobile setup, I recommend installing Sparrow Desktop wallet via the "
-                    <a class="text-blue-400 hover:text-blue-300 transition-colors" href="/guides/basic/desktop">"basic desktop guides"</a>
+                    <a class="text-[#f7931a] hover:text-[#f4a949] transition-colors" href="/guides/basic/desktop">"basic desktop guides"</a>
                     " (available for Linux, macOS, and Windows) before continuing."
                 </p>
                 <p class="mt-3 text-[0.85rem] text-white/80 leading-relaxed lg:text-[0.95rem]">

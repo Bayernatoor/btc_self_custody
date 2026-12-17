@@ -1689,8 +1689,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         };
                         view! {
                             <div class="border-t border-white/10 mt-3 pt-3">
-                                <p class="text-xs uppercase tracking-wider text-[#60a5fa] font-semibold mb-2 flex items-center gap-1.5">
-                                    <span class="inline-block w-2 h-2 rounded-full bg-[#60a5fa] shrink-0"></span>
+                                <p class="text-xs uppercase tracking-wider text-info-text font-semibold mb-2 flex items-center gap-1.5">
+                                    <span class="inline-block w-2 h-2 rounded-full bg-info shrink-0"></span>
                                     {c.title}
                                 </p>
                                 {body}
@@ -2370,9 +2370,9 @@ fn HeroStatReadout(
                         </span>
                         {delta_pill.map(|(txt, pos)| view! {
                             <span class=if pos {
-                                "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-emerald-400/20 text-emerald-200 border border-emerald-400/40 tabular-nums"
+                                "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-safe-tint/10 text-safe-text border border-safe-tint/25 tabular-nums"
                             } else {
-                                "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-rose-400/20 text-rose-200 border border-rose-400/40 tabular-nums"
+                                "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-alert-tint/10 text-alert-text border border-alert-tint/25 tabular-nums"
                             }>
                                 {txt}
                             </span>
@@ -2529,12 +2529,7 @@ fn FormulaCitationDrawer(
                                         } else {
                                             m.method_per_block
                                         };
-                                        let badge_cls = match method {
-                                            registry::Method::Measured => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-400/20 text-emerald-200 border border-emerald-400/40 shrink-0",
-                                            registry::Method::Calculated => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-sky-400/20 text-sky-200 border border-sky-400/40 shrink-0",
-                                            registry::Method::Estimated => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-400/20 text-amber-200 border border-amber-400/40 shrink-0",
-                                            registry::Method::HeuristicallyDetected => "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-purple-400/20 text-purple-200 border border-purple-400/40 shrink-0",
-                                        };
+                                        let badge_cls = "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.06] text-white/80 border border-white/12 shrink-0";
                                         view! {
                                             <span class=badge_cls title=method.explanation()>
                                                 {method.label()}
@@ -2593,12 +2588,7 @@ fn FormulaCitationDrawer(
                                                 } else {
                                                     m.method_per_block
                                                 };
-                                                let badge_cls = match method {
-                                                    registry::Method::Measured => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-emerald-400/20 text-emerald-200 border border-emerald-400/40",
-                                                    registry::Method::Calculated => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-sky-400/20 text-sky-200 border border-sky-400/40",
-                                                    registry::Method::Estimated => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-amber-400/20 text-amber-200 border border-amber-400/40",
-                                                    registry::Method::HeuristicallyDetected => "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-purple-400/20 text-purple-200 border border-purple-400/40",
-                                                };
+                                                let badge_cls = "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-white/[0.06] text-white/80 border border-white/12";
                                                 view! {
                                                     <span class=badge_cls title=method.explanation()>
                                                         {method.label()}
@@ -2854,9 +2844,9 @@ fn KeyFacts(
                     u.qualify(&signed_change)
                 };
                 let change_tone = if change >= 0.0 {
-                    "text-emerald-300"
+                    "text-safe-text"
                 } else {
-                    "text-rose-300"
+                    "text-alert-text"
                 };
                 let peak_lbl = point_label(&peak, &axis_labels);
                 let peak_href = almanac_date_href(peak_lbl.as_deref());
@@ -3016,7 +3006,7 @@ fn Fact(
                     <a
                         href=href
                         title="Open this date in The Almanac"
-                        class="block text-xs font-mono font-medium text-sky-300 hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
+                        class="block text-xs font-mono font-medium text-info-text hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
                     >
                         {n} " \u{2192}"
                     </a>
@@ -3089,22 +3079,22 @@ fn OverlayToggles(
             />
             <EventPillToggle
                 label="BIPs"
-                dot_class="bg-[#38bdf8]"
-                active_class="bg-[#38bdf8]/20 border-[#38bdf8]/55 text-white"
+                dot_class="bg-info"
+                active_class="bg-info-tint/15 border-info-tint/45 text-white"
                 get=s.overlay_bips set=s.set_overlay_bips
                 hint="A BIP is a Bitcoin Improvement Proposal: a design document for a change to the protocol. These lines mark the dates that proposals such as SegWit and Taproot became active on the network."
             />
             <EventPillToggle
                 label="Core"
-                dot_class="bg-[#c084fc]"
-                active_class="bg-[#c084fc]/20 border-[#c084fc]/55 text-white"
+                dot_class="bg-[#9d8ec4]"
+                active_class="bg-[#9d8ec4]/15 border-[#9d8ec4]/45 text-white"
                 get=s.overlay_core set=s.set_overlay_core
                 hint="Releases of Bitcoin Core, the software most nodes run. A release does not change consensus rules by itself, but it often changes what transactions a node will relay, which can show up in these charts."
             />
             <EventPillToggle
                 label="Events"
-                dot_class="bg-[#fb7185]"
-                active_class="bg-[#fb7185]/20 border-[#fb7185]/55 text-white"
+                dot_class="bg-alert"
+                active_class="bg-alert-tint/15 border-alert-tint/45 text-white"
                 get=s.overlay_events set=s.set_overlay_events
                 hint="Dated moments outside the protocol that moved the numbers: exchange failures, country-level bans, the first Ordinals inscriptions."
             />
@@ -3198,9 +3188,9 @@ fn OverlayToggles(
                                 class=move || if overlay_holds_axis.get() {
                                     "px-2.5 py-1 rounded-full text-xs bg-white/[0.04] border border-white/10 text-white/45 cursor-not-allowed"
                                 } else if is_active() {
-                                    "px-2.5 py-1 rounded-full text-xs font-semibold bg-[#60a5fa]/20 border border-[#60a5fa]/65 text-sky-200 cursor-pointer transition-colors"
+                                    "px-2.5 py-1 rounded-full text-xs font-semibold bg-info-tint/15 border border-info-tint/50 text-info-text cursor-pointer transition-colors"
                                 } else {
-                                    "px-2.5 py-1 rounded-full text-xs font-medium bg-white/[0.07] border border-white/15 text-white/90 hover:border-[#60a5fa]/60 hover:text-white cursor-pointer transition-colors"
+                                    "px-2.5 py-1 rounded-full text-xs font-medium bg-white/[0.07] border border-white/15 text-white/90 hover:border-info-tint/50 hover:text-white cursor-pointer transition-colors"
                                 }
                                 on:click=move |_| {
                                     if overlay_holds_axis.get() {
@@ -3231,7 +3221,7 @@ fn OverlayToggles(
         {move || match compare_meta.get() {
             Some(c) => view! {
                 <p class="text-xs text-white/85 mt-2 leading-relaxed">
-                    <span class="inline-block w-2 h-2 rounded-full bg-[#60a5fa] mr-1 align-middle"></span>
+                    <span class="inline-block w-2 h-2 rounded-full bg-info mr-1 align-middle"></span>
                     // The same one-liner that chart's own page shows, and it
                     // switches with the range the way that page's does, so a
                     // reader who follows the link is not met with different

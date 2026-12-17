@@ -9,6 +9,26 @@
   --font-inter: "Inter", system-ui, sans-serif;
   --font-title: "Oswald", sans-serif;
 
+  /* Editorial brand & semantic status tokens (WCAG AAA text / AA dots on #0d2137) */
+  --color-btc: #f7931a;
+  --color-btc-hover: #f4a949;
+
+  --color-safe: #6eaa8b;
+  --color-safe-text: #9fd0b6;
+  --color-safe-tint: #8cc4a6;
+
+  --color-caution: #d99b43;
+  --color-caution-text: #e8be7d;
+  --color-caution-tint: #e0a858;
+
+  --color-alert: #d47878;
+  --color-alert-text: #ebb0b0;
+  --color-alert-tint: #d47878;
+
+  --color-info: #6897b8;
+  --color-info-text: #a0c4de;
+  --color-info-tint: #7aa8c8;
+
   --animate-fadein: fadein 2s ease-in-out forwards;
   --animate-fadeinone: fadeinone 1s ease-in-out forwards;
   --animate-slideout: slideout 1s ease-in-out;

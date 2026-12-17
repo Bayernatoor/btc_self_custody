@@ -320,9 +320,9 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
 
                     <div class="border-t border-white/[0.08] px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white/[0.015]">
                         <div class="flex items-center gap-2 text-xs text-white/75 min-w-0">
-                            <span class="inline-block w-2 h-2 rounded-full bg-cyan-400 shrink-0" aria-hidden="true"></span>
+                            <span class="inline-block w-2 h-2 rounded-full bg-info shrink-0" aria-hidden="true"></span>
                             <span class="text-white/90 font-medium">"Experimental PQ script spends:"</span>
-                            <span class="font-mono tabular-nums text-cyan-200">
+                            <span class="font-mono tabular-nums text-info-text">
                                 {move || match pq_spend_count.get() {
                                     Some(Ok(n)) if n > 0 => format!("{} detected on chain", thousands(n)),
                                     Some(Ok(_)) | Some(Err(_)) => "live detection active".to_string(),

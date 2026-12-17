@@ -1042,7 +1042,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
             {move || {
                 match parsed_search.get() {
                     ParsedSearch::Invalid => Some(view! {
-                        <p class="mt-2 text-xs text-amber-300 leading-relaxed" role="status">
+                        <p class="mt-2 text-xs text-caution-text leading-relaxed" role="status">
                             "Enter at least 4 hex characters for a TXID prefix, a full 64-character TXID, or a block height (e.g. #840000)."
                         </p>
                     }.into_any()),
@@ -1121,9 +1121,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                     }
                                     data-tip="Collapse identical PQ and Tapscript constructions into distinct opcode templates"
                                     class=move || if view_mode.get() == ViewMode::Templates {
-                                        "px-2.5 py-0.5 rounded-full font-semibold bg-cyan-400 text-black transition-colors cursor-pointer"
+                                        "px-2.5 py-0.5 rounded-full font-semibold bg-[#f7931a] text-black transition-colors cursor-pointer"
                                     } else {
-                                        "px-2.5 py-0.5 rounded-full font-medium text-cyan-200/80 hover:text-cyan-100 transition-colors cursor-pointer"
+                                        "px-2.5 py-0.5 rounded-full font-medium text-white/70 hover:text-white transition-colors cursor-pointer"
                                     }
                                 >
                                     "Unique Templates"
@@ -1134,7 +1134,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     {move || template_filter.get().map(|h| {
                         let short = format!("#{}", &h[..8.min(h.len())]);
                         view! {
-                            <span class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-0.5 rounded-full text-xs font-mono bg-cyan-500/15 text-cyan-200 border border-cyan-400/40">
+                            <span class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-0.5 rounded-full text-xs font-mono bg-info-tint/10 text-info-text border border-info-tint/30">
                                 <span>{format!("Template {short}")}</span>
                                 <button
                                     type="button"
@@ -1143,7 +1143,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         set_page.set(0);
                                         set_template_filter.set(None);
                                     }
-                                    class="p-0.5 rounded-full hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 transition-colors cursor-pointer"
+                                    class="p-0.5 rounded-full hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
                                     data-tip="Clear template filter"
                                 >
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1288,11 +1288,11 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     let first_h = tpl.first_seen_height;
                     let skel = tpl.skeleton_summary.clone();
                     view! {
-                        <div class="px-4 py-3 bg-cyan-950/25 border-b border-cyan-400/20 text-xs space-y-1.5">
+                        <div class="px-4 py-3 bg-white/[0.03] border-b border-white/10 text-xs space-y-1.5">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <span class="font-mono font-semibold text-cyan-200">{short}</span>
-                                    <span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/30">{fam}</span>
+                                    <span class="font-mono font-semibold text-info-text">{short}</span>
+                                    <span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.06] text-white/80 border border-white/10">{fam}</span>
                                     <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.06] text-white/80 border border-white/10">{ctx}</span>
                                     <span class="font-mono tabular-nums text-white/75">
                                         {format!("{bytes_lbl} \u{00b7} {} ops \u{00b7} {} hashes \u{00b7} {} commitments",
@@ -1308,7 +1308,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         <button
                                             type="button"
                                             on:click=move |_| show_block_detail(h)
-                                            class="text-cyan-300 hover:text-[#f7931a] underline decoration-dotted cursor-pointer"
+                                            class="text-white/80 hover:text-[#f7931a] underline decoration-dotted cursor-pointer"
                                         >
                                             {format!("First #{}", format_number(h))}
                                         </button>
@@ -1452,7 +1452,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                         }
                     }
                     Err(_) => view! {
-                        <div class="px-4 py-8 text-center text-red-300 text-sm">"Failed to load transactions"</div>
+                        <div class="px-4 py-8 text-center text-alert-text text-sm">"Failed to load transactions"</div>
                     }.into_any(),
                 })}
             </Suspense>
@@ -1558,21 +1558,16 @@ fn ScriptTemplatesPanel(
                                                 let short = format!("#{}", &t.template_hash[..8.min(t.template_hash.len())]);
                                                 let fam = pretty_pq_family(&t.family);
                                                 let ctx = pretty_script_context(&t.context);
-                                                let is_tap = t.family == "tapscript_hash_ladder";
-                                                let fam_cls = if is_tap {
-                                                    "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-indigo-500/15 text-indigo-200 border border-indigo-400/35"
-                                                } else {
-                                                    "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35"
-                                                };
+                                                let fam_cls = "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.05] text-white/80 border border-white/10";
                                                 let bytes_str = if t.max_script_bytes > t.script_bytes {
                                                     format!("{}-{} B", format_number(t.script_bytes), format_number(t.max_script_bytes))
                                                 } else {
                                                     format!("{} B", format_number(t.script_bytes))
                                                 };
                                                 let novelty_pill = if t.seen_count <= 1 {
-                                                    Some(("NEW", "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-emerald-500/20 text-emerald-200 border border-emerald-400/45"))
+                                                    Some(("NEW", "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-safe-tint/10 text-safe-text border border-safe-tint/25"))
                                                 } else if t.seen_count <= 5 {
-                                                    Some(("RARE", "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-amber-500/20 text-amber-200 border border-amber-400/45"))
+                                                    Some(("RARE", "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-caution-tint/10 text-caution-text border border-caution-tint/25"))
                                                 } else {
                                                     None
                                                 };
@@ -1587,7 +1582,7 @@ fn ScriptTemplatesPanel(
                                                     <tr class="border-b border-white/[0.06] last:border-b-0 hover:bg-white/[0.04] transition-colors">
                                                         <td class="px-4 py-2.5 whitespace-nowrap">
                                                             <div class="inline-flex items-center gap-1.5">
-                                                                <span class="font-mono font-semibold text-xs text-cyan-200">{short}</span>
+                                                                <span class="font-mono font-semibold text-xs text-info-text">{short}</span>
                                                                 {novelty_pill.map(|(lbl, cls)| view! {
                                                                     <span class=cls>{lbl}</span>
                                                                 })}
@@ -1613,7 +1608,7 @@ fn ScriptTemplatesPanel(
                                                         <td class="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                                                             <div class="font-semibold text-white">{format!("{}\u{00d7}", format_number(seen))}</div>
                                                             {(conf < seen).then(|| view! {
-                                                                <div class="text-[11px] text-amber-300/85">
+                                                                <div class="text-[11px] text-caution-text">
                                                                     {format!("{} mempool", format_number(seen - conf))}
                                                                 </div>
                                                             })}
@@ -1625,13 +1620,13 @@ fn ScriptTemplatesPanel(
                                                                         <button
                                                                             type="button"
                                                                             on:click=move |_| show_block_detail(h)
-                                                                            class="text-emerald-300 hover:text-[#f7931a] underline decoration-dotted cursor-pointer"
+                                                                            class="text-safe-text hover:text-[#f7931a] underline decoration-dotted cursor-pointer"
                                                                         >
                                                                             {format!("#{}", format_number(h))}
                                                                         </button>
                                                                     }.into_any(),
                                                                     None => view! {
-                                                                        <span class="text-amber-300">"mempool"</span>
+                                                                        <span class="text-caution-text">"mempool"</span>
                                                                     }.into_any(),
                                                                 }}
                                                                 <span class="text-white/45">"\u{00b7}"</span>
@@ -1650,7 +1645,7 @@ fn ScriptTemplatesPanel(
                                                             <button
                                                                 type="button"
                                                                 on:click=move |_| on_select_template.run(hash_btn.clone())
-                                                                class="px-2.5 py-1 rounded-full text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35 hover:bg-cyan-500/25 hover:border-cyan-300/60 transition-colors cursor-pointer"
+                                                                class="px-2.5 py-1 rounded-full text-xs font-medium bg-white/[0.05] text-white/85 border border-white/15 hover:bg-[#f7931a]/15 hover:text-[#f7931a] hover:border-[#f7931a]/40 transition-colors cursor-pointer"
                                                             >
                                                                 {format!("View {} tx{}", format_number(seen), if seen == 1 { "" } else { "s" })}
                                                                 " \u{2192}"
@@ -1677,12 +1672,12 @@ fn ScriptTemplatesPanel(
                                             <div class="px-4 py-3 text-xs space-y-2">
                                                 <div class="flex items-center justify-between gap-2">
                                                     <div class="flex items-center gap-1.5 flex-wrap">
-                                                        <span class="font-mono font-semibold text-cyan-200">{short}</span>
+                                                        <span class="font-mono font-semibold text-info-text">{short}</span>
                                                         {(seen <= 1).then(|| view! {
-                                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45">"NEW"</span>
+                                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-safe-tint/10 text-safe-text border border-safe-tint/25">"NEW"</span>
                                                         })}
                                                         {(seen > 1 && seen <= 5).then(|| view! {
-                                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/45">"RARE"</span>
+                                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-caution-tint/10 text-caution-text border border-caution-tint/25">"RARE"</span>
                                                         })}
                                                         <span class="text-white/85 font-medium">{fam}</span>
                                                         <span class="text-white/55 font-mono">{ctx}</span>
@@ -1698,7 +1693,7 @@ fn ScriptTemplatesPanel(
                                                     <button
                                                         type="button"
                                                         on:click=move |_| on_select_template.run(hash_btn.clone())
-                                                        class="px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/35 cursor-pointer"
+                                                        class="px-2.5 py-0.5 rounded-full bg-white/[0.05] text-white/85 border border-white/15 hover:bg-[#f7931a]/15 hover:text-[#f7931a] hover:border-[#f7931a]/40 cursor-pointer transition-colors"
                                                     >
                                                         {format!("View {} \u{2192}", format_number(seen))}
                                                     </button>
@@ -1712,7 +1707,7 @@ fn ScriptTemplatesPanel(
                     }
                 }
                 Err(_) => view! {
-                    <div class="px-4 py-8 text-center text-red-300 text-sm">"Failed to load unique script templates."</div>
+                    <div class="px-4 py-8 text-center text-alert-text text-sm">"Failed to load unique script templates."</div>
                 }.into_any(),
             })}
         </Suspense>
@@ -2085,7 +2080,7 @@ fn TopLeaderboard(
                                     </div>
                                 }.into_any(),
                                 Err(_) => view! {
-                                    <div class="px-4 py-6 text-center text-red-300 text-sm">
+                                    <div class="px-4 py-6 text-center text-alert-text text-sm">
                                         "Failed to load leaderboard."
                                     </div>
                                 }.into_any(),
@@ -2247,7 +2242,7 @@ fn TxTableRows(
                                 ev.stop_propagation();
                             }
                         }
-                        class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-amber-500/10 text-amber-200 border border-amber-400/30 hover:bg-amber-500/20 hover:border-amber-300/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                        class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-caution-tint/10 text-caution-text border border-caution-tint/25 hover:bg-caution-tint/20 hover:border-caution-tint/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
                     >
                         {format!("Created #{}", format_number(oh))}
                     </button>
@@ -2264,7 +2259,7 @@ fn TxTableRows(
                     let (chip_text, chip_cls, tip) = match seen {
                         Some(1) => (
                             format!("{short} \u{00b7} 1\u{00d7} NEW"),
-                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 hover:bg-emerald-500/30 transition-colors cursor-pointer",
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-safe-tint/10 text-safe-text border border-safe-tint/25 hover:bg-safe-tint/20 transition-colors cursor-pointer",
                             "Unique script template (1 sighting). Click to filter.".to_string(),
                         ),
                         Some(c) if c <= 5 => (
@@ -2273,7 +2268,7 @@ fn TxTableRows(
                                 format_number(c),
                                 if is_origin { " 1ST" } else { " RARE" }
                             ),
-                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/40 hover:bg-amber-500/25 transition-colors cursor-pointer",
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-caution-tint/10 text-caution-text border border-caution-tint/25 hover:bg-caution-tint/20 transition-colors cursor-pointer",
                             format!("Rare script template ({} sightings). Click to view all.", format_number(c)),
                         ),
                         Some(c) => (
@@ -2282,12 +2277,12 @@ fn TxTableRows(
                                 format_number(c),
                                 if is_origin { " 1ST" } else { "" }
                             ),
-                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.04] text-white/65 border border-white/10 hover:bg-cyan-500/15 hover:text-cyan-200 hover:border-cyan-400/35 transition-colors cursor-pointer",
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.04] text-white/65 border border-white/10 hover:bg-info-tint/15 hover:text-info-text hover:border-info-tint/35 transition-colors cursor-pointer",
                             format!("Recurring script template ({} sightings). Click to view all.", format_number(c)),
                         ),
                         None => (
                             short,
-                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.04] text-white/65 border border-white/10 hover:bg-cyan-500/15 hover:text-cyan-200 hover:border-cyan-400/35 transition-colors cursor-pointer",
+                            "ml-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.04] text-white/65 border border-white/10 hover:bg-info-tint/15 hover:text-info-text hover:border-info-tint/35 transition-colors cursor-pointer",
                             "Click to filter by this script template".to_string(),
                         ),
                     };
@@ -2321,9 +2316,9 @@ fn TxTableRows(
             </td>
             <td class="px-3 py-2.5 whitespace-nowrap">
                 <span class=if confirmed {
-                    "font-mono tabular-nums text-xs text-emerald-300"
+                    "font-mono tabular-nums text-xs text-safe-text"
                 } else {
-                    "font-mono text-xs text-amber-300"
+                    "font-mono text-xs text-caution-text"
                 }>
                     {if confirmed { "\u{2713} " } else { "\u{25CB} " }}
                     {conf_badge}
@@ -2366,7 +2361,7 @@ fn TxTableRows(
                             let is_copied = copied_txid.get().as_deref() == Some(txid_for_copied_check.as_str());
                             if is_copied {
                                 view! {
-                                    <svg class="w-4 h-4 text-emerald-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <svg class="w-4 h-4 text-safe-text" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M20 6 9 17l-5-5"/>
                                     </svg>
                                 }.into_any()
@@ -2533,7 +2528,7 @@ fn TxMobileCard(
                         let (lbl, cls) = match seen {
                             Some(1) => (
                                 format!("{short} \u{00b7} 1\u{00d7} NEW"),
-                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/45 cursor-pointer",
+                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-safe-tint/10 text-safe-text border border-safe-tint/25 cursor-pointer",
                             ),
                             Some(c) if c <= 5 => (
                                 format!(
@@ -2541,7 +2536,7 @@ fn TxMobileCard(
                                     format_number(c),
                                     if is_origin { " 1ST" } else { " RARE" }
                                 ),
-                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/40 cursor-pointer",
+                                "pointer-events-auto relative z-10 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-caution-tint/10 text-caution-text border border-caution-tint/25 cursor-pointer",
                             ),
                             Some(c) => (
                                 format!(
@@ -2577,7 +2572,7 @@ fn TxMobileCard(
                 <div class="flex items-center gap-1.5 min-w-0">
                     <span class=metric_cls>{sub_metric}</span>
                     <span class="text-white/40 shrink-0">"\u{00b7}"</span>
-                    <span class=if confirmed { "text-emerald-300 shrink-0" } else { "text-amber-300 shrink-0" }>
+                    <span class=if confirmed { "text-safe-text shrink-0" } else { "text-caution-text shrink-0" }>
                         {if confirmed { "\u{2713} " } else { "\u{25CB} " }}
                         {conf_badge}
                     </span>
@@ -2608,14 +2603,8 @@ fn TxMobileCard(
 // Formatting helpers
 // ---------------------------------------------------------------------------
 
-fn primary_badge_class(slug: &str) -> &'static str {
-    match slug {
-        "quantum_safe" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-400/35",
-        "tapscript_vm" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-indigo-500/15 text-indigo-200 border border-indigo-400/35",
-        "dormant_coin" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-amber-500/15 text-amber-200 border border-amber-400/35",
-        "non_standard" => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-rose-500/15 text-rose-200 border border-rose-400/35",
-        _ => "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15",
-    }
+fn primary_badge_class(_slug: &str) -> &'static str {
+    "inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-white/[0.06] text-[#d5e1ee] border border-white/15"
 }
 
 fn fmt_coin_age_years(blocks: u64) -> String {
@@ -2943,17 +2932,10 @@ fn show_tx_detail_with_data(txid: &str, tx: &NotableTxInfo) {
     } else {
         0.0
     };
-    let primary_color = match tx.notable_type.as_str() {
-        "quantum_safe" => "#2dd4bf",
-        "tapscript_vm" => "#818cf8",
-        "dormant_coin" => "#fbbf24",
-        "non_standard" => "#fb7185",
-        _ => "#f7931a",
-    };
     let mut tags: Vec<serde_json::Value> = Vec::new();
     tags.push(serde_json::json!({
         "label": pretty_type(&tx.notable_type),
-        "color": primary_color,
+        "color": "#f7931a",
     }));
     for slug in secondary_tags(tx.flags, &tx.notable_type) {
         tags.push(serde_json::json!({

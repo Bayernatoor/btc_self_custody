@@ -436,7 +436,7 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
                     view! {
                         <button
                             type="button"
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-[#a78bfa]/15 hover:bg-[#a78bfa]/25 text-[#c4b5fd] hover:text-white border border-[#a78bfa]/35 hover:border-[#a78bfa]/60 transition-colors cursor-pointer"
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-info-tint/10 hover:bg-info-tint/20 text-info-text hover:text-white border border-info-tint/25 hover:border-info-tint/50 transition-colors cursor-pointer"
                             title="Inspect transaction details"
                             on:click=move |_| show_tx_detail(txid)
                         >
@@ -452,7 +452,7 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
                             href=url
                             target="_blank"
                             rel="noopener"
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-[#34d399]/10 hover:bg-[#34d399]/20 text-[#6ee7b7] hover:text-white border border-[#34d399]/30 hover:border-[#34d399]/55 transition-colors"
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-white/[0.05] hover:bg-white/[0.10] text-white/75 hover:text-white border border-white/10 hover:border-white/25 transition-colors"
                         >
                             {label}
                             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">

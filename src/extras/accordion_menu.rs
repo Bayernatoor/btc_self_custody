@@ -207,7 +207,7 @@ fn Menu(
                                 <button
                                     type="button"
                                     class=move || if link_copied.get() {
-                                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-pointer transition-colors"
+                                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-safe-tint/10 text-safe-text border border-safe-tint/25 cursor-pointer transition-colors"
                                     } else {
                                         "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium text-white/50 hover:text-white/85 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 cursor-pointer transition-colors"
                                     }

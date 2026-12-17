@@ -2665,9 +2665,9 @@ fn accepts_comparison_series(option: &serde_json::Value) -> bool {
     !(percent_axis && series.iter().any(|s| s.get("stack").is_some()))
 }
 
-/// Blue, because the two existing right-axis occupants are gold (price) and
+/// Steel blue, because the two existing right-axis occupants are gold (price) and
 /// green (chain size) and only one of the three is ever on at once.
-const COMPARISON_COLOR: &str = "#60a5fa";
+const COMPARISON_COLOR: &str = "#6897b8";
 
 /// Append a right-hand value axis and return its index.
 ///
@@ -2801,7 +2801,7 @@ pub fn apply_overlays(
             is_daily,
             CORE_RELEASES,
             &MarkLineStyle {
-                color: "#c084fc",
+                color: "#9d8ec4",
                 line_type: "dotted",
                 width: 1.0,
                 opacity: 0.65,
@@ -2823,7 +2823,7 @@ pub fn apply_overlays(
             is_daily,
             &ts_data,
             &MarkLineStyle {
-                color: "#38bdf8",
+                color: "#6897b8",
                 line_type: "dotted",
                 width: 1.0,
                 opacity: 0.82,
@@ -2844,7 +2844,7 @@ pub fn apply_overlays(
             is_daily,
             &event_markers,
             &MarkLineStyle {
-                color: "#fb7185",
+                color: "#d47878",
                 line_type: "dashed",
                 width: 1.5,
                 opacity: 0.85,

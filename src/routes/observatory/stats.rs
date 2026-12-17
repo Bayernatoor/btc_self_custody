@@ -163,8 +163,8 @@ fn prev_window_bounds(from: u64, to: u64) -> Option<(u64, u64)> {
 
 fn delta_badge_class(direction: Option<bool>) -> &'static str {
     match direction {
-        Some(true) => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 shrink-0",
-        Some(false) => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-400/25 shrink-0",
+        Some(true) => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-safe-tint/10 text-safe-text border border-safe-tint/25 shrink-0",
+        Some(false) => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-alert-tint/10 text-alert-text border border-alert-tint/25 shrink-0",
         None => "text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] text-white/65 border border-white/10 shrink-0",
     }
 }
@@ -399,19 +399,19 @@ fn OldestDormantCard(rec: OldestDormantRecord) -> impl IntoView {
     view! {
         <button
             type="button"
-            class="mt-3 sm:mt-4 w-full text-left bg-[#0a1a2e] border border-amber-400/25 rounded-xl px-3.5 py-3 sm:px-4 sm:py-3.5 hover:border-amber-300/60 hover:bg-[#112d4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 transition-all cursor-pointer flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
+            class="mt-3 sm:mt-4 w-full text-left bg-[#0a1a2e] border border-caution-tint/25 rounded-xl px-3.5 py-3 sm:px-4 sm:py-3.5 hover:border-caution-tint/55 hover:bg-[#112d4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
             data-tip="Oldest 10y+ dormant coin wake observed in this range (click to inspect transaction)"
             on:click=move |_| show_tx_detail(&txid)
         >
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span class="text-[10px] sm:text-xs text-amber-200/85 uppercase tracking-wider font-semibold">"Oldest Dormant Coin"</span>
-                <span class="text-base sm:text-lg font-bold text-amber-300 font-mono tabular-nums">{age_str}</span>
+                <span class="text-[10px] sm:text-xs text-caution-text/85 uppercase tracking-wider font-semibold">"Oldest Dormant Coin"</span>
+                <span class="text-base sm:text-lg font-bold text-caution-text font-mono tabular-nums">{age_str}</span>
             </div>
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
-                <span class="text-amber-300/95 font-semibold">{val_str}</span>
+                <span class="text-caution-text font-semibold">{val_str}</span>
                 <span class="text-white/75">{origin_str}</span>
                 <span class="text-white/55">{date_str}</span>
-                <span class="text-[11px] text-amber-200/80 font-sans font-medium">"Inspect tx \u{2192}"</span>
+                <span class="text-[11px] text-[#f7931a] font-sans font-medium">"Inspect tx \u{2192}"</span>
             </div>
         </button>
     }
@@ -759,7 +759,7 @@ fn ExtremesSection(
                         <p class="text-xs text-white/60 py-4 text-center animate-pulse">"Loading empty blocks..."</p>
                     }.into_any(),
                     Some(Err(_)) => view! {
-                        <p class="text-xs text-rose-300 py-3 text-center">"Failed to load empty blocks."</p>
+                        <p class="text-xs text-alert-text py-3 text-center">"Failed to load empty blocks."</p>
                     }.into_any(),
                     Some(Ok(rows)) if rows.is_empty() => view! {
                         <p class="text-xs text-white/60 py-3 text-center">"No empty blocks found in this range."</p>
@@ -1532,7 +1532,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 Some((_, Err(_))) => view! {
                     <div class="mb-3 pb-2.5 border-b border-[#f7931a]/20">
                         <h2 class="text-sm font-bold text-[#f7931a] uppercase tracking-widest">"Notable Records"</h2>
-                        <p class="text-xs text-rose-300 mt-1">"Failed to load block records for this range."</p>
+                        <p class="text-xs text-alert-text mt-1">"Failed to load block records for this range."</p>
                     </div>
                 }.into_any(),
                 Some(((ext_from, ext_to), Ok(d))) => view! {

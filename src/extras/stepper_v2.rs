@@ -238,7 +238,7 @@ fn LiveFeePill(live_fee: Signal<Option<(f64, f64)>>) -> impl IntoView {
                     class="inline-flex items-center gap-2 mb-4 px-3 py-1.5 rounded-lg bg-[#0d2137] border border-[#f7931a]/30 hover:border-[#f7931a]/60 transition-colors text-xs text-white/80 no-underline"
                     data-tip="Live mempool & fee estimate from my archival Bitcoin Core node"
                 >
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                    <span class="w-1.5 h-1.5 rounded-full bg-safe animate-pulse shrink-0"></span>
                     <span>"Right now: "</span>
                     <strong class="font-mono text-[#f7931a]">{next_str}" sat/vB"</strong>
                     <span>" for next block"</span>
