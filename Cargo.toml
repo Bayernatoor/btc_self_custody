@@ -4,6 +4,14 @@ version = "0.5.0"
 authors = ["Bayer <bayernator@protonmail.com>"]
 edition = "2021"
 
+# Keep readable file:line backtraces in dev/test while dropping full DWARF bulk
+# (which otherwise bloats libwe_hodl_btc.rlib to 2.5 GB and spikes rust-lld RAM).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = 'z'
@@ -25,6 +33,7 @@ name = "we_hodl_btc"
 path = "src/bin/backfill_missing_heights.rs"
 name = "backfill_missing_heights"
 required-features = ["ssr"]
+test = false
 
 # Repairs the daily_blocks rollup. Same ssr-only constraint as above. Run as
 # `cargo run --bin rebuild_daily_blocks --features ssr`.
@@ -32,6 +41,7 @@ required-features = ["ssr"]
 path = "src/bin/rebuild_daily_blocks.rs"
 name = "rebuild_daily_blocks"
 required-features = ["ssr"]
+test = false
 
 # Aggregates a dumptxoutset snapshot. The only tool here that answers a stock
 # question rather than a flow one, and the only one that reads a file instead
@@ -48,6 +58,7 @@ required-features = ["ssr"]
 path = "src/bin/harvest_stale_blocks.rs"
 name = "harvest_stale_blocks"
 required-features = ["ssr"]
+test = false
 
 # Lookout v2 maintenance CLI: daily_prices seeding, read-only calibration,
 # and Stage 5 descending-chunk historical backfill.
@@ -55,6 +66,7 @@ required-features = ["ssr"]
 path = "src/bin/backfill_notable.rs"
 name = "backfill_notable"
 required-features = ["ssr"]
+test = false
 
 # Unified Sweep 16 + Lookout v2 + BlockExtendedStats backfill CLI.
 # Reads Bitcoin Core's `blk*.dat` + `rev*.dat` strictly read-only (~1-3 hours
@@ -64,6 +76,7 @@ required-features = ["ssr"]
 path = "src/bin/backfill_unified.rs"
 name = "backfill_unified"
 required-features = ["ssr"]
+test = false
 
 [dependencies]
 axum = { version = "0.8", optional = true }
