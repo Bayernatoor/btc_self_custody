@@ -92,33 +92,25 @@ fn almanac_notable_summary(tx: &AlmanacNotableTx) -> String {
 }
 
 /// Color temperature based on fee density (fees per block in BTC).
-/// Returns an editorial ramp from muted steel (low fees) to terracotta (extreme fees).
+/// Returns a readable editorial ramp from muted steel (low fees) to crimson-rose (fee storms).
 fn fee_color(total_fees: u64, block_count: u64) -> &'static str {
     if block_count == 0 {
         return "#6897b8"; // muted steel
     }
     let btc_per_block = total_fees as f64 / block_count as f64 / 100_000_000.0;
     if btc_per_block >= 1.0 {
-        "#d47878" // terracotta (extreme)
+        "#f07080" // crimson-rose (extreme)
     } else if btc_per_block >= 0.3 {
-        "#e07b42" // burnt orange
+        "#e8854a" // warm vermilion
     } else if btc_per_block >= 0.1 {
         "#f7931a" // bitcoin orange
     } else if btc_per_block >= 0.01 {
-        "#d99b43" // ochre
+        "#e5b83b" // warm gold
     } else if btc_per_block > 0.0 {
         "#7aa8c8" // light steel
     } else {
         "#6897b8" // muted steel
     }
-}
-
-/// Weight utilization bar (visual block fullness). Returns a 10-char string of
-/// filled and empty block characters representing how full blocks were on average.
-fn fullness_bar(pct: f64) -> String {
-    let filled = ((pct / 10.0).round() as usize).min(10);
-    let empty = 10 - filled;
-    format!("{}{}", "\u{2588}".repeat(filled), "\u{2591}".repeat(empty))
 }
 
 /// Curated landmark slugs for the Notable Dates dropdown, in chronological
@@ -312,7 +304,6 @@ fn YearCard(
             } else {
                 "bg-[#0d2137] border border-white/10 rounded-xl transition-all hover:border-white/20"
             }
-            style=format!("border-left: 4px solid {color}")
         >
             <div class="p-3 sm:p-5">
                 // Year header
@@ -399,43 +390,69 @@ fn YearCard(
                 }}
 
                 // Stats grid: top 4 always visible, last 2 hidden on mobile
-                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3 text-sm">
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3 text-sm">
                     <div data-tip="Blocks mined on this day (00:00-23:59 UTC)" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Blocks"</p>
-                        <p class="text-white font-mono tabular-nums text-xs sm:text-sm">{format_number(year.block_count)}</p>
+                        <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{format_number(year.block_count)}</p>
                     </div>
                     <div data-tip="Total transactions this day (includes 1 coinbase per block, early blocks with only coinbase still show a count)" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Txs"</p>
-                        <p class="text-white font-mono tabular-nums text-xs sm:text-sm">{format_compact(year.total_tx)}</p>
+                        <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{format_compact(year.total_tx)}</p>
                     </div>
                     <div data-tip="Total miner fees paid this day" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Fees"</p>
-                        <p class="font-mono tabular-nums text-xs sm:text-sm" style=format!("color: {color}")>
+                        <p
+                            class={
+                                if year.block_count > 0
+                                    && (fees_btc / year.block_count as f64) >= 1.0
+                                {
+                                    "font-mono font-bold tabular-nums text-sm sm:text-base mt-0.5"
+                                } else {
+                                    "font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5"
+                                }
+                            }
+                            style=format!("color: {color}")
+                        >
                             {format!("\u{20bf}{:.4}", fees_btc)}
                         </p>
                     </div>
                     <div data-tip="Daily UTC close BTC/USD price" tabindex="0">
                         <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Price"</p>
-                        <p class="text-white font-mono tabular-nums text-xs sm:text-sm">{price_str}</p>
+                        <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{price_str}</p>
                         {(!mcap_str.is_empty()).then(|| view! {
-                            <p class="text-[10px] text-white/65">{mcap_str.clone()}</p>
+                            <p class="text-[10px] font-mono text-white/65 mt-0.5">{mcap_str.clone()}</p>
                         })}
                     </div>
                     <div class="hidden sm:block" data-tip="Total BTC mined as of this date" tabindex="0">
                         <p class="text-[11px] text-white/65 uppercase tracking-wider">"Supply"</p>
-                        <p class="text-white font-mono tabular-nums">{supply_str}</p>
+                        <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{supply_str}</p>
                     </div>
                     <div class="hidden sm:block" data-tip="Average block weight as % of 4 MWU limit" tabindex="0">
                         <p class="text-[11px] text-white/65 uppercase tracking-wider">"Block Fullness"</p>
-                        <p class="text-xs font-mono tabular-nums tracking-tighter" style=format!("color: {color}")>
-                            {fullness_bar(year.avg_weight_util)}
-                            {format!(" {:.0}%", year.avg_weight_util)}
-                        </p>
+                        {
+                            let pct = year.avg_weight_util.clamp(0.0, 100.0);
+                            view! {
+                                <div class="flex items-center gap-2 mt-1.5">
+                                    <div class="h-1.5 flex-1 max-w-[76px] rounded-full bg-white/10 overflow-hidden">
+                                        <div
+                                            class="h-full rounded-full"
+                                            style=format!("width: {pct:.1}%; background: {color}")
+                                        ></div>
+                                    </div>
+                                    <span
+                                        class="text-xs sm:text-sm font-mono font-semibold tabular-nums"
+                                        style=format!("color: {color}")
+                                    >
+                                        {format!("{:.0}%", year.avg_weight_util)}
+                                    </span>
+                                </div>
+                            }
+                        }
                     </div>
                 </div>
 
                 // Extra metrics row: hidden on mobile
-                <div class="hidden sm:flex flex-wrap gap-x-4 gap-y-1 mt-2 pt-2 border-t border-white/10 text-xs text-white/70">
+                <div class="hidden sm:flex flex-wrap gap-x-4 gap-y-1 mt-2.5 pt-2.5 border-t border-white/10 text-xs text-white/65">
                     <span data-tip="Block reward per block in this era (halves every 210,000 blocks)" tabindex="0">{
                         let era = year.last_block / 210_000;
                         let subsidy = 50.0_f64 / 2.0_f64.powi(era as i32);
@@ -444,25 +461,46 @@ fn YearCard(
                         // "50" but 3.125 shows as "3.125" rather than being rounded to "3".
                         let formatted = format!("{subsidy:.8}");
                         let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
-                        format!("Subsidy: \u{20bf}{trimmed}")
+                        view! {
+                            "Subsidy "
+                            <span class="font-mono font-medium text-white/90">{format!("\u{20bf}{trimmed}")}</span>
+                        }
                     }</span>
                     {(year.segwit_pct > 0.0).then(|| view! {
-                        <span data-tip="% of non-coinbase transactions using SegWit" tabindex="0">{format!("SegWit: {:.0}%", year.segwit_pct)}</span>
+                        <span data-tip="% of non-coinbase transactions using SegWit" tabindex="0">
+                            "SegWit "
+                            <span class="font-mono font-medium text-white/90">{format!("{:.0}%", year.segwit_pct)}</span>
+                        </span>
                     })}
                     {(year.taproot_outputs > 0).then(|| view! {
-                        <span data-tip="P2TR outputs created this day" tabindex="0">{format!("Taproot: {}", format_compact(year.taproot_outputs))}</span>
+                        <span data-tip="P2TR outputs created this day" tabindex="0">
+                            "Taproot "
+                            <span class="font-mono font-medium text-white/90">{format_compact(year.taproot_outputs)}</span>
+                        </span>
                     })}
                     {(year.total_inscriptions > 0).then(|| view! {
-                        <span data-tip="Ordinals inscriptions embedded in Taproot witness envelopes" tabindex="0">{format!("Inscriptions: {}", format_compact(year.total_inscriptions))}</span>
+                        <span data-tip="Ordinals inscriptions embedded in Taproot witness envelopes" tabindex="0">
+                            "Inscriptions "
+                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_inscriptions)}</span>
+                        </span>
                     })}
                     {(year.total_runes > 0).then(|| view! {
-                        <span data-tip="Runes protocol OP_RETURN outputs on this day" tabindex="0">{format!("Runes: {}", format_compact(year.total_runes))}</span>
+                        <span data-tip="Runes protocol OP_RETURN outputs on this day" tabindex="0">
+                            "Runes "
+                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_runes)}</span>
+                        </span>
                     })}
                     {(year.total_counterparty > 0).then(|| view! {
-                        <span data-tip="Counterparty protocol transactions (cleartext + ARC4-obfuscated)" tabindex="0">{format!("Counterparty: {}", format_compact(year.total_counterparty))}</span>
+                        <span data-tip="Counterparty protocol transactions (cleartext + ARC4-obfuscated)" tabindex="0">
+                            "Counterparty "
+                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_counterparty)}</span>
+                        </span>
                     })}
                     {(year.total_stamps > 0).then(|| view! {
-                        <span data-tip="Bitcoin Stamps & SRC-20 transactions on this day" tabindex="0">{format!("Stamps: {}", format_compact(year.total_stamps))}</span>
+                        <span data-tip="Bitcoin Stamps & SRC-20 transactions on this day" tabindex="0">
+                            "Stamps "
+                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_stamps)}</span>
+                        </span>
                     })}
                 </div>
 
@@ -471,7 +509,7 @@ fn YearCard(
                     let txs = year.notable_txs.clone();
                     view! {
                         <div class="mt-2.5 pt-2.5 border-t border-white/10">
-                            <p class="text-[10px] uppercase tracking-wider text-white/55 font-semibold mb-1.5">"Notable Transactions on This Day"</p>
+                            <p class="text-[10px] uppercase tracking-wider text-white/65 font-semibold mb-1.5">"Notable Transactions on This Day"</p>
                             <div class="flex flex-wrap gap-1.5">
                                 {txs.into_iter().map(|ntx| {
                                     let (badge_lbl, badge_cls) = almanac_notable_badge(&ntx.notable_type);
@@ -1172,7 +1210,7 @@ pub fn OnThisDayPage() -> impl IntoView {
                         // Append a 2009 placeholder if date is after genesis but no 2009 data
                         if is_after_genesis && !has_2009 {
                             cards.push(view! {
-                                <div id="year-2009" class="bg-[#0d2137] border border-white/10 rounded-xl overflow-hidden" style="border-left: 4px solid #6897b8">
+                                <div id="year-2009" class="bg-[#0d2137] border border-white/10 rounded-xl overflow-hidden">
                                     <div class="p-4 sm:p-5">
                                         <div class="flex items-center gap-3 mb-2">
                                             <span class="text-2xl sm:text-3xl font-title text-white font-bold">"2009"</span>

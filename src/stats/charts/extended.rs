@@ -583,22 +583,28 @@ pub fn horizon_activation_curve_chart(curve: &HorizonActivationCurve) -> Value {
         .periods
         .iter()
         .map(|p| {
-            let color = if p.signaled_pct >= curve.threshold_pct {
-                SIGNAL_YES
+            let (fill, border) = if p.signaled_pct >= curve.threshold_pct {
+                ("rgba(52,179,122,0.46)", SIGNAL_YES)
             } else if curve.outcome == "Failed" || curve.outcome == "Cancelled"
             {
-                TARGET_COLOR
+                ("rgba(217,99,99,0.46)", TARGET_COLOR)
             } else {
-                DATA_COLOR
+                ("rgba(247,147,26,0.50)", DATA_COLOR)
             };
             json!({
                 "value": p.signaled_pct,
-                "itemStyle": { "color": color }
+                "itemStyle": {
+                    "color": fill,
+                    "borderColor": border,
+                    "borderWidth": 1,
+                    "borderRadius": [3, 3, 0, 0]
+                }
             })
         })
         .collect();
 
     build_option(json!({
+        "legend": { "show": false },
         "grid": { "left": 54, "right": 28, "top": 28, "bottom": 48 },
         "xAxis": {
             "type": "category",

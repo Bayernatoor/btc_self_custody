@@ -54,21 +54,27 @@ pub fn signaling_periods_chart(
     let bar_data: Vec<serde_json::Value> = periods
         .iter()
         .map(|p| {
-            let color = if p.signaled_pct >= threshold {
-                SIGNAL_YES
+            let (fill, border) = if p.signaled_pct >= threshold {
+                ("rgba(52,179,122,0.46)", SIGNAL_YES)
             } else if p.signaled_pct > 0.0 {
-                TARGET_COLOR
+                ("rgba(217,99,99,0.46)", TARGET_COLOR)
             } else {
-                "#333"
+                ("rgba(100,116,139,0.30)", "#64748b")
             };
             json!({
                 "value": (p.signaled_pct * 1000.0).round() / 1000.0,
-                "itemStyle": { "color": color }
+                "itemStyle": {
+                    "color": fill,
+                    "borderColor": border,
+                    "borderWidth": 1,
+                    "borderRadius": [3, 3, 0, 0]
+                }
             })
         })
         .collect();
 
     build_option(json!({
+        "legend": { "show": false },
         "xAxis": {
             "type": "category", "data": cats,
             "axisLabel": { "color": "#d4d4d4", "rotate": 45, "fontSize": 10 },
