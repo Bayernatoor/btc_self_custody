@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, activeSpotlightBandMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandMaskAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline, countRemainingMempool } from './heartbeat-sse.js';
@@ -1792,11 +1792,11 @@ var _poolSpotHalos = createRectBucket();
 // (<= maxCount, e.g. CoinJoin (2), 50+ sat/vB (5), v3/TRUC (16)) so rare needles
 // pop on a 67k-tx canvas without turning denser 200+ brick spotlights into a pile
 // of overlapping boxes at low zoom.
-function flushSpotlightHalos(ctx, pool, spotBand, spotXray, rf, maxCount) {
+function flushSpotlightHalos(ctx, pool, spotBandMask, spotXray, rf, maxCount) {
     var len = pool.len;
     if (len <= 0 || (len >> 2) > maxCount) return;
     var buf = pool.buf;
-    var rgb = spotXray !== 0 ? xraySpotlightAccent(spotXray) : feeBandAccent(spotBand);
+    var rgb = spotXray !== 0 ? xraySpotlightAccent(spotXray) : feeBandMaskAccent(spotBandMask);
     var r = rgb[0], g = rgb[1], b = rgb[2];
     var minBox = 5;
 
@@ -2007,9 +2007,9 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     var rf = seg._revealFade !== undefined ? seg._revealFade : 1;
     var viewOffset = _hb.viewOffset;
     var colW = Math.max(1.0, 5 * zoom + 0.35);
-    var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
+    var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotActive = spotBand >= 0 || spotXray !== 0;
+    var spotActive = spotBandMask !== 0 || spotXray !== 0;
     var linObjLod = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamilyLod = linObjLod ? linObjLod.family : null;
     var dimModeLod = spotActive || !!linFamilyLod;
@@ -2056,7 +2056,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 // exact per-blip check when multiple AND axes or fee-band + X-Ray combine).
                 var colSpotMatch = false;
                 if (!linFamilyLod && spotActive) {
-                    var bandOk = spotBand < 0 || ((summary.bandsMask & (1 << spotBand)) !== 0);
+                    var bandOk = spotBandMask === 0 || ((summary.bandsMask & spotBandMask) !== 0);
                     var andXray = spotXray & ~XRAY_NOTABLE_SUB_BITS;
                     var orNotable = spotXray & XRAY_NOTABLE_SUB_BITS;
                     var xrayOk = spotXray === 0
@@ -2065,10 +2065,10 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     if (bandOk && xrayOk) {
                         var multiAndXray = (andXray & (andXray - 1)) !== 0;
                         var combinedNotable = orNotable !== 0 && (andXray & ~(1 << 10)) !== 0;
-                        if ((spotBand >= 0 && spotXray !== 0) || multiAndXray || combinedNotable) {
+                        if ((spotBandMask !== 0 && spotXray !== 0) || multiAndXray || combinedNotable) {
                             for (var si = 0; si < col.length; si++) {
                                 var sb = col[si];
-                                if (sb && !sb._removed && sb.fadeStart === 0 && blipMatchesSpotlight(sb, spotBand, spotXray)) {
+                                if (sb && !sb._removed && sb.fadeStart === 0 && blipMatchesSpotlight(sb, spotBandMask, spotXray)) {
                                     colSpotMatch = true;
                                     break;
                                 }
@@ -2219,7 +2219,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var bPool = _poolSettled;
                 if (dimModeLod) {
                     var bMatch = (linFamilyLod && b.txid && linFamilyLod.has(b.txid))
-                        || (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBand, spotXray));
+                        || (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBandMask, spotXray));
                     bPool = bMatch ? _poolNotable : _poolDimmed;
                 } else if (b.notableType) {
                     bPool = _poolNotable;
@@ -2237,7 +2237,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         }
         flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
         if (spotActive && !linFamilyLod) {
-            flushSpotlightHalos(ctx, _poolSpotHalos, spotBand, spotXray, rf, 40);
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, rf, 40);
         }
     }
 
@@ -2283,9 +2283,9 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     var pinnedTxid = _hb._pinnedTxid;
     var hasPinned = false;
     var pinnedRx = 0, pinnedRy = 0, pinnedRw = 0, pinnedRh = 0;
-    var spotBand = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
+    var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotActive = spotBand >= 0 || spotXray !== 0;
+    var spotActive = spotBandMask !== 0 || spotXray !== 0;
     var linObj = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamily = linObj ? linObj.family : null;
     var revealEnd = typeof seg._revealLineEnd === 'number' ? seg._revealLineEnd : Infinity;
@@ -2430,7 +2430,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
         var isPinnedHere = !!(pinnedTxid && blip.txid === pinnedTxid);
         var inLineageFamily = !!(linFamily && blip.txid && linFamily.has(blip.txid));
-        var spotMatchHere = spotActive && blipMatchesSpotlight(blip, spotBand, spotXray);
+        var spotMatchHere = spotActive && blipMatchesSpotlight(blip, spotBandMask, spotXray);
         var dimmedBySpot = (!!linFamily && !inLineageFamily)
             || (spotActive && !isPinnedHere && !inLineageFamily && !spotMatchHere);
 
@@ -2506,7 +2506,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
     // 2b. Delicate two-pass spotlight halos only for truly sparse matches (<= 40)
     if (spotActive && !linFamily) {
-        flushSpotlightHalos(ctx, _poolSpotHalos, spotBand, spotXray, rf, 40);
+        flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, rf, 40);
     }
 
     // 3. Batched steel accent rings for provable 0-fee 1P1C package rescues
@@ -2635,9 +2635,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         // (recomputing these ~40k times/frame at a full zoomed-out mempool is waste).
         var heightScale = brickHeightScale(zoom);
         var lw = zoom > 10 ? 1.5 : zoom > 6 ? 1 : 0.5;
-        var spotBandZoom = (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0) ? _hb._spotlightBand : -1;
+        var spotBandZoom = activeSpotlightBandMask(_hb);
         var spotXrayZoom = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-        var spotActiveZoom = spotBandZoom >= 0 || spotXrayZoom !== 0;
+        var spotActiveZoom = spotBandZoom !== 0 || spotXrayZoom !== 0;
         _poolSpotHalos.len = 0;
         var linObjZoom = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
         var linFamZoom = linObjZoom ? linObjZoom.family : null;

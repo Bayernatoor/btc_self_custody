@@ -366,9 +366,27 @@ export function txMatchesXRayMask(flags, xrayMask) {
     return true;
 }
 
-// Composable canvas spotlight predicate: optional Fee Band AND optional X-Ray mask.
-export function blipMatchesSpotlight(blip, spotBand, spotXray) {
-    if (spotBand >= 0 && feeBandIndex(blip.feeRate, blip.feePending) !== spotBand) return false;
+// 9-bit fee-band bitmask covering bands 0..=8 (`Pending`, `< 1`, ..., `300+`).
+export var FEE_BAND_ALL_MASK = 0x1ff;
+
+// Resolve the active 9-bit fee-band mask (OR union across toggled bands).
+// Supports multi-select `_spotlightBandMask` while keeping legacy single-band
+// `_spotlightBand` (`0..=8`) working for callers/tests.
+export function activeSpotlightBandMask(_hb) {
+    if (!_hb) return 0;
+    if (typeof _hb._spotlightBandMask === 'number' && _hb._spotlightBandMask > 0) {
+        return (_hb._spotlightBandMask & FEE_BAND_ALL_MASK) >>> 0;
+    }
+    if (typeof _hb._spotlightBand === 'number' && _hb._spotlightBand >= 0 && _hb._spotlightBand <= 8) {
+        return (1 << _hb._spotlightBand) >>> 0;
+    }
+    return 0;
+}
+
+// Composable canvas spotlight predicate: optional Fee Band bitmask (OR union)
+// AND optional X-Ray mask (AND intersection).
+export function blipMatchesSpotlight(blip, spotBandMask, spotXray) {
+    if (spotBandMask > 0 && ((spotBandMask & (1 << feeBandIndex(blip.feeRate, blip.feePending))) === 0)) return false;
     if (spotXray && !txMatchesXRayMask(blip.flags, spotXray)) return false;
     return true;
 }
@@ -443,6 +461,18 @@ var FEE_BAND_RGB = [
 export function feeBandAccent(band) {
     if (typeof band === 'number' && band >= 0 && band < FEE_BAND_RGB.length) {
         return FEE_BAND_RGB[band];
+    }
+    return [248, 250, 252];
+}
+
+// Accent RGB for a multi-select 9-bit fee-band mask: exact band color when a
+// single band is isolated, or bright platinum white when multiple bands combine.
+export function feeBandMaskAccent(bandMask) {
+    var mask = (typeof bandMask === 'number' && bandMask > 0) ? (bandMask & FEE_BAND_ALL_MASK) : 0;
+    if (mask !== 0 && (mask & (mask - 1)) === 0) {
+        for (var i = 0; i < FEE_BAND_RGB.length; i++) {
+            if ((mask & (1 << i)) !== 0) return FEE_BAND_RGB[i];
+        }
     }
     return [248, 250, 252];
 }

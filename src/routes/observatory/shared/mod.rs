@@ -1033,6 +1033,7 @@ pub fn BlockDetailModal() -> impl IntoView {
         // rather than caching a node, so moving them out of the page subtree is
         // safe.
         <Portal>
+            <div id="observatory-detail-portal-root">
             <div id="block-detail-modal" class="hidden fixed inset-0 flex items-center justify-center p-3 sm:p-5" style="z-index: 10001">
                 <div class="absolute inset-0 bg-black/65 backdrop-blur-[2px]" onclick="closeBlockDetail()"></div>
                 <div class="bd-modal-scroll relative bg-[#0e2a47] border border-white/15 ring-1 ring-white/[0.04] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] w-full max-w-[600px] max-h-[85vh] overflow-y-auto overflow-x-hidden">
@@ -1068,6 +1069,7 @@ pub fn BlockDetailModal() -> impl IntoView {
                         style="--bd-label: rgba(255,255,255,0.65)"
                     ></div>
                 </div>
+            </div>
             </div>
         </Portal>
     }

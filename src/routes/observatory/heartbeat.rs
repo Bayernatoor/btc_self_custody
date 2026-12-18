@@ -346,28 +346,19 @@ pub fn HeartbeatPage() -> impl IntoView {
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (copied_tx_link, set_copied_tx_link) = signal(false);
     let (show_landmarks, set_show_landmarks) = signal(false);
-    // Exit browser fullscreen when the Landmarks modal opens so the fixed
-    // overlay is never hidden behind a fullscreened canvas container (F6).
-    #[cfg(feature = "hydrate")]
-    Effect::new(move || {
-        if show_landmarks.get() {
-            if let Some(doc) =
-                leptos::web_sys::window().and_then(|w| w.document())
-            {
-                if doc.fullscreen_element().is_some() {
-                    doc.exit_fullscreen();
-                }
-            }
-        }
-    });
     let (landmark_cat, set_landmark_cat) = signal(Option::<HofCategory>::None);
     let (landmark_filter, set_landmark_filter) = signal(String::new());
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (fee_bands, set_fee_bands) = signal(FeeBandSummary::default());
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (xray_summary, set_xray_summary) = signal(XRaySummary::default());
-    let (spotlight_tab, set_spotlight_tab) = signal(0u8); // 0 = Fee Bands, 1 = X-Ray
-    let (spotlight_band, set_spotlight_band) = signal(Option::<usize>::None);
+    // Mobile HUD tab (0 = Fee Bands, 1 = X-Ray); desktop always shows the slim
+    // Fee Bands strip below the canvas and opens the upward tray for X-Ray.
+    let (spotlight_tab, set_spotlight_tab) = signal(1u8);
+    let (spotlight_drawer_open, set_spotlight_drawer_open) = signal(false);
+    // Composable 9-bit fee-band mask (OR union across toggled fee ranges) +
+    // 26-bit X-Ray mask (AND intersection across top-level pills).
+    let (spotlight_band_mask, set_spotlight_band_mask) = signal(0u16);
     let (spotlight_xray, set_spotlight_xray) = signal(0u32);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (spotlight_match_count, set_spotlight_match_count) =
@@ -375,7 +366,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (spotlight_step_pos, set_spotlight_step_pos) =
         signal(Option::<(usize, usize)>::None);
     Effect::new(move || {
-        let _ = (spotlight_band.get(), spotlight_xray.get());
+        let _ = (spotlight_band_mask.get(), spotlight_xray.get());
         set_spotlight_step_pos.set(None);
     });
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
@@ -1127,6 +1118,173 @@ pub fn HeartbeatPage() -> impl IntoView {
             .unwrap_or_else(|| "-- sat/vB".to_string())
     });
 
+    let apply_spotlight = move |next_bands: u16, next_xray: u32| {
+        set_spotlight_band_mask.set(next_bands);
+        set_spotlight_xray.set(next_xray);
+        #[cfg(feature = "hydrate")]
+        if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+            c.set_spotlight(next_bands, next_xray);
+            return;
+        }
+        hb_v2_set_spotlight_filter(next_bands, next_xray);
+    };
+
+    let step_spotlight_action = move |dir: i32| {
+        #[cfg(feature = "hydrate")]
+        if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+            set_spotlight_step_pos.set(c.step_spotlight(dir));
+            return;
+        }
+        set_spotlight_step_pos
+            .set(hb_v2_step_spotlight(dir).map(|(_, i, t)| (i, t)));
+    };
+
+    let clear_spotlight_action = move || {
+        set_spotlight_step_pos.set(None);
+        apply_spotlight(0, 0);
+    };
+
+    let render_stepper_pill = move || {
+        let band_mask = spotlight_band_mask.get();
+        let mask = spotlight_xray.get();
+        if band_mask == 0 && mask == 0 {
+            return None;
+        }
+        let match_count = spotlight_match_count.get();
+        let label = format_active_spotlight_label(band_mask, mask, match_count);
+        let step_pos = spotlight_step_pos.get();
+        let can_step = match_count != Some(0);
+        let accent = spotlight_accent_color(band_mask, mask);
+        Some(view! {
+            <div
+                class="inline-flex items-center rounded-full text-xs font-semibold tabular-nums border overflow-hidden shrink-0 max-w-full"
+                style=format!("color:{accent};border-color:{accent}99;background:{accent}28")
+            >
+                {can_step.then(|| view! {
+                    <button
+                        type="button"
+                        aria-label="Previous matching transaction"
+                        data-tip="Jump to previous matching brick"
+                        class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-r border-white/20 shrink-0"
+                        on:click=move |_| step_spotlight_action(-1)
+                    >
+                        "\u{2039}"
+                    </button>
+                })}
+                <span class="px-2.5 py-0.5 text-white whitespace-nowrap truncate">
+                    {label}
+                    {step_pos.map(|(idx, total)| format!(" \u{00b7} {idx}/{total}"))}
+                </span>
+                {can_step.then(|| view! {
+                    <button
+                        type="button"
+                        aria-label="Next matching transaction"
+                        data-tip="Jump to next matching brick"
+                        class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
+                        on:click=move |_| step_spotlight_action(1)
+                    >
+                        "\u{203a}"
+                    </button>
+                })}
+                <button
+                    type="button"
+                    aria-label="Clear spotlight"
+                    data-tip="Clear spotlight filter"
+                    class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
+                    on:click=move |_| clear_spotlight_action()
+                >
+                    "\u{00d7}"
+                </button>
+            </div>
+        })
+    };
+
+    let render_fee_band_chips = move || {
+        FEE_BAND_META
+            .iter()
+            .enumerate()
+            .map(|(idx, &(band_label, band_color))| {
+                let bit = 1u16 << idx;
+                let width_cls = match idx {
+                    0 => "min-w-[6.75rem]",
+                    1 => "min-w-[12rem]",
+                    2..=4 => "min-w-[11rem]",
+                    5..=6 => "min-w-[10rem]",
+                    _ => "min-w-[7.75rem]",
+                };
+                view! {
+                    <button
+                        type="button"
+                        aria-pressed=move || {
+                            if (spotlight_band_mask.get() & bit) != 0 {
+                                "true"
+                            } else {
+                                "false"
+                            }
+                        }
+                        data-tip=move || {
+                            let stat = fee_bands.get().bands[idx];
+                            format_band_chip_tooltip(
+                                band_label,
+                                stat,
+                                (spotlight_band_mask.get() & bit) != 0,
+                            )
+                        }
+                        class=move || {
+                            let cur = spotlight_band_mask.get();
+                            if (cur & bit) != 0 {
+                                format!(
+                                    "inline-flex items-center justify-between gap-1.5 {width_cls} px-2 py-1 rounded-md bg-white/[0.15] border border-white/60 text-white whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)]"
+                                )
+                            } else if cur != 0 {
+                                format!(
+                                    "inline-flex items-center justify-between gap-1.5 {width_cls} px-2 py-1 rounded-md bg-white/[0.03] border border-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-55 hover:opacity-90"
+                                )
+                            } else {
+                                format!(
+                                    "inline-flex items-center justify-between gap-1.5 {width_cls} px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all"
+                                )
+                            }
+                        }
+                        on:click=move |_| {
+                            let next_bands =
+                                spotlight_band_mask.get_untracked() ^ bit;
+                            let mask = spotlight_xray.get_untracked();
+                            apply_spotlight(next_bands, mask);
+                        }
+                    >
+                        <span class="inline-flex items-center gap-1.5 shrink-0">
+                            <span
+                                class="w-2.5 h-2.5 rounded-sm shrink-0"
+                                style=format!("background-color:{band_color}")
+                            ></span>
+                            <span class="font-mono font-semibold text-white tabular-nums">
+                                {band_label}
+                            </span>
+                        </span>
+                        {move || {
+                            let stat = fee_bands.get().bands[idx];
+                            let txt = format_band_chip_metrics(stat);
+                            if txt.is_empty() {
+                                view! {
+                                    <span class="font-mono text-xs text-white/65 tabular-nums text-right">
+                                        "0"
+                                    </span>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <span class="font-mono text-xs text-white/90 tabular-nums text-right truncate">
+                                        {txt}
+                                    </span>
+                                }.into_any()
+                            }
+                        }}
+                    </button>
+                }
+            })
+            .collect_view()
+    };
+
     view! {
         <Title text="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"/>
         <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
@@ -1302,6 +1460,41 @@ pub fn HeartbeatPage() -> impl IntoView {
                             <span>"\u{2605}"</span>
                             <span class="hidden sm:inline">"Landmarks "<span class="font-mono tabular-nums">{format!("({landmark_total})")}</span></span>
                             <span class="sm:hidden">"Landmarks"</span>
+                        </button>
+                        <button
+                            type="button"
+                            id="heartbeat-xray-toggle-btn"
+                            aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
+                            aria-controls="heartbeat-spotlight-hud"
+                            data-tip="Toggle 13-filter Mempool X-Ray spotlight (combines with Fee Bands)"
+                            class=move || {
+                                let open = spotlight_drawer_open.get();
+                                let active = spotlight_xray.get() != 0 || spotlight_band_mask.get() != 0;
+                                if open {
+                                    "inline-flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded-lg bg-info-tint/28 border border-info-tint/80 text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-sm"
+                                } else if active {
+                                    "inline-flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded-lg bg-info-tint/20 hover:bg-info-tint/28 border border-info-tint/65 text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                } else {
+                                    "inline-flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded-lg bg-info-tint/12 hover:bg-info-tint/22 border border-info-tint/40 hover:border-info-tint/70 text-[11px] sm:text-xs font-semibold text-info-text whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                }
+                            }
+                            on:click=move |_| {
+                                let next = !spotlight_drawer_open.get_untracked();
+                                if next {
+                                    set_spotlight_tab.set(1);
+                                }
+                                set_spotlight_drawer_open.set(next);
+                            }
+                        >
+                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
+                                <circle cx="12" cy="12" r="8"/>
+                                <circle cx="12" cy="12" r="3"/>
+                                <path stroke-linecap="round" d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22"/>
+                            </svg>
+                            <span>"X-Ray"</span>
+                            {move || (spotlight_xray.get() != 0).then(|| view! {
+                                <span class="w-1.5 h-1.5 rounded-full bg-info shrink-0"></span>
+                            })}
                         </button>
                     </div>
 
@@ -1533,6 +1726,102 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }}
                     </Show>
 
+                    // Loading overlay (initial page load)
+                    <Show when=move || loading.get()>
+                        <div class="absolute inset-0 flex flex-col items-center justify-center bg-[#0d2137]/95 z-10">
+                            <svg
+                                class="w-16 h-10 text-safe animate-pulse drop-shadow-[0_0_10px_rgba(110,170,139,0.45)]"
+                                viewBox="0 0 64 36"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M2 20h14l4-7 5 18 6-26 5 22 4-7h22"/>
+                            </svg>
+                            <p class="mt-3 text-sm text-white/60 animate-pulse">
+                                "Syncing live mempool..."
+                            </p>
+                        </div>
+                    </Show>
+                    // Mining overlay (block being processed, controlled by JS)
+                    <div id="heartbeat-mining-overlay" class="absolute inset-0 flex flex-col items-center justify-center bg-[#0d2137]/80 z-10 hidden pointer-events-none">
+                        <div class="text-4xl animate-bounce" style="animation-duration: 0.8s">
+                            "\u{26CF}\u{FE0F}"
+                        </div>
+                        <p class="mt-3 text-sm text-white/50 animate-pulse">
+                            "New block found..."
+                        </p>
+                    </div>
+                    // On-demand guide & shortcuts overlay (opened by the (i) button
+                    // in the control dock; always in SSR HTML with `hidden` toggled
+                    // so click-to-dismiss hydrates cleanly without blocking first visit).
+                    <div
+                        id="heartbeat-hint-overlay"
+                        class=move || {
+                            if show_hint.get() {
+                                "absolute inset-0 z-40 flex items-center justify-center bg-[#0d2137]/90 cursor-pointer"
+                            } else {
+                                "hidden"
+                            }
+                        }
+                        on:click=move |_| set_show_hint.set(false)
+                    >
+                            <div class="max-w-md w-full mx-4 bg-[#0a1a2e] border border-white/15 rounded-xl p-5 sm:p-6 shadow-2xl space-y-4 text-center">
+                                <p class="text-white/90 text-sm sm:text-base leading-relaxed">
+                                    "Each "
+                                    <span class="text-[#f7931a] font-semibold">"spike"</span>
+                                    " is a block. Each "
+                                    <span class="text-[#f7931a] font-semibold">"brick"</span>
+                                    " is a transaction."
+                                </p>
+                                <div class="text-white/55 text-xs sm:text-sm space-y-1.5">
+                                    <p>"Drag or two-finger swipe to scroll history"</p>
+                                    <p>"Scroll, trackpad pinch, or double-click to zoom"</p>
+                                    <p>"Hold - / + or click the zoom readout for slider & presets"</p>
+                                    <p>"Click a spike for block details, or a brick for transaction info"</p>
+                                </div>
+                                <div class="hidden sm:block pt-3 border-t border-white/10 text-left space-y-2">
+                                    <div class="text-[10px] font-semibold uppercase tracking-wider text-white/45 text-center">"Keyboard shortcuts"</div>
+                                    <div class="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] text-white/65">
+                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                                            <span>"Pause / play"</span>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Space"</kbd>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                                            <span>"Follow LIVE"</span>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"L"</kbd>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                                            <span>"Step blocks"</span>
+                                            <span class="inline-flex items-center gap-1">
+                                                <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2190}"</kbd>
+                                                <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2192}"</kbd>
+                                            </span>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                                            <span>"Fit view"</span>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"F"</kbd>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                                            <span>"Search"</span>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"/"</kbd>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                                            <span>"Dismiss"</span>
+                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Esc"</kbd>
+                                        </div>
+                                    </div>
+                                </div>
+                                <p class="text-white/30 text-[10px] sm:text-xs pt-2 border-t border-white/10">"Tap anywhere to dismiss"</p>
+                            </div>
+                        </div>
+
+                    // Bottom-anchored overlay stack (Pinned TX Drawer + Mobile Active Pill + Spotlight HUD)
+                    // keeps the Pinned TX Drawer cleanly above the Spotlight/X-Ray tray at every width and sub-filter height.
+                    <div class="absolute inset-0 z-20 flex flex-col justify-end pointer-events-none">
                     // Floating bottom-docked Pinned Transaction Detail Drawer (visible in fullscreen too).
                     // Anchored with dedicated bottom clearance (`bottom-10 sm:bottom-12`) so users can still
                     // grab and swipe/scroll along the bottom edge of the timeline canvas unobstructed.
@@ -1678,8 +1967,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                                             } else {
                                                 "max-h-[54%] sm:max-h-[50%] xl:max-h-[58%] 2xl:max-h-[62%]"
                                             };
+                                            let clearance_cls = if spotlight_drawer_open.get() {
+                                                "mb-2.5 sm:mb-3"
+                                            } else if spotlight_band_mask.get() != 0
+                                                || spotlight_xray.get() != 0
+                                            {
+                                                "mb-2 md:mb-12"
+                                            } else {
+                                                "mb-10 sm:mb-12"
+                                            };
                                             format!(
-                                                "absolute inset-x-2 sm:inset-x-4 lg:inset-x-6 bottom-10 sm:bottom-12 z-20 mx-auto max-w-6xl bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {height_cls}"
+                                                "pointer-events-auto relative mx-auto w-[calc(100%-1rem)] sm:w-[calc(100%-2rem)] lg:w-[calc(100%-3rem)] max-w-6xl min-h-0 bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {clearance_cls} {height_cls}"
                                             )
                                         }
                                     >
@@ -1768,8 +2066,8 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                                                 // Quiet inline script/protocol flags (no competing neon chips)
                                                 {(!header_features.is_empty()).then(|| view! {
-                                                    <span class="hidden sm:inline-flex items-center gap-1 text-[10px] text-white/70">
-                                                        <span class="text-white/35">"\u{b7}"</span>
+                                                    <span class="hidden sm:inline-flex items-center gap-1 text-[11px] text-white/90">
+                                                        <span class="text-white/55">"\u{b7}"</span>
                                                         {header_features.into_iter().enumerate().map(|(i, feat)| {
                                                             let tip = match feat.as_str() {
                                                                 "RBF" => "Replace-By-Fee (BIP-125): sender can bump the fee before confirmation",
@@ -1779,8 +2077,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 _ => "Transaction script/protocol feature",
                                                             };
                                                             view! {
-                                                                {(i > 0).then(|| view! { <span class="text-white/35">"\u{b7}"</span> })}
-                                                                <span data-tip=tip class="text-white/80 hover:text-white transition-colors">{feat}</span>
+                                                                {(i > 0).then(|| view! { <span class="text-white/55">"\u{b7}"</span> })}
+                                                                <span data-tip=tip class="text-white/90 hover:text-white transition-colors">{feat}</span>
                                                             }
                                                         }).collect_view()}
                                                     </span>
@@ -1838,7 +2136,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         } else {
                                                             (
                                                                 format!("{short} \u{00b7} {}\u{00d7}", super::helpers::format_number(tpl.seen_count)),
-                                                                "inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-white/[0.06] text-white/80 border border-white/15 hover:border-info-tint/45 hover:text-info-text transition-all",
+                                                                "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.08] text-white/90 border border-white/20 hover:border-info-tint/60 hover:text-white transition-all",
                                                             )
                                                         };
                                                         let tip = match tpl.first_seen_height {
@@ -2080,7 +2378,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 data-tip="Estimated from solo fee rate (sat/vB) across observed mempool transactions.\nCPFP packages and miner policy can move a transaction ahead or behind."
                                                             >
                                                                 <div class="flex items-baseline justify-between gap-2">
-                                                                    <span class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Queue (est.)"</span>
+                                                                    <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Queue (est.)"</span>
                                                                     <span
                                                                         class="font-mono text-xs sm:text-sm xl:text-base font-bold tabular-nums"
                                                                         style=move || format!("color: {}", q_view.get().2)
@@ -2092,7 +2390,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     class=move || if q_view.get().1.is_empty() {
                                                                         "hidden"
                                                                     } else {
-                                                                        "text-[11px] xl:text-xs text-white/80 tabular-nums mt-0.5 truncate"
+                                                                        "text-xs text-white/90 tabular-nums mt-0.5 truncate"
                                                                     }
                                                                 >
                                                                     {move || q_view.get().1}
@@ -2125,7 +2423,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             PinnedTxStatus::Unconfirmed => String::new(),
                                                         };
                                                         view! {
-                                                            <div class="border-l-2 border-white/20 pl-2.5 py-0.5 text-[11px] text-white/75">
+                                                            <div class="border-l-2 border-white/25 pl-2.5 py-0.5 text-xs text-white/90">
                                                                 {status_note}
                                                             </div>
                                                         }.into_any()
@@ -2133,7 +2431,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                                                     <div class="grid grid-cols-2 gap-3 pt-1">
                                                         <div data-tip=fee_rate_tip>
-                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Fee Rate"</div>
+                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Fee Rate"</div>
                                                             <div class="flex items-center gap-1.5 font-mono text-white font-semibold tabular-nums mt-0.5">
                                                                 <span
                                                                     class="w-1.5 h-1.5 rounded-full shrink-0"
@@ -2151,7 +2449,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             </div>
                                                         </div>
                                                         <div>
-                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Fee Paid"</div>
+                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Fee Paid"</div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{fee_paid_text}</div>
                                                         </div>
                                                     </div>
@@ -2161,29 +2459,29 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                 <div class="hb-pinned-col px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
                                                     <div class="hb-pinned-vitals-grid grid grid-cols-2 gap-x-4 gap-y-3">
                                                         <div>
-                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Output Value"</div>
+                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Output Value"</div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{value_text}</div>
                                                         </div>
                                                         <div>
-                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">"Size / Weight"</div>
+                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Size / Weight"</div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">
                                                                 <span>{size_text}</span>
-                                                                <span class="text-[10px] text-white/70 font-normal ml-1">{weight_text}</span>
+                                                                <span class="text-[11px] text-white/85 font-normal ml-1.5">{weight_text}</span>
                                                             </div>
                                                         </div>
                                                         <div>
-                                                            <div class="text-[10px] text-white/80 font-semibold uppercase tracking-wider">{time_label}</div>
+                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">{time_label}</div>
                                                             <div
-                                                                class="font-mono text-white/95 tabular-nums mt-0.5 truncate"
+                                                                class="font-mono text-white tabular-nums mt-0.5 truncate"
                                                                 title=time_title
                                                             >
                                                                 {time_value}
                                                             </div>
                                                         </div>
                                                         <div>
-                                                            <div class="inline-flex items-center gap-1 text-[10px] text-white/80 font-semibold uppercase tracking-wider">
+                                                            <div class="inline-flex items-center gap-1 text-[11px] text-white/90 font-semibold uppercase tracking-wider">
                                                                 <span>"Inputs"</span>
-                                                                <svg class="w-3 h-3 text-white/75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                <svg class="w-3 h-3 text-white/85 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                                                     <path d="M5 12h14m-6-6 6 6-6 6"/>
                                                                 </svg>
                                                                 <span>"Outputs"</span>
@@ -2281,14 +2579,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                         let near_limit = lin.near_core_limit();
                                                         let peak_count = lin.ancestor_count.max(lin.descendant_count);
                                                         view! {
-                                                            <div class="space-y-2.5 text-[10px] sm:text-[11px]">
+                                                            <div class="space-y-2.5 text-[11px] sm:text-xs">
                                                                 <div class="flex flex-wrap items-center justify-between gap-1.5">
                                                                     <div class="inline-flex flex-wrap items-center gap-1.5 min-w-0">
-                                                                        <span class="text-white/80 font-semibold uppercase tracking-wider text-[10px]">"Package"</span>
+                                                                        <span class="text-white/90 font-semibold uppercase tracking-wider text-[11px]">"Package"</span>
                                                                         <span
                                                                             data-tip=shape_tip
                                                                             tabindex="0"
-                                                                            class=format!("px-1.5 py-0.5 rounded border text-[10px] font-medium {}", shape_cls)
+                                                                            class=format!("px-1.5 py-0.5 rounded border text-[11px] font-medium {}", shape_cls)
                                                                         >
                                                                             {shape_text}
                                                                         </span>
@@ -2307,7 +2605,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     </div>
                                                                     <button
                                                                         type="button"
-                                                                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-[11px] font-semibold text-[#f4a949] hover:text-white cursor-pointer transition-colors shrink-0"
+                                                                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-xs font-semibold text-[#f4a949] hover:text-white cursor-pointer transition-colors shrink-0"
                                                                         title="Open topological package DAG, sortable hop table, and JSON/CSV/DOT/Mermaid export"
                                                                         on:click=move |_| {
                                                                             if let Some(p) = pinned_tx.get_untracked() {
@@ -2324,7 +2622,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                     </button>
                                                                 </div>
 
-                                                                <div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-white/75">
+                                                                <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs text-white/90">
                                                                     <span class="inline-flex flex-wrap items-center gap-1.5">
                                                                         <span
                                                                             tabindex="0"
@@ -2353,7 +2651,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         {near_limit.then(|| view! {
                                                                             <span
                                                                                 tabindex="0"
-                                                                                class="font-mono text-[10px] text-caution-text tabular-nums"
+                                                                                class="font-mono text-[11px] text-caution-text tabular-nums"
                                                                                 data-tip="Bitcoin Core's default mempool relay limit is 25 transactions or 101 kvB per ancestor/descendant package."
                                                                             >
                                                                                 {format!("\u{b7} {peak_count}/25 limit")}
@@ -2365,7 +2663,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                             type="button"
                                                                             aria-pressed=move || if lineage_direct_only.get() { "true" } else { "false" }
                                                                             on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
-                                                                            class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/[0.06] hover:bg-white/15 text-white/75 hover:text-white border border-white/12 cursor-pointer transition-colors"
+                                                                            class="px-2 py-0.5 rounded text-[11px] font-medium bg-white/[0.08] hover:bg-white/15 text-white/90 hover:text-white border border-white/20 cursor-pointer transition-colors"
                                                                             title="Toggle between direct parents/children only and full ancestor/descendant tree on canvas"
                                                                         >
                                                                             {move || if lineage_direct_only.get() { "Direct only" } else { "Full tree" }}
@@ -2382,7 +2680,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 <button
                                                                                     type="button"
                                                                                     title=format!("Pin parent transaction {ptx}")
-                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info-tint/10 hover:bg-info-tint/20 border border-info-tint/25 font-mono text-[10px] text-info-text hover:text-white cursor-pointer transition-colors"
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info-tint/12 hover:bg-info-tint/24 border border-info-tint/35 font-mono text-[11px] text-info-text hover:text-white cursor-pointer transition-colors"
                                                                                     on:click=move |_| {
                                                                                         #[cfg(feature = "hydrate")]
                                                                                         {
@@ -2409,7 +2707,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 <button
                                                                                     type="button"
                                                                                     title=format!("Pin child transaction {ctx}")
-                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/25 font-mono text-[10px] text-safe-text hover:text-white cursor-pointer transition-colors"
+                                                                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-safe-tint/12 hover:bg-safe-tint/24 border border-safe-tint/35 font-mono text-[11px] text-safe-text hover:text-white cursor-pointer transition-colors"
                                                                                     on:click=move |_| {
                                                                                         #[cfg(feature = "hydrate")]
                                                                                         {
@@ -2614,12 +2912,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             if !preview_outs.is_empty() {
                                                                 view! {
                                                                     <div class="space-y-1.5 xl:space-y-2">
-                                                                        <div class="flex items-center justify-between gap-2 text-[10px] xl:text-[11px]">
-                                                                            <span class="text-white/80 font-semibold uppercase tracking-wider">"Top Outputs"</span>
+                                                                        <div class="flex items-center justify-between gap-2 text-[11px]">
+                                                                            <span class="text-white/90 font-semibold uppercase tracking-wider">"Top Outputs"</span>
                                                                             {more_io.then(|| view! {
                                                                                 <button
                                                                                     type="button"
-                                                                                    class="inline-flex items-center gap-1 text-white/85 hover:text-white font-medium cursor-pointer transition-colors"
+                                                                                    class="inline-flex items-center gap-1 text-white/90 hover:text-white font-medium cursor-pointer transition-colors"
                                                                                     on:click=move |_| set_io_expanded.update(|v| *v = !*v)
                                                                                 >
                                                                                     <span>{move || if io_expanded.get() { "Hide I/O" } else { "All I/O" }}</span>
@@ -2642,7 +2940,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                 </button>
                                                                             })}
                                                                         </div>
-                                                                        <div class="space-y-1 xl:space-y-1.5 font-mono text-[10px] xl:text-[11px] 2xl:text-xs">
+                                                                        <div class="space-y-1 xl:space-y-1.5 font-mono text-[11px] xl:text-xs">
                                                                             {preview_outs.into_iter().enumerate().map(|(idx, entry)| {
                                                                                 let st_badge = entry.script_type.clone();
                                                                                 let short_lbl = short_io_label(&entry.label);
@@ -2659,9 +2957,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                     <div class=row_cls>
                                                                                         <span class="inline-flex items-center gap-1.5 min-w-0">
                                                                                             {st_badge.map(|st| view! {
-                                                                                                <span class="px-1 py-[1px] rounded bg-white/[0.08] border border-white/15 text-[9px] text-white/85 shrink-0">{st}</span>
+                                                                                                <span class="px-1.5 py-[1px] rounded bg-white/[0.10] border border-white/20 text-[10px] text-white/95 shrink-0">{st}</span>
                                                                                             })}
-                                                                                            <span class="text-white/85 truncate">{short_lbl}</span>
+                                                                                            <span class="text-white/90 truncate">{short_lbl}</span>
                                                                                         </span>
                                                                                         <span class="text-white font-medium tabular-nums shrink-0">{amt}</span>
                                                                                     </div>
@@ -2672,7 +2970,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                 }.into_any()
                                                             } else {
                                                                 view! {
-                                                                    <div class="text-[11px] text-white/70 leading-relaxed">
+                                                                    <div class="text-xs text-white/85 leading-relaxed">
                                                                         "Standalone transaction \u{b7} no unconfirmed package or RBF history."
                                                                     </div>
                                                                 }.into_any()
@@ -2691,14 +2989,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                             <div class="h-4 w-48 rounded bg-white/[0.06]"></div>
                                                                         </div>
                                                                     })}
-                                                                    <div class="text-[10px] text-white/70">
+                                                                    <div class="text-[11px] text-white/85">
                                                                         "Loading package, scripts & I/O..."
                                                                     </div>
                                                                 </div>
                                                             }.into_any()
                                                         } else {
                                                             view! {
-                                                                <div class="text-[11px] text-white/70 leading-relaxed">
+                                                                <div class="text-xs text-white/85 leading-relaxed">
                                                                     "No longer in my mempool."
                                                                 </div>
                                                             }.into_any()
@@ -2727,10 +3025,10 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                             "hidden"
                                                         }
                                                     >
-                                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[10px] sm:text-[11px]">
+                                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[11px] sm:text-xs">
                                                             // Inputs column
                                                             <div class="space-y-1 min-w-0">
-                                                                <div class="text-[10px] text-white/85 font-semibold uppercase tracking-wider pb-0.5">
+                                                                <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider pb-0.5">
                                                                     {format!("Inputs ({})", super::helpers::format_number(total_in))}
                                                                 </div>
                                                                 {in_items.iter().enumerate().map(|(idx, entry)| {
@@ -2748,7 +3046,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0 font-mono">
                                                                             <div class="flex items-center gap-1.5 min-w-0">
                                                                                 {st_badge.map(|st| view! {
-                                                                                    <span class="px-1.5 py-[1px] rounded bg-white/[0.06] border border-white/12 text-[9px] font-medium text-white/75 tracking-tight shrink-0">{st}</span>
+                                                                                    <span class="px-1.5 py-[1px] rounded bg-white/[0.08] border border-white/20 text-[10px] font-medium text-white/90 tracking-tight shrink-0">{st}</span>
                                                                                 })}
                                                                                 {if let Some(copy_str) = copy_val {
                                                                                     let row_key_click = row_key.clone();
@@ -2802,7 +3100,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                     }.into_any()
                                                                                 } else if show_label {
                                                                                     view! {
-                                                                                        <span class="text-white/75 truncate min-w-0" title=full_lbl>{short_lbl}</span>
+                                                                                        <span class="text-white/90 truncate min-w-0" title=full_lbl>{short_lbl}</span>
                                                                                     }.into_any()
                                                                                 } else {
                                                                                     view! { <span></span> }.into_any()
@@ -2828,7 +3126,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                                                             // Outputs column
                                                             <div class="space-y-1 min-w-0">
-                                                                <div class="text-[10px] text-white/85 font-semibold uppercase tracking-wider pb-0.5">
+                                                                <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider pb-0.5">
                                                                     {format!("Outputs ({})", super::helpers::format_number(total_out))}
                                                                 </div>
                                                                 {out_items.iter().enumerate().map(|(idx, entry)| {
@@ -2846,7 +3144,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                         <div class="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.05] last:border-b-0 font-mono">
                                                                             <div class="flex items-center gap-1.5 min-w-0">
                                                                                 {st_badge.map(|st| view! {
-                                                                                    <span class="px-1.5 py-[1px] rounded bg-white/[0.06] border border-white/12 text-[9px] font-medium text-white/75 tracking-tight shrink-0">{st}</span>
+                                                                                    <span class="px-1.5 py-[1px] rounded bg-white/[0.08] border border-white/20 text-[10px] font-medium text-white/90 tracking-tight shrink-0">{st}</span>
                                                                                 })}
                                                                                 {if let Some(copy_str) = copy_val {
                                                                                     let row_key_click = row_key.clone();
@@ -2900,7 +3198,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                                                                     }.into_any()
                                                                                 } else if show_label {
                                                                                     view! {
-                                                                                        <span class="text-white/75 truncate min-w-0" title=full_lbl>{short_lbl}</span>
+                                                                                        <span class="text-white/90 truncate min-w-0" title=full_lbl>{short_lbl}</span>
                                                                                     }.into_any()
                                                                                 } else {
                                                                                     view! { <span></span> }.into_any()
@@ -2934,99 +3232,482 @@ pub fn HeartbeatPage() -> impl IntoView {
                         }
                     </Show>
 
-                    // Loading overlay (initial page load)
-                    <Show when=move || loading.get()>
-                        <div class="absolute inset-0 flex flex-col items-center justify-center bg-[#0d2137]/95 z-10">
-                            <svg
-                                class="w-16 h-10 text-safe animate-pulse drop-shadow-[0_0_10px_rgba(110,170,139,0.45)]"
-                                viewBox="0 0 64 36"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2.5"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                aria-hidden="true"
+                    // ── Mobile Floating Active Spotlight Pill (<md when HUD is collapsed) ──
+                    <Show when=move || {
+                        !spotlight_drawer_open.get()
+                            && (spotlight_band_mask.get() != 0 || spotlight_xray.get() != 0)
+                    }>
+                        <div class="md:hidden shrink-0 mx-2 mb-2 flex items-center gap-1.5 pointer-events-none">
+                            <div class="pointer-events-auto min-w-0 max-w-[calc(100%-3.75rem)]">
+                                {render_stepper_pill}
+                            </div>
+                            <button
+                                type="button"
+                                aria-label="Edit spotlight filters"
+                                class="pointer-events-auto inline-flex items-center h-7 px-2.5 rounded-full bg-[#071320]/95 border border-info-tint/60 text-xs font-semibold text-white hover:border-info-tint cursor-pointer shrink-0 shadow-md backdrop-blur-md transition-colors"
+                                on:click=move |_| set_spotlight_drawer_open.set(true)
                             >
-                                <path d="M2 20h14l4-7 5 18 6-26 5 22 4-7h22"/>
-                            </svg>
-                            <p class="mt-3 text-sm text-white/60 animate-pulse">
-                                "Syncing live mempool..."
-                            </p>
+                                "Edit"
+                            </button>
                         </div>
                     </Show>
-                    // Mining overlay (block being processed, controlled by JS)
-                    <div id="heartbeat-mining-overlay" class="absolute inset-0 flex flex-col items-center justify-center bg-[#0d2137]/80 z-10 hidden pointer-events-none">
-                        <div class="text-4xl animate-bounce" style="animation-duration: 0.8s">
-                            "\u{26CF}\u{FE0F}"
-                        </div>
-                        <p class="mt-3 text-sm text-white/50 animate-pulse">
-                            "New block found..."
-                        </p>
-                    </div>
-                    // On-demand guide & shortcuts overlay (opened by the (i) button
-                    // in the control dock; always in SSR HTML with `hidden` toggled
-                    // so click-to-dismiss hydrates cleanly without blocking first visit).
+
+                    // ── Unified Upward Frosted Spotlight HUD (Option 2 floating card on <md, Option 1 dock-attached tray on md+) ──
                     <div
-                        id="heartbeat-hint-overlay"
+                        id="heartbeat-spotlight-hud"
+                        role="region"
+                        aria-label="Mempool Spotlight and X-Ray filters"
                         class=move || {
-                            if show_hint.get() {
-                                "absolute inset-0 z-20 flex items-center justify-center bg-[#0d2137]/90 cursor-pointer"
+                            if spotlight_drawer_open.get() {
+                                "pointer-events-auto shrink-0 mx-2 mb-2 rounded-xl border border-info-tint/45 bg-[#071320]/95 backdrop-blur-md shadow-[0_14px_36px_rgba(0,0,0,0.68)] px-3 py-2.5 space-y-2 md:mx-0 md:mb-0 md:rounded-none md:rounded-t-xl md:border-x-0 md:border-b-0 md:px-3.5 md:py-2.5"
                             } else {
                                 "hidden"
                             }
                         }
-                        on:click=move |_| set_show_hint.set(false)
                     >
-                            <div class="max-w-md w-full mx-4 bg-[#0a1a2e] border border-white/15 rounded-xl p-5 sm:p-6 shadow-2xl space-y-4 text-center">
-                                <p class="text-white/90 text-sm sm:text-base leading-relaxed">
-                                    "Each "
-                                    <span class="text-[#f7931a] font-semibold">"spike"</span>
-                                    " is a block. Each "
-                                    <span class="text-[#f7931a] font-semibold">"brick"</span>
-                                    " is a transaction."
-                                </p>
-                                <div class="text-white/55 text-xs sm:text-sm space-y-1.5">
-                                    <p>"Drag or two-finger swipe to scroll history"</p>
-                                    <p>"Scroll, trackpad pinch, or double-click to zoom"</p>
-                                    <p>"Hold - / + or click the zoom readout for slider & presets"</p>
-                                    <p>"Click a spike for block details, or a brick for transaction info"</p>
+                        // HUD Header: mobile Fee Bands/X-Ray tabs; desktop X-Ray heading + coverage note; right stepper + close
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-2 min-w-0">
+                                // Mobile-only tab switch (desktop always shows Fee Bands in the slim strip below)
+                                <div class="inline-flex md:hidden items-center rounded-lg bg-white/[0.06] border border-white/20 p-0.5 text-xs">
+                                    <button
+                                        type="button"
+                                        class=move || {
+                                            if spotlight_tab.get() == 0 {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/16 text-white font-semibold cursor-pointer transition-colors"
+                                            } else {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                            }
+                                        }
+                                        on:click=move |_| set_spotlight_tab.set(0)
+                                    >
+                                        <span>"Fee Bands"</span>
+                                        {move || {
+                                            let bm = spotlight_band_mask.get();
+                                            (bm != 0).then(|| {
+                                                let dot_color = spotlight_band_dot_color(bm);
+                                                view! {
+                                                    <span
+                                                        class="w-1.5 h-1.5 rounded-full shrink-0"
+                                                        style=format!("background-color:{dot_color}")
+                                                    ></span>
+                                                }
+                                            })
+                                        }}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class=move || {
+                                            if spotlight_tab.get() == 1 {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-info-tint/30 text-white font-semibold cursor-pointer transition-colors"
+                                            } else {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                            }
+                                        }
+                                        on:click=move |_| set_spotlight_tab.set(1)
+                                    >
+                                        <span>"X-Ray"</span>
+                                        {move || (spotlight_xray.get() != 0).then(|| view! {
+                                            <span class="w-1.5 h-1.5 rounded-full bg-info shrink-0"></span>
+                                        })}
+                                    </button>
                                 </div>
-                                <div class="hidden sm:block pt-3 border-t border-white/10 text-left space-y-2">
-                                    <div class="text-[10px] font-semibold uppercase tracking-wider text-white/45 text-center">"Keyboard shortcuts"</div>
-                                    <div class="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] text-white/65">
-                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
-                                            <span>"Pause / play"</span>
-                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Space"</kbd>
-                                        </div>
-                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
-                                            <span>"Follow LIVE"</span>
-                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"L"</kbd>
-                                        </div>
-                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
-                                            <span>"Step blocks"</span>
-                                            <span class="inline-flex items-center gap-1">
-                                                <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2190}"</kbd>
-                                                <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"\u{2192}"</kbd>
+
+                                // Desktop-only tray title
+                                <div class="hidden md:flex items-center gap-2">
+                                    <span class="text-xs uppercase tracking-wider font-semibold text-info-text">
+                                        "Mempool X-Ray"
+                                    </span>
+                                    <span class="text-xs text-white/85">
+                                        "Tap 1+ features (AND) \u{00b7} combines with Fee Bands below"
+                                    </span>
+                                </div>
+
+                                // Honest script-inspection coverage note when < 99% of mempool is script-parsed
+                                {move || {
+                                    let xr = xray_summary.get();
+                                    format_xray_coverage_note(xr).map(|(badge, tip)| {
+                                        let show_cls = if spotlight_tab.get() == 1 {
+                                            "text-xs text-white/90 font-medium tabular-nums px-2 py-0.5 rounded-md bg-white/[0.08] border border-white/15"
+                                        } else {
+                                            "hidden md:inline text-xs text-white/90 font-medium tabular-nums px-2 py-0.5 rounded-md bg-white/[0.08] border border-white/15"
+                                        };
+                                        view! {
+                                            <span class=show_cls data-tip=tip>
+                                                {badge}
                                             </span>
-                                        </div>
-                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
-                                            <span>"Fit view"</span>
-                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"F"</kbd>
-                                        </div>
-                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
-                                            <span>"Search"</span>
-                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"/"</kbd>
-                                        </div>
-                                        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
-                                            <span>"Dismiss"</span>
-                                            <kbd class="font-mono px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[10px] text-white/85">"Esc"</kbd>
-                                        </div>
-                                    </div>
-                                </div>
-                                <p class="text-white/30 text-[10px] sm:text-xs pt-2 border-t border-white/10">"Tap anywhere to dismiss"</p>
+                                        }
+                                    })
+                                }}
+                            </div>
+
+                            <div class="flex items-center gap-1.5 ml-auto max-w-full min-w-0">
+                                {render_stepper_pill}
+                                <button
+                                    type="button"
+                                    aria-label="Collapse spotlight drawer"
+                                    data-tip="Collapse X-Ray drawer"
+                                    class="w-7 h-7 inline-flex items-center justify-center rounded-md text-white/85 hover:text-white hover:bg-white/12 cursor-pointer transition-colors shrink-0"
+                                    on:click=move |_| set_spotlight_drawer_open.set(false)
+                                >
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="m6 9 6 6 6-6"/>
+                                    </svg>
+                                </button>
                             </div>
                         </div>
 
+                        // Mobile-only multi-select Fee Bands horizontal carousel (tab 0 on <md)
+                        <div
+                            class=move || {
+                                if spotlight_tab.get() == 0 {
+                                    "flex md:hidden flex-nowrap items-center gap-1.5 overflow-x-auto [scrollbar-width:none] pb-0.5 pr-3 text-xs text-white"
+                                } else {
+                                    "hidden"
+                                }
+                            }
+                        >
+                            {render_fee_band_chips()}
+                        </div>
+
+                        // Mempool X-Ray 13-pill row: horizontal carousel on <lg (never wraps on smaller screens), tidy wrap on lg+
+                        <div
+                            class=move || {
+                                if spotlight_tab.get() == 1 {
+                                    "flex flex-nowrap lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-visible [scrollbar-width:none] pb-0.5 lg:pb-0 pr-3 lg:pr-0 text-xs text-white"
+                                } else {
+                                    "hidden md:flex flex-nowrap lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-visible [scrollbar-width:none] pb-0.5 lg:pb-0 pr-3 lg:pr-0 text-xs text-white"
+                                }
+                            }
+                        >
+                            {XRAY_PILL_META.iter().enumerate().map(|(idx, meta)| {
+                                let bit = 1u32 << idx;
+                                let pill_color = meta.color;
+                                view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=move || if (spotlight_xray.get() & bit) != 0 { "true" } else { "false" }
+                                        data-tip=move || {
+                                            let xr = xray_summary.get();
+                                            let is_on = (spotlight_xray.get() & bit) != 0;
+                                            format_xray_chip_tooltip(idx, xr, is_on)
+                                        }
+                                        class=move || {
+                                            let cur = spotlight_xray.get();
+                                            if (cur & bit) != 0 {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.15] border border-white/60 text-white whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)]"
+                                            } else if cur != 0 {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.03] border border-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-55 hover:opacity-90"
+                                            } else {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all"
+                                            }
+                                        }
+                                        on:click=move |_| {
+                                            let cur = spotlight_xray.get_untracked();
+                                            let next_mask = if bit == XRAY_PKG_BIT_ALL
+                                                && (cur & XRAY_PKG_BIT_ALL) != 0
+                                            {
+                                                cur & !(XRAY_PKG_BIT_ALL | XRAY_PKG_SUB_BITS)
+                                            } else if bit == XRAY_NOTABLE_BIT_ALL
+                                                && (cur & XRAY_NOTABLE_BIT_ALL) != 0
+                                            {
+                                                cur & !(XRAY_NOTABLE_BIT_ALL | XRAY_NOTABLE_SUB_BITS)
+                                            } else {
+                                                cur ^ bit
+                                            };
+                                            let band_mask = spotlight_band_mask.get_untracked();
+                                            apply_spotlight(band_mask, next_mask);
+                                        }
+                                    >
+                                        <span
+                                            class="w-2 h-2 rounded-full shrink-0"
+                                            style=format!("background-color:{pill_color}")
+                                        ></span>
+                                        <span class="font-semibold text-white">{meta.label}</span>
+                                        {move || {
+                                            let xr = xray_summary.get();
+                                            let txt = format_xray_chip_metrics(idx, xr);
+                                            (!txt.is_empty()).then(|| view! {
+                                                <span class="font-mono text-xs text-white/90 tabular-nums">{txt}</span>
+                                            })
+                                        }}
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+
+                        // Contextual Packages sub-filter row (horizontal carousel on <lg)
+                        <div
+                            class=move || {
+                                let pkg_on = (spotlight_xray.get() & XRAY_PKG_BIT_ALL) != 0;
+                                if !pkg_on {
+                                    "hidden"
+                                } else if spotlight_tab.get() == 1 {
+                                    "flex flex-nowrap lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-visible [scrollbar-width:none] pt-1.5 pr-3 lg:pr-0 border-t border-white/12 text-xs"
+                                } else {
+                                    "hidden md:flex flex-nowrap lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-visible [scrollbar-width:none] pt-1.5 pr-3 lg:pr-0 border-t border-white/12 text-xs"
+                                }
+                            }
+                        >
+                            <span class="text-xs uppercase tracking-wider text-white/85 font-semibold mr-1 whitespace-nowrap shrink-0">
+                                "Package type"
+                            </span>
+                            {[
+                                (
+                                    0u32,
+                                    "All",
+                                    "#7aa8c8",
+                                    "All unconfirmed parent/child packages (ancestorcount > 1 or descendantcount > 1).",
+                                ),
+                                (
+                                    XRAY_PKG_BIT_1P1C,
+                                    "1P1C (0-fee)",
+                                    "#6897b8",
+                                    "BIP-331 0-fee 1-parent-1-child rescues: a 0-sat parent sponsored by a paying child (both v3/TRUC and v2).",
+                                ),
+                                (
+                                    XRAY_PKG_BIT_CPFP,
+                                    "CPFP Boost",
+                                    "#6eaa8b",
+                                    "Non-zero-fee CPFP fee-bump rescues where a child lifts the effective package fee rate by at least 1.5x and +1 sat/vB.",
+                                ),
+                                (
+                                    XRAY_PKG_BIT_CHAIN,
+                                    "Chains (3+)",
+                                    "#94a3b8",
+                                    "Multi-hop unconfirmed chains or clusters of 3+ transactions (such as Runes minting or batched payout chains).",
+                                ),
+                            ].into_iter().map(|(sub_bit, lbl, accent, tip)| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=move || {
+                                            if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            }
+                                        }
+                                        data-tip=tip
+                                        class=move || {
+                                            if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.15] border border-white/60 whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)] font-semibold text-white"
+                                            } else {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all font-medium text-white/90 hover:text-white"
+                                            }
+                                        }
+                                        on:click=move |_| {
+                                            let base = spotlight_xray.get_untracked()
+                                                & !XRAY_PKG_SUB_BITS;
+                                            let next_mask = base | XRAY_PKG_BIT_ALL | sub_bit;
+                                            let band_mask = spotlight_band_mask.get_untracked();
+                                            apply_spotlight(band_mask, next_mask);
+                                        }
+                                    >
+                                        <span
+                                            class="w-2 h-2 rounded-full shrink-0"
+                                            style=format!("background-color:{accent}")
+                                        ></span>
+                                        <span>{lbl}</span>
+                                        <span class="font-mono text-xs text-white/90 tabular-nums">
+                                            {move || {
+                                                let xr = xray_summary.get();
+                                                let count = match sub_bit {
+                                                    XRAY_PKG_BIT_1P1C => xr.pkg_1p1c_count,
+                                                    XRAY_PKG_BIT_CPFP => xr.pkg_cpfp_count,
+                                                    XRAY_PKG_BIT_CHAIN => xr.pkg_chain_count,
+                                                    _ => xr.counts[11],
+                                                };
+                                                format_compact_count(count)
+                                            }}
+                                        </span>
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+
+                        // Contextual Notables sub-filter row (horizontal carousel on <lg)
+                        <div
+                            class=move || {
+                                let notable_on = (spotlight_xray.get() & XRAY_NOTABLE_BIT_ALL) != 0;
+                                if !notable_on {
+                                    "hidden"
+                                } else if spotlight_tab.get() == 1 {
+                                    "flex flex-nowrap lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-visible [scrollbar-width:none] pt-1.5 pr-3 lg:pr-0 border-t border-white/12 text-xs"
+                                } else {
+                                    "hidden md:flex flex-nowrap lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-visible [scrollbar-width:none] pt-1.5 pr-3 lg:pr-0 border-t border-white/12 text-xs"
+                                }
+                            }
+                        >
+                            <span class="text-xs uppercase tracking-wider text-white/85 font-semibold mr-1 whitespace-nowrap shrink-0">
+                                "Notable type"
+                            </span>
+                            <button
+                                type="button"
+                                aria-pressed=move || {
+                                    if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
+                                        "true"
+                                    } else {
+                                        "false"
+                                    }
+                                }
+                                data-tip="Show all live notable transactions across every category."
+                                class=move || {
+                                    if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
+                                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.15] border border-white/60 whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)] font-semibold text-white"
+                                    } else {
+                                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all font-medium text-white/90 hover:text-white"
+                                    }
+                                }
+                                on:click=move |_| {
+                                    let next_mask = (spotlight_xray.get_untracked()
+                                        & !XRAY_NOTABLE_SUB_BITS)
+                                        | XRAY_NOTABLE_BIT_ALL;
+                                    let band_mask = spotlight_band_mask.get_untracked();
+                                    apply_spotlight(band_mask, next_mask);
+                                }
+                            >
+                                <span
+                                    class="w-2 h-2 rounded-full shrink-0"
+                                    style="background-color:#e8be7d"
+                                ></span>
+                                <span>"All"</span>
+                                <span class="font-mono text-xs text-white/90 tabular-nums">
+                                    {move || format_compact_count(xray_summary.get().counts[10])}
+                                </span>
+                            </button>
+                            {XRAY_NOTABLE_SUB_META.iter().enumerate().map(|(sub_idx, meta)| {
+                                let sub_bit = meta.bit;
+                                let accent = meta.color;
+                                view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=move || {
+                                            if (spotlight_xray.get() & sub_bit) != 0 {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            }
+                                        }
+                                        data-tip=meta.description
+                                        class=move || {
+                                            let is_on = (spotlight_xray.get() & sub_bit) != 0;
+                                            let count = xray_summary.get().notable_counts[sub_idx];
+                                            if is_on {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.15] border border-white/60 whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)] font-semibold text-white"
+                                            } else if count == 0 {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.09] border border-white/12 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all font-medium text-white/65 hover:text-white"
+                                            } else {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all font-medium text-white/90 hover:text-white"
+                                            }
+                                        }
+                                        on:click=move |_| {
+                                            let cur = spotlight_xray.get_untracked();
+                                            let next_mask = (cur ^ sub_bit) | XRAY_NOTABLE_BIT_ALL;
+                                            let band_mask = spotlight_band_mask.get_untracked();
+                                            apply_spotlight(band_mask, next_mask);
+                                        }
+                                    >
+                                        <span
+                                            class="w-2 h-2 rounded-full shrink-0"
+                                            style=format!("background-color:{accent}")
+                                        ></span>
+                                        <span>{meta.label}</span>
+                                        <span class="font-mono text-xs text-white/90 tabular-nums">
+                                            {move || format_compact_count(xray_summary.get().notable_counts[sub_idx])}
+                                        </span>
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    </div>
+
+                </div>
+
+                // ── Desktop Integrated Slim Spotlight Strip (Option 1: md+, always above the fold & fullscreen-ready) ──
+                <div class="hidden md:flex items-center gap-2 px-3 py-1.5 border-t border-white/10 bg-[#081726]/95">
+                    <div class="inline-flex items-center rounded-lg bg-[#071320]/95 border border-white/20 p-0.5 text-xs shrink-0">
+                        <button
+                            type="button"
+                            class=move || {
+                                if !spotlight_drawer_open.get() {
+                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/16 text-white font-semibold cursor-pointer transition-colors"
+                                } else {
+                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                }
+                            }
+                            on:click=move |_| {
+                                set_spotlight_tab.set(0);
+                                set_spotlight_drawer_open.set(false);
+                            }
+                        >
+                            <span>"Fees"</span>
+                            {move || {
+                                let bm = spotlight_band_mask.get();
+                                (bm != 0).then(|| {
+                                    let dot_color = spotlight_band_dot_color(bm);
+                                    view! {
+                                        <span
+                                            class="w-1.5 h-1.5 rounded-full shrink-0"
+                                            style=format!("background-color:{dot_color}")
+                                        ></span>
+                                    }
+                                })
+                            }}
+                        </button>
+                        <button
+                            type="button"
+                            aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
+                            aria-controls="heartbeat-spotlight-hud"
+                            class=move || {
+                                if spotlight_drawer_open.get() {
+                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-info-tint/30 text-white font-semibold cursor-pointer transition-colors"
+                                } else {
+                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                }
+                            }
+                            on:click=move |_| {
+                                let next = !spotlight_drawer_open.get_untracked();
+                                if next {
+                                    set_spotlight_tab.set(1);
+                                }
+                                set_spotlight_drawer_open.set(next);
+                            }
+                        >
+                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+                                <circle cx="12" cy="12" r="8"/>
+                                <circle cx="12" cy="12" r="3"/>
+                            </svg>
+                            <span>"X-Ray"</span>
+                            {move || (spotlight_xray.get() != 0).then(|| view! {
+                                <span class="w-1.5 h-1.5 rounded-full bg-info shrink-0"></span>
+                            })}
+                        </button>
+                    </div>
+
+                    // Single-line horizontal carousel of multi-select Fee Band chips (never wraps onto 2 rows)
+                    <div class="flex flex-nowrap items-center gap-1.5 overflow-x-auto [scrollbar-width:none] flex-1 min-w-0 pr-2 text-xs text-white">
+                        {render_fee_band_chips()}
+                    </div>
+
+                    // Right status: stepper pill when X-Ray drawer is closed & filter active, else crisp sat/vB cue on xl+
+                    <div class="shrink-0">
+                        {move || {
+                            if spotlight_drawer_open.get() {
+                                return None;
+                            }
+                            if let Some(pill) = render_stepper_pill() {
+                                Some(pill.into_any())
+                            } else {
+                                Some(view! {
+                                    <span class="hidden xl:inline text-xs text-white/85 whitespace-nowrap">
+                                        "Multi-select (sat/vB)"
+                                    </span>
+                                }.into_any())
+                            }
+                        }}
+                    </div>
                 </div>
 
                 // Unified bottom bar:
@@ -3055,16 +3736,16 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                     // Single-row compact control dock (fits cleanly on 360px+ phones with zero orphan wrap)
                     <div class="order-1 lg:order-2 flex items-center justify-center">
-                        <div class="flex items-center justify-center gap-1 sm:gap-1.5 max-w-full overflow-x-auto [scrollbar-width:none] sm:overflow-visible rounded-lg bg-[#071320]/90 border border-white/10 px-1.5 sm:px-2 py-1 shadow-md">
+                        <div class="flex items-center justify-center gap-1.5 sm:gap-2 max-w-full overflow-x-auto [scrollbar-width:none] sm:overflow-visible rounded-xl bg-[#0f263e] border border-white/25 px-2 sm:px-2.5 py-1 shadow-[0_4px_16px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.10)]">
                             // Zoom cluster (click for 1.5x step, press-and-hold for smooth continuous zoom,
                             // click readout for logarithmic slider + presets popover)
-                            <div id="heartbeat-zoom-cluster" class="relative flex items-center gap-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] p-0.5">
+                            <div id="heartbeat-zoom-cluster" class="relative flex items-center gap-0.5 rounded-lg bg-[#081726]/80 border border-white/12 p-0.5">
                                 <button id="heartbeat-btn-zoom-out" type="button" aria-label="Zoom out (hold to glide)"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/75 hover:bg-white/10 hover:text-white active:bg-white/15 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
-                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white active:bg-white/20 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.3">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (- \u{b7} hold)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (- \u{b7} hold)"</span>
                                 </button>
                                 <button
                                     id="heartbeat-zoom-label"
@@ -3073,16 +3754,16 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     aria-expanded="false"
                                     aria-controls="heartbeat-zoom-popover"
                                     title="Click for zoom slider and presets"
-                                    class="hidden sm:inline-flex items-center justify-center h-6 sm:h-7 px-1.5 min-w-[2.6rem] rounded text-[11px] text-white/75 hover:text-white hover:bg-white/10 font-mono tabular-nums text-center select-none cursor-pointer transition-colors"
+                                    class="hidden sm:inline-flex items-center justify-center h-6 sm:h-7 px-1.5 min-w-[2.75rem] rounded text-xs font-semibold text-white/95 hover:text-white hover:bg-white/12 font-mono tabular-nums text-center select-none cursor-pointer transition-colors"
                                 >
                                     "1.6x"
                                 </button>
                                 <button id="heartbeat-btn-zoom-in" type="button" aria-label="Zoom in (hold to glide)"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/75 hover:bg-white/10 hover:text-white active:bg-white/15 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
-                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white active:bg-white/20 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.3">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+ \u{b7} hold)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+ \u{b7} hold)"</span>
                                 </button>
 
                                 // Compact floating zoom popover (logarithmic slider + 4 one-click presets)
@@ -3128,69 +3809,93 @@ pub fn HeartbeatPage() -> impl IntoView {
                             </div>
 
                             // Playback & block step cluster
-                            <div class="flex items-center gap-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] p-0.5">
+                            <div class="flex items-center gap-0.5 rounded-lg bg-[#081726]/80 border border-white/12 p-0.5">
                                 <button aria-label="Previous block" onclick="handleControlClick('prev')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Previous block (\u{2190})"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Previous block (\u{2190})"</span>
                                 </button>
                                 <button id="heartbeat-btn-pause" aria-label="Pause or play" aria-pressed="false" onclick="handleControlClick('pause')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded bg-[#f7931a]/15 text-[#f7931a] hover:bg-[#f7931a]/25 transition-all cursor-pointer flex items-center justify-center">
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded bg-[#f7931a]/20 border border-[#f7931a]/50 text-[#f7931a] hover:bg-[#f7931a]/30 transition-all cursor-pointer flex items-center justify-center">
                                     <svg id="heartbeat-pause-svg" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M7 5h3.5v14H7V5zm6.5 0H17v14h-3.5V5z"/>
                                     </svg>
                                     <svg id="heartbeat-play-svg" class="w-3.5 h-3.5 hidden" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M8 5.14v13.72L19 12 8 5.14z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Pause / play (Space)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Pause / play (Space)"</span>
                                 </button>
                                 <button aria-label="Next block" onclick="handleControlClick('next')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Next block (\u{2192})"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Next block (\u{2192})"</span>
                                 </button>
                             </div>
 
                             // Primary LIVE pill + Fit
                             <div class="flex items-center gap-1">
                                 <button id="heartbeat-btn-live" aria-label="Follow the live head" onclick="handleControlClick('live')"
-                                    class="group relative flex items-center gap-1 h-7 px-2 sm:px-2.5 shrink-0 rounded-md border text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer transition-all"
-                                    style="color:#9fd0b6;background:rgba(140,196,166,0.12);border-color:rgba(140,196,166,0.35)">
+                                    class="group relative flex items-center gap-1 h-7 px-2.5 shrink-0 rounded-lg border text-[11px] font-bold tracking-wider cursor-pointer transition-all"
+                                    style="color:#9fd0b6;background:rgba(140,196,166,0.16);border-color:rgba(140,196,166,0.45)">
                                     <span id="heartbeat-live-dot" class="w-1.5 h-1.5 rounded-full" style="background:#6eaa8b"></span>
                                     "LIVE"
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-normal tracking-normal text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Follow live head (L)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-normal tracking-normal text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Follow live head (L)"</span>
                                 </button>
                                 <button aria-label="Fit whole mempool" onclick="handleControlClick('fit')"
-                                    class="group relative w-7 h-7 shrink-0 rounded-md bg-white/[0.04] border border-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
-                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                    class="group relative w-7 h-7 shrink-0 rounded-lg bg-[#081726]/80 border border-white/15 text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Fit view (F)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Fit view (F)"</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Toggle X-Ray and Fee Band spotlight"
+                                    aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
+                                    aria-controls="heartbeat-spotlight-hud"
+                                    class=move || {
+                                        let open = spotlight_drawer_open.get();
+                                        let active = spotlight_band_mask.get() != 0 || spotlight_xray.get() != 0;
+                                        if open || active {
+                                            "md:hidden relative w-7 h-7 shrink-0 rounded-md bg-info-tint/25 border border-info-tint/75 text-white transition-all cursor-pointer flex items-center justify-center"
+                                        } else {
+                                            "md:hidden relative w-7 h-7 shrink-0 rounded-md bg-info-tint/12 border border-info-tint/40 text-info-text hover:bg-info-tint/22 transition-all cursor-pointer flex items-center justify-center"
+                                        }
+                                    }
+                                    on:click=move |_| {
+                                        set_spotlight_drawer_open.set(!spotlight_drawer_open.get_untracked());
+                                    }
+                                >
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
+                                        <circle cx="12" cy="12" r="8"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                        <path stroke-linecap="round" d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22"/>
+                                    </svg>
                                 </button>
                             </div>
 
                             // Utility cluster: Sound & Help
-                            <div class="flex items-center gap-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] p-0.5">
+                            <div class="flex items-center gap-0.5 rounded-lg bg-[#081726]/80 border border-white/12 p-0.5">
                                 <button
                                     id="heartbeat-btn-sound"
                                     aria-label="Sound on a new block"
                                     aria-pressed="true"
                                     title="Block sound on (M)"
                                     onclick="handleControlClick('sound')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center"
-                                    style="color:#9fd0b6;background:rgba(140,196,166,0.14)"
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center"
+                                    style="color:#9fd0b6;background:rgba(140,196,166,0.16)"
                                 >
-                                    <svg id="heartbeat-sound-off-svg" class="w-3.5 h-3.5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                    <svg id="heartbeat-sound-off-svg" class="w-3.5 h-3.5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6m0-6l6 6"/>
                                     </svg>
-                                    <svg id="heartbeat-sound-on-svg" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                    <svg id="heartbeat-sound-on-svg" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Block sound (M)"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Block sound (M)"</span>
                                 </button>
                                 <button
                                     id="heartbeat-btn-sound-notable"
@@ -3198,21 +3903,21 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     aria-pressed="false"
                                     data-tip="Switch to sound only on notable txs"
                                     onclick="handleControlClick('sound_notable')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center"
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center"
                                 >
-                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.4 5.2L20 9l-4.1 3.8 1.1 5.7L12 15.8 7 18.5l1.1-5.7L4 9l5.6-.8L12 3z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Notable-only sound"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Notable-only sound"</span>
                                 </button>
                                 <button aria-label="How to read this and keyboard shortcuts"
                                     on:click=move |_| set_show_hint.set(true)
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/70 hover:bg-white/10 hover:text-white transition-all cursor-pointer flex items-center justify-center">
-                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <circle cx="12" cy="12" r="9"/>
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/85 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Guide & shortcuts"</span>
+                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Guide & shortcuts"</span>
                                 </button>
                             </div>
                         </div>
@@ -3223,555 +3928,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                         <span class="text-white/75">"Next block: "</span>
                         <span class="font-mono tabular-nums">{fee_display}</span>
                     </span>
-                </div>
-            </div>
-
-            // ── Interactive Spotlight Bar: Fee Bands + Mempool X-Ray (promoted right below canvas) ──
-            <div class="bg-[#0d2137]/80 border border-white/10 rounded-xl px-3 sm:px-4 py-2.5 space-y-2">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    // 2-tab mode switch (Fee Bands | X-Ray) with live active dots
-                    <div class="flex flex-wrap items-center gap-2">
-                        <div class="inline-flex items-center rounded-lg bg-[#071320]/80 border border-white/15 p-0.5 text-[11px] sm:text-xs">
-                            <button
-                                type="button"
-                                class=move || {
-                                    if spotlight_tab.get() == 0 {
-                                        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/12 text-white font-semibold cursor-pointer transition-colors"
-                                    } else {
-                                        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/70 hover:text-white cursor-pointer transition-colors"
-                                    }
-                                }
-                                on:click=move |_| set_spotlight_tab.set(0)
-                            >
-                                <span>"Fee Bands"</span>
-                                {move || spotlight_band.get().map(|b| view! {
-                                    <span
-                                        class="w-1.5 h-1.5 rounded-full shrink-0"
-                                        style=format!("background-color:{}", FEE_BAND_META[b].1)
-                                    ></span>
-                                })}
-                            </button>
-                            <button
-                                type="button"
-                                class=move || {
-                                    if spotlight_tab.get() == 1 {
-                                        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/12 text-white font-semibold cursor-pointer transition-colors"
-                                    } else {
-                                        "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/70 hover:text-white cursor-pointer transition-colors"
-                                    }
-                                }
-                                on:click=move |_| set_spotlight_tab.set(1)
-                            >
-                                <span>"X-Ray"</span>
-                                {move || (spotlight_xray.get() != 0).then(|| view! {
-                                    <span class="w-1.5 h-1.5 rounded-full bg-info shrink-0"></span>
-                                })}
-                            </button>
-                        </div>
-                        // Honest script-inspection coverage note under X-Ray when < 99% of mempool is script-parsed
-                        {move || {
-                            if spotlight_tab.get() != 1 {
-                                return None;
-                            }
-                            let xr = xray_summary.get();
-                            format_xray_coverage_note(xr).map(|(badge, tip)| view! {
-                                <span
-                                    class="text-[10px] sm:text-[11px] text-white/70 tabular-nums px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10"
-                                    data-tip=tip
-                                >
-                                    {badge}
-                                </span>
-                            })
-                        }}
-                    </div>
-
-                    // Right-hand status: active spotlight pill with prev/next step buttons & clear, OR short hint
-                    {move || {
-                        let band = spotlight_band.get();
-                        let mask = spotlight_xray.get();
-                        if band.is_some() || mask != 0 {
-                            let match_count = spotlight_match_count.get();
-                            let label = format_active_spotlight_label(
-                                band,
-                                mask,
-                                match_count,
-                            );
-                            let step_pos = spotlight_step_pos.get();
-                            let can_step = match_count != Some(0);
-                            let accent = band
-                                .map(|b| FEE_BAND_META[b].1)
-                                .or_else(|| {
-                                    let top = mask & ((1u32 << XRAY_PILL_COUNT) - 1);
-                                    if top == XRAY_NOTABLE_BIT_ALL {
-                                        let sub = mask & XRAY_NOTABLE_SUB_BITS;
-                                        if sub != 0 && (sub & (sub - 1)) == 0 {
-                                            XRAY_NOTABLE_SUB_META
-                                                .iter()
-                                                .find(|m| m.bit == sub)
-                                                .map(|m| m.color)
-                                        } else {
-                                            Some(XRAY_PILL_META[10].color)
-                                        }
-                                    } else if top != 0 && (top & (top - 1)) == 0 {
-                                        let idx = top.trailing_zeros() as usize;
-                                        XRAY_PILL_META.get(idx).map(|m| m.color)
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .unwrap_or("#6897b8");
-                            let step_action = move |dir: i32| {
-                                #[cfg(feature = "hydrate")]
-                                if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                    set_spotlight_step_pos.set(c.step_spotlight(dir));
-                                    return;
-                                }
-                                set_spotlight_step_pos.set(
-                                    hb_v2_step_spotlight(dir).map(|(_, i, t)| (i, t)),
-                                );
-                            };
-                            view! {
-                                <div
-                                    class="inline-flex items-center rounded-full text-[11px] sm:text-xs font-semibold tabular-nums border overflow-hidden"
-                                    style=format!("color:{accent};border-color:{accent}80;background:{accent}20")
-                                >
-                                    {can_step.then(|| view! {
-                                        <button
-                                            type="button"
-                                            aria-label="Previous matching transaction"
-                                            data-tip="Jump to previous matching brick"
-                                            class="px-1.5 py-0.5 hover:bg-white/15 cursor-pointer transition-colors border-r border-white/15"
-                                            on:click=move |_| step_action(-1)
-                                        >
-                                            "\u{2039}"
-                                        </button>
-                                    })}
-                                    <span class="px-2 py-0.5 whitespace-nowrap">
-                                        {label}
-                                        {step_pos.map(|(idx, total)| format!(" \u{00b7} {idx}/{total}"))}
-                                    </span>
-                                    {can_step.then(|| view! {
-                                        <button
-                                            type="button"
-                                            aria-label="Next matching transaction"
-                                            data-tip="Jump to next matching brick"
-                                            class="px-1.5 py-0.5 hover:bg-white/15 cursor-pointer transition-colors border-l border-white/15"
-                                            on:click=move |_| step_action(1)
-                                        >
-                                            "\u{203a}"
-                                        </button>
-                                    })}
-                                    <button
-                                        type="button"
-                                        aria-label="Clear spotlight"
-                                        data-tip="Clear spotlight filter"
-                                        class="px-2 py-0.5 text-white/85 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/15"
-                                        on:click=move |_| {
-                                            set_spotlight_band.set(None);
-                                            set_spotlight_xray.set(0);
-                                            set_spotlight_step_pos.set(None);
-                                            #[cfg(feature = "hydrate")]
-                                            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                                c.set_spotlight(None, 0);
-                                                return;
-                                            }
-                                            hb_v2_set_spotlight_filter(-1, 0);
-                                        }
-                                    >
-                                        "\u{00d7}"
-                                    </button>
-                                </div>
-                            }.into_any()
-                        } else if spotlight_tab.get() == 1 {
-                            view! {
-                                <span class="text-[11px] sm:text-xs text-white/75">
-                                    "Tap 1+ features to spotlight (AND)"
-                                </span>
-                            }.into_any()
-                        } else {
-                            view! {
-                                <span class="text-[11px] sm:text-xs text-white/75">
-                                    "Tap a band to spotlight (sat/vB)"
-                                </span>
-                            }.into_any()
-                        }
-                    }}
-                </div>
-
-                // Tab 0: Fee Bands chips
-                <div
-                    class=move || {
-                        if spotlight_tab.get() == 0 {
-                            "flex sm:flex-wrap items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] pb-0.5 sm:pb-0 text-[11px] sm:text-xs text-white/95"
-                        } else {
-                            "hidden"
-                        }
-                    }
-                >
-                    {FEE_BAND_META.iter().enumerate().map(|(idx, &(band_label, band_color))| {
-                        view! {
-                            <button
-                                type="button"
-                                aria-pressed=move || if spotlight_band.get() == Some(idx) { "true" } else { "false" }
-                                data-tip=move || {
-                                    let stat = fee_bands.get().bands[idx];
-                                    format_band_chip_tooltip(band_label, stat, spotlight_band.get() == Some(idx))
-                                }
-                                class=move || {
-                                    match spotlight_band.get() {
-                                        Some(active) if active == idx => "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm",
-                                        Some(_) => "inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.03] border border-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-45 hover:opacity-85",
-                                        None => "inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.10] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all",
-                                    }
-                                }
-                                style=move || {
-                                    if spotlight_band.get() == Some(idx) {
-                                        format!("border-color:{band_color};background:{band_color}22;color:#ffffff")
-                                    } else {
-                                        String::new()
-                                    }
-                                }
-                                on:click=move |_| {
-                                    let next = if spotlight_band.get_untracked() == Some(idx) {
-                                        None
-                                    } else {
-                                        Some(idx)
-                                    };
-                                    set_spotlight_band.set(next);
-                                    let mask = spotlight_xray.get_untracked();
-                                    #[cfg(feature = "hydrate")]
-                                    if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                        c.set_spotlight(next, mask);
-                                        return;
-                                    }
-                                    hb_v2_set_spotlight_filter(next.map(|i| i as i32).unwrap_or(-1), mask);
-                                }
-                            >
-                                <span
-                                    class="w-2.5 h-2.5 rounded-sm shrink-0"
-                                    style=format!("background-color:{band_color}")
-                                ></span>
-                                <span class="font-mono font-semibold text-white tabular-nums">{band_label}</span>
-                                {move || {
-                                    let stat = fee_bands.get().bands[idx];
-                                    let txt = format_band_chip_metrics(stat);
-                                    (!txt.is_empty()).then(|| view! {
-                                        <span class="font-mono text-[11px] text-white/80 tabular-nums">{txt}</span>
-                                    })
-                                }}
-                            </button>
-                        }
-                    }).collect_view()}
-                </div>
-
-                // Tab 1: Mempool X-Ray multi-select chips (AND intersection, composable with Fee Bands)
-                <div
-                    class=move || {
-                        if spotlight_tab.get() == 1 {
-                            "flex sm:flex-wrap items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] pb-0.5 sm:pb-0 text-[11px] sm:text-xs text-white/95"
-                        } else {
-                            "hidden"
-                        }
-                    }
-                >
-                    {XRAY_PILL_META.iter().enumerate().map(|(idx, meta)| {
-                        let bit = 1u32 << idx;
-                        let pill_color = meta.color;
-                        view! {
-                            <button
-                                type="button"
-                                aria-pressed=move || if (spotlight_xray.get() & bit) != 0 { "true" } else { "false" }
-                                data-tip=move || {
-                                    let xr = xray_summary.get();
-                                    let is_on = (spotlight_xray.get() & bit) != 0;
-                                    format_xray_chip_tooltip(idx, xr, is_on)
-                                }
-                                class=move || {
-                                    let cur = spotlight_xray.get();
-                                    if (cur & bit) != 0 {
-                                        "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm"
-                                    } else if cur != 0 {
-                                        "inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.03] border border-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-55 hover:opacity-90"
-                                    } else {
-                                        "inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.10] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all"
-                                    }
-                                }
-                                style=move || {
-                                    if (spotlight_xray.get() & bit) != 0 {
-                                        format!("border-color:{pill_color};background:{pill_color}24;color:#ffffff")
-                                    } else {
-                                        String::new()
-                                    }
-                                }
-                                on:click=move |_| {
-                                    let cur = spotlight_xray.get_untracked();
-                                    let next_mask = if bit == XRAY_PKG_BIT_ALL
-                                        && (cur & XRAY_PKG_BIT_ALL) != 0
-                                    {
-                                        // Turning off Packages also clears any active sub-filter bit.
-                                        cur & !(XRAY_PKG_BIT_ALL | XRAY_PKG_SUB_BITS)
-                                    } else if bit == XRAY_NOTABLE_BIT_ALL
-                                        && (cur & XRAY_NOTABLE_BIT_ALL) != 0
-                                    {
-                                        // Turning off Notables also clears any active notable sub-filter bits.
-                                        cur & !(XRAY_NOTABLE_BIT_ALL | XRAY_NOTABLE_SUB_BITS)
-                                    } else {
-                                        cur ^ bit
-                                    };
-                                    set_spotlight_xray.set(next_mask);
-                                    let band = spotlight_band.get_untracked();
-                                    #[cfg(feature = "hydrate")]
-                                    if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                        c.set_spotlight(band, next_mask);
-                                        return;
-                                    }
-                                    hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
-                                }
-                            >
-                                <span
-                                    class="w-2 h-2 rounded-full shrink-0"
-                                    style=format!("background-color:{pill_color}")
-                                ></span>
-                                <span class="font-semibold text-white">{meta.label}</span>
-                                {move || {
-                                    let xr = xray_summary.get();
-                                    let txt = format_xray_chip_metrics(idx, xr);
-                                    (!txt.is_empty()).then(|| view! {
-                                        <span class="font-mono text-[11px] text-white/80 tabular-nums">{txt}</span>
-                                    })
-                                }}
-                            </button>
-                        }
-                    }).collect_view()}
-                </div>
-
-                // Contextual Packages sub-filter row: rendered statically once
-                // (hidden unless Packages is active) so live `xray_summary`
-                // ticks only update the count text without tearing down button
-                // DOM nodes, hover tooltips, or keyboard focus.
-                <div
-                    class=move || {
-                        if spotlight_tab.get() == 1
-                            && (spotlight_xray.get() & XRAY_PKG_BIT_ALL) != 0
-                        {
-                            "flex flex-wrap items-center gap-1.5 pt-1.5 mt-1 border-t border-white/[0.08] text-[11px] sm:text-xs"
-                        } else {
-                            "hidden"
-                        }
-                    }
-                >
-                    <span class="text-[10px] sm:text-[11px] uppercase tracking-wider text-white/55 font-semibold mr-1">
-                        "Package type"
-                    </span>
-                    {[
-                        (
-                            0u32,
-                            "All",
-                            "#7aa8c8",
-                            "All unconfirmed parent/child packages (ancestorcount > 1 or descendantcount > 1).",
-                        ),
-                        (
-                            XRAY_PKG_BIT_1P1C,
-                            "1P1C (0-fee)",
-                            "#6897b8",
-                            "BIP-331 0-fee 1-parent-1-child rescues: a 0-sat parent sponsored by a paying child (both v3/TRUC and v2).",
-                        ),
-                        (
-                            XRAY_PKG_BIT_CPFP,
-                            "CPFP Boost",
-                            "#6eaa8b",
-                            "Non-zero-fee CPFP fee-bump rescues where a child lifts the effective package fee rate by at least 1.5x and +1 sat/vB.",
-                        ),
-                        (
-                            XRAY_PKG_BIT_CHAIN,
-                            "Chains (3+)",
-                            "#94a3b8",
-                            "Multi-hop unconfirmed chains or clusters of 3+ transactions (such as Runes minting or batched payout chains).",
-                        ),
-                    ].into_iter().map(|(sub_bit, lbl, accent, tip)| {
-                        view! {
-                            <button
-                                type="button"
-                                aria-pressed=move || {
-                                    if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
-                                        "true"
-                                    } else {
-                                        "false"
-                                    }
-                                }
-                                data-tip=tip
-                                class=move || {
-                                    if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
-                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
-                                    } else {
-                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
-                                    }
-                                }
-                                style=move || {
-                                    if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
-                                        format!("border-color:{accent};background:{accent}24;color:#ffffff")
-                                    } else {
-                                        String::new()
-                                    }
-                                }
-                                on:click=move |_| {
-                                    let base = spotlight_xray.get_untracked()
-                                        & !XRAY_PKG_SUB_BITS;
-                                    let next_mask = base | XRAY_PKG_BIT_ALL | sub_bit;
-                                    set_spotlight_xray.set(next_mask);
-                                    let band = spotlight_band.get_untracked();
-                                    #[cfg(feature = "hydrate")]
-                                    if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                        c.set_spotlight(band, next_mask);
-                                        return;
-                                    }
-                                    hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
-                                }
-                            >
-                                <span
-                                    class="w-1.5 h-1.5 rounded-full shrink-0"
-                                    style=format!("background-color:{accent}")
-                                ></span>
-                                <span>{lbl}</span>
-                                <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
-                                    {move || {
-                                        let xr = xray_summary.get();
-                                        let count = match sub_bit {
-                                            XRAY_PKG_BIT_1P1C => xr.pkg_1p1c_count,
-                                            XRAY_PKG_BIT_CPFP => xr.pkg_cpfp_count,
-                                            XRAY_PKG_BIT_CHAIN => xr.pkg_chain_count,
-                                            _ => xr.counts[11],
-                                        };
-                                        format_compact_count(count)
-                                    }}
-                                </span>
-                            </button>
-                        }
-                    }).collect_view()}
-                </div>
-
-                // Contextual Notables sub-filter row: rendered statically once
-                // (hidden unless Notables is active) so live `xray_summary`
-                // ticks only update counts without tearing down DOM nodes,
-                // hover tooltips, or keyboard focus. Multi-select OR across
-                // notable types; clicking All resets to every notable category.
-                <div
-                    class=move || {
-                        if spotlight_tab.get() == 1
-                            && (spotlight_xray.get() & XRAY_NOTABLE_BIT_ALL) != 0
-                        {
-                            "flex flex-wrap items-center gap-1.5 pt-1.5 mt-1 border-t border-white/[0.08] text-[11px] sm:text-xs"
-                        } else {
-                            "hidden"
-                        }
-                    }
-                >
-                    <span class="text-[10px] sm:text-[11px] uppercase tracking-wider text-white/55 font-semibold mr-1">
-                        "Notable type"
-                    </span>
-                    <button
-                        type="button"
-                        aria-pressed=move || {
-                            if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
-                                "true"
-                            } else {
-                                "false"
-                            }
-                        }
-                        data-tip="Show all live notable transactions across every category."
-                        class=move || {
-                            if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
-                                "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
-                            } else {
-                                "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
-                            }
-                        }
-                        style=move || {
-                            if (spotlight_xray.get() & XRAY_NOTABLE_SUB_BITS) == 0 {
-                                "border-color:#e8be7d;background:#e8be7d24;color:#ffffff"
-                            } else {
-                                ""
-                            }
-                        }
-                        on:click=move |_| {
-                            let next_mask = (spotlight_xray.get_untracked()
-                                & !XRAY_NOTABLE_SUB_BITS)
-                                | XRAY_NOTABLE_BIT_ALL;
-                            set_spotlight_xray.set(next_mask);
-                            let band = spotlight_band.get_untracked();
-                            #[cfg(feature = "hydrate")]
-                            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                c.set_spotlight(band, next_mask);
-                                return;
-                            }
-                            hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
-                        }
-                    >
-                        <span
-                            class="w-1.5 h-1.5 rounded-full shrink-0"
-                            style="background-color:#e8be7d"
-                        ></span>
-                        <span>"All"</span>
-                        <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
-                            {move || format_compact_count(xray_summary.get().counts[10])}
-                        </span>
-                    </button>
-                    {XRAY_NOTABLE_SUB_META.iter().enumerate().map(|(sub_idx, meta)| {
-                        let sub_bit = meta.bit;
-                        let accent = meta.color;
-                        view! {
-                            <button
-                                type="button"
-                                aria-pressed=move || {
-                                    if (spotlight_xray.get() & sub_bit) != 0 {
-                                        "true"
-                                    } else {
-                                        "false"
-                                    }
-                                }
-                                data-tip=meta.description
-                                class=move || {
-                                    let is_on = (spotlight_xray.get() & sub_bit) != 0;
-                                    let count = xray_summary.get().notable_counts[sub_idx];
-                                    if is_on {
-                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-sm font-semibold text-white"
-                                    } else if count == 0 {
-                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.02] hover:bg-white/[0.08] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/50 hover:text-white/85"
-                                    } else {
-                                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 hover:border-white/25 whitespace-nowrap shrink-0 cursor-pointer transition-all text-white/80 hover:text-white"
-                                    }
-                                }
-                                style=move || {
-                                    if (spotlight_xray.get() & sub_bit) != 0 {
-                                        format!("border-color:{accent};background:{accent}24;color:#ffffff")
-                                    } else {
-                                        String::new()
-                                    }
-                                }
-                                on:click=move |_| {
-                                    let cur = spotlight_xray.get_untracked();
-                                    let next_mask = (cur ^ sub_bit) | XRAY_NOTABLE_BIT_ALL;
-                                    set_spotlight_xray.set(next_mask);
-                                    let band = spotlight_band.get_untracked();
-                                    #[cfg(feature = "hydrate")]
-                                    if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
-                                        c.set_spotlight(band, next_mask);
-                                        return;
-                                    }
-                                    hb_v2_set_spotlight_filter(band.map(|i| i as i32).unwrap_or(-1), next_mask);
-                                }
-                            >
-                                <span
-                                    class="w-1.5 h-1.5 rounded-full shrink-0"
-                                    style=format!("background-color:{accent}")
-                                ></span>
-                                <span>{meta.label}</span>
-                                <span class="font-mono text-[10px] sm:text-[11px] text-white/75 tabular-nums">
-                                    {move || format_compact_count(xray_summary.get().notable_counts[sub_idx])}
-                                </span>
-                            </button>
-                        }
-                    }).collect_view()}
                 </div>
             </div>
 
@@ -3938,6 +4094,7 @@ pub fn HeartbeatPage() -> impl IntoView {
             // Historic Landmarks browser modal (portaled to <body> so ObservatoryPage's
             // forwards-filled fade animation stacking context cannot trap it under the navbar)
             <Portal>
+                <div id="heartbeat-landmarks-portal-root">
                 <Show when=move || show_landmarks.get()>
                     <div
                         id="heartbeat-landmarks-modal"
@@ -4197,6 +4354,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         </div>
                     </div>
                 </Show>
+                </div>
             </Portal>
         </div>
     }
@@ -4562,18 +4720,72 @@ fn format_xray_coverage_note(xr: XRaySummary) -> Option<(String, String)> {
     Some((badge, tip))
 }
 
-/// Unified active spotlight pill label combining optional Fee Band + 1..N X-Ray
-/// pills (including contextual Packages and Notables sub-filters) + exact matched tx count.
+/// Indicator dot color for the Fee Bands tab: exact band color when a single
+/// band is active, or info-cyan when multiple fee ranges are composed together.
+fn spotlight_band_dot_color(band_mask: u16) -> &'static str {
+    if band_mask != 0 && (band_mask & (band_mask - 1)) == 0 {
+        let idx = band_mask.trailing_zeros() as usize;
+        if let Some((_, color)) = FEE_BAND_META.get(idx) {
+            return color;
+        }
+    }
+    "#6897b8"
+}
+
+/// Accent hex color for the active spotlight stepper pill.
+fn spotlight_accent_color(band_mask: u16, xray_mask: u32) -> &'static str {
+    if band_mask != 0 && (band_mask & (band_mask - 1)) == 0 && xray_mask == 0 {
+        let idx = band_mask.trailing_zeros() as usize;
+        if let Some((_, color)) = FEE_BAND_META.get(idx) {
+            return color;
+        }
+    }
+    let top = xray_mask & ((1u32 << XRAY_PILL_COUNT) - 1);
+    if top == XRAY_NOTABLE_BIT_ALL {
+        let sub = xray_mask & XRAY_NOTABLE_SUB_BITS;
+        if sub != 0 && (sub & (sub - 1)) == 0 {
+            if let Some(m) = XRAY_NOTABLE_SUB_META.iter().find(|m| m.bit == sub)
+            {
+                return m.color;
+            }
+        }
+        return XRAY_PILL_META[10].color;
+    } else if top != 0 && (top & (top - 1)) == 0 {
+        let idx = top.trailing_zeros() as usize;
+        if let Some(m) = XRAY_PILL_META.get(idx) {
+            return m.color;
+        }
+    }
+    if band_mask != 0 && (band_mask & (band_mask - 1)) == 0 {
+        let idx = band_mask.trailing_zeros() as usize;
+        if let Some((_, color)) = FEE_BAND_META.get(idx) {
+            return color;
+        }
+    }
+    "#6897b8"
+}
+
+/// Unified active spotlight pill label combining optional multi-select Fee Bands
+/// (OR union) + 1..N X-Ray pills (including contextual Packages and Notables
+/// sub-filters) + exact matched tx count.
 fn format_active_spotlight_label(
-    band: Option<usize>,
+    band_mask: u16,
     xray_mask: u32,
     match_count: Option<u64>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(b) = band {
-        if let Some((lbl, _)) = FEE_BAND_META.get(b) {
-            parts.push((*lbl).to_string());
-        }
+    let selected_bands: Vec<&str> = FEE_BAND_META
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| (band_mask & (1u16 << idx)) != 0)
+        .map(|(_, (lbl, _))| *lbl)
+        .collect();
+    if selected_bands.len() == 1 {
+        parts.push(selected_bands[0].to_string());
+    } else if selected_bands.len() == 2 {
+        parts.push(selected_bands.join(", "));
+    } else if selected_bands.len() > 2 {
+        parts.push(format!("{} fee bands", selected_bands.len()));
     }
     for (idx, meta) in XRAY_PILL_META.iter().enumerate() {
         let bit = 1u32 << idx;
@@ -4657,9 +4869,9 @@ fn format_band_chip_tooltip(
     is_active: bool,
 ) -> String {
     let action = if is_active {
-        "Click to clear spotlight"
+        "Click to remove from spotlight"
     } else {
-        "Click to spotlight on canvas"
+        "Click to toggle in spotlight (multi-select)"
     };
     let count = super::helpers::format_number(stat.tx_count);
     let tx_word = if stat.tx_count == 1 { "tx" } else { "txs" };
@@ -6332,7 +6544,7 @@ mod tests {
 
         assert_eq!(
             super::format_active_spotlight_label(
-                Some(1),
+                1 << 1,
                 (1 << 5) | (1 << 4),
                 Some(142),
             ),
@@ -6340,7 +6552,23 @@ mod tests {
         );
         assert_eq!(
             super::format_active_spotlight_label(
-                None,
+                (1 << 2) | (1 << 3),
+                0,
+                Some(88),
+            ),
+            "Spotlight: 1\u{2013}2, 2\u{2013}5 (88 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                (1 << 1) | (1 << 2) | (1 << 3),
+                1 << 3,
+                Some(19),
+            ),
+            "Spotlight: 3 fee bands + Taproot (19 txs)"
+        );
+        assert_eq!(
+            super::format_active_spotlight_label(
+                0,
                 (1 << 5)
                     | crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
                     | crate::stats::heartbeat_sync::XRAY_PKG_BIT_1P1C,
@@ -6350,7 +6578,7 @@ mod tests {
         );
         assert_eq!(
             super::format_active_spotlight_label(
-                None,
+                0,
                 crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
                     | crate::stats::heartbeat_sync::XRAY_PKG_BIT_CPFP,
                 Some(85),
@@ -6359,7 +6587,7 @@ mod tests {
         );
         assert_eq!(
             super::format_active_spotlight_label(
-                None,
+                0,
                 crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                     | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ,
                 Some(3),
@@ -6368,7 +6596,7 @@ mod tests {
         );
         assert_eq!(
             super::format_active_spotlight_label(
-                Some(2),
+                1 << 2,
                 crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                     | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
                     | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
@@ -6378,7 +6606,7 @@ mod tests {
         );
         assert_eq!(
             super::format_active_spotlight_label(
-                None,
+                0,
                 crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                     | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
                     | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_WHALE

@@ -558,19 +558,6 @@ pub(super) fn PackageTreeInspectorModal(
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let last_centered_key: StoredValue<Option<String>> = StoredValue::new(None);
 
-    // Exit fullscreen automatically if the modal opens while `#heartbeat-card`
-    // is fullscreened (portaled `<body>` modals sit behind the fullscreen layer).
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        if open.get() {
-            if let Some(doc) = leptos::prelude::window().document() {
-                if doc.fullscreen_element().is_some() {
-                    doc.exit_fullscreen();
-                }
-            }
-        }
-    });
-
     // Reset focus and close if the active target clears (e.g. Heartbeat pinned
     // tx confirms or loses lineage). Preserve the user's current `focused_txid`
     // across SWR refreshes when `t.txid` has not changed.

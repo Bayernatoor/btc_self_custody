@@ -1158,7 +1158,7 @@ mod js_bridge {
 
         #[wasm_bindgen(js_name = hbV2SetSpotlightFilter, catch)]
         fn js_hb_v2_set_spotlight_filter(
-            band: i32,
+            band_mask: u32,
             xray_mask: u32,
         ) -> Result<(), JsValue>;
 
@@ -1219,8 +1219,8 @@ mod js_bridge {
         let _ = js_hb_v2_set_pinned_lineage(lineage_json);
     }
 
-    pub fn hb_v2_set_spotlight_filter(band: i32, xray_mask: u32) {
-        let _ = js_hb_v2_set_spotlight_filter(band, xray_mask);
+    pub fn hb_v2_set_spotlight_filter(band_mask: u16, xray_mask: u32) {
+        let _ = js_hb_v2_set_spotlight_filter(u32::from(band_mask), xray_mask);
     }
 
     pub fn hb_v2_step_spotlight(dir: i32) -> Option<(String, usize, usize)> {
@@ -1277,7 +1277,7 @@ mod js_bridge {
     }
     pub fn hb_v2_set_pinned_tx(_txid: Option<&str>) {}
     pub fn hb_v2_set_pinned_lineage(_lineage_json: Option<&str>) {}
-    pub fn hb_v2_set_spotlight_filter(_band: i32, _xray_mask: u32) {}
+    pub fn hb_v2_set_spotlight_filter(_band_mask: u16, _xray_mask: u32) {}
     pub fn hb_v2_step_spotlight(_dir: i32) -> Option<(String, usize, usize)> {
         None
     }
@@ -1432,8 +1432,9 @@ mod client {
         last_bands_refresh_ms: f64,
         last_fee_bands: FeeBandSummary,
         last_xray_summary: XRaySummary,
-        /// Active canvas spotlight filter (fee band + multi-select X-Ray bitmask).
-        spotlight_band: Option<usize>,
+        /// Active canvas spotlight filter (multi-select fee-band OR bitmask +
+        /// multi-select X-Ray bitmask).
+        spotlight_band_mask: u16,
         spotlight_xray: u32,
         last_spotlight_match: Option<u64>,
         /// Rolling 60s arrival rate tracker fed by live `MembershipAdd` deltas.
@@ -2181,9 +2182,9 @@ mod client {
                 st.last_xray_summary = xray_summary;
                 st.last_bands_refresh_ms = now_ms;
                 let spotlight_match =
-                    if st.spotlight_band.is_some() || st.spotlight_xray != 0 {
+                    if st.spotlight_band_mask != 0 || st.spotlight_xray != 0 {
                         Some(st.mirror.count_matching_spotlight(
-                            st.spotlight_band,
+                            st.spotlight_band_mask,
                             st.spotlight_xray,
                         ))
                     } else {
@@ -2594,11 +2595,11 @@ mod client {
                             } else {
                                 None
                             };
-                            let next_match = if st.spotlight_band.is_some()
+                            let next_match = if st.spotlight_band_mask != 0
                                 || st.spotlight_xray != 0
                             {
                                 Some(st.mirror.count_matching_spotlight(
-                                    st.spotlight_band,
+                                    st.spotlight_band_mask,
                                     st.spotlight_xray,
                                 ))
                             } else {
@@ -3179,28 +3180,29 @@ mod client {
             let _ = hb_v2_focus_pending_slot(hash);
         }
 
-        /// Update the active canvas spotlight filter (optional fee band + multi-select
-        /// X-Ray pill mask) and immediately compute the exact matched transaction count.
-        pub fn set_spotlight(&self, band: Option<usize>, xray_mask: u32) {
+        /// Update the active canvas spotlight filter (multi-select fee-band OR
+        /// bitmask + multi-select X-Ray pill mask) and immediately compute the
+        /// exact matched transaction count.
+        pub fn set_spotlight(&self, band_mask: u16, xray_mask: u32) {
             let match_count = {
                 let mut st = self.inner.state.borrow_mut();
                 if st.destroyed {
                     return;
                 }
-                st.spotlight_band = band;
+                st.spotlight_band_mask = band_mask;
                 st.spotlight_xray = xray_mask;
-                let count = if band.is_some() || xray_mask != 0 {
-                    Some(st.mirror.count_matching_spotlight(band, xray_mask))
+                let count = if band_mask != 0 || xray_mask != 0 {
+                    Some(
+                        st.mirror
+                            .count_matching_spotlight(band_mask, xray_mask),
+                    )
                 } else {
                     None
                 };
                 st.last_spotlight_match = count;
                 count
             };
-            hb_v2_set_spotlight_filter(
-                band.map(|i| i as i32).unwrap_or(-1),
-                xray_mask,
-            );
+            hb_v2_set_spotlight_filter(band_mask, xray_mask);
             let _ = self
                 .inner
                 .signals

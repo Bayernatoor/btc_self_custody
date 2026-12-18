@@ -2509,10 +2509,11 @@ window.hbV2SetPinnedTx = function(txidOrNull) {
 window.hbV2SetPinnedLineage = function(jsonOrNull) {
     return hbV2SetPinnedLineage(jsonOrNull);
 };
-window.hbV2SetSpotlightFilter = function(band, xrayMask) {
+window.hbV2SetSpotlightFilter = function(bandMask, xrayMask) {
     var _hb = getState();
     if (!_hb) return;
-    _hb._spotlightBand = (typeof band === 'number' && band >= 0 && band <= 8) ? band : -1;
+    _hb._spotlightBandMask = (typeof bandMask === 'number' && bandMask > 0) ? (bandMask & 0x1ff) : 0;
+    _hb._spotlightBand = -1;
     _hb._spotlightXray = (typeof xrayMask === 'number' && xrayMask > 0) ? (xrayMask >>> 0) : 0;
     _hb._spotlightCursorTxid = null;
 };
@@ -2521,7 +2522,8 @@ window.hbV2StepSpotlight = function(dir) {
 };
 window.hbV2SetSpotlightBand = function(band) {
     var _hb = getState();
-    window.hbV2SetSpotlightFilter(band, _hb ? (_hb._spotlightXray || 0) : 0);
+    var mask = (typeof band === 'number' && band >= 0 && band <= 8) ? (1 << band) : 0;
+    window.hbV2SetSpotlightFilter(mask, _hb ? (_hb._spotlightXray || 0) : 0);
 };
 window.hbV2FocusBlockHeight = function(height) {
     return hbV2FocusBlockHeight(height);

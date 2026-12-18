@@ -248,23 +248,25 @@ pub fn ObservatoryPage() -> impl IntoView {
             <leptos_router::components::Outlet/>
             <BlockDetailModal/>
             <Portal>
-                <package_inspector::PackageTreeInspectorModal
-                    open=pkg_modal.open.read_only()
-                    set_open=pkg_modal.open.write_only()
-                    target=pkg_modal.target.read_only()
-                    pinned_heartbeat_txid=pkg_modal.pinned_heartbeat_txid.read_only()
-                    on_jump_tx=Callback::new(move |target_txid: String| {
-                        pkg_modal.open.set(false);
-                        if let Some(cb) = pkg_modal.heartbeat_pin_cb.get_untracked() {
-                            cb.run(target_txid);
-                        } else {
-                            let dest = format!("/observatory/heartbeat?tx={target_txid}");
-                            let _ = navigate.try_with_value(|nav| {
-                                nav(&dest, Default::default());
-                            });
-                        }
-                    })
-                />
+                <div id="observatory-pkg-portal-root">
+                    <package_inspector::PackageTreeInspectorModal
+                        open=pkg_modal.open.read_only()
+                        set_open=pkg_modal.open.write_only()
+                        target=pkg_modal.target.read_only()
+                        pinned_heartbeat_txid=pkg_modal.pinned_heartbeat_txid.read_only()
+                        on_jump_tx=Callback::new(move |target_txid: String| {
+                            pkg_modal.open.set(false);
+                            if let Some(cb) = pkg_modal.heartbeat_pin_cb.get_untracked() {
+                                cb.run(target_txid);
+                            } else {
+                                let dest = format!("/observatory/heartbeat?tx={target_txid}");
+                                let _ = navigate.try_with_value(|nav| {
+                                    nav(&dest, Default::default());
+                                });
+                            }
+                        })
+                    />
+                </div>
             </Portal>
         </section>
     }

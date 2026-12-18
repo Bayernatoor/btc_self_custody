@@ -864,6 +864,11 @@ pub struct QueuePosition {
 /// `6 = 50-100`, `7 = 100-300`, `8 = 300+`.
 pub const FEE_BAND_COUNT: usize = 9;
 
+/// Bitmask covering all `FEE_BAND_COUNT` fee bands (`0..=8`, bit `i = 1 << i`).
+/// Multiple fee bands compose as an OR union (a tx only belongs to one band),
+/// which then composes as an AND intersection with any active X-Ray filters.
+pub const FEE_BAND_ALL_MASK: u16 = (1u16 << FEE_BAND_COUNT) - 1;
+
 /// Per-band mempool transaction count and virtual-byte total.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeeBandStat {
@@ -2194,65 +2199,73 @@ impl HeartbeatMirror {
         (self.stats.fee_bands, self.stats.xray)
     }
 
-    /// Count transactions matching an optional Fee Band AND an X-Ray pill mask
-    /// (multi-select AND intersection), used for the live spotlight pill readout.
+    /// Count transactions matching an optional Fee Band bitmask (OR union across
+    /// selected bands) AND an X-Ray pill mask (multi-select AND intersection),
+    /// used for the live spotlight pill readout.
     ///
-    /// Single-axis queries (band-only or single X-Ray pill) resolve in O(1);
+    /// Single-axis queries (any combination of fee bands alone, or single X-Ray
+    /// pill / package sub-filter / single notable sub-filter) resolve in O(1);
     /// combined multi-axis intersections scan `self.members` directly.
     pub fn count_matching_spotlight(
         &self,
-        band: Option<usize>,
+        band_mask: u16,
         xray_mask: u32,
     ) -> u64 {
+        let effective_bands = band_mask & FEE_BAND_ALL_MASK;
         let effective_mask = xray_mask & ((1u32 << XRAY_FILTER_BIT_COUNT) - 1);
-        if band.is_none() && effective_mask == 0 {
+        if effective_bands == 0 && effective_mask == 0 {
             return self.members.len() as u64;
         }
-        if let Some(b) = band {
-            if effective_mask == 0 {
-                return self
-                    .stats
-                    .fee_bands
-                    .bands
-                    .get(b)
-                    .map_or(0, |s| s.tx_count);
+        if effective_bands != 0 && effective_mask == 0 {
+            // Fee bands are mutually exclusive, so any OR union sums in O(1).
+            let mut total = 0u64;
+            for b in 0..FEE_BAND_COUNT {
+                if (effective_bands & (1u16 << b)) != 0 {
+                    total += self.stats.fee_bands.bands[b].tx_count;
+                }
             }
-        } else if effective_mask.count_ones() == 1 {
-            let pill = effective_mask.trailing_zeros() as usize;
-            return match pill {
-                0 => self.stats.raw_rbf_count,
-                1 => self.stats.raw_segwit_count,
-                2..XRAY_PILL_COUNT => self.stats.xray.counts[pill],
-                13 => self.stats.xray.pkg_1p1c_count,
-                14 => self.stats.xray.pkg_cpfp_count,
-                15 => self.stats.xray.pkg_chain_count,
-                16..26 => self.stats.xray.notable_counts[pill - 16],
-                _ => self.members.len() as u64,
-            };
-        } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C) {
-            // Every PACKAGE_1P1C/CPFP/CHAIN tx also carries PACKAGE, so the
-            // contextual Packages sub-filter resolves in O(1).
-            return self.stats.xray.pkg_1p1c_count;
-        } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP) {
-            return self.stats.xray.pkg_cpfp_count;
-        } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN) {
-            return self.stats.xray.pkg_chain_count;
-        } else if (effective_mask & !XRAY_NOTABLE_SUB_BITS)
-            == XRAY_NOTABLE_BIT_ALL
-            && (effective_mask & XRAY_NOTABLE_SUB_BITS).count_ones() == 1
-        {
-            // Single contextual Notable sub-filter resolves in O(1).
-            let sub_bit = effective_mask & XRAY_NOTABLE_SUB_BITS;
-            let idx = (sub_bit.trailing_zeros() as usize) - 16;
-            if idx < XRAY_NOTABLE_SUB_COUNT {
-                return self.stats.xray.notable_counts[idx];
+            return total;
+        }
+        if effective_bands == 0 {
+            if effective_mask.count_ones() == 1 {
+                let pill = effective_mask.trailing_zeros() as usize;
+                return match pill {
+                    0 => self.stats.raw_rbf_count,
+                    1 => self.stats.raw_segwit_count,
+                    2..XRAY_PILL_COUNT => self.stats.xray.counts[pill],
+                    13 => self.stats.xray.pkg_1p1c_count,
+                    14 => self.stats.xray.pkg_cpfp_count,
+                    15 => self.stats.xray.pkg_chain_count,
+                    16..26 => self.stats.xray.notable_counts[pill - 16],
+                    _ => self.members.len() as u64,
+                };
+            } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C) {
+                // Every PACKAGE_1P1C/CPFP/CHAIN tx also carries PACKAGE, so the
+                // contextual Packages sub-filter resolves in O(1).
+                return self.stats.xray.pkg_1p1c_count;
+            } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP) {
+                return self.stats.xray.pkg_cpfp_count;
+            } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN)
+            {
+                return self.stats.xray.pkg_chain_count;
+            } else if (effective_mask & !XRAY_NOTABLE_SUB_BITS)
+                == XRAY_NOTABLE_BIT_ALL
+                && (effective_mask & XRAY_NOTABLE_SUB_BITS).count_ones() == 1
+            {
+                // Single contextual Notable sub-filter resolves in O(1).
+                let sub_bit = effective_mask & XRAY_NOTABLE_SUB_BITS;
+                let idx = (sub_bit.trailing_zeros() as usize) - 16;
+                if idx < XRAY_NOTABLE_SUB_COUNT {
+                    return self.stats.xray.notable_counts[idx];
+                }
             }
         }
         let mut count = 0u64;
         for member in self.members.values() {
             let tx = &member.tx;
-            if let Some(b) = band {
-                if fee_band_index(tx.fee, tx.vsize) != b {
+            if effective_bands != 0 {
+                let b = fee_band_index(tx.fee, tx.vsize);
+                if (effective_bands & (1u16 << b)) == 0 {
                     continue;
                 }
             }
@@ -4483,17 +4496,18 @@ mod tests {
         assert_eq!(xray.counts[10], 1); // Notables
 
         // Multi-pill AND intersection: OP_RETURN (bit 6) + Inscriptions (bit 8) -> only tx #5.
-        assert_eq!(
-            mirror.count_matching_spotlight(None, (1 << 6) | (1 << 8)),
-            1
-        );
+        assert_eq!(mirror.count_matching_spotlight(0, (1 << 6) | (1 << 8)), 1);
         // Composable Fee Band (< 1, band 1) + Runes (bit 7) -> only tx #3.
-        assert_eq!(mirror.count_matching_spotlight(Some(1), 1 << 7), 1);
-        // v3/TRUC (bit 5) + P2A (bit 4) -> only tx #4.
+        assert_eq!(mirror.count_matching_spotlight(1 << 1, 1 << 7), 1);
+        // Multi-select Fee Band OR union: Pending (band 0) OR < 1 (band 1) -> 1 + 2 = 3 (O(1) sum).
+        assert_eq!(mirror.count_matching_spotlight((1 << 0) | (1 << 1), 0), 3);
+        // Multi-select Fee Band OR union + X-Ray AND: (band 0 OR band 1) AND SegWit -> tx #3 only.
         assert_eq!(
-            mirror.count_matching_spotlight(None, (1 << 5) | (1 << 4)),
+            mirror.count_matching_spotlight((1 << 0) | (1 << 1), 1 << 1),
             1
         );
+        // v3/TRUC (bit 5) + P2A (bit 4) -> only tx #4.
+        assert_eq!(mirror.count_matching_spotlight(0, (1 << 5) | (1 << 4)), 1);
     }
 
     #[test]
@@ -4674,7 +4688,7 @@ mod tests {
                 (expected_known_cnt == m.members.len())
                     .then_some(expected_vbytes)
             );
-            for band in 0..7 {
+            for band in 0..FEE_BAND_COUNT {
                 let brute = m
                     .members
                     .values()
@@ -4682,7 +4696,24 @@ mod tests {
                         fee_band_index(mem.tx.fee, mem.tx.vsize) == band
                     })
                     .count() as u64;
-                assert_eq!(m.count_matching_spotlight(Some(band), 0), brute);
+                assert_eq!(m.count_matching_spotlight(1u16 << band, 0), brute);
+            }
+            for multi_mask in [
+                (1u16 << 0) | (1u16 << 1),
+                (1u16 << 2) | (1u16 << 3) | (1u16 << 4),
+                FEE_BAND_ALL_MASK,
+            ] {
+                let brute = m
+                    .members
+                    .values()
+                    .filter(|mem| {
+                        (multi_mask
+                            & (1u16
+                                << fee_band_index(mem.tx.fee, mem.tx.vsize)))
+                            != 0
+                    })
+                    .count() as u64;
+                assert_eq!(m.count_matching_spotlight(multi_mask, 0), brute);
             }
             for pill in 0..XRAY_FILTER_BIT_COUNT {
                 let mask = 1u32 << pill;
@@ -4691,7 +4722,7 @@ mod tests {
                     .values()
                     .filter(|mem| xray_matches(mem.tx.flags, mask))
                     .count() as u64;
-                assert_eq!(m.count_matching_spotlight(None, mask), brute);
+                assert_eq!(m.count_matching_spotlight(0, mask), brute);
             }
             for sub in
                 [XRAY_PKG_BIT_1P1C, XRAY_PKG_BIT_CPFP, XRAY_PKG_BIT_CHAIN]
@@ -4702,7 +4733,7 @@ mod tests {
                     .values()
                     .filter(|mem| xray_matches(mem.tx.flags, mask))
                     .count() as u64;
-                assert_eq!(m.count_matching_spotlight(None, mask), brute);
+                assert_eq!(m.count_matching_spotlight(0, mask), brute);
             }
         };
 
@@ -4896,24 +4927,24 @@ mod tests {
         assert_eq!(xr.pkg_1p1c_count, 1);
         assert_eq!(xr.pkg_cpfp_count, 1);
         assert_eq!(xr.pkg_chain_count, 1);
-        assert_eq!(mirror.count_matching_spotlight(None, XRAY_PKG_BIT_ALL), 3);
+        assert_eq!(mirror.count_matching_spotlight(0, XRAY_PKG_BIT_ALL), 3);
         assert_eq!(
             mirror.count_matching_spotlight(
-                None,
+                0,
                 XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C
             ),
             1
         );
         assert_eq!(
             mirror.count_matching_spotlight(
-                None,
+                0,
                 XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP
             ),
             1
         );
         assert_eq!(
             mirror.count_matching_spotlight(
-                None,
+                0,
                 XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN
             ),
             1
@@ -4932,7 +4963,7 @@ mod tests {
         assert_eq!(mirror.mempool_breakdown().1.pkg_1p1c_count, 2);
         assert_eq!(
             mirror.count_matching_spotlight(
-                None,
+                0,
                 XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C
             ),
             2
@@ -5020,16 +5051,18 @@ mod tests {
         assert_eq!(xr.notable_counts[2], 1); // New Script
         assert_eq!(xr.notable_counts[3], 1); // Whale
         assert_eq!(xr.notable_counts[4], 1); // Dormant
-        assert_eq!(
-            mirror.count_matching_spotlight(None, XRAY_NOTABLE_BIT_ALL),
-            4
-        );
-        assert_eq!(mirror.count_matching_spotlight(None, pq_only), 1);
-        assert_eq!(mirror.count_matching_spotlight(None, novel_only), 1);
-        assert_eq!(mirror.count_matching_spotlight(None, pq_or_vm), 2);
-        assert_eq!(mirror.count_matching_spotlight(None, rbf_and_pq_or_vm), 1);
+        assert_eq!(mirror.count_matching_spotlight(0, XRAY_NOTABLE_BIT_ALL), 4);
+        assert_eq!(mirror.count_matching_spotlight(0, pq_only), 1);
+        assert_eq!(mirror.count_matching_spotlight(0, novel_only), 1);
+        assert_eq!(mirror.count_matching_spotlight(0, pq_or_vm), 2);
+        assert_eq!(mirror.count_matching_spotlight(0, rbf_and_pq_or_vm), 1);
         // Band 2 (1-2 sat/vB: 200/200 = 1.0) AND (PQ OR Tapscript VM) -> only pq_novel
-        assert_eq!(mirror.count_matching_spotlight(Some(2), pq_or_vm), 1);
+        assert_eq!(mirror.count_matching_spotlight(1 << 2, pq_or_vm), 1);
+        // Band 2 (1-2) OR Band 3 (2-5: 600/200 = 3.0) AND (PQ OR Tapscript VM) -> both pq_novel and tapscript_vm
+        assert_eq!(
+            mirror.count_matching_spotlight((1 << 2) | (1 << 3), pq_or_vm),
+            2
+        );
 
         // Removing pq_novel decrements both counts[10] and notable_counts[0],[2] cleanly
         assert_eq!(
@@ -5048,8 +5081,8 @@ mod tests {
         assert_eq!(xr2.counts[10], 3);
         assert_eq!(xr2.notable_counts[0], 0);
         assert_eq!(xr2.notable_counts[2], 0);
-        assert_eq!(mirror.count_matching_spotlight(None, pq_only), 0);
-        assert_eq!(mirror.count_matching_spotlight(None, pq_or_vm), 1);
+        assert_eq!(mirror.count_matching_spotlight(0, pq_only), 0);
+        assert_eq!(mirror.count_matching_spotlight(0, pq_or_vm), 1);
     }
 
     #[test]

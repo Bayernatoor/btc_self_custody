@@ -1899,18 +1899,26 @@ runScenario('20. Disconnected virtualX freeze, resync gap backfill & quiet recov
     const deltaX = state.getState().virtualX - 500;
     assert(deltaX <= 120, `quiet 20-tx hidden tab carved too wide a desert: deltaX=${deltaX}px`);
 
-    // 20d. Composable Fee Band + multi-select X-Ray spotlight predicate parity with Rust TxFlags.
+    // 20d. Composable multi-select Fee Band (OR union) + multi-select X-Ray spotlight predicate parity with Rust TxFlags.
     const F_RBF = 1 << 7, F_SEGWIT = 1 << 8, F_META = 1 << 9, F_P2A = 1 << 12, F_V3 = 1 << 13, F_RUNES = 1 << 15;
     const bPending = { feeRate: null, feePending: true, flags: 0 };
     const bLegacy = { feeRate: 0.5, feePending: false, flags: F_META | F_RBF };
     const bTrucP2a = { feeRate: 3.0, feePending: false, flags: F_META | F_SEGWIT | F_V3 | F_P2A };
     const bRunesLow = { feeRate: 0.8, feePending: false, flags: F_META | F_SEGWIT | F_RUNES };
-    assert(!timeline.blipMatchesSpotlight(bPending, -1, 1 << 2), 'unenriched pending tx must not match Legacy');
-    assert(timeline.blipMatchesSpotlight(bLegacy, -1, (1 << 0) | (1 << 2)), 'legacy RBF tx must match RBF + Legacy');
-    assert(timeline.blipMatchesSpotlight(bTrucP2a, -1, (1 << 4) | (1 << 5)), 'v3+P2A tx must match P2A + v3/TRUC');
-    assert(!timeline.blipMatchesSpotlight(bRunesLow, -1, (1 << 4) | (1 << 5)), 'non-P2A tx must not match P2A + v3/TRUC');
-    assert(timeline.blipMatchesSpotlight(bRunesLow, 1, 1 << 7), '<1 sat/vB Runes tx must match band 1 + Runes');
-    assert(!timeline.blipMatchesSpotlight(bRunesLow, 3, 1 << 7), '<1 sat/vB Runes tx must not match band 3 + Runes');
+    assert(!timeline.blipMatchesSpotlight(bPending, 0, 1 << 2), 'unenriched pending tx must not match Legacy');
+    assert(timeline.blipMatchesSpotlight(bLegacy, 0, (1 << 0) | (1 << 2)), 'legacy RBF tx must match RBF + Legacy');
+    assert(timeline.blipMatchesSpotlight(bTrucP2a, 0, (1 << 4) | (1 << 5)), 'v3+P2A tx must match P2A + v3/TRUC');
+    assert(!timeline.blipMatchesSpotlight(bRunesLow, 0, (1 << 4) | (1 << 5)), 'non-P2A tx must not match P2A + v3/TRUC');
+    assert(timeline.blipMatchesSpotlight(bRunesLow, 1 << 1, 1 << 7), '<1 sat/vB Runes tx must match band 1 + Runes');
+    assert(!timeline.blipMatchesSpotlight(bRunesLow, 1 << 3, 1 << 7), '<1 sat/vB Runes tx must not match band 3 + Runes');
+    // Multi-select Fee Band OR union (band 1 OR band 3) matches both <1 and 2-5 bricks, and composes AND with X-Ray
+    assert(timeline.blipMatchesSpotlight(bRunesLow, (1 << 1) | (1 << 3), 0), 'band 1 OR 3 must match <1 sat/vB tx');
+    assert(timeline.blipMatchesSpotlight(bTrucP2a, (1 << 1) | (1 << 3), 0), 'band 1 OR 3 must match 3.0 sat/vB tx');
+    assert(!timeline.blipMatchesSpotlight(bPending, (1 << 1) | (1 << 3), 0), 'band 1 OR 3 must not match fee-pending tx');
+    assert(timeline.blipMatchesSpotlight(bTrucP2a, (1 << 1) | (1 << 3), 1 << 5), '(band 1 OR 3) AND v3/TRUC must match bTrucP2a');
+    assert(!timeline.blipMatchesSpotlight(bRunesLow, (1 << 1) | (1 << 3), 1 << 5), '(band 1 OR 3) AND v3/TRUC must reject non-v3 Runes tx');
+    assert(timeline.feeBandMaskAccent(1 << 5).join(',') === '247,147,26', 'single fee band mask accent uses exact band color');
+    assert(timeline.feeBandMaskAccent((1 << 1) | (1 << 3)).join(',') === '248,250,252', 'multi fee band mask accent falls back to platinum white');
 });
 
 // ── Scenario 21: Overnight soak (throttled rAF, aged clamping, hidden resync ghost/desert) ──
@@ -3236,6 +3244,16 @@ runScenario('33. Extended 9-band log fee colors (50-100 / 100-300 / 300+) & rela
     s._spotlightBand = 8;
     const step8 = JSON.parse(sse.hbV2StepSpotlight(1));
     assert(step8.txid === bStorm.txid && step8.total === 1, 'band 8 (300+) spotlight must find 400 sat/vB brick');
+    // Multi-select Fee Band OR union: band 7 OR band 8 finds both 130.6 and 400 sat/vB bricks
+    s._spotlightBand = -1;
+    s._spotlightBandMask = (1 << 7) | (1 << 8);
+    const step78a = JSON.parse(sse.hbV2StepSpotlight(1));
+    const step78b = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(
+        step78a.total === 2 && step78b.total === 2 && step78a.txid !== step78b.txid,
+        `multi-band mask (7 | 8) must step across both high-fee bricks, got ${JSON.stringify([step78a, step78b])}`,
+    );
+    s._spotlightBandMask = 0;
 });
 
 // ── Scenario 34: Overnight resync cancels active reveal without fossilizing a wide flatline gap ──

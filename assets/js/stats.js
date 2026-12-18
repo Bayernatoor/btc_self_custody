@@ -1337,6 +1337,7 @@
                 if (!b || b.error) return;
                 var modal = document.getElementById('block-detail-modal');
                 if (!modal) return;
+                syncFullscreenOverlays();
 
                 var satsToBtc = function(sats) {
                     return (sats / 1e8).toFixed(8) + ' BTC';
@@ -1618,6 +1619,52 @@
         var tip = document.getElementById('btc-tooltip');
         if (tip) tip.classList.remove('visible');
     };
+
+    // Keep portaled Observatory modals and tooltips inside the browser's
+    // Fullscreen Top Layer whenever an element (e.g. `#heartbeat-card`) enters
+    // fullscreen, and restore each wrapper cleanly to its original parent on exit.
+    // Moving the static outer wrapper leaves Leptos `<Show>` markers inside it untouched.
+    var FULLSCREEN_OVERLAY_IDS = [
+        'observatory-detail-portal-root',
+        'observatory-pkg-portal-root',
+        'heartbeat-landmarks-portal-root',
+        'btc-tooltip',
+    ];
+    function syncFullscreenOverlays() {
+        if (typeof document === 'undefined' || !document.body) return;
+        var fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
+        for (var i = 0; i < FULLSCREEN_OVERLAY_IDS.length; i++) {
+            var el = document.getElementById(FULLSCREEN_OVERLAY_IDS[i]);
+            if (!el) continue;
+            if (fsEl && fsEl !== document.documentElement && fsEl !== document.body) {
+                if (el.parentNode !== fsEl) {
+                    if (!el._fsOrigParent) {
+                        el._fsOrigParent = el.parentNode;
+                        el._fsOrigNext = el.nextSibling;
+                    }
+                    fsEl.appendChild(el);
+                }
+            } else if (el._fsOrigParent) {
+                var origParent = el._fsOrigParent;
+                var origNext = el._fsOrigNext;
+                el._fsOrigParent = null;
+                el._fsOrigNext = null;
+                if (origParent && origParent.isConnected && el.parentNode !== origParent) {
+                    if (origNext && origNext.parentNode === origParent) {
+                        origParent.insertBefore(el, origNext);
+                    } else {
+                        origParent.appendChild(el);
+                    }
+                } else if (el.parentNode !== document.body && (!origParent || !origParent.isConnected)) {
+                    document.body.appendChild(el);
+                }
+            }
+        }
+    }
+    if (typeof document !== 'undefined') {
+        document.addEventListener('fullscreenchange', syncFullscreenOverlays);
+        document.addEventListener('webkitfullscreenchange', syncFullscreenOverlays);
+    }
 
     // Lock background page scroll cleanly (with scrollbar-width compensation)
     // whenever either detail modal is open so scrolling past the bottom of the
@@ -4030,6 +4077,7 @@
         txid = String(txid).trim().toLowerCase();
         var modal = document.getElementById('tx-detail-modal');
         if (!modal) return;
+        syncFullscreenOverlays();
         var reqId = ++_txDetailReqId;
 
         var body = document.getElementById('tx-detail-body');
@@ -4571,6 +4619,7 @@
         function show(el) {
             var text = el.getAttribute('data-tip');
             if (!text) return;
+            syncFullscreenOverlays();
             renderTooltipText(text);
             tip.dataset.rawTip = text;
             tip.classList.add('visible');
