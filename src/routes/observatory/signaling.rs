@@ -408,7 +408,7 @@ pub fn SignalingPage() -> impl IntoView {
 
     let proposal_count = PROPOSALS.len();
     let meta_desc = format!(
-        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361, Delving #3338 SHRINCS/P-521/Tripwire, and Hashcover)."
+        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361, Waystone #3789, and Hashcover)."
     );
     let social_desc = format!(
         "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to {proposal_count} active consensus proposals."
@@ -470,24 +470,24 @@ pub fn SignalingPage() -> impl IntoView {
             </div>
 
             <p class="text-xs text-white/75 leading-relaxed mb-3.5 max-w-4xl">
-                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing Pay-to-Merkle-Root outputs (BIP-360) with SHA-256 hash-based SHRINCS signatures while debating whether to add NIST P-521 and a consensus tripwire."
+                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing opt-in Pay-to-Merkle-Root outputs (BIP-360) with SHA-256 hash-based SHRINCS signatures (BIP-363) and no consensus tripwire, while debating NIST P-521 Schnorr and standalone secp256k1 leaves."
             </p>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                // Card 1: Delving #3338 (10-dev Core Cryptography Upgrade)
+                // Card 1: Waystone (Delving #3789, evolved from #3338)
                 <div class="bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors">
                     <div>
                         <div class="flex items-center justify-between gap-2 mb-1.5">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
-                                "Delving #3338"
+                                "Waystone (#3789)"
                             </span>
                             <span class="text-[10px] text-white/60 font-medium">"Pre-BIP"</span>
                         </div>
                         <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
-                            "Core Cryptography Upgrade"
+                            "Waystone Cryptography Upgrade"
                         </h2>
                         <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
-                            "P2MR + SHRINCS + NIST P-521 + Tripwire. Ten developers proposing a coordinated transition with mandatory SHRINCS fallback leaves."
+                            "P2MR + 1 prefixed leaf with P-521 Schnorr, SHRINCS, and explicit hybrids (evolved from #3338; Tripwire dropped, no standalone secp256k1)."
                         </p>
                     </div>
                     <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
@@ -499,7 +499,7 @@ pub fn SignalingPage() -> impl IntoView {
                             "Read full brief \u{2192}"
                         </button>
                         <a
-                            href="https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338"
+                            href="https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789"
                             target="_blank"
                             rel="noopener"
                             class="text-white/70 hover:text-[#f7931a] transition-colors"
@@ -522,7 +522,7 @@ pub fn SignalingPage() -> impl IntoView {
                             "Minimalist P2MR + SHRINCS"
                         </h2>
                         <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
-                            "Opt-in subset keeping secp256k1 directly alongside SHA-256 SHRINCS. Drops P-521 and the tripwire for a smaller, faster-to-review soft fork."
+                            "Opt-in P2MR keeping standalone secp256k1 alongside SHA-256 SHRINCS. Omits NIST P-521 for a smaller soft fork and spend-time optionality."
                         </p>
                     </div>
                     <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">

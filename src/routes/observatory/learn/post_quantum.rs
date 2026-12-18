@@ -11,8 +11,8 @@
 //! Topics:
 //! 01. Start Here (Nov-Dec 2026 timeline, editorial scope, 4-term decoder)
 //! 02. Threat Model & Addresses ("What Does the Chain See?" checker)
-//! 03. P2MR Script Trees (Delving #3338 vs. Hashcover interactive diagram)
-//! 04. Proposal Showdown (Delving #3338 vs. Hashcover vs. BIP-360 / BIP-361)
+//! 03. P2MR Script Trees (Waystone #3789 vs. Hashcover interactive diagram)
+//! 04. Proposal Showdown (Waystone #3789 vs. Hashcover vs. BIP-360 / BIP-361)
 //! 05. SHRINCS Hybrid Key (unbalanced stateful checkbook + stateless parachute)
 //! 06. Inside WOTS+C (32-chain x 16-step constant-sum matrix + reuse simulator)
 //! 07. Scale & Block Space (true-to-scale bars + BIP-141 witness-discount math)
@@ -30,7 +30,7 @@ use leptos_meta::*;
 
 /// Date all external specifications, Delving threads, and primary sources on
 /// this page were last verified against live upstream records.
-const LAST_VERIFIED: &str = "17 Dec 2026";
+const LAST_VERIFIED: &str = "18 Dec 2026";
 
 // ---------------------------------------------------------------------------
 // Formatting helper
@@ -103,8 +103,8 @@ const TOPICS: &[TopicMeta] = &[
         short_label: "P2MR Trees",
         title: "P2MR Script Trees",
         badge: "Architecture",
-        teaser: "See how BIP-360 (bc1z...) removes Taproot's exposed key-path and compares Delving #3338 vs. Hashcover leaf scripts.",
-        footer_tag: "Delving #3338 vs Hashcover",
+        teaser: "See how BIP-360 (bc1z...) removes Taproot's exposed key-path and compares Waystone (#3789) vs. Hashcover leaf scripts.",
+        footer_tag: "Waystone vs Hashcover",
     },
     TopicMeta {
         id: PqTopic::Proposals,
@@ -113,7 +113,7 @@ const TOPICS: &[TopicMeta] = &[
         short_label: "Proposals",
         title: "Proposal Showdown",
         badge: "Stress-Test",
-        teaser: "Side-by-side matrix of Delving #3338, Hashcover, BIP-360, and BIP-361 plus a 5-scenario stress-test of P-521, Tripwire, and split risk.",
+        teaser: "Side-by-side matrix of Waystone (#3789), Hashcover, BIP-360, and BIP-361 plus a 5-scenario stress-test of P-521, standalone secp256k1, and split risk.",
         footer_tag: "4 proposals · 5 scenarios",
     },
     TopicMeta {
@@ -164,7 +164,7 @@ const TOPICS: &[TopicMeta] = &[
         title: "Primary Reading List",
         badge: "Sources",
         teaser: "Curated primary posts, Delving Bitcoin threads, prototype repos, and papers for each perspective so you can evaluate them directly.",
-        footer_tag: "22 verified sources",
+        footer_tag: "23 verified sources",
     },
 ];
 
@@ -319,7 +319,7 @@ const ADDRESS_FORMATS: &[AddressFormatSpec] = &[
         at_creation: "Commits directly to a 32-byte SHA-256 Merkle root of spending scripts, dropping Taproot's exposed key-path tweak. No public key appears on chain while the coin sits unspent.",
         in_mempool: "Every spend uses a script-path leaf (adding at least 37 witness bytes compared to a Taproot key-path spend). If spent via a SHRINCS leaf, only hash-based proofs appear in the mempool.",
         if_reused: "Reusing an address with a classical ECC leaf exposes that leaf's public key after the first spend; using a fresh output per receive remains standard wallet hygiene.",
-        why_it_matters: "Both Delving #3338 and Hashcover build on P2MR (BIP-360) as the clean SegWit v2 container that hides keys behind SHA-256 while hosting post-quantum signature leaves.",
+        why_it_matters: "Both Waystone (Delving #3789) and Hashcover build on P2MR (BIP-360) as the clean SegWit v2 container that hides keys behind SHA-256 while hosting post-quantum signature leaves.",
     },
     AddressFormatSpec {
         id: AddressFormat::P2pkh,
@@ -368,7 +368,7 @@ const ADDRESS_FORMATS: &[AddressFormatSpec] = &[
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProposalArch {
-    Delving3338,
+    Waystone,
     Hashcover,
 }
 
@@ -634,10 +634,10 @@ const THROUGHPUT_SCHEMES: &[SchemeThroughput] = &[
     },
     SchemeThroughput {
         name: "P2MR Depth-1 + NIST P-521",
-        tag: "2-leaf P2MR (67 B pk + 33 B ctrl)",
-        sig_bytes: 132,
-        // 132 B sig + 69 B script (<67 B pk> OP_CHECK*) + 33 B depth-1 control block + 4 B framing
-        witness_bytes_per_in: 238,
+        tag: "2-leaf P2MR (66 B pk + 33 B ctrl)",
+        sig_bytes: 131,
+        // 131 B Schnorr sig + 69 B script (0x43 push <1 B prefix + 66 B pk> + OP_CHECKSIG) + 33 B depth-1 control block + 4 B framing
+        witness_bytes_per_in: 237,
         bar_color: "bg-slate-300/80",
         quantum_safe: false,
     },
@@ -693,7 +693,7 @@ pub(crate) fn estimate_days_for_10m_utxos(
 
 struct ProposalRow {
     dimension: &'static str,
-    delving_3338: &'static str,
+    waystone: &'static str,
     hashcover: &'static str,
     bip_360: &'static str,
     bip_361: &'static str,
@@ -702,56 +702,63 @@ struct ProposalRow {
 const PROPOSAL_MATRIX: &[ProposalRow] = &[
     ProposalRow {
         dimension: "Status (Dec 2026)",
-        delving_3338: "Pre-BIP design (10 devs)",
+        waystone: "Pre-BIP design (evolved from #3338)",
         hashcover: "Pre-BIP + SHRINCSnet signet",
         bip_360: "Draft BIP (SegWit v2)",
         bip_361: "Informational Draft BIP",
     },
     ProposalRow {
         dimension: "Output Format",
-        delving_3338: "P2MR-style Merkle root",
+        waystone: "BIP-360 P2MR (bc1z...)",
         hashcover: "BIP-360 P2MR (bc1z...)",
         bip_360: "BIP-360 P2MR (bc1z...)",
         bip_361: "Depends on prior PQ fork",
     },
     ProposalRow {
+        dimension: "Script Integration",
+        waystone: "1 leaf type + CHECKSIGMUX-style key prefix (6 key types)",
+        hashcover: "Tapscript 0xc0 + OP_CHECKSHRINCS*",
+        bip_360: "Existing Tapscript (0xc0)",
+        bip_361: "Depends on prior PQ fork",
+    },
+    ProposalRow {
         dimension: "PQ Signature",
-        delving_3338: "BIP-363 SHRINCS (SHA-256)",
+        waystone: "BIP-363 SHRINCS (SHA-256)",
         hashcover: "BIP-363 SHRINCS (SHA-256)",
         bip_360: "None (container only)",
         bip_361: "Any deployed PQ scheme",
     },
     ProposalRow {
         dimension: "Elliptic Curve(s)",
-        delving_3338: "NIST P-521 (+ optional secp256k1)",
-        hashcover: "Existing secp256k1 only",
+        waystone: "P-521 Schnorr (+ optional k1 hybrid; no standalone k1)",
+        hashcover: "Existing secp256k1 only (standalone allowed)",
         bip_360: "Existing secp256k1 only",
         bip_361: "Sunsets ECDSA & Schnorr",
     },
     ProposalRow {
         dimension: "Disabling / Tripwire",
-        delving_3338: "P-521 NUMS Tripwire forcing rule",
+        waystone: "Dropped (opt-in left for future work)",
         hashcover: "None (opt-in only)",
         bip_360: "None (opt-in only)",
         bip_361: "Fixed ~3y / ~5y sunset phases",
     },
     ProposalRow {
         dimension: "BIP-32 HD xpubs",
-        delving_3338: "Adapted BIP-32 via P-521 (66 B scalar)",
+        waystone: "Adapted BIP-32 via P-521 (66 B scalar)",
         hashcover: "Preserved via secp256k1 leaf",
         bip_360: "Preserved via secp256k1",
         bip_361: "Requires new PQ derivation",
     },
     ProposalRow {
         dimension: "Hardware Signer Lift",
-        delving_3338: "High (new P-521 + SHRINCS + state)",
+        waystone: "High (P-521 Schnorr + SHRINCS + state)",
         hashcover: "Moderate (SHRINCS on existing stack)",
         bip_360: "Low (script-path P2MR only)",
         bip_361: "Full ecosystem migration",
     },
     ProposalRow {
         dimension: "Normal / Fallback Sig",
-        delving_3338: "132 B P-521 / 548 B or 5,777 B",
+        waystone: "131 B P-521 / 548 B or 5,777 B",
         hashcover: "64 B Schnorr / 548 B or 5,777 B",
         bip_360: "64 B Schnorr (+37 B script path)",
         bip_361: "PQ-only after Phase B",
@@ -759,7 +766,7 @@ const PROPOSAL_MATRIX: &[ProposalRow] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// 09: Primary Reading List Data (Numbered [1]..[22] for Inline Citations)
+// 09: Primary Reading List Data (Numbered [1]..[23] for Inline Citations)
 // ---------------------------------------------------------------------------
 
 struct ReadingEntry {
@@ -772,27 +779,36 @@ struct ReadingEntry {
     url: &'static str,
 }
 
-const READING_DELVING_3338: &[ReadingEntry] = &[
+const READING_WAYSTONE: &[ReadingEntry] = &[
     ReadingEntry {
         ref_num: 1,
-        title: "Design for a Bitcoin cryptography upgrade",
-        author: "Antoine Poinsot + 9 co-authors",
-        venue: "Delving Bitcoin #3338",
-        date: "2026-12-07",
-        summary: "The 10-developer blueprint proposing a P2MR-style output combining SHRINCS hash-based signatures, transitional NIST P-521 leaves (optionally paired with secp256k1), and a consensus Tripwire. Includes Pieter Wuille's Dec 15 clarification framing the plan as a \"migration to secp521r1, with SHRINCS backups.\"",
-        url: "https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338",
+        title: "Waystone: Bitcoin cryptography upgrade proposal",
+        author: "Pieter Wuille (@sipa) & co-authors",
+        venue: "Delving Bitcoin #3789",
+        date: "2026-12-17",
+        summary: "Revised cryptography upgrade proposal superseding Delving #3338. Drops Tripwire and mandatory SHRINCS backup leaves, unifies script leaves into one BIP-342-like leaf type with CHECKSIGMUX-style key prefixes supporting 6 key combinations (P-521 Schnorr 66 B pk / 131 B sig, SHRINCS, P-521+SHRINCS, and each hybridized with BIP-340 secp256k1), excludes standalone secp256k1 and ECDSA, and defers opt-in disabling (separate leaf, Miner Lockdown, or SCRAM) to possible future consensus work.",
+        url: "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789",
     },
     ReadingEntry {
         ref_num: 2,
+        title: "Design for a Bitcoin cryptography upgrade (superseded by Waystone)",
+        author: "Antoine Poinsot + 9 co-authors",
+        venue: "Delving Bitcoin #3338",
+        date: "2026-12-07",
+        summary: "Earlier 10-developer blueprint proposing a two-leaf P2MR output combining SHRINCS, transitional NIST P-521 leaves, and a mandatory consensus Tripwire. Following community pushback on the Tripwire, the authors evolved this design into Waystone (Delving #3789) on Dec 17.",
+        url: "https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338",
+    },
+    ReadingEntry {
+        ref_num: 3,
         title: "The need for an expectation of ECC disabling in new output types",
         author: "Pieter Wuille (@sipa)",
         venue: "Delving Bitcoin #3485",
         date: "2026-12-10",
-        summary: "Clarifies that the P-521 NUMS-point Tripwire is not an active anti-attacker kill-switch, but an incentive-alignment rule so wallets build and test SHRINCS backups before an emergency. Also hosts Anthony Towns's Dec 15 pushback arguing Tripwire targets future soft-fork politics rather than directly securing user coins.",
+        summary: "Clarified that the original P-521 NUMS-point Tripwire was intended as an incentive-alignment rule rather than an active anti-attacker kill-switch. Also hosts Anthony Towns's pushback and the SCRAM trigger-UTXO idea; community feedback here directly led Waystone to drop mandatory Tripwire.",
         url: "https://delvingbitcoin.org/t/the-need-for-an-expectation-of-ecc-disabling-in-new-output-types/3485",
     },
     ReadingEntry {
-        ref_num: 3,
+        ref_num: 4,
         title: "Why Bitcoin needs to move off secp256k1 quickly",
         author: "Tim Ruffing (@real-or-random)",
         venue: "Delving Bitcoin #3588",
@@ -801,7 +817,7 @@ const READING_DELVING_3338: &[ReadingEntry] = &[
         url: "https://delvingbitcoin.org/t/why-bitcoin-needs-to-move-off-secp256k1-quickly/3588",
     },
     ReadingEntry {
-        ref_num: 4,
+        ref_num: 5,
         title: "Exploring P-521 for Bitcoin: BIP 32, Schnorr, and MuSig2",
         author: "Olaoluwa Osuntokun (@roasbeef)",
         venue: "Delving Bitcoin #3723",
@@ -813,25 +829,25 @@ const READING_DELVING_3338: &[ReadingEntry] = &[
 
 const READING_HASHCOVER: &[ReadingEntry] = &[
     ReadingEntry {
-        ref_num: 5,
+        ref_num: 6,
         title: "Hashcover: safeguarding Bitcoin from an ECC break",
         author: "James O'Beirne, Brandon Black, Jon Atack, Rijndael et al.",
         venue: "hashcover.org",
         date: "2026-12",
-        summary: "Primary specification and FAQ for the minimalist counter-proposal: BIP-360 P2MR plus BIP-363 SHRINCS while keeping secp256k1 directly, omitting both NIST P-521 and the consensus Tripwire to keep Soft Fork #1 narrow and opt-in.",
+        summary: "Primary specification and FAQ for the minimalist counter-proposal: BIP-360 P2MR plus BIP-363 SHRINCS while keeping standalone secp256k1 directly, omitting both NIST P-521 and any consensus Tripwire to keep Soft Fork #1 narrow and opt-in.",
         url: "https://hashcover.org/",
     },
     ReadingEntry {
-        ref_num: 6,
+        ref_num: 7,
         title: "Hashcover: safeguard ECC break with minimal change",
         author: "James O'Beirne (@jamesob)",
         venue: "Delving Bitcoin #3559",
         date: "2026-12-11",
-        summary: "Delving Bitcoin thread introducing Hashcover as a strict subset of Delving #3338, explaining why proponents omit P-521 and Tripwire. Also hosts Greg Maxwell's cross-cutting critique: rejecting a non-opt-in Tripwire and demanding hidden secp256k1 branches, while arguing P-521 (+ k1 hybrids) is essential for migration capacity and warning against inventing a new larger Koblitz curve.",
+        summary: "Delving Bitcoin thread introducing Hashcover as a minimal P2MR + SHRINCS soft fork. Also hosts Greg Maxwell's cross-cutting critique: rejecting a non-opt-in Tripwire and wanting standalone secp256k1 branches, while arguing P-521 (+ k1 hybrids) is essential for migration capacity and warning against inventing a new larger Koblitz curve.",
         url: "https://delvingbitcoin.org/t/hashcover-safeguard-ecc-break-with-mimimal-change/3559",
     },
     ReadingEntry {
-        ref_num: 7,
+        ref_num: 8,
         title: "Hashcover and beyond: a three-tier path with SHRINCS, bigger curves, and tripwires",
         author: "Brandon Black (@reardencode)",
         venue: "Delving Bitcoin #3567",
@@ -840,7 +856,7 @@ const READING_HASHCOVER: &[ReadingEntry] = &[
         url: "https://delvingbitcoin.org/t/hashcover-and-beyond-a-three-tier-path-with-shrincs-bigger-curves-and-tripwires/3567",
     },
     ReadingEntry {
-        ref_num: 8,
+        ref_num: 9,
         title: "Bitcoin Core prototype branch (p2mr-checkshrincs)",
         author: "bitcoin-hashcover contributors",
         venue: "GitHub · SHRINCSnet",
@@ -852,7 +868,7 @@ const READING_HASHCOVER: &[ReadingEntry] = &[
 
 const READING_FOUNDATIONS: &[ReadingEntry] = &[
     ReadingEntry {
-        ref_num: 9,
+        ref_num: 10,
         title: "Hash-based Signature Schemes for Bitcoin",
         author: "Mikhail Kudinov & Jonas Nick (Blockstream Research)",
         venue: "IACR ePrint 2025/2203",
@@ -861,7 +877,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         url: "https://eprint.iacr.org/2025/2203",
     },
     ReadingEntry {
-        ref_num: 10,
+        ref_num: 11,
         title: "SHRINCS: 324-byte stateful post-quantum signatures with static backups",
         author: "Jonas Nick (@jonasnick)",
         venue: "Delving Bitcoin #2158",
@@ -870,7 +886,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         url: "https://delvingbitcoin.org/t/shrincs-324-byte-stateful-post-quantum-signatures-with-static-backups/2158",
     },
     ReadingEntry {
-        ref_num: 11,
+        ref_num: 12,
         title: "BIP-363: SHRINCS Draft Specification (SHRINCS.md & bips#2407)",
         author: "conduition, Ethan Heilman, Mikhail Kudinov, Oleksandr Kurbatov, Jonas Nick, remix7531",
         venue: "GitHub · BIP-363 (bips PR #2407)",
@@ -879,7 +895,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         url: "https://github.com/SHRINCS/shrincs-bip/blob/main/SHRINCS.md",
     },
     ReadingEntry {
-        ref_num: 12,
+        ref_num: 13,
         title: "SHRINCS: subaccounts for stateful signatures after a seed restore",
         author: "Sjors Provoost (@sjors)",
         venue: "Delving Bitcoin #3666",
@@ -888,16 +904,16 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         url: "https://delvingbitcoin.org/t/shrincs-subaccounts-for-stateful-signatures-after-a-seed-restore/3666",
     },
     ReadingEntry {
-        ref_num: 13,
+        ref_num: 14,
         title: "CHECKSIGMUX: Multiple signature schemes via leaf version 0xc2",
         author: "conduition, Ethan Heilman, Mikhail Kudinov, notmike",
         venue: "GitHub · pqc-workgroup",
         date: "2026-12",
-        summary: "Draft Tapscript multiplexer (leaf version 0xc2) prefixing public keys with a 1-byte scheme flag and raising the stack element cap to 6,000 B, offering a scheme-agnostic alternative to adding SHRINCS-only opcodes inside 0xc0.",
+        summary: "Draft Tapscript multiplexer (leaf version 0xc2) prefixing public keys with a 1-byte scheme flag and raising the stack element cap to 6,000 B. Waystone directly adopts this key-prefix multiplexing pattern for its unified P2MR leaf type.",
         url: "https://github.com/pqc-workgroup/CHECKSIGMUX/blob/main/leaf-version-0xc2.mediawiki",
     },
     ReadingEntry {
-        ref_num: 14,
+        ref_num: 15,
         title: "BIP-360: Pay-to-Merkle-Root (P2MR)",
         author: "Hunter Beast, Ethan Heilman, Isabel Foxen Duke",
         venue: "bitcoin/bips",
@@ -906,7 +922,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         url: "https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki",
     },
     ReadingEntry {
-        ref_num: 15,
+        ref_num: 16,
         title: "BIP-361: Post-Quantum Migration & Legacy Signature Sunset",
         author: "Jameson Lopp, Christian Papathanasiou, Ian Smith, Joe Ross, Steve Vaile, Pierre-Luc Dallaire-Demers",
         venue: "bitcoin/bips",
@@ -915,7 +931,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         url: "https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki",
     },
     ReadingEntry {
-        ref_num: 16,
+        ref_num: 17,
         title: "FIPS 205: Stateless Hash-Based Digital Signature Standard (SLH-DSA)",
         author: "NIST CSRC",
         venue: "FIPS 205 Final",
@@ -927,7 +943,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
 
 const READING_CATALYST: &[ReadingEntry] = &[
     ReadingEntry {
-        ref_num: 17,
+        ref_num: 18,
         title: "Joint Statement on Recent Advances in Cryptographic and Cybersecurity Capabilities",
         author: "White House ONCD, NSA & CISA",
         venue: "cisa.gov",
@@ -936,7 +952,7 @@ const READING_CATALYST: &[ReadingEntry] = &[
         url: "https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities",
     },
     ReadingEntry {
-        ref_num: 18,
+        ref_num: 19,
         title: "Joint statement on transition to post-quantum cryptography",
         author: "Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI & Oracle",
         venue: "anthropic.com",
@@ -945,7 +961,7 @@ const READING_CATALYST: &[ReadingEntry] = &[
         url: "https://www.anthropic.com/news/joint-statement-post-quantum-cryptography",
     },
     ReadingEntry {
-        ref_num: 19,
+        ref_num: 20,
         title: "Joint statement on post-quantum signature prioritization",
         author: "Antoine Poinsot, Cory Fields, Greg Sanders, Jonas Nick, Matt Corallo, Michael Ford, Murch, Pieter Wuille & Tim Ruffing",
         venue: "Delving Bitcoin #3166",
@@ -954,7 +970,7 @@ const READING_CATALYST: &[ReadingEntry] = &[
         url: "https://delvingbitcoin.org/t/joint-statement-on-post-quantum-signature-prioritization/3166",
     },
     ReadingEntry {
-        ref_num: 20,
+        ref_num: 21,
         title: "Joint statement from Anthropic and OpenAI on recent advances in cryptography",
         author: "Anthropic & OpenAI",
         venue: "anthropic.com",
@@ -963,7 +979,7 @@ const READING_CATALYST: &[ReadingEntry] = &[
         url: "https://www.anthropic.com/news/joint-statement-cryptography",
     },
     ReadingEntry {
-        ref_num: 21,
+        ref_num: 22,
         title: "Elliptic Curve Discrete Logarithms in L[1/2] Time (Unreviewed AI Preprints)",
         author: "Kaiyi Zhang (Dec 15) & Eike Kiltz (Dec 16, hexagon:2612.03048v1)",
         venue: "Hexagon · 2612.02490v1",
@@ -972,8 +988,8 @@ const READING_CATALYST: &[ReadingEntry] = &[
         url: "https://hexagonmath.org/2612.02490v1",
     },
     ReadingEntry {
-        ref_num: 22,
-        title: "Elliptic Curve Discrete Logarithms in L[1/2, sqrt(6)] Time — and Why Bitcoin Is Still 100% Safe",
+        ref_num: 23,
+        title: "Elliptic Curve Discrete Logarithms in L[1/2, sqrt(6)] Time and Why Bitcoin Is Still 100% Safe",
         author: "Raullen Chai & Xinxin Fan",
         venue: "GitHub · Concrete Analysis",
         date: "2026-12-16",
@@ -983,7 +999,7 @@ const READING_CATALYST: &[ReadingEntry] = &[
 ];
 
 fn find_reading_entry(num: u8) -> Option<&'static ReadingEntry> {
-    READING_DELVING_3338
+    READING_WAYSTONE
         .iter()
         .chain(READING_HASHCOVER.iter())
         .chain(READING_FOUNDATIONS.iter())
@@ -1006,7 +1022,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
         "{} UTXOs ({:.1}% supply) · excl. reused addresses",
         exposed_utxos_m, exposed_pct
     );
-    let total_sources = READING_DELVING_3338.len()
+    let total_sources = READING_WAYSTONE.len()
         + READING_HASHCOVER.len()
         + READING_FOUNDATIONS.len()
         + READING_CATALYST.len();
@@ -1060,11 +1076,11 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
         <Title text="Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide | We Hodl BTC"/>
         <Meta
             name="description"
-            content="Interactive technical reference on Bitcoin post-quantum security: address-type key exposure, P2MR script trees, BIP-363 SHRINCS hybrid signatures, WOTS+C key-reuse simulator, BIP-141 block-space math, Delving #3338 vs. Hashcover comparison, and 22 primary reading links across perspectives."
+            content="Interactive technical reference on Bitcoin post-quantum security: address-type key exposure, P2MR script trees, BIP-363 SHRINCS hybrid signatures, WOTS+C key-reuse simulator, BIP-141 block-space math, Waystone (#3789) vs. Hashcover comparison, and 23 primary reading links across perspectives."
         />
         <crate::extras::schema::SocialMeta
             title="Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide | We Hodl BTC"
-            description="Interactive BIP-363 SHRINCS Merkle map, WOTS+C simulator, address-exposure checker, Delving #3338 vs. Hashcover comparison, and 22 primary sources."
+            description="Interactive BIP-363 SHRINCS Merkle map, WOTS+C simulator, address-exposure checker, Waystone (#3789) vs. Hashcover comparison, and 23 primary sources."
             url="https://www.wehodlbtc.com/observatory/learn/post-quantum"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/post-quantum"/>
@@ -1098,7 +1114,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <SpecStat
                         label="Active Proposals"
                         value="2 Designs".to_string()
-                        sub="Delving #3338 & Hashcover · BIP-363 Draft".to_string()
+                        sub="Waystone (#3789) & Hashcover · BIP-363 Draft".to_string()
                     />
                 </div>
 
@@ -1271,7 +1287,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     </h2>
                     <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         <strong class="text-white">"Bitcoin's cryptography is not broken today,"</strong>
-                        " no practical attack against secp256k1 exists, and no consensus upgrade is signaling on mainnet. Between November 30 and December 16, 2026, a sequence of AI-lab disclosures, U.S. government advisories, big-tech PQC pledges, and unreviewed theoretical cryptanalysis papers pushed Bitcoin protocol developers to formalize competing upgrade blueprints."
+                        " no practical attack against secp256k1 exists, and no consensus upgrade is signaling on mainnet. Between November 30 and December 17, 2026, a sequence of AI-lab disclosures, U.S. government advisories, big-tech PQC pledges, unreviewed theoretical cryptanalysis papers, and rapid community iteration shaped Bitcoin's competing upgrade blueprints into Waystone (Delving #3789) and Hashcover."
                     </p>
                 </div>
 
@@ -1312,15 +1328,15 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             </h3>
                             <p class="relative text-sm text-white/80 leading-relaxed">
                                 "On Dec 2, the White House (ONCD), NSA, and CISA noted no immediate, widespread threat while urging faster migration off legacy public-key crypto"
-                                <CiteRef num=17 on_jump=jump_to_ref/>
+                                <CiteRef num=18 on_jump=jump_to_ref/>
                                 ", backed by nine major tech firms pushing NIST "
                                 <TermTip label="PQC" tip="Post-Quantum Cryptography: encryption and signature algorithms designed to resist both classical computers and large quantum computers."/>
                                 " adoption"
-                                <CiteRef num=18 on_jump=jump_to_ref/>
-                                ". On Dec 3, nine Bitcoin developers elevated post-quantum signatures to top priority, targeting draft proposals by end of January 2027"
                                 <CiteRef num=19 on_jump=jump_to_ref/>
-                                ". On Dec 5, Anthropic and OpenAI confirmed unreleased models found weaknesses in some internet cryptography (not affecting NIST PQC) and pulled their own migrations to H1 2027."
+                                ". On Dec 3, nine Bitcoin developers elevated post-quantum signatures to top priority, targeting draft proposals by end of January 2027"
                                 <CiteRef num=20 on_jump=jump_to_ref/>
+                                ". On Dec 5, Anthropic and OpenAI confirmed unreleased models found weaknesses in some internet cryptography (not affecting NIST PQC) and pulled their own migrations to H1 2027."
+                                <CiteRef num=21 on_jump=jump_to_ref/>
                             </p>
                         </div>
 
@@ -1330,26 +1346,30 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     "3"
                                 </span>
                                 <span class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
-                                    "Dec 7 to 16, 2026"
+                                    "Dec 7 to 17, 2026"
                                 </span>
                             </div>
                             <h3 class="text-base font-semibold text-white">
-                                "Competing blueprints, BIP-363 & theoretical preprints"
+                                "Waystone, Hashcover, BIP-363 & theoretical preprints"
                             </h3>
                             <p class="relative text-sm text-white/80 leading-relaxed">
                                 "Because "
                                 <TermTip label="soft forks" tip="Backward-compatible Bitcoin consensus upgrades that tighten rules so existing nodes stay on the same chain without splitting the network." align_right=true/>
-                                " need multi-year review, ten devs published Delving #3338 on Dec 7 (P2MR + SHRINCS + P-521 + Tripwire)"
-                                <CiteRef num=1 on_jump=jump_to_ref/>
+                                " need multi-year review, ten devs published Delving #3338 on Dec 7"
+                                <CiteRef num=2 on_jump=jump_to_ref/>
                                 ", Hashcover launched on Dec 11 (minimalist P2MR + SHRINCS on secp256k1)"
-                                <CiteRef num=5 on_jump=jump_to_ref/>
                                 <CiteRef num=6 on_jump=jump_to_ref/>
-                                ", and SHRINCS was formally assigned draft BIP-363 on Dec 15"
-                                <CiteRef num=11 on_jump=jump_to_ref/>
-                                ". On Dec 15–16, unreviewed AI-assisted theoretical L[1/2] ECDLP preprints appeared"
-                                <CiteRef num=21 on_jump=jump_to_ref/>
-                                ", which concrete audits quickly showed remain astronomically impractical against secp256k1."
+                                <CiteRef num=7 on_jump=jump_to_ref/>
+                                ", and SHRINCS was assigned draft BIP-363 on Dec 15"
+                                <CiteRef num=12 on_jump=jump_to_ref/>
+                                ". On Dec 15–16, unreviewed AI-assisted L[1/2] ECDLP preprints appeared"
                                 <CiteRef num=22 on_jump=jump_to_ref/>
+                                " that concrete audits showed remain astronomically impractical against secp256k1"
+                                <CiteRef num=23 on_jump=jump_to_ref/>
+                                ". On Dec 17, Pieter Wuille published "
+                                <strong class="text-white">"Waystone (Delving #3789)"</strong>
+                                <CiteRef num=1 on_jump=jump_to_ref/>
+                                ", evolving #3338 by dropping Tripwire and unifying leaves around 6 prefixed key types."
                             </p>
                         </div>
                     </div>
@@ -1386,8 +1406,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             <p class="text-white/80">"Quantum-resistant signatures built solely from SHA-256 hashes. Combines a compact everyday fast path (548 B) with a seed-phrase-recovery backup (5,777 B) under one 48 B key."</p>
                         </div>
                         <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
-                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"P-521 & Tripwire"</p>
-                            <p class="text-white/80">"The two contested add-ons in Soft Fork #1: a larger 521-bit classical curve bridge for migration throughput, and a consensus disabling trigger intended to push wallets to build SHRINCS backups."</p>
+                            <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"P-521 & Standalone k1"</p>
+                            <p class="text-white/80">"The two live fault lines after Waystone dropped Tripwire on Dec 17: whether to add NIST P-521 Schnorr (66 B pk / 131 B sig) as a classical bridge, and whether bc1z... should allow standalone secp256k1 leaves."</p>
                         </div>
                     </div>
                 </div>
@@ -1422,7 +1442,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         >
                             <p class="font-mono text-xs text-[#f7931a]">"Part III · Topics 08 to 09"</p>
                             <p class="text-sm sm:text-[15px] font-semibold text-white group-hover:text-[#f7931a] transition-colors">"Self-Custody & Primary Sources \u{2192}"</p>
-                            <p class="text-[13.5px] text-white/75 leading-relaxed">"Review practical cold-storage habits today, open live node trackers, and inspect all 22 primary sources."</p>
+                            <p class="text-[13.5px] text-white/75 leading-relaxed">"Review practical cold-storage habits today, open live node trackers, and inspect all 23 primary sources."</p>
                         </button>
                     </div>
                 </div>
@@ -1462,7 +1482,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             " breaks elliptic-curve discrete logarithms (both "
                             <TermTip label="secp256k1" tip="Bitcoin's 256-bit elliptic curve used since 2009 for compact 64-byte Schnorr / ECDSA signatures and BIP-32 xpubs." mono=true/>
                             " and "
-                            <TermTip label="NIST P-521" tip="A larger 521-bit classical elliptic curve standardized by NIST. Keeps compact signatures (132 B) and xpubs, though still broken by a quantum computer."/>
+                            <TermTip label="NIST P-521" tip="A larger 521-bit classical elliptic curve standardized by NIST. Keeps compact Schnorr signatures (131 B) and adapted xpubs, though still broken by a quantum computer."/>
                             ") whenever a public key is visible. Coins face either "
                             <strong class="text-white">"long exposure"</strong>
                             " (pubkey sitting on chain while unspent) or "
@@ -1480,10 +1500,10 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </h3>
                         <p class="text-sm text-white/80 leading-relaxed">
                             "Why did a 521-bit elliptic curve (NIST P-521) appear in December 2026 when P-521 is also broken by quantum computers? Because AI-lab advisories and mid-December unreviewed AI-assisted theoretical L[1/2] ECDLP preprints"
-                            <CiteRef num=21 on_jump=jump_to_ref/>
-                            " — even though concrete overhead keeps them astronomically slower than Pollard's rho on 256-bit secp256k1"
                             <CiteRef num=22 on_jump=jump_to_ref/>
-                            " — prompted some developers to propose a larger classical bridge alongside hash-based signatures."
+                            " (even though concrete overhead keeps them astronomically slower than Pollard's rho on 256-bit secp256k1"
+                            <CiteRef num=23 on_jump=jump_to_ref/>
+                            ") prompted some developers to propose a larger classical bridge alongside hash-based signatures."
                         </p>
                     </div>
 
@@ -1522,10 +1542,10 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Both December 2026 upgrade designs agree on the outer container: a "
                         <strong class="text-white">"Pay-to-Merkle-Root (P2MR)"</strong>
-                        <CiteRef num=14 on_jump=jump_to_ref/>
+                        <CiteRef num=15 on_jump=jump_to_ref/>
                         " output ("
                         <code class="text-white font-mono text-[13px]">"bc1z..."</code>
-                        ") that commits to a SHA-256 Merkle tree of spending scripts without Taproot's exposed key-path spend. Where they split is what goes inside the leaves and whether consensus enforces a disabling trigger."
+                        ") that commits to a SHA-256 Merkle tree of spending scripts without Taproot's exposed key-path spend. After Waystone dropped Tripwire on Dec 17, the split centers on which key types live inside the script leaves (P-521 Schnorr + 6 explicit prefixed hybrids vs. standalone secp256k1 + OP_CHECKSHRINCS)."
                     </p>
                 </div>
 
@@ -1544,14 +1564,17 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         "04 · Proposal Showdown (December 2026)"
                     </p>
                     <h2 class="text-xl sm:text-2xl text-white font-semibold mb-2">
-                        "Delving #3338 vs. Hashcover vs. BIP-360 / BIP-361"
+                        "Waystone (#3789) vs. Hashcover vs. BIP-360 / BIP-361"
                     </h2>
                     <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
-                        "Both major December 2026 upgrade designs agree on hash-committed outputs (P2MR) and SHA-256 signatures (SHRINCS). The real disagreement sits on two concrete choices: whether to add NIST P-521 as a classical bridge, and whether to wire a consensus Tripwire into Soft Fork #1."
+                        "On Dec 17, the Delving #3338 authors published a revised design called "
+                        <strong class="text-white">"Waystone (Delving #3789)"</strong>
+                        <CiteRef num=1 on_jump=jump_to_ref/>
+                        ", dropping the mandatory Tripwire and forced SHRINCS backup leaf. Both Waystone and Hashcover now agree on opt-in BIP-360 P2MR outputs and BIP-363 SHRINCS signatures with no consensus disabling trigger. The remaining split sits on two concrete choices: whether to add NIST P-521 Schnorr (66 B pk / 131 B sig) as a classical bridge, and whether bc1z... should allow standalone secp256k1 leaves."
                     </p>
                 </div>
 
-                <PlainEnglishBox text="Everyone agrees on the sealed folder (P2MR) and the SHA-256 quantum backup (SHRINCS). The disagreement is over two extras in Soft Fork #1: Delving #3338 adds a bigger classical key (NIST P-521) for smaller transactions right away plus a consensus rule (Tripwire) to pressure wallets into shipping SHRINCS backups. Hashcover keeps Soft Fork #1 minimal with existing secp256k1 plus SHRINCS only, with no new curve and no disabling trigger."/>
+                <PlainEnglishBox text="Everyone now agrees on the sealed folder (P2MR), the SHA-256 quantum backup (SHRINCS), and leaving mandatory disabling triggers out of Soft Fork #1. The remaining disagreement is over two choices: Waystone adds a bigger classical key (NIST P-521 Schnorr) plus 6 explicit hybrid key types and excludes standalone secp256k1 so bc1z... always means protection beyond 256-bit ECC. Hashcover keeps Soft Fork #1 minimal with existing standalone secp256k1 plus SHRINCS only, preserving spend-time optionality with no new elliptic curve."/>
 
                 <p class="sm:hidden text-[11px] font-mono text-white/55 text-right -mb-3">
                     "Swipe table \u{2192}"
@@ -1562,7 +1585,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             <thead class="bg-[#081525] border-b border-white/10">
                                 <tr class="text-left text-white/70 text-xs font-mono uppercase tracking-wider">
                                     <th class="py-3 px-4">"Dimension"</th>
-                                    <th class="py-3 px-4 text-[#f7931a]">"Delving #3338"</th>
+                                    <th class="py-3 px-4 text-[#f7931a]">"Waystone (#3789)"</th>
                                     <th class="py-3 px-4 text-info-text">"Hashcover"</th>
                                     <th class="py-3 px-4">"BIP-360 (P2MR)"</th>
                                     <th class="py-3 px-4">"BIP-361 (Sunset)"</th>
@@ -1572,7 +1595,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                 {PROPOSAL_MATRIX.iter().map(|row| view! {
                                     <tr class="hover:bg-white/[0.03] transition-colors">
                                         <td class="py-3 px-4 font-semibold text-white/95 whitespace-nowrap">{row.dimension}</td>
-                                        <td class="py-3 px-4">{row.delving_3338}</td>
+                                        <td class="py-3 px-4">{row.waystone}</td>
                                         <td class="py-3 px-4">{row.hashcover}</td>
                                         <td class="py-3 px-4 text-white/75">{row.bip_360}</td>
                                         <td class="py-3 px-4 text-white/75">{row.bip_361}</td>
@@ -1590,33 +1613,34 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                 "Fault Line 01"
                             </p>
                             <h3 class="text-base font-semibold text-white">
-                                "Adding NIST P-521 vs. Staying on secp256k1"
+                                "Adding NIST P-521 Schnorr vs. Staying on secp256k1"
                             </h3>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/55 rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
-                                    "The Case for P-521 (Delving #3338 · Wuille, Maxwell, Poinsot, Ruffing et al.)"
+                                    "The Case for P-521 Schnorr (Waystone · Wuille, Maxwell, Poinsot, Ruffing et al.)"
                                 </p>
                                 <p class="relative text-white/80">
-                                    "Greg Maxwell and the Delving #3338 authors argue that stateful SHRINCS needs mature "
+                                    "Waystone selects secp521r1 (P-521) Schnorr (66 B pubkey / 131 B sig; skipping P-384 for wider margin and skipping ECDSA because custom BIP-32 derivation is needed anyway and Schnorr verifies faster)"
+                                    <CiteRef num=1 on_jump=jump_to_ref/>
+                                    ". Greg Maxwell and Waystone's authors argue that because stateful SHRINCS needs mature "
                                     <TermTip label="HSM" tip="Hardware Security Module: dedicated enterprise signing hardware used by exchanges and custodians to protect high-volume keys."/>
-                                    " and hardware-wallet support before it is safe for everyday high-volume use (such as exchanges), meaning early real-world SHRINCS adoption will lean heavily on "
+                                    " and hardware-wallet support first, early real-world SHRINCS adoption will lean heavily on "
                                     <strong class="text-white">"stateless SHRINCS (5,777 B)"</strong>
                                     ", roughly 29x larger than P-521 alone or "
                                     <strong class="text-white">"~20x larger than a P-521 + secp256k1 hybrid"</strong>
-                                    <CiteRef num=6 on_jump=jump_to_ref/>
-                                    ". Pieter Wuille framed Delving #3338 bluntly as a \"migration to secp521r1, with SHRINCS backups,\" noting that migrating under congestion without a compact bridge starves block space and prices out small UTXOs"
-                                    <CiteRef num=1 on_jump=jump_to_ref/>
-                                    <CiteRef num=3 on_jump=jump_to_ref/>
-                                    ". Users skeptical of a NIST-standardized curve can hybridize P-521 with secp256k1 (requiring an attacker to break both) while supporting adapted "
-                                    <TermTip label="BIP-32 HD xpubs" tip="Extended public keys that let watch-only wallets, exchanges, and merchant servers generate unlimited fresh receiving addresses without holding private keys. Because P-521 uses 66-byte scalars vs. BIP-32's 64-byte HMAC split, P-521 needs adapted BIP-32, Schnorr, and MuSig2 specs."/>
-                                    " (prototype libp521 specs already adapt BIP-32, Schnorr, and MuSig2 for P-521's 66-byte scalars"
+                                    <CiteRef num=7 on_jump=jump_to_ref/>
                                     <CiteRef num=4 on_jump=jump_to_ref/>
-                                    "). As a libsecp256k1 co-author, Maxwell also strongly advises against designing a new larger "
+                                    ". Explicit hybridized key types let users pair P-521 or SHRINCS with secp256k1 for additive security while having SHRINCS cover the P-521 signature to prevent malleability, and prototype libp521 specs already adapt "
+                                    <TermTip label="BIP-32 HD xpubs" tip="Extended public keys that let watch-only wallets, exchanges, and merchant servers generate unlimited fresh receiving addresses without holding private keys. Because P-521 uses 66-byte scalars vs. BIP-32's 64-byte HMAC split, P-521 needs adapted BIP-32, Schnorr, and MuSig2 specs."/>
+                                    ", Schnorr, and MuSig2"
+                                    <CiteRef num=5 on_jump=jump_to_ref/>
+                                    ". Proponents also point to recent research uncovering P-521's original parameter-generation seeds and Maxwell's warning against inventing a new larger "
                                     <TermTip label="Koblitz curve" tip="A special family of elliptic curves (like secp256k1) with extra algebraic symmetry that speeds up verification slightly (~20%) at the cost of extra structure."/>
-                                    ": k1 curves carry extra algebraic structure that provably weakens generic security for a small ~20% speedup, and inventing new curves before recent cryptanalytic advances are fully digested is not conservative and introduces patent/IPR risk."
-                                    <CiteRef num=6 on_jump=jump_to_ref/>
+                                    "."
+                                    <CiteRef num=1 on_jump=jump_to_ref/>
+                                    <CiteRef num=7 on_jump=jump_to_ref/>
                                 </p>
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-info/45 rounded-lg p-4 space-y-2">
@@ -1624,15 +1648,15 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     "The Case for Staying on secp256k1 (Hashcover · O'Beirne, Black, Atack, Rijndael)"
                                 </p>
                                 <p class="relative text-white/80">
-                                    "Hashcover's authors point out that P-521 is still vulnerable to quantum Shor's algorithm, meaning it adds permanent consensus complexity and a brand-new NIST curve for a temporary bridge without public evidence that secp256k1 is practically weakened"
-                                    <CiteRef num=5 on_jump=jump_to_ref/>
-                                    ". Staying on secp256k1 avoids adding a government-standardized NIST curve to consensus, keeps battle-tested "
+                                    "Hashcover's authors point out that P-521 is still vulnerable to quantum Shor's algorithm, meaning it adds permanent consensus complexity and a NIST curve for a temporary bridge without public evidence that secp256k1 is practically weakened"
+                                    <CiteRef num=6 on_jump=jump_to_ref/>
+                                    ". Staying on secp256k1 avoids adding a new curve to consensus, keeps battle-tested "
                                     <TermTip label="MuSig2" tip="Schnorr multisignature protocol that combines multiple signers into one single 64-byte signature, saving block space and improving privacy."/>
                                     ", "
                                     <TermTip label="FROST" tip="Flexible Round-Optimized Schnorr Threshold signatures: lets M-of-N signers (like 2-of-3) produce a single standard 64-byte signature." align_right=true/>
                                     ", and BIP-32 hardware wallets untouched today, and leaves room to evaluate whether a larger classical curve is ever needed later if real math demands one."
-                                    <CiteRef num=6 on_jump=jump_to_ref/>
                                     <CiteRef num=7 on_jump=jump_to_ref/>
+                                    <CiteRef num=8 on_jump=jump_to_ref/>
                                 </p>
                             </div>
                         </div>
@@ -1641,40 +1665,38 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="space-y-1">
                             <p class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
-                                "Fault Line 02"
+                                "Fault Line 02 · Post-Tripwire Debate"
                             </p>
                             <h3 class="text-base font-semibold text-white">
-                                "The Consensus Tripwire: Wallet Forcing Mechanism vs. Precedent Risk"
+                                "Excluding Standalone secp256k1 in bc1z... (After Dropping Tripwire)"
                             </h3>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-[#f7931a]/55 rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
-                                    "The Case for Tripwire (Pieter Wuille · Delving #3485)"
+                                    "Why Waystone Excludes Standalone secp256k1 (Delving #3789)"
                                 </p>
                                 <p class="relative text-white/80">
-                                    "In Delving Bitcoin #3485, Pieter Wuille clarified that the P-521 "
-                                    <TermTip label="NUMS-point Tripwire" tip="Nothing-Up-My-Sleeve key with no known private key: if anyone ever signs with it, that mathematically proves the curve is broken and disables ECC leaves."/>
-                                    " is "
-                                    <strong class="text-white">"not meant to be an active security kill-switch against an attacker"</strong>
-                                    <CiteRef num=2 on_jump=jump_to_ref/>
-                                    ". Its real purpose is incentive alignment: without a day-one consensus expectation that ECC leaves can be disabled, wallet developers may ship ECC-only P2MR outputs and skip building and testing SHRINCS backup leaves until an emergency hits, turning any future ECC-disabling soft fork into a confiscatory fight. Delving #3338 explicitly scopes this to new outputs only and takes no stance on freezing legacy coins."
+                                    "After strong pushback on Delving #3485"
+                                    <CiteRef num=3 on_jump=jump_to_ref/>
+                                    ", Waystone dropped the mandatory P-521 "
+                                    <TermTip label="Tripwire" tip="Earlier #3338 rule tied to a Nothing-Up-My-Sleeve key that would disable ECC leaves if broken. Dropped in Waystone; opt-in variants like a separate leaf, Miner Lockdown, or SCRAM remain possible future work."/>
+                                    " and forced SHRINCS backup leaf entirely so the core upgrade can reach consensus. To ensure adoption still reduces reliance on 256-bit ECC, Waystone excludes standalone secp256k1 (allowing k1 only when hybridized with P-521 or SHRINCS), so any "
+                                    <code class="text-white font-mono text-xs">"bc1z..."</code>
+                                    " address unambiguously signals protection beyond standalone secp256k1 on chain."
                                     <CiteRef num=1 on_jump=jump_to_ref/>
-                                    <CiteRef num=2 on_jump=jump_to_ref/>
                                 </p>
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-info/45 rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-info-text text-xs uppercase tracking-wider">
-                                    "The Case Against a Mandatory Tripwire (Hashcover · Maxwell · Towns)"
+                                    "The Case for Standalone secp256k1 Optionality (Hashcover · Black · Critics)"
                                 </p>
                                 <p class="text-white/80">
-                                    "Opponents span both sides of the P-521 debate. Hashcover's authors and Greg Maxwell warn that a non-opt-in consensus Tripwire blurs into freeze/burn politics"
-                                    <CiteRef num=5 on_jump=jump_to_ref/>
-                                    <CiteRef num=15 on_jump=jump_to_ref/>
-                                    ", delays shipping a secure option, and attempts anti-footgunning at the consensus layer when wallet safety belongs at the application layer. Anthony Towns similarly pushed back that Tripwire solves a future soft-fork politics problem rather than directly protecting user coins"
-                                    <CiteRef num=2 on_jump=jump_to_ref/>
-                                    ". Maxwell also stresses keeping secp256k1 usable in a hidden branch so small UTXOs are not lost to migration fee spikes before attacks are material, noting any user wanting a tripwire could use an opt-in key flag bit instead."
-                                    <CiteRef num=6 on_jump=jump_to_ref/>
+                                    "Critics welcoming the Tripwire removal argue that banning standalone secp256k1 removes spend-time optionality: in a multi-leaf P2MR tree (e.g., hidden secp256k1 leaf + hidden P-521 or SHRINCS leaf), SHA-256 hides unspent pubkeys so wallets can spend cheaply with secp256k1 today and switch to SHRINCS or P-521 at spend time if k1 ever weakens, provided keys are never reused or leaked"
+                                    <CiteRef num=1 on_jump=jump_to_ref/>
+                                    <CiteRef num=7 on_jump=jump_to_ref/>
+                                    ". Others note that without a forced SHRINCS leaf, bc1z... under Waystone signals post-256-bit ECC rather than guaranteed quantum resistance, and that a wallet could still emulate standalone k1 using a publicly known dummy P-521 key."
+                                    <CiteRef num=1 on_jump=jump_to_ref/>
                                 </p>
                             </div>
                         </div>
@@ -1683,38 +1705,38 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="space-y-1">
                             <p class="text-xs font-mono uppercase tracking-wider text-white/65">
-                                "Design Spectrum · Not a Binary Split"
+                                "Design Spectrum · Converging After Dec 17"
                             </p>
                             <h3 class="text-base font-semibold text-white">
-                                "The Two Fault Lines Are Independent"
+                                "Three Active Stances After Waystone Dropped Tripwire"
                             </h3>
                         </div>
                         <p class="text-sm text-white/80 leading-relaxed">
-                            "Because P-521 and Tripwire solve different problems, developers do not fall neatly into two camps. Three distinct design stances are active in the December 2026 threads:"
+                            "Dropping the mandatory Tripwire narrowed the gap considerably. Three distinct stances remain active across the December 2026 threads:"
                         </p>
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm leading-relaxed">
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
                                 <p class="font-semibold text-[#f7931a]">
-                                    "Delving #3338"
+                                    "Waystone (Delving #3789)"
                                     <CiteRef num=1 on_jump=jump_to_ref/>
-                                    <CiteRef num=2 on_jump=jump_to_ref/>
                                 </p>
-                                <p class="text-white/80">"P2MR + SHRINCS + P-521 (optional + k1) + mandatory Tripwire on ECC leaves."</p>
+                                <p class="text-white/80">"P2MR + 1 prefixed leaf + P-521 Schnorr + SHRINCS + explicit hybrids (+ optional k1). No standalone k1 and no Tripwire."</p>
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
                                 <p class="font-semibold text-white">
-                                    "Middle Ground (e.g. Greg Maxwell)"
-                                    <CiteRef num=6 on_jump=jump_to_ref/>
+                                    "Waystone + Standalone k1"
+                                    <CiteRef num=1 on_jump=jump_to_ref/>
+                                    <CiteRef num=7 on_jump=jump_to_ref/>
                                 </p>
-                                <p class="text-white/80">"P2MR + SHRINCS + optional P-521 (+ k1 hybrid) + hidden k1 branch, with no mandatory Tripwire (opt-in flag bit at most)."</p>
+                                <p class="text-white/80">"Keep P-521 Schnorr and SHRINCS in P2MR with no Tripwire, but allow standalone secp256k1 leaves (e.g., 3 plain key types or a separate bc1k prefix) for spend-time optionality."</p>
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
                                 <p class="font-semibold text-info-text">
                                     "Hashcover"
-                                    <CiteRef num=5 on_jump=jump_to_ref/>
-                                    <CiteRef num=8 on_jump=jump_to_ref/>
+                                    <CiteRef num=6 on_jump=jump_to_ref/>
+                                    <CiteRef num=9 on_jump=jump_to_ref/>
                                 </p>
-                                <p class="text-white/80">"P2MR + SHRINCS + existing secp256k1 only. No P-521 and no Tripwire in Soft Fork #1."</p>
+                                <p class="text-white/80">"P2MR + SHRINCS + standalone secp256k1 only. No P-521 and no Tripwire in Soft Fork #1."</p>
                             </div>
                         </div>
                     </div>
@@ -1755,13 +1777,13 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         <strong class="text-white">"stateless"</strong>
                         " schemes (like "
                         <TermTip label="FIPS 205 SLH-DSA" tip="NIST's standardized Stateless Hash-Based Digital Signature Algorithm (derived from SPHINCS+): pure SHA-256 signatures needing zero state tracking."/>
-                        <CiteRef num=16 on_jump=jump_to_ref/>
+                        <CiteRef num=17 on_jump=jump_to_ref/>
                         ") need zero state tracking but swell to ~5.8 to 8 KB per signature. "
                         <strong class="text-white">"SHRINCS"</strong>
                         " (Shrunken SPHINCS, assigned draft BIP-363, designed by Jonas Nick, Mikhail Kudinov et al."
-                        <CiteRef num=9 on_jump=jump_to_ref/>
                         <CiteRef num=10 on_jump=jump_to_ref/>
                         <CiteRef num=11 on_jump=jump_to_ref/>
+                        <CiteRef num=12 on_jump=jump_to_ref/>
                         ") combines both worlds under one 48-byte public key ("
                         <TermTip label="pk_seed" tip="Public 16-byte salt unique to this key, mixed into every SHA-256 hash so attackers cannot crack millions of users' keys in parallel." mono=true/>
                         <span class="font-mono text-[13px] text-white/60">" || "</span>
@@ -1793,8 +1815,8 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         "Every leaf in SHRINCS's stateful checkbook is a "
                         <strong class="text-white">"Winternitz One-Time Signature with Constant-Sum grinding (WOTS+C)"</strong>
-                        <CiteRef num=9 on_jump=jump_to_ref/>
-                        <CiteRef num=11 on_jump=jump_to_ref/>
+                        <CiteRef num=10 on_jump=jump_to_ref/>
+                        <CiteRef num=12 on_jump=jump_to_ref/>
                         ". Start with the 2-ladder walkthrough in Step 1, then switch to Step 2 to test the live 32-chain simulator."
                     </p>
                 </div>
@@ -1818,13 +1840,13 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         "Raw byte counts only tell half the story on Bitcoin. Because "
                         <TermTip label="SegWit" tip="Segregated Witness (BIP-141): moves transaction signatures into a separate witness section priced at 1/4 the block-space weight of normal bytes."/>
                         " (including SegWit v2 / BIP-360 P2MR"
-                        <CiteRef num=14 on_jump=jump_to_ref/>
+                        <CiteRef num=15 on_jump=jump_to_ref/>
                         ") places signatures in witness data, every witness byte costs "
                         <TermTip label="1 weight unit (0.25 vB)" tip="A Bitcoin block holds 4,000,000 weight units (1,000,000 virtual bytes). Normal bytes cost 4 WU each; witness bytes cost 1 WU (0.25 vB)."/>
                         " rather than 4 weight units. Compare both raw size and real block capacity below to see why stateful SHRINCS"
-                        <CiteRef num=11 on_jump=jump_to_ref/>
+                        <CiteRef num=12 on_jump=jump_to_ref/>
                         " is practical for normal spends while stateless fallback drives the P-521 migration-speed debate."
-                        <CiteRef num=6 on_jump=jump_to_ref/>
+                        <CiteRef num=7 on_jump=jump_to_ref/>
                     </p>
                 </div>
 
@@ -1854,7 +1876,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
                         <p class="text-base font-semibold text-white">"1. No emergency action today"</p>
                         <p class="relative text-white/80 leading-relaxed">
-                            "Neither Delving #3338 nor Hashcover is activated or signaling on mainnet (no "
+                            "Neither Waystone nor Hashcover is activated or signaling on mainnet (no "
                             <TermTip label="BIP-9 activation bit" tip="A signaling bit miners set in Bitcoin block headers to show readiness before a consensus soft fork can lock in and activate."/>
                             " is assigned). Any service claiming you must rush-migrate your bitcoin to a proprietary wallet today is selling hype, not security."
                         </p>
@@ -1925,7 +1947,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         "Read Both Sides Directly"
                     </h2>
                     <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
-                        "This debate is actively evolving as cryptographers and Bitcoin protocol developers publish new analysis. This library organizes primary threads, specifications, papers, and catalyst statements by perspective so you can evaluate the arguments firsthand. Every numbered citation badge ([1] to [22]) in this guide links here."
+                        "This debate is actively evolving as cryptographers and Bitcoin protocol developers publish new analysis. This library organizes primary threads, specifications, papers, and catalyst statements by perspective so you can evaluate the arguments firsthand. Every numbered citation badge ([1] to [23]) in this guide links here."
                     </p>
                 </div>
 
@@ -1967,22 +1989,22 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     })
                 }}
 
-                // Two-column perspective split: Delving #3338 vs. Hashcover
+                // Two-column perspective split: Waystone (#3789) vs. Hashcover
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                             <div>
-                                <span class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">"Perspective A · [1] to [4]"</span>
+                                <span class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">"Perspective A · [1] to [5]"</span>
                                 <h3 class="text-base font-semibold text-white mt-0.5">
-                                    "Delving #3338 (P2MR + SHRINCS + P-521 + Tripwire)"
+                                    "Waystone (#3789, evolved from #3338)"
                                 </h3>
                             </div>
                             <span class="text-xs font-mono text-white/65">
-                                {format!("{} sources", READING_DELVING_3338.len())}
+                                {format!("{} sources", READING_WAYSTONE.len())}
                             </span>
                         </div>
                         <div class="space-y-3">
-                            {READING_DELVING_3338.iter().map(|entry| view! {
+                            {READING_WAYSTONE.iter().map(|entry| view! {
                                 <ReadingCard entry=entry accent="text-white/65" highlighted_ref=highlighted_ref/>
                             }).collect_view()}
                         </div>
@@ -1991,7 +2013,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                             <div>
-                                <span class="text-xs font-mono uppercase tracking-wider text-info-text">"Perspective B · [5] to [8]"</span>
+                                <span class="text-xs font-mono uppercase tracking-wider text-info-text">"Perspective B · [6] to [9]"</span>
                                 <h3 class="text-base font-semibold text-white mt-0.5">
                                     "Hashcover & Cross-Cutting Critiques"
                                 </h3>
@@ -2012,7 +2034,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                     <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                         <div>
-                            <span class="text-xs font-mono uppercase tracking-wider text-white/60">"Shared Foundations · [9] to [16]"</span>
+                            <span class="text-xs font-mono uppercase tracking-wider text-white/60">"Shared Foundations · [10] to [17]"</span>
                             <h3 class="text-base font-semibold text-white mt-0.5">
                                 "BIP-363 SHRINCS, Script Integration, Wallet Recovery & Standards"
                             </h3>
@@ -2032,7 +2054,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                     <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
                         <div>
-                            <span class="text-xs font-mono uppercase tracking-wider text-white/60">"Nov-Dec 2026 Catalyst & Cryptanalysis · [17] to [22]"</span>
+                            <span class="text-xs font-mono uppercase tracking-wider text-white/60">"Nov-Dec 2026 Catalyst & Cryptanalysis · [18] to [23]"</span>
                             <h3 class="text-base font-semibold text-white mt-0.5">
                                 "Joint Statements, Developer Commitments & L[1/2] Audits"
                             </h3>
@@ -2293,12 +2315,12 @@ fn AddressExposureChecker() -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
-// Interactive Component 2: P2MR Script-Tree Compare (Delving #3338 vs Hashcover)
+// Interactive Component 2: P2MR Script-Tree Compare (Waystone #3789 vs Hashcover)
 // ---------------------------------------------------------------------------
 
 #[component]
 fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
-    let (arch, set_arch) = signal(ProposalArch::Hashcover);
+    let (arch, set_arch) = signal(ProposalArch::Waystone);
 
     view! {
         <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
@@ -2307,6 +2329,19 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                     "Toggle between the two December 2026 P2MR script-tree designs:"
                 </p>
                 <div class="grid grid-cols-2 sm:inline-flex gap-1 p-1 rounded-xl bg-[#081525] border border-white/10 w-full sm:w-auto" role="tablist" aria-label="P2MR design comparison">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected=move || if arch.get() == ProposalArch::Waystone { "true" } else { "false" }
+                        on:click=move |_| set_arch.set(ProposalArch::Waystone)
+                        class=move || if arch.get() == ProposalArch::Waystone {
+                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-center bg-[#f7931a] text-[#091829] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                        } else {
+                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-center text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
+                        }
+                    >
+                        "Waystone (#3789)"
+                    </button>
                     <button
                         type="button"
                         role="tab"
@@ -2319,19 +2354,6 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                         }
                     >
                         "Hashcover"
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected=move || if arch.get() == ProposalArch::Delving3338 { "true" } else { "false" }
-                        on:click=move |_| set_arch.set(ProposalArch::Delving3338)
-                        class=move || if arch.get() == ProposalArch::Delving3338 {
-                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-center bg-[#f7931a] text-[#091829] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                        } else {
-                            "px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-center text-white/75 hover:bg-white/[0.06] hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                        }
-                    >
-                        "Delving #3338"
                     </button>
                 </div>
             </div>
@@ -2358,7 +2380,7 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                             </svg>
                         </div>
                     }.into_any(),
-                    ProposalArch::Delving3338 => view! {
+                    ProposalArch::Waystone => view! {
                         <div>
                             <div class="sm:hidden mx-auto w-px h-5 bg-slate-400/45" aria-hidden="true"></div>
                             <svg class="hidden sm:block w-full max-w-2xl mx-auto h-7" viewBox="0 0 400 28" preserveAspectRatio="none" aria-hidden="true">
@@ -2405,61 +2427,63 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                                         "<32 B k1_pk> OP_CHECKSIG"
                                     </div>
                                     <p class="text-[13px] text-white/80 leading-relaxed">
-                                        "Keeps secp256k1 directly for MuSig2, FROST, and BIP-32 HD wallets. Wallets choose any single leaf or OR-branch mix (e.g., k1 everyday + SHRINCS backup)."
+                                        "Keeps standalone secp256k1 directly for MuSig2, FROST, and BIP-32 HD wallets. Wallets choose any single leaf or OR-branch mix (e.g., hidden k1 everyday + hidden SHRINCS backup)."
                                     </p>
                                 </div>
                             </div>
                             <div class="relative max-w-4xl mx-auto bg-[#0d2137]/80 border border-white/10 border-l-2 border-l-info/50 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
-                                <strong class="text-white">"Single leaf version (0xc0), zero consensus mandates: "</strong>
+                                <strong class="text-white">"Single leaf version (0xc0), standalone secp256k1 allowed: "</strong>
                                 "Hashcover adds OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY, and OP_CHECKSHRINCSADD directly to "
                                 <TermTip label="BIP-342 Tapscript" tip="Bitcoin's Taproot scripting engine (leaf version 0xc0). Placing SHRINCS opcodes directly inside 0xc0 lets wallets mix secp256k1 and SHRINCS in one script."/>
-                                " (raising the 520 B element limit to 6,000 B only in scripts using them). No P-521, no new leaf version, and no Tripwire — though an alternative draft, CHECKSIGMUX, proposes a scheme-agnostic leaf version 0xc2 using a 1-byte pubkey flag"
-                                <CiteRef num=13 on_jump=on_jump/>
-                                ". Pairing a fresh "
+                                " (raising the 520 B element limit to 6,000 B only in scripts using them). No P-521, no new leaf version, and no Tripwire (though CHECKSIGMUX separately proposes key-prefix multiplexing in leaf 0xc2"
+                                <CiteRef num=14 on_jump=on_jump/>
+                                "). Pairing a fresh "
                                 <TermTip label="BIP-32 xpub" tip="Extended public key that lets a watch-only wallet or merchant server generate unlimited fresh addresses offline without private keys."/>
-                                " secp256k1 leaf with a static SHRINCS backup leaf also lets watch-only wallets derive unlimited unique bc1z... addresses offline."
+                                " secp256k1 leaf with a static SHRINCS backup leaf lets watch-only wallets derive unlimited unique bc1z... addresses offline while preserving spend-time optionality."
                             </div>
                         </div>
                     }.into_any(),
-                    ProposalArch::Delving3338 => view! {
+                    ProposalArch::Waystone => view! {
                         <div class="space-y-3">
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-4xl mx-auto">
                                 <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-semibold text-white">"Leaf Version A: PQC Leaf"</span>
-                                        <span class="text-xs font-mono text-info-text">"Permanent"</span>
+                                        <span class="text-sm font-semibold text-white">"Step 1: Base Key Choice (Pick One)"</span>
+                                        <span class="text-xs font-mono text-[#f7931a]">"1 Unified Leaf Type"</span>
                                     </div>
                                     <div class="bg-[#081525] border border-white/10 rounded-lg p-2.5 space-y-1 font-mono text-[12px] text-white/90">
-                                        <p>"1. SHRINCS  (pure SHA-256)"</p>
-                                        <p>"2. SHRINCS + P-521  (hybrid)"</p>
-                                        <p>"3. SHRINCS + P-521 + secp256k1  (triple hybrid)"</p>
+                                        <p>"1. secp521r1  (P-521 Schnorr · 66 B pk / 131 B sig)"</p>
+                                        <p>"2. SHRINCS  (BIP-363 · 48 B pk / 548 B or 5,777 B)"</p>
+                                        <p>"3. secp521r1 + SHRINCS  (non-malleable hybrid)"</p>
                                     </div>
                                     <p class="text-[13.5px] text-white/80 leading-relaxed">
-                                        "Three allowed signature modes inside the PQC leaf version. Hybrids guard against early stateful SHRINCS wallet bugs while remaining permanently spendable if ECC leaves are later disabled."
+                                        "Waystone replaces #3338's two leaf versions with one BIP-342-like leaf using a CHECKSIGMUX-style key prefix byte"
+                                        <CiteRef num=1 on_jump=on_jump/>
+                                        <CiteRef num=14 on_jump=on_jump/>
+                                        ". In the explicit P-521 + SHRINCS hybrid, the SHRINCS signature also covers the P-521 signature to prevent malleability."
                                     </p>
                                 </div>
                                 <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="text-sm font-semibold text-white">"Leaf Version B: ECC Leaf"</span>
-                                        <span class="text-xs font-mono text-[#f7931a]">"Transitional"</span>
+                                        <span class="text-sm font-semibold text-white">"Step 2: Optional + secp256k1"</span>
+                                        <span class="text-xs font-mono text-info-text">"6 Total Key Types"</span>
                                     </div>
                                     <div class="bg-[#081525] border border-white/10 rounded-lg p-2.5 space-y-1 font-mono text-[12px] text-white/90">
-                                        <p>"1. P-521  (132 B sig, BIP-32 HD)"</p>
-                                        <p>"2. P-521 + secp256k1  (classical hybrid)"</p>
-                                        <p class="text-alert-text">"x  No standalone secp256k1-only leaf"</p>
+                                        <p>"4. secp521r1 + secp256k1  (BIP-340 additive)"</p>
+                                        <p>"5. SHRINCS + secp256k1  (BIP-340 additive)"</p>
+                                        <p>"6. secp521r1 + SHRINCS + secp256k1  (triple)"</p>
+                                        <p class="text-alert-text">"x  No standalone secp256k1 · No ECDSA"</p>
                                     </div>
                                     <p class="text-[13.5px] text-white/80 leading-relaxed">
-                                        "Separated into its own leaf version so a future soft fork (or Tripwire) can disable ECC-only spends cleanly at the leaf level without touching PQC leaves."
+                                        "Each key inside any leaf chooses independently from the 6 prefixed types; for any hybrid key, every component signature must verify."
                                     </p>
                                 </div>
                             </div>
                             <div class="relative max-w-4xl mx-auto bg-[#0d2137]/80 border border-white/10 border-l-2 border-l-[#f7931a]/60 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
-                                <strong class="text-white">"How wallets combine them (and why Tripwire exists): "</strong>
-                                "Because an unspent P2MR output is only a 32-byte Merkle root, consensus cannot inspect which leaves a wallet puts inside at creation. Pairing a fresh "
+                                <strong class="text-white">"Tripwire dropped, standalone secp256k1 excluded: "</strong>
+                                "Unlike earlier Delving #3338, Waystone drops the consensus Tripwire and does not require a SHRINCS backup leaf (deferring opt-in disabling such as a separate leaf, Miner Lockdown, or SCRAM to potential future work). Wallets can still pair a fresh "
                                 <TermTip label="BIP-32 xpub" tip="Extended public key that lets a watch-only wallet or merchant server generate unlimited fresh addresses offline without private keys."/>
-                                " P-521 leaf (for compact everyday spends and watch-only address derivation) with a PQC leaf (for permanent backup) keeps every bc1z... address unique. The P-521 "
-                                <TermTip label="NUMS-point Tripwire" tip="A consensus rule tied to an unspendable Nothing-Up-My-Sleeve key: publishing a valid signature for it proves P-521 is broken and disables Leaf Version B."/>
-                                " establishes a day-one expectation that Leaf Version B can be disabled, pressuring wallets to always include a tested Leaf Version A backup."
+                                " P-521 leaf with a SHRINCS backup leaf, while excluding standalone secp256k1 keeps bc1z... meaning \"protected beyond 256-bit ECC\" on chain."
                             </div>
                         </div>
                     }.into_any(),
@@ -3255,7 +3279,7 @@ fn FootprintAndBlockSpace() -> impl IntoView {
                     </h4>
                     <p class="text-sm text-white/80 leading-relaxed">
                         <strong class="text-white">"One sleek mathematical lock"</strong>
-                        " you can sign with a billion times without wearing it out: tiny 64 to 132 B signatures and native BIP-32 xpubs, but a quantum computer running Shor's algorithm can derive the private key directly from an exposed public key."
+                        " you can sign with a billion times without wearing it out: tiny 64 to 131 B signatures and BIP-32 xpubs, but a quantum computer running Shor's algorithm can derive the private key directly from an exposed public key."
                     </p>
                 </div>
                 <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 sm:p-5 space-y-2">
@@ -3303,51 +3327,51 @@ const SCENARIOS: &[ScenarioSpec] = &[
         id: FutureScenario::StatusQuo,
         label: "1. No ECC Break (10+ Years)",
         premise: "Neither classical cryptanalysis nor quantum hardware breaks 256-bit secp256k1 over the next decade.",
-        delving_outcome: "If nothing breaks, Bitcoin still pays the full upfront cost: a heavier soft fork, permanent NIST P-521 and Tripwire rules in consensus, full wallet and hardware-signer upgrades, and larger everyday witnesses (~59.5 vB vs. ~16.5 vB Taproot key-path). In return, migrated users are already off 256-bit curves and SHRINCS backups have been tested in production well ahead of any future shock.",
-        delving_tag: "Higher upfront cost",
-        hashcover_outcome: "If nothing breaks, everyday spends stay on secp256k1 (64 B Schnorr), keeping MuSig2, FROST, and existing BIP-32 hardware signers untouched while opt-in SHRINCS leaves sit quietly ready inside P2MR trees. The downside is that without urgency, many wallets may defer building and battle-testing SHRINCS until much later.",
+        delving_outcome: "If nothing breaks, Bitcoin still pays the upfront cost of adding NIST P-521 Schnorr and 6 prefixed key types to consensus, upgrading wallet and hardware signers, and spending larger everyday witnesses (~59 vB vs. ~16.5 vB Taproot key-path). Without Tripwire, consensus avoids disabling politics, and migrated users are already off standalone 256-bit curves.",
+        delving_tag: "Higher upfront lift",
+        hashcover_outcome: "If nothing breaks, everyday spends stay on standalone secp256k1 (64 B Schnorr), keeping MuSig2, FROST, and existing BIP-32 hardware signers untouched while opt-in SHRINCS leaves sit quietly ready inside P2MR trees. The downside is that without urgency, many wallets may defer building and battle-testing SHRINCS until much later.",
         hashcover_tag: "Minimal disruption",
-        core_tradeoff: "Paying permanent engineering and consensus complexity up front for early migration readiness (Delving #3338) vs. keeping today's lean secp256k1 stack intact while accepting slower voluntary SHRINCS adoption (Hashcover).",
+        core_tradeoff: "Paying engineering and consensus complexity up front to move wallets off standalone 256-bit ECC early (Waystone) vs. keeping today's lean secp256k1 stack intact while relying on voluntary SHRINCS adoption (Hashcover).",
     },
     ScenarioSpec {
         id: FutureScenario::Classical256,
         label: "2. Classical / AI Weakens 256-Bit ECC",
         premise: "A non-quantum mathematical or AI-assisted attack weakens 256-bit curves (secp256k1) while 521-bit curves (P-521) remain secure.",
-        delving_outcome: "Outputs already on P-521 (or P-521 + SHRINCS) keep transacting normally at 132 B sig (~59.5 vB discounted witness per input under BIP-141 SegWit v2) with native BIP-32 HD xpubs. Remaining secp256k1 coins can migrate into P-521 without hitting a ~14x to 24x stateless-SHRINCS throughput wall, though users staying on P-521 still rely on a classical NIST curve until SHRINCS matures.",
+        delving_outcome: "Outputs already on P-521 Schnorr (or P-521 + SHRINCS) keep transacting normally at 131 B sig (~59 vB discounted witness per input under BIP-141 SegWit v2) with adapted BIP-32 HD xpubs. Remaining secp256k1 coins can migrate into P-521 without hitting a ~14x to 24x stateless-SHRINCS throughput wall, though users staying on P-521 alone still rely on a classical NIST curve.",
         delving_tag: "Compact classical bridge",
-        hashcover_outcome: "Users must abandon secp256k1 leaves and spend via SHRINCS (548 B sig / ~159 vB discounted witness if wallet state is intact, or 5,777 B sig / ~1,467 vB discounted witness stateless fallback after seed restore). During a mass rush, blocks saturate quickly and small UTXOs get priced out by fee spikes unless the network rushes a second soft fork to add a larger classical curve under crisis conditions.",
+        hashcover_outcome: "Users whose secp256k1 keys stayed hidden behind P2MR can switch to their pre-committed SHRINCS leaf (548 B sig / ~159 vB discounted witness if wallet state is intact, or 5,777 B sig / ~1,467 vB stateless fallback). During a mass rush, blocks saturate quickly and small UTXOs get priced out by fee spikes unless Bitcoin deploys a larger classical curve under crisis conditions.",
         hashcover_tag: "Heavy witness fallback",
-        core_tradeoff: "Having a compact classical escape hatch pre-deployed before a 256-bit break (Delving #3338) vs. keeping consensus free of a NIST curve unless hard mathematical evidence proves it is needed (Hashcover).",
+        core_tradeoff: "Having a compact P-521 classical escape hatch pre-deployed before a 256-bit break (Waystone) vs. keeping consensus free of a NIST curve unless hard mathematical evidence proves it is needed (Hashcover).",
     },
     ScenarioSpec {
         id: FutureScenario::WalletInertia,
         label: "3. Wallets Ship ECC-Only & Skip SHRINCS",
-        premise: "Wallet vendors adopt the new bc1z... format but defer building and testing stateful SHRINCS backup leaves to save engineering effort, and an ECC break later hits.",
-        delving_outcome: "The day-one P-521 Tripwire makes ECC-only P2MR outputs visibly unsafe to ship, raising the odds that wallets build and test SHRINCS backups before any crisis. If some vendors still ignore that expectation and the Tripwire actually activates, any ECC-only outputs become unspendable unless rescued by a contentious exception, illustrating both the forcing effect and the precedent risk critics warn about.",
-        delving_tag: "Forcing rule vs. lockout risk",
-        hashcover_outcome: "With no consensus forcing rule, vendors can ship secp256k1-only P2MR outputs and postpone stateful SHRINCS engineering indefinitely. If an ECC break then arrives while most wallets still lack tested SHRINCS leaves, users are caught unprotected and any emergency ECC-disabling soft fork turns into a confiscatory fight over unready funds.",
-        hashcover_tag: "Unreadiness risk",
-        core_tradeoff: "Using a consensus forcing rule to reduce the chance of unprepared wallets (at the cost of Tripwire precedent and lockout risk) vs. keeping consensus strictly opt-in (at the cost of relying on voluntary wallet readiness before an emergency).",
+        premise: "Wallet vendors adopt the new bc1z... format but defer building and testing stateful SHRINCS backup leaves to save engineering effort, and a quantum or broader ECC break later hits.",
+        delving_outcome: "Because Waystone dropped the mandatory Tripwire and forced SHRINCS leaf, wallets can ship P-521-only bc1z... outputs without a SHRINCS fallback. That moves users off 256-bit secp256k1 quickly, but relies on user and market demand (or a later opt-in disabling leaf like Miner Lockdown / SCRAM) rather than consensus rules to ensure SHRINCS backups are actually built.",
+        delving_tag: "Post-256b, optional PQ",
+        hashcover_outcome: "With no consensus forcing rule and standalone secp256k1 allowed, vendors can ship secp256k1-only P2MR outputs and postpone stateful SHRINCS engineering indefinitely. If an ECC break then arrives while most wallets still lack tested SHRINCS leaves, unready coins face the exact same migration crunch.",
+        hashcover_tag: "Voluntary readiness",
+        core_tradeoff: "After Waystone dropped Tripwire, both proposals rely on wallet demand rather than consensus coercion for SHRINCS backups; Waystone guarantees bc1z... moves beyond standalone 256-bit ECC, while Hashcover relies on voluntary adoption for both.",
     },
     ScenarioSpec {
         id: FutureScenario::QuantumCrqc,
         label: "4. Quantum Computer Breaks All ECC",
         premise: "A cryptographically relevant quantum computer (CRQC) running Shor's algorithm breaks both secp256k1 and NIST P-521 alike.",
-        delving_outcome: "P-521 breaks alongside secp256k1 and its leaves must be disabled (via Tripwire / soft fork). Every output that already includes a tested SHRINCS leaf survives and spends purely on SHA-256 (548 B stateful / 5,777 B stateless), while unused P-521 verification code remains in consensus permanently and unmigrated legacy coins still face a separate crisis.",
+        delving_outcome: "P-521 breaks alongside secp256k1. Every output that already includes a hidden, tested SHRINCS leaf spends purely on SHA-256 (548 B stateful / 5,777 B stateless) without revealing its P-521 key, while P-521 verification code remains in consensus permanently and P-521-only or legacy outputs still face a separate crisis.",
         delving_tag: "Converges on SHRINCS",
-        hashcover_outcome: "secp256k1 leaves are abandoned and every output with a tested SHRINCS leaf survives on the exact same SHA-256 fallback (548 B stateful / 5,777 B stateless), with zero unused NIST curve code left in consensus. Unmigrated legacy coins face the exact same separate crisis as under Delving #3338.",
+        hashcover_outcome: "secp256k1 leaves are abandoned and every output with a hidden, tested SHRINCS leaf survives on the exact same SHA-256 fallback (548 B stateful / 5,777 B stateless), with zero unused NIST curve code left in consensus. Legacy and single-leaf ECC coins face the exact same separate crisis as under Waystone.",
         hashcover_tag: "Converges on SHRINCS",
-        core_tradeoff: "Both designs reach the exact same SHA-256 end-state for migrated coins and leave the legacy-coin question unresolved; the difference is whether Bitcoin carried P-521 and Tripwire during the transition and how widely wallets deployed SHRINCS beforehand.",
+        core_tradeoff: "Both designs reach the exact same SHA-256 end-state for migrated coins with SHRINCS leaves and leave the legacy-coin question unresolved; the difference is whether Bitcoin carried P-521 during the transition and how widely wallets deployed SHRINCS beforehand.",
     },
     ScenarioSpec {
         id: FutureScenario::ContentiousSplit,
         label: "5. Activation Deadlock or Chain Split",
         premise: "Both proposals are designed as backward-compatible soft forks, yet a bitter consensus fight or rushed activation can still trigger multi-year deadlock or a contentious chain split between miners, nodes, exchanges, and users.",
-        delving_outcome: "Bundles P2MR + SHRINCS + P-521 + Tripwire into one upgrade. Supporters argue settling the full transition once avoids a second rushed fight during a crisis; critics argue the wider scope and mandatory Tripwire sharply raise the risk of deadlock or a fractured chain. If a split occurs and the majority-hashrate chain adopts a flawed or rejected change, the damage to Bitcoin's credibility, liquidity, and monetary network effect hurts the entire ecosystem even if the minority chain is technically right.",
-        delving_tag: "Higher consensus bar",
-        hashcover_outcome: "Scopes Soft Fork #1 strictly to opt-in P2MR + SHRINCS with no new curve and no disabling trigger. Supporters argue the smallest viable subset maximizes rough consensus and keeps Bitcoin united on one chain; critics warn an under-scoped first fork could force an emergency Soft Fork #2 under crisis pressure, carrying its own split risk. Either way, reaching broad agreement and avoiding a chain split matters as much as the cryptography itself.",
-        hashcover_tag: "Narrower soft-fork scope",
-        core_tradeoff: "Minimizing split risk on Soft Fork #1 via a minimal opt-in subset (Hashcover) vs. settling the full migration architecture in one activation (Delving #3338), knowing that a chain split damages Bitcoin regardless of which side wins majority hashrate.",
+        delving_outcome: "Dropping Tripwire removed the single biggest consensus blocker from earlier #3338. Remaining friction centers on adding P-521 Schnorr, 6 explicit hybrid key types, and banning standalone secp256k1 inside bc1z.... Supporters argue this compromise already captures broad consensus; critics argue allowing standalone k1 (or dropping P-521) would unite the remaining holdouts.",
+        delving_tag: "Compromise scope",
+        hashcover_outcome: "Scopes Soft Fork #1 strictly to opt-in P2MR + SHRINCS with standalone secp256k1, no new curve, and no disabling trigger. Supporters argue the smallest viable subset maximizes rough consensus and keeps Bitcoin united on one chain; critics warn an under-scoped first fork could force an emergency Soft Fork #2 under crisis pressure, carrying its own split risk.",
+        hashcover_tag: "Narrowest soft-fork scope",
+        core_tradeoff: "Minimizing Soft Fork #1 surface area to maximize rough consensus (Hashcover) vs. shipping P-521 + SHRINCS together now that Tripwire is dropped (Waystone), knowing that a chain split damages Bitcoin regardless of which side wins majority hashrate.",
     },
 ];
 
@@ -3413,7 +3437,7 @@ fn ProposalScenarioStressTest() -> impl IntoView {
                             <div class="bg-[#0a1a2e]/90 border border-white/10 border-l-2 border-l-[#f7931a]/55 rounded-lg p-4 space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                     <span class="font-semibold text-[#f7931a] text-xs uppercase tracking-wider">
-                                        "Delving #3338 (P-521 + Tripwire)"
+                                        "Waystone (#3789 · P-521 + SHRINCS)"
                                     </span>
                                     <span class="text-xs font-mono px-2 py-0.5 rounded-md bg-white/[0.05] text-white/75 border border-white/12">
                                         {spec.delving_tag}
@@ -3570,7 +3594,7 @@ fn ShrincsTopicTabs(
                                         " (HKDF-SHA256) to deterministically derive each address's 48-byte SHRINCS keypair ("
                                         <code class="font-mono text-xs text-white/90">"pk_seed || sl_root || sf_root"</code>
                                         "). After a restore, draft wallet proposals (such as Sjors Provoost's random hardened subaccounts backed up via a masked 12-byte OP_RETURN"
-                                        <CiteRef num=12 on_jump=on_jump/>
+                                        <CiteRef num=13 on_jump=on_jump/>
                                         ") let the new device sign statelessly only for older coins while resuming compact 548 B stateful spends for new funds on the same seed."
                                     </p>
                                 </div>
@@ -3956,7 +3980,7 @@ mod tests {
         let schnorr_1 = estimate_tx_vbytes(1, 2, 66);
         assert!((schnorr_1 - 154.0).abs() < 1e-9);
 
-        let p521_1 = estimate_tx_vbytes(1, 2, 238);
+        let p521_1 = estimate_tx_vbytes(1, 2, 237);
         let fast_1 = estimate_tx_vbytes(1, 2, 637);
         let stateless_1 = estimate_tx_vbytes(1, 2, 5866);
 
@@ -3964,7 +3988,7 @@ mod tests {
         assert!(p521_1 < fast_1);
         assert!(fast_1 < stateless_1);
 
-        let days_p521 = estimate_days_for_10m_utxos(10, 1, 238);
+        let days_p521 = estimate_days_for_10m_utxos(10, 1, 237);
         let days_stateless = estimate_days_for_10m_utxos(10, 1, 5866);
         assert!(
             days_stateless / days_p521 > 12.0,
@@ -3987,11 +4011,15 @@ mod tests {
 
     #[test]
     fn reading_references_are_contiguous_and_resolvable() {
-        let total = READING_DELVING_3338.len()
+        let total = READING_WAYSTONE.len()
             + READING_HASHCOVER.len()
             + READING_FOUNDATIONS.len()
             + READING_CATALYST.len();
-        assert_eq!(total, 22);
+        assert_eq!(total, 23);
+        assert!(find_reading_entry(1)
+            .expect("Waystone entry [1] must exist")
+            .url
+            .contains("3789"));
         for n in 1..=(total as u8) {
             let entry = find_reading_entry(n)
                 .unwrap_or_else(|| panic!("missing reading entry [{n}]"));
