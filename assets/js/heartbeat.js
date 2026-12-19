@@ -48,8 +48,12 @@ window.initHeartbeat = function(canvasId) {
         canvas.style.height = '100%';
         canvas.style.display = 'block';
     }
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
     var rect = (container || canvas).getBoundingClientRect();
+    // Preserve native 3x pixel sharpness on compact mobile screens (e.g. 390px
+    // phones stay <= 1,170px wide at 3x), while capping wide desktop canvases at 2x
+    // to keep GPU fill-rate fast on 4K displays.
+    var maxDpr = rect.width <= 640 ? 3 : 2;
+    var dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
 
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
@@ -268,7 +272,8 @@ window.initHeartbeat = function(canvasId) {
             if (!s) return;
             var r = (container || canvas).getBoundingClientRect();
             if (r.width <= 0 || r.height <= 0) return;
-            var curDpr = Math.min(window.devicePixelRatio || 1, 2);
+            var maxCurDpr = r.width <= 640 ? 3 : 2;
+            var curDpr = Math.min(window.devicePixelRatio || 1, maxCurDpr);
             var prevW = s.width;
             canvas.width = Math.max(1, Math.round(r.width * curDpr));
             canvas.height = Math.max(1, Math.round(r.height * curDpr));

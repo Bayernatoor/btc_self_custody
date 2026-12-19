@@ -1936,29 +1936,30 @@ var LOD_MIN_BLIPS_DESKTOP = 120000;
 var LOD_MIN_BLIPS_MOBILE = 45000;
 
 // Smooth brick-separation & luminance-compensation constants across zoom.
-// When zoomed out (colStep <= 2.6px), bricks pack edge-to-edge (100% pixel fill);
-// as zoom increases past 0.52x -> 1.20x, dark mortar seams open smoothly and fill
-// alpha rises in lockstep so perceived wall brightness never snaps or darkens.
+// When zoomed way out (colStep <= 1.8px / zoom <= 0.36x), bricks pack edge-to-edge
+// (100% pixel fill); as zoom increases from 0.36x -> 0.72x (colStep 1.8px -> 3.6px),
+// dark mortar seams open smoothly and fill alpha rises in lockstep so perceived wall
+// brightness never snaps while bricks stay crisp and fully separated from 0.72x+.
 var SEAMLESS_SETTLED_ALPHA = 0.74;
 var SEPARATED_SETTLED_ALPHA = 0.96;
 
 function brickSeparationFactor(zoom) {
     var colStep = 5 * zoom;
-    if (colStep <= 2.6) return 0;
-    if (colStep >= 6.0) return 1;
-    var u = (colStep - 2.6) / 3.4;
+    if (colStep <= 1.8) return 0;
+    if (colStep >= 3.6) return 1;
+    var u = (colStep - 1.8) / 1.8;
     return u * u * (3 - 2 * u);
 }
 
-// Smooth per-axis brick inset (zero step threshold at minDim = 3.2 and shared
-// identically across zoom <= 4 batched and zoom > 4 detailed renderers).
+// Smooth per-axis brick inset (zero step threshold and shared identically across
+// zoom <= 4 batched and zoom > 4 detailed renderers).
 // Note: bw = 4 * zoom already leaves a 1 * zoom horizontal gutter inside each
 // 5 * zoom column, so hGap only adds extra breathing room once bricks exceed 8px wide.
 function computeBrickGaps(bw, bh, sepT) {
     var hGap = (bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0) * sepT;
-    var rawVGap = Math.min(Math.max(bh * 0.085, 0.32), 0.95);
-    if (bh < 3.5) {
-        rawVGap *= bh > 2.0 ? (bh - 2.0) / 1.5 : 0;
+    var rawVGap = Math.min(Math.max(bh * 0.095, 0.34), 0.95);
+    if (bh < 2.6) {
+        rawVGap *= bh > 1.5 ? (bh - 1.5) / 1.1 : 0;
     }
     return { h: hGap, v: rawVGap * sepT };
 }
@@ -2369,8 +2370,8 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     var absCount = 0;
     var overpayThresh = (seg.x_end === null) ? overpayThreshold(_hb.nextBlockFee) : Infinity;
 
-    // Smoothly transition from seamless packed columns (zoom <= 0.52x) to crisp
-    // separated bricks (zoom >= 1.20x) with luminance-compensated fill alpha so
+    // Smoothly transition from seamless packed columns (zoom <= 0.36x) to crisp
+    // separated bricks (zoom >= 0.72x) with luminance-compensated fill alpha so
     // zooming in (including the first-load intro) has zero brightness/color snaps.
     var colStep = 5 * zoom;
     var sepT = brickSeparationFactor(zoom);
