@@ -1009,11 +1009,20 @@ export function computeLiveAdvanceRate(_hb, liveSeg) {
     var qSize = (_hb._txBatchQueue && typeof _hb._txBatchQueue.size === 'number') ? _hb._txBatchQueue.size : 0;
     var fillRatio = Math.min(1, Math.max(avgTipH / 65, qSize > 0 ? Math.min(1, qSize / 16) : 0));
     // Above the 65px snapshot-parity target (or >16 queued txs), smoothly ramp
-    // up to 2.0x (10.0 px/s) so bursts visibly surge taller and speed up the
-    // sweep head without backing up or teleporting virtualX.
+    // up to 2.0x (10.0 px/s) for normal bursts; if a heavy live flood (>80 queued
+    // txs, e.g. 50-100+ tx/s) outruns 2.0x, smoothly accelerate forward momentum
+    // up to 7.0x (35.0 px/s) so the live head keeps pace without discrete jumps.
     var tipOver = avgTipH > 65 ? Math.min(1.0, (avgTipH - 65) / 75) : 0;
     var tipBoost = 1.52 * (0.40 * tipOver + 0.60 * tipOver * tipOver);
-    var queueBoost = qSize > 16 ? 1.52 * Math.min(1.0, (qSize - 16) / 64) : 0;
+    var isRevealOrTrickle = !!_hb._reveal || ((_hb._postRevealTrickleUntil || 0) > (Date.now() / 1000));
+    var queueBoost = 0;
+    if (qSize > 16) {
+        if (qSize <= 80 || isRevealOrTrickle) {
+            queueBoost = 1.52 * Math.min(1.0, (qSize - 16) / 64);
+        } else {
+            queueBoost = 1.52 + 5.0 * Math.min(1.0, (qSize - 80) / 320);
+        }
+    }
     var burstBoost = Math.max(tipBoost, queueBoost);
     return FLATLINE_PX_PER_SEC * (0.20 + 0.28 * fillRatio + burstBoost);
 }

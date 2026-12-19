@@ -4592,8 +4592,34 @@
         tip.id = 'btc-tooltip';
         document.body.appendChild(tip);
 
-        var isMobile = 'ontouchstart' in window;
+        var isMobile = ('ontouchstart' in window)
+            || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
         var activeEl = null;
+        var lastTouchTs = 0;
+        var touchStartX = 0;
+        var touchStartY = 0;
+        var touchMoved = false;
+        var touchDownEl = null;
+
+        function isInteractiveEl(el) {
+            if (!el) return false;
+            var tag = el.tagName;
+            if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+                return true;
+            }
+            var role = el.getAttribute ? el.getAttribute('role') : null;
+            return role === 'button' || role === 'link' || role === 'tab' || role === 'switch';
+        }
+
+        function isRecentTouch(e) {
+            if (e && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return true;
+            return lastTouchTs > 0 && (Date.now() - lastTouchTs) < 800;
+        }
+
+        function isKeyboardFocus(el) {
+            if (!el || typeof el.matches !== 'function') return true;
+            try { return el.matches(':focus-visible'); } catch (_) { return true; }
+        }
 
         function renderTooltipText(raw) {
             tip.textContent = '';
@@ -4679,6 +4705,7 @@
         }
 
         document.addEventListener('mouseenter', function(e) {
+            if (isRecentTouch(e)) return;
             if (activeEl && !activeEl.isConnected) hide();
             var el = findTip(e);
             if (el) show(el);
@@ -4690,6 +4717,7 @@
         }, true);
 
         document.addEventListener('pointermove', function(e) {
+            if (e && e.pointerType === 'touch') return;
             if (!activeEl) return;
             if (!activeEl.isConnected) { hide(); return; }
             if (e.target && e.target.closest && !e.target.closest('[data-tip]:not([data-tip=""])')) {
@@ -4698,8 +4726,11 @@
         }, { passive: true });
 
         document.addEventListener('focusin', function(e) {
+            if (isRecentTouch(e)) return;
             var el = findTip(e);
-            if (el) show(el);
+            if (!el) return;
+            if (isInteractiveEl(el) && !isKeyboardFocus(el)) return;
+            show(el);
         }, true);
 
         document.addEventListener('focusout', function(e) {
@@ -4711,24 +4742,77 @@
             if (e && e.key === 'Escape' && activeEl) hide();
         }, true);
 
-        // Mobile: tap to show on informational elements (skip interactive buttons/links
-        // so tapping a Fee Band spotlight or Copy button doesn't also pop a bottom toast)
+        // Mobile touch handling: never pop tooltips on touchstart (which misfires
+        // when swiping/scrolling) and never pop tooltips on interactive buttons/links
+        // (X-Ray, Next Block, Fee Bands, Copy, etc.); only toggle informational
+        // read-only badges on a deliberate stationary tap (<10px movement).
         if (isMobile) {
             document.addEventListener('touchstart', function(e) {
-                var el = findTip(e);
-                if (el && el.tagName !== 'BUTTON' && el.tagName !== 'A') {
-                    if (activeEl === el) { hide(); return; }
-                    show(el);
+                lastTouchTs = Date.now();
+                if (e.touches && e.touches.length === 1) {
+                    touchStartX = e.touches[0].clientX;
+                    touchStartY = e.touches[0].clientY;
+                    touchMoved = false;
+                    touchDownEl = findTip(e);
                 } else {
+                    touchMoved = true;
+                    touchDownEl = null;
+                }
+                if (activeEl && touchDownEl !== activeEl) {
                     hide();
                 }
             }, { passive: true });
+
+            document.addEventListener('touchmove', function(e) {
+                lastTouchTs = Date.now();
+                if (e.touches && e.touches.length === 1) {
+                    if (Math.abs(e.touches[0].clientX - touchStartX) > 10
+                        || Math.abs(e.touches[0].clientY - touchStartY) > 10) {
+                        touchMoved = true;
+                        touchDownEl = null;
+                        if (activeEl) hide();
+                    }
+                } else {
+                    touchMoved = true;
+                    touchDownEl = null;
+                    if (activeEl) hide();
+                }
+            }, { passive: true });
+
+            document.addEventListener('touchend', function(e) {
+                lastTouchTs = Date.now();
+                var el = touchDownEl;
+                var moved = touchMoved;
+                touchDownEl = null;
+                touchMoved = false;
+                if (moved || !el || !e.changedTouches || e.changedTouches.length !== 1) return;
+                var dx = Math.abs(e.changedTouches[0].clientX - touchStartX);
+                var dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
+                if (dx > 10 || dy > 10) return;
+                if (isInteractiveEl(el)) {
+                    hide();
+                    return;
+                }
+                if (activeEl === el) { hide(); return; }
+                show(el);
+            }, { passive: true });
+
+            document.addEventListener('touchcancel', function() {
+                lastTouchTs = Date.now();
+                touchDownEl = null;
+                touchMoved = true;
+                if (activeEl) hide();
+            }, { passive: true });
         }
 
-        // After any click, hide if the hovered element was removed (e.g. closing a
-        // panel/modal) or refresh its text if `data-tip` changed (e.g. toggling spotlight).
-        document.addEventListener('click', function() {
+        // After any click, hide if triggered by touch on an interactive control,
+        // hide if the hovered element was removed, or refresh its text on desktop.
+        document.addEventListener('click', function(e) {
             if (!activeEl) return;
+            if (isRecentTouch(e) && isInteractiveEl(activeEl)) {
+                hide();
+                return;
+            }
             setTimeout(function() {
                 if (!activeEl) return;
                 if (!activeEl.isConnected) { hide(); return; }
@@ -4745,6 +4829,10 @@
         // Reposition or hide on any scroll (capture: true catches inner scrollable panels)
         document.addEventListener('scroll', function() {
             if (!activeEl) return;
+            if (window.innerWidth <= 640 || (lastTouchTs > 0 && (Date.now() - lastTouchTs) < 1000)) {
+                hide();
+                return;
+            }
             if (!activeEl.isConnected) { hide(); return; }
             var r = activeEl.getBoundingClientRect();
             if (r.bottom < 0 || r.top > window.innerHeight || (r.width === 0 && r.height === 0)) {

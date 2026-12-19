@@ -932,6 +932,11 @@ export function setupInputHandlers(canvas) {
             _hb._gestureWasPinch = true; // don't fire a tap when fingers lift
             _hb.isDragging = false;
             _hb._touchLocked = 'pinch';
+            _hb._touchMaxTravel = 999;
+            _hb.hoveredBlock = null;
+            _hb.hoveredPendingBlock = null;
+            _hb.hoveredBlip = null;
+            _hb.hoveredFlatline = null;
             _hb._pinchStartDist = touchDistance(e.touches[0], e.touches[1]);
             _hb._pinchStartZoom = _hb.zoom;
             var rect = canvas.getBoundingClientRect();
@@ -944,6 +949,7 @@ export function setupInputHandlers(canvas) {
             _hb._gestureWasPinch = false; // a fresh single-finger touch can be a tap
             _hb.isDragging = false;
             _hb._touchLocked = null; // null = undecided, 'h' = horizontal, 'v' = vertical
+            _hb._touchMaxTravel = 0;
             _hb._touchStartX = e.touches[0].clientX;
             _hb._touchStartY = e.touches[0].clientY;
             _hb.dragStartX = e.touches[0].clientX;
@@ -980,15 +986,21 @@ export function setupInputHandlers(canvas) {
             clampViewOffsetY(_hb);
             _hb.autoFollow = false;
         } else if (e.touches.length === 1) {
+            var tdx = Math.abs(e.touches[0].clientX - _hb._touchStartX);
+            var tdy = Math.abs(e.touches[0].clientY - _hb._touchStartY);
+            var travel = Math.max(tdx, tdy);
+            if (travel > (_hb._touchMaxTravel || 0)) _hb._touchMaxTravel = travel;
             // Decide direction on first significant move
             if (!_hb._touchLocked) {
-                var tdx = Math.abs(e.touches[0].clientX - _hb._touchStartX);
-                var tdy = Math.abs(e.touches[0].clientY - _hb._touchStartY);
                 if (tdx + tdy < 8) return; // too small to decide
                 _hb._touchLocked = tdx > tdy ? 'h' : 'v';
                 if (_hb._touchLocked === 'h') {
                     _hb.isDragging = true;
                     _hb.autoFollow = false;
+                    _hb.hoveredBlock = null;
+                    _hb.hoveredPendingBlock = null;
+                    _hb.hoveredBlip = null;
+                    _hb.hoveredFlatline = null;
                 }
             }
             if (_hb._touchLocked === 'v') return; // let browser handle vertical scroll
@@ -1048,18 +1060,15 @@ export function setupInputHandlers(canvas) {
             }
         }
 
-        // Tap detection: a single-finger touch that barely moved. Runs regardless of
-        // whether it locked into a drag: a real finger tap always has micro-jitter,
-        // which used to lock 'h'/'v' and skip tap handling entirely (so a tap either
-        // did nothing or fell through to the synthetic click against stale state).
-        // Skip if this gesture was ever a pinch: lifting the last finger of a pinch
-        // fires a 1-touch touchend with a stale _touchStartX that would false-tap.
-        if (!_hb._gestureWasPinch && e.changedTouches && e.changedTouches.length === 1) {
+        // Tap detection: only fire on a clean stationary single-finger tap
+        // (never after a pinch, horizontal pan drag, or swipe that drifted >= 10px).
+        if (!_hb._gestureWasPinch && !wasDragging && (_hb._touchMaxTravel || 0) < 10
+            && e.changedTouches && e.changedTouches.length === 1) {
             var rect = canvas.getBoundingClientRect();
             var ex = e.changedTouches[0].clientX, ey = e.changedTouches[0].clientY;
             var movedX = Math.abs(ex - (_hb._touchStartX != null ? _hb._touchStartX : ex));
             var movedY = Math.abs(ey - (_hb._touchStartY != null ? _hb._touchStartY : ey));
-            if (movedX < 12 && movedY < 12) {
+            if (movedX < 10 && movedY < 10) {
                 handleCanvasTap(ex - rect.left, ey - rect.top);
                 _hb._touchTapped = true; // suppress the synthetic click that follows
             }

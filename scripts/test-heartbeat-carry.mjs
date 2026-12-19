@@ -5277,6 +5277,85 @@ runScenario('42. Crisp integer physical-pixel pitch snapping, zero-Moire settled
     }
 });
 
+runScenario('43. High-throughput 55 tx/s mobile momentum (zero virtualX hitching) and swipe-safe touch tooltips', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 43a. Sustained 55 tx/s burst on compact mobile viewport (height=380):
+    //      forward momentum smoothly exceeds 2.0x (10 px/s) without a single
+    //      discrete +5px virtualX teleport, drains cleanly, and stays chronological.
+    {
+        const s = resetState({
+            virtualX: 400, zoom: 1.6, width: 390, height: 380, dpr: 3,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 60,
+            _lastRawFrameDt: 0.016,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const ids = [];
+        const dt = 1 / 60;
+        let smoothed = 0;
+        let peakRate = 0;
+        let maxFrameJump = 0;
+        let emitted = 0;
+        for (let f = 0; f < 60 * 10; f++) {
+            // Stream 55 tx/s for the first 6 seconds (330 txs), then let tail drain
+            if (f < 360) {
+                const targetEmitted = Math.floor(((f + 1) / 60) * 55);
+                while (emitted < targetEmitted) {
+                    const id = txid(430000 + emitted);
+                    ids.push(id);
+                    sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: id, first_seen: nowSec }));
+                    sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [id, nowSec, 300, 220, 50000, 0, '', 0] }));
+                    emitted++;
+                }
+            }
+            const targetRate = render.computeLiveAdvanceRate(s, seg);
+            if (targetRate > peakRate) peakRate = targetRate;
+            smoothed = smoothed > 0 ? (smoothed + (targetRate - smoothed) * Math.min(1, dt * 2.5)) : targetRate;
+            const vxBefore = s.virtualX;
+            s.virtualX += dt * smoothed;
+            sse.flushTxBatch();
+            const delta = s.virtualX - vxBefore;
+            if (delta > maxFrameJump) maxFrameJump = delta;
+        }
+        assert(s._txBatchQueue.size === 0, `43a: 55 tx/s burst failed to drain (${s._txBatchQueue.size} left)`);
+        assert(peakRate > 10.0, `43a: expected smooth momentum acceleration > 10 px/s during 55 tx/s burst, got peakRate=${peakRate.toFixed(2)}`);
+        assert(maxFrameJump < 0.75, `43a: detected discrete virtualX hitch/teleport during 55 tx/s burst! maxFrameJump=${maxFrameJump.toFixed(2)}px`);
+        for (let i = 1; i < ids.length; i++) {
+            const pB = seg._blipsByTxid.get(ids[i - 1]);
+            const cB = seg._blipsByTxid.get(ids[i]);
+            assert(pB && cB && (pB.gridX < cB.gridX || (pB.gridX === cB.gridX && pB.stackY < cB.stackY)),
+                `43a: chronological order broken at ${i - 1}->${i}`);
+        }
+    }
+
+    // 43b. Mobile canvas swipe clears active hover tooltips and never fires tap on touchend
+    //      even if the finger drifts >= 12px and returns near its start point.
+    {
+        const s = resetState({
+            virtualX: 400, zoom: 1.6, width: 390, height: 380, dpr: 3,
+        });
+        const listeners = {};
+        const fakeCanvas = {
+            style: {},
+            addEventListener(evt, fn) { listeners[evt] = fn; },
+            removeEventListener() {},
+            getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 380 }),
+        };
+        interaction.setupInputHandlers(fakeCanvas);
+        const dummyBlk = { type: 'block', height: 980850, x_start: 100, x_end: 176.5 };
+        s.hoveredBlock = dummyBlk;
+
+        listeners.touchstart({ touches: [{ clientX: 200, clientY: 200 }] });
+        listeners.touchmove({ preventDefault: () => {}, touches: [{ clientX: 220, clientY: 200 }] });
+        assert(s.hoveredBlock === null, '43b: committing horizontal touch swipe must immediately clear hoveredBlock');
+        // Slide finger back near start before releasing -> maxTravel >= 20 must still suppress tap
+        listeners.touchmove({ preventDefault: () => {}, touches: [{ clientX: 202, clientY: 200 }] });
+        listeners.touchend({ touches: [], changedTouches: [{ clientX: 202, clientY: 200 }] });
+        assert(s._touchTapped === false, '43b: returning finger after >=10px swipe must NOT trigger handleCanvasTap');
+    }
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

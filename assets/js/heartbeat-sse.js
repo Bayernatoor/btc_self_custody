@@ -3977,9 +3977,9 @@ export function flushTxBatch(nowMsOverride) {
             liveSoftMax = Math.min(liveSoftMax, 130);
             liveHardMax = Math.min(liveHardMax, 155);
         }
-        if (!revealTrickle && !stripNarrow && _hb._txBatchQueue.size >= 160) {
+        if (!revealTrickle && !stripNarrow && _hb._txBatchQueue.size >= 1200) {
             isLiveFloodExtend = true;
-            maxDrain = Math.min(20, _hb._txBatchQueue.size);
+            maxDrain = Math.min(32, _hb._txBatchQueue.size);
         } else {
             var curHeadH = (liveSeg._colHeights && liveSeg._colHeights[headGridX]) || 0;
             var curHeadCap = Math.min(liveSoftMax, organicColCap(headGridX, liveSoftMax));
