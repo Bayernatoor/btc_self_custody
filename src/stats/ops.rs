@@ -281,6 +281,7 @@ struct OpsSnapshot {
     heartbeat_members: usize,
     heartbeat_seq: u64,
     heartbeat_last_tx_age_secs: Option<u64>,
+    heartbeat_projection: super::block_template::ProjectionOpsSummary,
     rbf_tracker_entries: usize,
     template_registry_entries: usize,
     peel_tracker_entries: usize,
@@ -410,6 +411,7 @@ async fn collect_ops_snapshot(state: &SharedStatsState) -> OpsSnapshot {
         .collect();
 
     let hb = state.heartbeat_store.health_summary();
+    let heartbeat_projection = state.heartbeat_store.projection_ops_summary();
     let heartbeat_coverage_score = match hb.coverage {
         "complete" => 1.0,
         "partial" => 0.5,
@@ -464,6 +466,7 @@ async fn collect_ops_snapshot(state: &SharedStatsState) -> OpsSnapshot {
         heartbeat_members: hb.member_count,
         heartbeat_seq: hb.seq,
         heartbeat_last_tx_age_secs: hb.last_tx_age_secs,
+        heartbeat_projection,
         rbf_tracker_entries,
         template_registry_entries,
         peel_tracker_entries,
@@ -672,6 +675,61 @@ fn render_prometheus_metrics(s: &OpsSnapshot) -> String {
             "# TYPE wehodlbtc_heartbeat_last_tx_age_seconds gauge"
         );
         let _ = writeln!(out, "wehodlbtc_heartbeat_last_tx_age_seconds {age}");
+    }
+
+    let proj = &s.heartbeat_projection;
+    let _ = writeln!(out, "# HELP wehodlbtc_heartbeat_projection_build_ms Wall-clock duration of the latest Block-1 template pack in milliseconds.");
+    let _ =
+        writeln!(out, "# TYPE wehodlbtc_heartbeat_projection_build_ms gauge");
+    let _ = writeln!(
+        out,
+        "wehodlbtc_heartbeat_projection_build_ms {}",
+        proj.last_build_ms
+    );
+
+    let _ = writeln!(out, "# HELP wehodlbtc_heartbeat_projection_dag_nodes Number of enriched transactions in the server-side mempool dependency DAG.");
+    let _ =
+        writeln!(out, "# TYPE wehodlbtc_heartbeat_projection_dag_nodes gauge");
+    let _ = writeln!(
+        out,
+        "wehodlbtc_heartbeat_projection_dag_nodes {}",
+        proj.dag_nodes
+    );
+
+    let _ = writeln!(out, "# HELP wehodlbtc_heartbeat_projection_exceptions Number of client-parity exceptions carried in the active Block-1 projection.");
+    let _ = writeln!(
+        out,
+        "# TYPE wehodlbtc_heartbeat_projection_exceptions gauge"
+    );
+    let _ = writeln!(
+        out,
+        "wehodlbtc_heartbeat_projection_exceptions{{kind=\"included\"}} {}",
+        proj.included_exceptions
+    );
+    let _ = writeln!(
+        out,
+        "wehodlbtc_heartbeat_projection_exceptions{{kind=\"excluded\"}} {}",
+        proj.excluded_exceptions
+    );
+
+    if let Some(bps) = proj.rolling_match_bps {
+        let _ = writeln!(out, "# HELP wehodlbtc_heartbeat_projection_match_bps Rolling 12-block empirical projection match accuracy in basis points (floor-inclusive).");
+        let _ = writeln!(
+            out,
+            "# TYPE wehodlbtc_heartbeat_projection_match_bps gauge"
+        );
+        let _ = writeln!(out, "wehodlbtc_heartbeat_projection_match_bps {bps}");
+    }
+    if let Some(exact_bps) = proj.rolling_exact_match_bps {
+        let _ = writeln!(out, "# HELP wehodlbtc_heartbeat_projection_exact_match_bps Rolling 12-block exact projection match accuracy in basis points.");
+        let _ = writeln!(
+            out,
+            "# TYPE wehodlbtc_heartbeat_projection_exact_match_bps gauge"
+        );
+        let _ = writeln!(
+            out,
+            "wehodlbtc_heartbeat_projection_exact_match_bps {exact_bps}"
+        );
     }
 
     let _ = writeln!(out, "# HELP wehodlbtc_rbf_tracker_entries Current outpoint entries held by the bounded RBF tracker.");
@@ -1043,6 +1101,7 @@ mod tests {
             heartbeat_members: 75_000,
             heartbeat_seq: 12_345,
             heartbeat_last_tx_age_secs: Some(1),
+            heartbeat_projection: Default::default(),
             rbf_tracker_entries: 120_000,
             template_registry_entries: 94,
             peel_tracker_entries: 15,

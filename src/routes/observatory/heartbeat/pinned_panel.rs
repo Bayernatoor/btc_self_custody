@@ -8,6 +8,7 @@ use wasm_bindgen::prelude::*;
 
 use super::js_interop::show_block_detail_js;
 use crate::routes::observatory::package_inspector::ObservatoryPackageModal;
+use crate::stats::block_projection::NextBlockStatus;
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::HeartbeatClient;
 use crate::stats::heartbeat_client::{
@@ -38,6 +39,7 @@ pub(super) struct PinnedDrawerProps {
     pub spotlight_drawer_open: ReadSignal<bool>,
     pub spotlight_band_mask: ReadSignal<u16>,
     pub spotlight_xray: ReadSignal<u32>,
+    pub spotlight_next_block: ReadSignal<bool>,
     pub io_expanded: ReadSignal<bool>,
     pub set_io_expanded: WriteSignal<bool>,
     pub tx_panel_collapsed: ReadSignal<bool>,
@@ -69,6 +71,7 @@ pub(super) fn render_pinned_tx_drawer(
         spotlight_drawer_open,
         spotlight_band_mask,
         spotlight_xray,
+        spotlight_next_block,
         io_expanded,
         set_io_expanded,
         tx_panel_collapsed,
@@ -241,6 +244,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 "mb-2.5 sm:mb-3"
                                             } else if spotlight_band_mask.get() != 0
                                                 || spotlight_xray.get() != 0
+                                                || spotlight_next_block.get()
                                             {
                                                 "mb-2 md:mb-12"
                                             } else {
@@ -645,12 +649,12 @@ pub(super) fn render_pinned_tx_drawer(
                                                             <div
                                                                 class="border-l-2 pl-2.5 py-0.5"
                                                                 style=move || format!("border-left-color: {}", q_view.get().2)
-                                                                data-tip="Estimated from solo fee rate (sat/vB) across observed mempool transactions.\nCPFP packages and miner policy can move a transaction ahead or behind."
+                                                                data-tip="Estimated from my node's live package-aware Block 1 template (3.992 MWU) and observed mempool queue.\nMiner policy or late higher-fee arrivals can still shift ordering."
                                                             >
                                                                 <div class="flex items-baseline justify-between gap-2">
-                                                                    <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Queue (est.)"</span>
+                                                                    <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider shrink-0">"Queue (est.)"</span>
                                                                     <span
-                                                                        class="font-mono text-xs sm:text-sm xl:text-base font-bold tabular-nums"
+                                                                        class="font-mono text-xs sm:text-sm xl:text-base font-bold tabular-nums text-right"
                                                                         style=move || format!("color: {}", q_view.get().2)
                                                                     >
                                                                         {move || q_view.get().0}
@@ -660,7 +664,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                                     class=move || if q_view.get().1.is_empty() {
                                                                         "hidden"
                                                                     } else {
-                                                                        "text-xs text-white/90 tabular-nums mt-0.5 truncate"
+                                                                        "text-xs text-white/90 tabular-nums leading-snug mt-0.5"
                                                                     }
                                                                 >
                                                                     {move || q_view.get().1}
@@ -1509,15 +1513,6 @@ pub(super) fn render_pinned_tx_drawer(
 pub(super) fn format_queue_position(
     q: crate::stats::heartbeat_sync::QueuePosition,
 ) -> (String, String, &'static str) {
-    let primary = if q.est_blocks <= 1 {
-        "~Next block".to_string()
-    } else {
-        format!(
-            "~{} blocks",
-            crate::routes::observatory::helpers::format_number(q.est_blocks)
-        )
-    };
-
     let base_detail = if q.txs_ahead == 0 || q.vbytes_ahead == 0 {
         "Top of mempool \u{00b7} no higher-fee txs ahead".to_string()
     } else {
@@ -1533,20 +1528,105 @@ pub(super) fn format_queue_position(
         )
     };
 
-    // Only surface the unenriched caveat when enough transactions lack fee
-    // metadata (>= 100) to potentially shift the estimate; 1-2 brand-new ZMQ
-    // arrivals awaiting RPC enrichment are routine noise.
-    let detail = if q.unenriched_count >= 100 {
-        format!(
-            "{base_detail} \u{00b7} {} fee-pending excluded",
-            crate::routes::observatory::helpers::format_number(
-                q.unenriched_count
+    let append_unenriched = |text: String| -> String {
+        // Only surface the unenriched caveat when enough transactions lack fee
+        // metadata (>= 100) to potentially shift the estimate; 1-2 brand-new ZMQ
+        // arrivals awaiting RPC enrichment are routine noise.
+        if q.unenriched_count >= 100 {
+            format!(
+                "{text} \u{00b7} {} fee-pending excluded",
+                crate::routes::observatory::helpers::format_number(
+                    q.unenriched_count
+                )
             )
-        )
-    } else {
-        base_detail
+        } else {
+            text
+        }
     };
 
+    if let Some(status) = q.next_block_status {
+        match status {
+            NextBlockStatus::LikelyIn { via_cpfp: true } => {
+                return (
+                    "Next Block (via CPFP)".to_string(),
+                    append_unenriched(
+                        "Pulled into projected Block 1 by a higher-fee child"
+                            .to_string(),
+                    ),
+                    "#9fd0b6",
+                );
+            }
+            NextBlockStatus::LikelyIn { via_cpfp: false } => {
+                let d = if q.txs_ahead == 0 || q.vbytes_ahead == 0 {
+                    "Top of mempool \u{00b7} inside projected Block 1"
+                        .to_string()
+                } else {
+                    format!("{base_detail} \u{00b7} inside projected Block 1")
+                };
+                return (
+                    "Likely Next Block".to_string(),
+                    append_unenriched(d),
+                    "#9fd0b6",
+                );
+            }
+            NextBlockStatus::ContestedAtFloor => {
+                return (
+                    "Contested (Next Block)".to_string(),
+                    append_unenriched(
+                        "Tied at the Block 1 fee floor \u{00b7} competes for remaining space"
+                            .to_string(),
+                    ),
+                    "#e5b83b",
+                );
+            }
+            NextBlockStatus::LaterBlock {
+                blocked_by_parent: true,
+            } => {
+                return (
+                    "Waiting on lower-fee parent".to_string(),
+                    append_unenriched(
+                        "Solo fee rate beats cutoff, but an unconfirmed ancestor holds it out of Block 1"
+                            .to_string(),
+                    ),
+                    "#f7931a",
+                );
+            }
+            NextBlockStatus::LaterBlock {
+                blocked_by_parent: false,
+            } => {
+                let blocks = q.est_blocks.max(2);
+                let primary = format!(
+                    "~{} blocks",
+                    crate::routes::observatory::helpers::format_number(blocks)
+                );
+                let color = if blocks <= 6 {
+                    "#a0c4de"
+                } else if blocks <= 24 {
+                    "#f7931a"
+                } else {
+                    "#cbd5e1"
+                };
+                return (
+                    primary,
+                    append_unenriched(format!(
+                        "{base_detail} \u{00b7} outside projected Block 1"
+                    )),
+                    color,
+                );
+            }
+            NextBlockStatus::Pending => {}
+        }
+    }
+
+    let primary = if q.est_blocks <= 1 {
+        "~Next block".to_string()
+    } else {
+        format!(
+            "~{} blocks",
+            crate::routes::observatory::helpers::format_number(q.est_blocks)
+        )
+    };
+    let detail = append_unenriched(base_detail);
     let color = if q.est_blocks <= 1 {
         "#9fd0b6"
     } else if q.est_blocks <= 6 {

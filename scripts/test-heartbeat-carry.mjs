@@ -99,6 +99,7 @@ globalThis.performance = globalThis.performance || { now: () => Date.now() };
 
 const modUrl = (name) => pathToFileURL(resolve('assets/js', name)).href;
 const state = await import(modUrl('heartbeat-state.js'));
+const projection = await import(modUrl('heartbeat-projection.js'));
 const timeline = await import(modUrl('heartbeat-timeline.js'));
 const blips = await import(modUrl('heartbeat-blips.js'));
 const interaction = await import(modUrl('heartbeat-interaction.js'));
@@ -4958,6 +4959,142 @@ runScenario('40. Adversarial overnight-soak hardening (water-fill, sparse cap, r
         assert(avgHidH >= 45 && avgHidH <= 85,
             `40j: no-block hidden catch-up dropped into low shelf! avgH=${avgHidH.toFixed(1)}px across ${hidCols.length} cols`);
     }
+});
+
+runScenario('41. Next-Block Projection exact integer parity, AND spotlight composition, stepping, and zero-invalidation LOD', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const s = resetState({ virtualX: 800, width: 1000, height: 500, zoom: 1.0, viewOffset: 0 });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+
+    const idHigh = txid(41001);      // 10.0 sat/vB -> likely_in
+    const idCpfp = txid(41002);      // 0.5 sat/vB package parent in included_exceptions -> likely_in_cpfp
+    const idBlocked = txid(41003);   // 10.0 sat/vB package child in excluded_exceptions -> later_blocked
+    const idFloor = txid(41004);     // exact 2.5 sat/vB contested floor -> contested_floor
+    const idLow = txid(41005);       // 2.49 sat/vB -> later
+    const idSubVbyteWin = txid(41006); // standalone in included_exceptions -> likely_in (NOT via_cpfp!)
+    const idTailSkip = txid(41007);  // standalone in excluded_exceptions -> later (NOT blocked_by_parent!)
+    const idWhaleBig = txid(41008);  // > 9e9 sat fee exercising BigInt fallback -> likely_in
+
+    const bHigh = sse.buildBlip({ txid: idHigh, fee: 2000, vsize: 200, value: 100000, first_seen: nowSec - 50, flags: (1 << 7) | (1 << 9) }, 100, 100, 0, nowSec - 50, false);
+    const bCpfp = sse.buildBlip({ txid: idCpfp, fee: 100, vsize: 200, value: 100000, first_seen: nowSec - 45, flags: timeline.TX_PACKAGE | timeline.TX_PACKAGE_CPFP | (1 << 9) }, 140, 140, 0, nowSec - 45, false);
+    const bBlocked = sse.buildBlip({ txid: idBlocked, fee: 2000, vsize: 200, value: 100000, first_seen: nowSec - 40, flags: timeline.TX_PACKAGE | (1 << 9) }, 180, 180, 0, nowSec - 40, false);
+    const bFloor = sse.buildBlip({ txid: idFloor, fee: 250, vsize: 100, value: 100000, first_seen: nowSec - 35, flags: 1 << 9 }, 220, 220, 0, nowSec - 35, false);
+    const bLow = sse.buildBlip({ txid: idLow, fee: 249, vsize: 100, value: 100000, first_seen: nowSec - 30, flags: 1 << 9 }, 260, 260, 0, nowSec - 30, false);
+    const bSubWin = sse.buildBlip({ txid: idSubVbyteWin, fee: 249, vsize: 100, value: 100000, first_seen: nowSec - 25, flags: 1 << 9 }, 300, 300, 0, nowSec - 25, false);
+    const bTailSkip = sse.buildBlip({ txid: idTailSkip, fee: 251, vsize: 100, value: 100000, first_seen: nowSec - 20, flags: 1 << 9 }, 340, 340, 0, nowSec - 20, false);
+    const bWhaleBig = sse.buildBlip({ txid: idWhaleBig, fee: 12000000001, vsize: 200, value: 50000000000, first_seen: nowSec - 15, flags: 1 << 0 }, 380, 380, 0, nowSec - 15, false);
+
+    for (const b of [bHigh, bCpfp, bBlocked, bFloor, bLow, bSubWin, bTailSkip, bWhaleBig]) {
+        sse.registerBlipInSeg(seg, b);
+    }
+
+    // Build initial LOD summary before projection arrives to verify zero invalidation on tick.
+    const colHigh = seg._colBlips.get(100);
+    const colFloor = seg._colBlips.get(220);
+    const colLow = seg._colBlips.get(260);
+    const fills = [];
+    const strokes = [];
+    let curFill = '';
+    let curStroke = '';
+    let curRects = [];
+    const spyCtx = {
+        save() {}, restore() {}, moveTo() {}, lineTo() {}, closePath() {},
+        fillRect(x, y, w, h) { fills.push({ style: curFill, count: 1 }); },
+        setLineDash() {}, createLinearGradient() { return { addColorStop() {} }; },
+        beginPath() { curRects = []; },
+        rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+        fill() { if (curRects.length > 0) fills.push({ style: curFill, count: curRects.length }); },
+        stroke() { if (curRects.length > 0) strokes.push({ style: curStroke, count: curRects.length }); },
+        get fillStyle() { return curFill; }, set fillStyle(v) { curFill = v; },
+        get strokeStyle() { return curStroke; }, set strokeStyle(v) { curStroke = v; },
+        set lineWidth(_) {},
+        strokeRect() {},
+    };
+    render.drawFlatlineBlipsLOD(spyCtx, seg, 0, 800, 300, 0.2, nowSec);
+    const cachedLodHigh = colHigh._lod;
+    const cachedLodLow = colLow._lod;
+    assert(cachedLodHigh && cachedLodLow, 'LOD summaries must exist before projection update');
+
+    // Deliver NextBlockUpdated via hbV2ApplyEffect (matches Rust ApplyEffect::NextBlockUpdated JSON).
+    const rawProj = {
+        generation: 1,
+        computed_at: nowSec,
+        package_aware: true,
+        is_full_block: true,
+        cutoff_fee: 500,
+        cutoff_vsize: 200, // exact 2.5 sat/vB
+        cutoff_contested: true,
+        tied_at_cutoff_count: 10,
+        tied_slots_remaining_vb: 500,
+        projected_tx_count: 4,
+        projected_vbytes: 700,
+        projected_weight: 2800,
+        projected_total_fees: 12000002349,
+        median_fee_rate_x100: 250,
+        cpfp_rescued_count: 1,
+        parent_blocked_count: 1,
+        included_exceptions: [projection.exceptionKey(idCpfp)],
+        included_tail_exceptions: [projection.exceptionKey(idSubVbyteWin)],
+        excluded_exceptions: [projection.exceptionKey(idBlocked)],
+        excluded_tail_exceptions: [projection.exceptionKey(idTailSkip)],
+        exceptions_truncated: false,
+        recent_match_bps: 9850,
+        recent_match_blocks: 6,
+    };
+    sse.hbV2ApplyEffect(JSON.stringify({ type: 'next_block_updated', projection: rawProj }));
+
+    // Zero-GC LOD check: projection tick MUST NOT invalidate col._lod!
+    assert(colHigh._lod === cachedLodHigh && colLow._lod === cachedLodLow,
+        'next_block_updated must not invalidate cached col._lod summaries');
+
+    const proj = projection.getNextBlockProjection(s);
+    assert(proj && proj.generation === 1, 'compiled NextBlockProjection must install on state');
+    assert(projection.classifyBlipNextBlock(bHigh, proj) === 'likely_in', 'high-fee tx -> likely_in');
+    assert(projection.classifyBlipNextBlock(bCpfp, proj) === 'likely_in_cpfp', 'CPFP parent exception -> likely_in_cpfp');
+    assert(projection.classifyBlipNextBlock(bSubWin, proj) === 'likely_in', 'standalone included exception must NOT claim via_cpfp');
+    assert(projection.classifyBlipNextBlock(bBlocked, proj) === 'later_blocked', 'package excluded exception -> later_blocked');
+    assert(projection.classifyBlipNextBlock(bTailSkip, proj) === 'later', 'standalone excluded exception must NOT claim blocked_by_parent');
+    assert(projection.classifyBlipNextBlock(bFloor, proj) === 'contested_floor', 'exact 250/100 == 500/200 tie -> contested_floor');
+    assert(projection.classifyBlipNextBlock(bLow, proj) === 'later', '249/100 < 500/200 -> later');
+    assert(projection.classifyBlipNextBlock(bWhaleBig, proj) === 'likely_in', 'BigInt fallback for >9e9 sat fee -> likely_in');
+    assert(projection.classifyBlipNextBlock({ txid: 'nan', fee: NaN, vsize: 100, feePending: false }, proj) === 'pending',
+        'non-finite fee must classify safely as pending without BigInt RangeError');
+    assert(projection.classifyBlipNextBlock({ txid: 'inf', fee: Infinity, vsize: 100, feePending: false }, proj) === 'pending',
+        'infinite fee must classify safely as pending without BigInt RangeError');
+
+    // AND composition with Fee Bands and X-Ray
+    const band4 = 1 << 4; // 5-15 sat/vB (bHigh + bBlocked)
+    assert(timeline.blipMatchesSpotlight(bHigh, band4, 0, true, proj), 'Next Block + band 4 matches bHigh');
+    assert(!timeline.blipMatchesSpotlight(bBlocked, band4, 0, true, proj), 'Next Block + band 4 excludes parent-blocked bBlocked');
+    assert(timeline.blipMatchesSpotlight(bCpfp, 0, 1 << 11, true, proj), 'Next Block + Packages matches CPFP parent');
+    assert(!timeline.blipMatchesSpotlight(bBlocked, 0, 1 << 11, true, proj), 'Next Block + Packages excludes blocked child');
+
+    // Window bridge + stepping + LOD 3-tier alpha check
+    window.hbV2SetSpotlightFilter(0, 0, true);
+    assert(s._spotlightNextBlock === true, 'hbV2SetSpotlightFilter sets _spotlightNextBlock');
+    const step1 = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(step1.txid === idHigh && step1.index === 1 && step1.total === 5,
+        `expected 5 Next Block matches (high, cpfp, floor, subWin, whaleBig), got ${JSON.stringify(step1)}`);
+
+    fills.length = 0;
+    strokes.length = 0;
+    render.drawFlatlineBlipsLOD(spyCtx, seg, 0, 800, 300, 0.2, nowSec);
+    assert(colFloor._lod && colFloor._lod.maxFeeRate === 2.5, 'col._lod caches immutable maxFeeRate');
+    assert(fills.some((f) => f.style.includes('1.00)')), 'LOD Next Block draws bright LikelyIn tier');
+    assert(fills.some((f) => f.style.includes('0.54)')), 'LOD Next Block draws medium ContestedAtFloor tier');
+    assert(fills.some((f) => f.style.includes('0.10)')), 'LOD Next Block draws dimmed LaterBlock tier');
+    assert(strokes.some((st) => st.style.includes('247, 147, 26')), 'sparse Next Block spotlight draws amber beacon halos');
+
+    window.hbV2SetSpotlightFilter(0, 0, false);
+
+    // Resyncing to a snapshot that omits `next_block` (`None` on server) MUST clear stale projection.
+    sse.hbV2InstallSnapshot(JSON.stringify({
+        transactions: [], recent_blocks: [], pending_blocks: [],
+        recent_confirmations: [], coverage: { status: 'complete' },
+    }), true);
+    assert(projection.getNextBlockProjection(s) === null,
+        'snapshot omitting next_block must clear stale _nextBlockProjection');
 });
 
 if (failures.length > 0) {

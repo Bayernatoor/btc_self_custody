@@ -10409,6 +10409,7 @@ mod tests {
                 txid: "tx1".to_string(),
                 fee: 100,
                 vsize: 150,
+                weight: 600,
                 time: 1700000000,
                 is_rbf: false,
                 is_segwit: true,
@@ -10416,11 +10417,13 @@ mod tests {
                 is_1p1c: false,
                 is_cpfp: false,
                 is_chain: false,
+                depends: Vec::new(),
             },
             crate::stats::rpc::VerboseMempoolEntry {
                 txid: "tx2".to_string(),
                 fee: 200,
                 vsize: 250,
+                weight: 1000,
                 time: 1700000500,
                 is_rbf: true,
                 is_segwit: true,
@@ -10428,11 +10431,13 @@ mod tests {
                 is_1p1c: false,
                 is_cpfp: false,
                 is_chain: false,
+                depends: Vec::new(),
             },
             crate::stats::rpc::VerboseMempoolEntry {
                 txid: "tx3".to_string(),
                 fee: 300,
                 vsize: 350,
+                weight: 1400,
                 time: 0,
                 is_rbf: false,
                 is_segwit: false,
@@ -10440,6 +10445,7 @@ mod tests {
                 is_1p1c: false,
                 is_cpfp: false,
                 is_chain: false,
+                depends: Vec::new(),
             },
         ];
         let inserted =
@@ -10475,6 +10481,7 @@ mod tests {
                 txid: format!("new{i}"),
                 fee: 10,
                 vsize: 20,
+                weight: 80,
                 time: 1700000100 + i,
                 is_rbf: false,
                 is_segwit: true,
@@ -10482,6 +10489,7 @@ mod tests {
                 is_1p1c: false,
                 is_cpfp: false,
                 is_chain: false,
+                depends: Vec::new(),
             })
             .collect();
         let capped =

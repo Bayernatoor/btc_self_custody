@@ -1248,13 +1248,15 @@ async fn finalize_rawtx(
         let hb_op_return = super::notable::truncate_heartbeat_op_return(
             parsed.op_return_text.as_deref(),
         );
-        state.heartbeat_store.enrich_tx(
+        state.heartbeat_store.enrich_tx_with_dag(
             parsed.txid.clone(),
             fee,
             vsize,
             parsed.value,
             enriched.flags_bits,
             hb_op_return,
+            entry.weight,
+            Some(entry.depends.clone()),
         );
 
         // Live parent package propagation: when a child arrives spending an

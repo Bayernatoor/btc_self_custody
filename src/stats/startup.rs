@@ -1326,6 +1326,7 @@ pub fn spawn_background_tasks(
                 match state.rpc.get_raw_mempool_verbose().await {
                     Ok(entries) => {
                         let count = entries.len();
+                        let entries = Arc::new(entries);
                         // Fallback timestamp when a verbose entry reports time == 0.
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -1333,6 +1334,7 @@ pub fn spawn_background_tasks(
                             .as_secs();
                         let hydration = verbose_entries_to_hydration(&entries);
                         let db = state.db.clone();
+                        let entries_db = Arc::clone(&entries);
                         let inserted = tokio::task::spawn_blocking(move || {
                             let Ok(mut conn) = db.get() else {
                                 return 0u64;
@@ -1341,7 +1343,7 @@ pub fn spawn_background_tasks(
                                 return 0u64;
                             };
                             let mut n = 0u64;
-                            for entry in &entries {
+                            for entry in entries_db.iter() {
                                 let first_seen = if entry.time > 0 {
                                     entry.time
                                 } else {
@@ -1382,16 +1384,24 @@ pub fn spawn_background_tasks(
                             "Mempool seed: {inserted}/{count} txs inserted from getrawmempool"
                         );
                         let store = Arc::clone(&state.heartbeat_store);
-                        let hydrated = tokio::task::spawn_blocking(move || {
-                            store.hydrate_details(&hydration)
-                        })
-                        .await
-                        .unwrap_or(0);
-                        if hydrated > 0 {
+                        let entries_dag = Arc::clone(&entries);
+                        let (hydrated, dag_seeded) =
+                            tokio::task::spawn_blocking(move || {
+                                let h = store.hydrate_details(&hydration);
+                                let d = store.hydrate_dag_from_verbose(
+                                    &entries_dag,
+                                    true,
+                                );
+                                (h, d)
+                            })
+                            .await
+                            .unwrap_or((0, 0));
+                        if hydrated > 0 || dag_seeded > 0 {
                             tracing::info!(
                                 hydrated,
+                                dag_seeded,
                                 total = count,
-                                "Mempool seed: hydrated HeartbeatStore details from getrawmempool"
+                                "Mempool seed: hydrated HeartbeatStore details and package DAG from getrawmempool"
                             );
                         }
                         if state.heartbeat_store.is_initialized() {
@@ -1528,13 +1538,22 @@ pub fn spawn_background_tasks(
                         if drift >= BACKFILL_DRIFT_THRESHOLD {
                             match state.rpc.get_raw_mempool_verbose().await {
                                 Ok(entries) if !entries.is_empty() => {
+                                    let entries = Arc::new(entries);
                                     let hydration =
                                         verbose_entries_to_hydration(&entries);
                                     let store =
                                         Arc::clone(&state.heartbeat_store);
+                                    let entries_dag = Arc::clone(&entries);
                                     let hydrated =
                                         tokio::task::spawn_blocking(move || {
-                                            store.hydrate_details(&hydration)
+                                            let h =
+                                                store.hydrate_details(&hydration);
+                                            let _ = store
+                                                .hydrate_dag_from_verbose(
+                                                    &entries_dag,
+                                                    true,
+                                                );
+                                            h
                                         })
                                         .await
                                         .unwrap_or(0);
@@ -1617,6 +1636,13 @@ pub fn spawn_background_tasks(
 
                 if !to_fetch.is_empty() {
                     let mut entries = Vec::with_capacity(to_fetch.len());
+                    let mut dag_entries: Vec<(
+                        String,
+                        u64,
+                        u32,
+                        u32,
+                        Vec<String>,
+                    )> = Vec::with_capacity(to_fetch.len());
                     let mut parent_updates: Vec<(String, u32)> = Vec::new();
                     match pending_state
                         .rpc
@@ -1643,6 +1669,13 @@ pub fn spawn_background_tasks(
                                                     .push((p.clone(), pflags));
                                             }
                                         }
+                                        dag_entries.push((
+                                            txid.clone(),
+                                            entry.fee,
+                                            entry.vsize,
+                                            entry.weight,
+                                            entry.depends,
+                                        ));
                                         entries.push(TxMetadataHydration {
                                             txid,
                                             fee: Some(entry.fee),
@@ -1676,6 +1709,9 @@ pub fn spawn_background_tasks(
                         let store = Arc::clone(&pending_state.heartbeat_store);
                         let hydrated = tokio::task::spawn_blocking(move || {
                             let n = store.hydrate_details(&entries);
+                            if !dag_entries.is_empty() {
+                                store.upsert_dag_entries(&dag_entries);
+                            }
                             if !parent_updates.is_empty() {
                                 store.propagate_tx_flags(&parent_updates);
                             }
@@ -1827,6 +1863,42 @@ pub fn spawn_background_tasks(
                             .await;
                     }
                 }
+            }
+        });
+    }
+
+    // Dedicated Heartbeat Next-Block Projection worker: runs the native
+    // ancestor-feerate Block-1 template packer off-lock on `spawn_blocking`
+    // every 5s (or immediately on block confirmation / reorg / checkpoint /
+    // verbose DAG seed) and broadcasts compact `NextBlockUpdated` deltas only
+    // when the template shifts materially.
+    {
+        let proj_store = Arc::clone(&state.heartbeat_store);
+        let notify = proj_store.projection_notify();
+        let mut shutdown_rx = state.shutdown_tx.subscribe();
+        tokio::spawn(async move {
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_millis(5_000));
+            interval.set_missed_tick_behavior(
+                tokio::time::MissedTickBehavior::Skip,
+            );
+            loop {
+                let forced = tokio::select! {
+                    biased;
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ = notify.notified() => true,
+                    _ = interval.tick() => false,
+                };
+                let store = Arc::clone(&proj_store);
+                let _ = tokio::task::spawn_blocking(move || {
+                    store.recompute_next_block_projection(forced)
+                })
+                .await;
             }
         });
     }

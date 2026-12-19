@@ -34,6 +34,7 @@ mod imp {
         fn js_hb_v2_set_spotlight_filter(
             band_mask: u32,
             xray_mask: u32,
+            next_block_only: bool,
         ) -> Result<(), JsValue>;
 
         #[wasm_bindgen(js_name = hbV2StepSpotlight, catch)]
@@ -93,8 +94,16 @@ mod imp {
         let _ = js_hb_v2_set_pinned_lineage(lineage_json);
     }
 
-    pub fn hb_v2_set_spotlight_filter(band_mask: u16, xray_mask: u32) {
-        let _ = js_hb_v2_set_spotlight_filter(u32::from(band_mask), xray_mask);
+    pub fn hb_v2_set_spotlight_filter(
+        band_mask: u16,
+        xray_mask: u32,
+        next_block_only: bool,
+    ) {
+        let _ = js_hb_v2_set_spotlight_filter(
+            u32::from(band_mask),
+            xray_mask,
+            next_block_only,
+        );
     }
 
     pub fn hb_v2_step_spotlight(dir: i32) -> Option<(String, usize, usize)> {
@@ -151,7 +160,12 @@ mod imp {
     }
     pub fn hb_v2_set_pinned_tx(_txid: Option<&str>) {}
     pub fn hb_v2_set_pinned_lineage(_lineage_json: Option<&str>) {}
-    pub fn hb_v2_set_spotlight_filter(_band_mask: u16, _xray_mask: u32) {}
+    pub fn hb_v2_set_spotlight_filter(
+        _band_mask: u16,
+        _xray_mask: u32,
+        _next_block_only: bool,
+    ) {
+    }
     pub fn hb_v2_step_spotlight(_dir: i32) -> Option<(String, usize, usize)> {
         None
     }

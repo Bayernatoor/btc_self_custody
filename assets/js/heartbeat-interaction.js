@@ -456,6 +456,8 @@ function selectBrick(_hb, blip) {
     _hb._pinnedBlip = blip;
     _hb.autoFollow = false;
     if (typeof window.__hbSelectTx === 'function') {
+        _hb.hoveredBlip = null;
+        _hb.hoveredFlatline = null;
         window.__hbSelectTx(blip.txid);
     } else if (typeof window.showTxDetail === 'function') {
         window.showTxDetail(blip.txid, {
@@ -705,6 +707,12 @@ export function setupInputHandlers(canvas) {
             _hb._lastDragTime = now;
             checkAutoFollow();
         } else {
+            // Mobile browsers fire a synthetic compatibility `mousemove` right
+            // after `touchend`, which would otherwise resurrect `hoveredBlip`
+            // behind the newly opened Pinned TX Drawer.
+            if (_hb._lastTouchTime && (Date.now() - _hb._lastTouchTime) < 800) {
+                return;
+            }
             // Hover detection: ignore events whose target is an HTML overlay
             // sitting above the canvas (such as the bottom TX drawer or banners)
             // so ghost canvas tooltips never fire underneath UI chrome.
@@ -897,6 +905,7 @@ export function setupInputHandlers(canvas) {
     listen(canvas, 'touchstart', function(e) {
         if (!_hb) return;
         _hb._isTouch = true; // enables tap-to-select tooltips + "tap again" hints
+        _hb._lastTouchTime = Date.now();
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal(); // user takes over
         if (_hb._focusedBlock) {
             _hb._focusedBlock = null;
@@ -990,6 +999,7 @@ export function setupInputHandlers(canvas) {
 
     listen(canvas, 'touchend', function(e) {
         if (!_hb) return;
+        _hb._lastTouchTime = Date.now();
         var wasDragging = _hb.isDragging;
         _hb._touchLocked = null; // reset direction lock for next touch
         _hb._touchTapped = false; // reset per touchend

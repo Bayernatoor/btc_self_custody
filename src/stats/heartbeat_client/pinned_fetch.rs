@@ -291,9 +291,14 @@ impl HeartbeatClient {
     }
 
     /// Update the active canvas spotlight filter (multi-select fee-band OR
-    /// bitmask + multi-select X-Ray pill mask) and immediately compute the
-    /// exact matched transaction count.
-    pub fn set_spotlight(&self, band_mask: u16, xray_mask: u32) {
+    /// bitmask + multi-select X-Ray pill mask + Next Block template toggle)
+    /// and immediately compute the exact matched transaction count.
+    pub fn set_spotlight(
+        &self,
+        band_mask: u16,
+        xray_mask: u32,
+        next_block_only: bool,
+    ) {
         let match_count = {
             let mut st = self.inner.state.borrow_mut();
             if st.destroyed {
@@ -301,15 +306,20 @@ impl HeartbeatClient {
             }
             st.spotlight_band_mask = band_mask;
             st.spotlight_xray = xray_mask;
-            let count = if band_mask != 0 || xray_mask != 0 {
-                Some(st.mirror.count_matching_spotlight(band_mask, xray_mask))
+            st.spotlight_next_block = next_block_only;
+            let count = if band_mask != 0 || xray_mask != 0 || next_block_only {
+                Some(st.mirror.count_matching_spotlight_with_next_block(
+                    band_mask,
+                    xray_mask,
+                    next_block_only,
+                ))
             } else {
                 None
             };
             st.last_spotlight_match = count;
             count
         };
-        hb_v2_set_spotlight_filter(band_mask, xray_mask);
+        hb_v2_set_spotlight_filter(band_mask, xray_mask, next_block_only);
         let _ = self
             .inner
             .signals

@@ -699,6 +699,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         vbytes_ahead: 0,
         est_blocks: 1,
         unenriched_count: 0,
+        next_block_status: None,
     });
     assert_eq!(p, "~Next block");
     assert_eq!(d, "Top of mempool \u{00b7} no higher-fee txs ahead");
@@ -709,6 +710,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         vbytes_ahead: 2_500,
         est_blocks: 1,
         unenriched_count: 2,
+        next_block_status: None,
     });
     assert_eq!(p, "~Next block");
     assert_eq!(d, "<0.01 vMB of higher-fee txs ahead (1 tx)");
@@ -719,6 +721,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         vbytes_ahead: 2_500,
         est_blocks: 1,
         unenriched_count: 250,
+        next_block_status: None,
     });
     assert_eq!(
         d_many_un,
@@ -730,6 +733,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         vbytes_ahead: 3_420_000,
         est_blocks: 4,
         unenriched_count: 0,
+        next_block_status: None,
     });
     assert_eq!(p, "~4 blocks");
     assert_eq!(d, "3.42 vMB of higher-fee txs ahead (4,200 txs)");
@@ -740,6 +744,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         vbytes_ahead: 14_800_000,
         est_blocks: 15,
         unenriched_count: 0,
+        next_block_status: None,
     });
     assert_eq!(p, "~15 blocks");
     assert_eq!(d, "14.80 vMB of higher-fee txs ahead (22,000 txs)");
@@ -756,8 +761,47 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         vbytes_ahead: 31_000_000,
         est_blocks: 32,
         unenriched_count: 0,
+        next_block_status: None,
     });
     assert_eq!(c, "#cbd5e1");
+
+    // Package-aware Next Block classifications
+    use crate::stats::block_projection::NextBlockStatus;
+    let (p_cpfp, d_cpfp, c_cpfp) =
+        super::format_queue_position(QueuePosition {
+            txs_ahead: 5_000,
+            vbytes_ahead: 2_500_000,
+            est_blocks: 3,
+            unenriched_count: 0,
+            next_block_status: Some(NextBlockStatus::LikelyIn {
+                via_cpfp: true,
+            }),
+        });
+    assert_eq!(p_cpfp, "Next Block (via CPFP)");
+    assert!(d_cpfp.contains("higher-fee child"));
+    assert_eq!(c_cpfp, "#9fd0b6");
+
+    let (p_blk, _, c_blk) = super::format_queue_position(QueuePosition {
+        txs_ahead: 100,
+        vbytes_ahead: 50_000,
+        est_blocks: 1,
+        unenriched_count: 0,
+        next_block_status: Some(NextBlockStatus::LaterBlock {
+            blocked_by_parent: true,
+        }),
+    });
+    assert_eq!(p_blk, "Waiting on lower-fee parent");
+    assert_eq!(c_blk, "#f7931a");
+
+    let (p_tie, _, c_tie) = super::format_queue_position(QueuePosition {
+        txs_ahead: 900,
+        vbytes_ahead: 600_000,
+        est_blocks: 1,
+        unenriched_count: 0,
+        next_block_status: Some(NextBlockStatus::ContestedAtFloor),
+    });
+    assert_eq!(p_tie, "Contested (Next Block)");
+    assert_eq!(c_tie, "#e5b83b");
 }
 
 #[test]
@@ -853,18 +897,29 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         super::format_active_spotlight_label(
             1 << 1,
             (1 << 5) | (1 << 4),
+            false,
             Some(142),
         ),
         "Spotlight: < 1 + P2A + v3 / TRUC (142 txs)"
     );
     assert_eq!(
-        super::format_active_spotlight_label((1 << 2) | (1 << 3), 0, Some(88),),
+        super::format_active_spotlight_label(0, 1 << 3, true, Some(94),),
+        "Spotlight: Next Block + Taproot (94 txs)"
+    );
+    assert_eq!(
+        super::format_active_spotlight_label(
+            (1 << 2) | (1 << 3),
+            0,
+            false,
+            Some(88),
+        ),
         "Spotlight: 1\u{2013}2, 2\u{2013}5 (88 txs)"
     );
     assert_eq!(
         super::format_active_spotlight_label(
             (1 << 1) | (1 << 2) | (1 << 3),
             1 << 3,
+            false,
             Some(19),
         ),
         "Spotlight: 3 fee bands + Taproot (19 txs)"
@@ -875,6 +930,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             (1 << 5)
                 | crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_PKG_BIT_1P1C,
+            false,
             Some(4),
         ),
         "Spotlight: v3 / TRUC + Packages: 1P1C (4 txs)"
@@ -884,6 +940,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             0,
             crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_PKG_BIT_CPFP,
+            false,
             Some(85),
         ),
         "Spotlight: Packages: CPFP (85 txs)"
@@ -893,6 +950,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             0,
             crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ,
+            false,
             Some(3),
         ),
         "Spotlight: Notables: PQ Script (3 txs)"
@@ -903,6 +961,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
+            false,
             Some(5),
         ),
         "Spotlight: 1\u{2013}2 + Notables: PQ Script, Tapscript VM (5 txs)"
@@ -914,8 +973,68 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_WHALE
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_DORMANT,
+            false,
             Some(9),
         ),
         "Spotlight: Notables (3 types) (9 txs)"
     );
+
+    // Next Block chip metrics & tooltip formatting
+    assert_eq!(super::format_next_block_chip_metrics(None), "Warming...");
+    let quiet = crate::stats::block_projection::NextBlockProjection {
+        generation: 1,
+        computed_at: 1_700_000_000,
+        package_aware: true,
+        is_full_block: false,
+        cutoff_fee: 0,
+        cutoff_vsize: 1,
+        cutoff_contested: false,
+        tied_at_cutoff_count: 0,
+        tied_slots_remaining_vb: 0,
+        projected_tx_count: 1_420,
+        projected_vbytes: 420_000,
+        projected_weight: 1_680_000,
+        projected_total_fees: 850_000,
+        median_fee_rate_x100: 150,
+        cpfp_rescued_count: 0,
+        parent_blocked_count: 0,
+        included_exceptions: vec![],
+        included_tail_exceptions: vec![],
+        excluded_exceptions: vec![],
+        excluded_tail_exceptions: vec![],
+        exceptions_truncated: false,
+        recent_match_bps: Some(9820),
+        recent_match_blocks: 5,
+    };
+    assert_eq!(
+        super::format_next_block_chip_metrics(Some(&quiet)),
+        "All 1.4k"
+    );
+    let full = crate::stats::block_projection::NextBlockProjection {
+        is_full_block: true,
+        cutoff_fee: 480,
+        cutoff_vsize: 200, // 2.4 sat/vB
+        cutoff_contested: true,
+        tied_at_cutoff_count: 340,
+        tied_slots_remaining_vb: 82_000,
+        projected_tx_count: 2_812,
+        projected_vbytes: 997_500,
+        projected_weight: 3_990_000,
+        projected_total_fees: 4_520_000,
+        median_fee_rate_x100: 410,
+        cpfp_rescued_count: 12,
+        parent_blocked_count: 5,
+        ..quiet
+    };
+    assert_eq!(
+        super::format_next_block_chip_metrics(Some(&full)),
+        "2.8k \u{00b7} \u{2265}2.4"
+    );
+    let tip = super::format_next_block_tooltip(Some(&full), true);
+    assert!(tip.contains("Projected Next Block"));
+    assert!(tip.contains("3.992 MWU"));
+    assert!(tip.contains("12 CPFP rescued \u{00b7} 5 parent-blocked"));
+    assert!(tip.contains("Fee floor tie: 340 txs"));
+    assert!(tip.contains("Recent accuracy: 98.2% (last 5 blocks)"));
+    assert!(!tip.contains('\u{2014}'));
 }

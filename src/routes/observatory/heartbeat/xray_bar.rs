@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 
+use crate::stats::block_projection::NextBlockProjection;
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::HeartbeatClient;
 use crate::stats::heartbeat_client::{
@@ -24,6 +25,7 @@ use crate::stats::heartbeat_sync::{
 pub(super) struct SpotlightHudProps {
     pub fee_bands: ReadSignal<FeeBandSummary>,
     pub xray_summary: ReadSignal<XRaySummary>,
+    pub next_block_proj: ReadSignal<Option<NextBlockProjection>>,
     pub spotlight_tab: ReadSignal<u8>,
     pub set_spotlight_tab: WriteSignal<u8>,
     pub spotlight_drawer_open: ReadSignal<bool>,
@@ -32,6 +34,8 @@ pub(super) struct SpotlightHudProps {
     pub set_spotlight_band_mask: WriteSignal<u16>,
     pub spotlight_xray: ReadSignal<u32>,
     pub set_spotlight_xray: WriteSignal<u32>,
+    pub spotlight_next_block: ReadSignal<bool>,
+    pub set_spotlight_next_block: WriteSignal<bool>,
     pub spotlight_match_count: ReadSignal<Option<u64>>,
     pub spotlight_step_pos: ReadSignal<Option<(usize, usize)>>,
     pub set_spotlight_step_pos: WriteSignal<Option<(usize, usize)>>,
@@ -43,15 +47,17 @@ fn apply_spotlight_state(
     props: SpotlightHudProps,
     next_bands: u16,
     next_xray: u32,
+    next_block_only: bool,
 ) {
     props.set_spotlight_band_mask.set(next_bands);
     props.set_spotlight_xray.set(next_xray);
+    props.set_spotlight_next_block.set(next_block_only);
     #[cfg(feature = "hydrate")]
     if let Some(c) = props.hb_client.try_with_value(|c| c.clone()).flatten() {
-        c.set_spotlight(next_bands, next_xray);
+        c.set_spotlight(next_bands, next_xray, next_block_only);
         return;
     }
-    hb_v2_set_spotlight_filter(next_bands, next_xray);
+    hb_v2_set_spotlight_filter(next_bands, next_xray, next_block_only);
 }
 
 fn step_spotlight_state(props: SpotlightHudProps, dir: i32) {
@@ -65,17 +71,87 @@ fn step_spotlight_state(props: SpotlightHudProps, dir: i32) {
         .set(hb_v2_step_spotlight(dir).map(|(_, i, t)| (i, t)));
 }
 
+fn render_next_block_chip_view(props: SpotlightHudProps) -> impl IntoView {
+    let next_block_proj = props.next_block_proj;
+    let spotlight_next_block = props.spotlight_next_block;
+    let spotlight_band_mask = props.spotlight_band_mask;
+    let spotlight_xray = props.spotlight_xray;
+    view! {
+        <button
+            type="button"
+            aria-pressed=move || {
+                if spotlight_next_block.get() { "true" } else { "false" }
+            }
+            data-tip=move || {
+                let proj = next_block_proj.get();
+                format_next_block_tooltip(
+                    proj.as_ref(),
+                    spotlight_next_block.get(),
+                )
+            }
+            class=move || {
+                let on = spotlight_next_block.get();
+                if on {
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#f7931a]/22 border border-[#f7931a]/80 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(247,147,26,0.18)]"
+                } else {
+                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#f7931a]/[0.08] hover:bg-[#f7931a]/[0.15] border border-[#f7931a]/35 hover:border-[#f7931a]/65 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all"
+                }
+            }
+            on:click=move |_| {
+                let next_nb = !spotlight_next_block.get_untracked();
+                let bands = spotlight_band_mask.get_untracked();
+                let mask = spotlight_xray.get_untracked();
+                apply_spotlight_state(props, bands, mask, next_nb);
+            }
+        >
+            <svg
+                class="w-3.5 h-3.5 text-[#f7931a] shrink-0"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                stroke-width="2.1"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+                <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+            </svg>
+            <span class="font-semibold text-white">"Next Block"</span>
+            <span class="font-mono text-xs text-white/90 tabular-nums">
+                {move || {
+                    let proj = next_block_proj.get();
+                    format_next_block_chip_metrics(proj.as_ref())
+                }}
+            </span>
+        </button>
+    }
+}
+
 fn render_stepper_pill_view(props: SpotlightHudProps) -> Option<impl IntoView> {
     let band_mask = props.spotlight_band_mask.get();
     let mask = props.spotlight_xray.get();
-    if band_mask == 0 && mask == 0 {
+    let nb = props.spotlight_next_block.get();
+    if band_mask == 0 && mask == 0 && !nb {
         return None;
     }
     let match_count = props.spotlight_match_count.get();
-    let label = format_active_spotlight_label(band_mask, mask, match_count);
     let step_pos = props.spotlight_step_pos.get();
+    // Avoid showing two conflicting totals side-by-side (`(5,845 txs) · 14/6017`)
+    // when stepping through matching bricks; show the formatted step cursor
+    // while pinned/stepping and the live match count otherwise.
+    let label = format_active_spotlight_label(
+        band_mask,
+        mask,
+        nb,
+        if step_pos.is_some() {
+            None
+        } else {
+            match_count
+        },
+    );
     let can_step = match_count != Some(0);
-    let accent = spotlight_accent_color(band_mask, mask);
+    let accent = spotlight_accent_color(band_mask, mask, nb);
     Some(view! {
         <div
             class="inline-flex items-center rounded-full text-xs font-semibold tabular-nums border overflow-hidden shrink-0 max-w-full"
@@ -94,7 +170,13 @@ fn render_stepper_pill_view(props: SpotlightHudProps) -> Option<impl IntoView> {
             })}
             <span class="px-2.5 py-0.5 text-white whitespace-nowrap truncate">
                 {label}
-                {step_pos.map(|(idx, total)| format!(" \u{00b7} {idx}/{total}"))}
+                {step_pos.map(|(idx, total)| {
+                    format!(
+                        " \u{00b7} #{} of {}",
+                        crate::routes::observatory::helpers::format_number(idx as u64),
+                        crate::routes::observatory::helpers::format_number(total as u64),
+                    )
+                })}
             </span>
             {can_step.then(|| view! {
                 <button
@@ -114,7 +196,7 @@ fn render_stepper_pill_view(props: SpotlightHudProps) -> Option<impl IntoView> {
                 class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
                 on:click=move |_| {
                     props.set_spotlight_step_pos.set(None);
-                    apply_spotlight_state(props, 0, 0);
+                    apply_spotlight_state(props, 0, 0, false);
                 }
             >
                 "\u{00d7}"
@@ -177,7 +259,8 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
                         let next_bands =
                             spotlight_band_mask.get_untracked() ^ bit;
                         let mask = spotlight_xray.get_untracked();
-                        apply_spotlight_state(props, next_bands, mask);
+                        let nb = props.spotlight_next_block.get_untracked();
+                        apply_spotlight_state(props, next_bands, mask, nb);
                     }
                 >
                     <span class="inline-flex items-center gap-1.5 shrink-0">
@@ -220,16 +303,22 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
     let set_spotlight_drawer_open = props.set_spotlight_drawer_open;
     let spotlight_band_mask = props.spotlight_band_mask;
     let spotlight_xray = props.spotlight_xray;
-    let apply_spotlight =
-        move |b: u16, x: u32| apply_spotlight_state(props, b, x);
+    let spotlight_next_block = props.spotlight_next_block;
+    let apply_spotlight = move |b: u16, x: u32| {
+        let nb = spotlight_next_block.get_untracked();
+        apply_spotlight_state(props, b, x, nb);
+    };
     let render_stepper_pill = move || render_stepper_pill_view(props);
     let render_fee_band_chips = move || render_fee_band_chips_view(props);
+    let render_next_block_chip = move || render_next_block_chip_view(props);
 
     view! {
                     // ── Mobile Floating Active Spotlight Pill (<md when HUD is collapsed) ──
                     <Show when=move || {
                         !spotlight_drawer_open.get()
-                            && (spotlight_band_mask.get() != 0 || spotlight_xray.get() != 0)
+                            && (spotlight_band_mask.get() != 0
+                                || spotlight_xray.get() != 0
+                                || spotlight_next_block.get())
                     }>
                         <div class="md:hidden shrink-0 mx-2 mb-2 flex items-center gap-1.5 pointer-events-none">
                             <div class="pointer-events-auto min-w-0 max-w-[calc(100%-3.75rem)]">
@@ -307,13 +396,18 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                     </button>
                                 </div>
 
+                                // Mobile-only Next Block toggle chip pinned right in the HUD header (1 tap from either tab)
+                                <div class="md:hidden shrink-0">
+                                    {render_next_block_chip()}
+                                </div>
+
                                 // Desktop-only tray title
                                 <div class="hidden md:flex items-center gap-2">
                                     <span class="text-xs uppercase tracking-wider font-semibold text-info-text">
                                         "Mempool X-Ray"
                                     </span>
                                     <span class="text-xs text-white/85">
-                                        "Tap 1+ features (AND) \u{00b7} combines with Fee Bands below"
+                                        "Tap 1+ features (AND) \u{00b7} combines with Next Block & Fee Bands"
                                     </span>
                                 </div>
 
@@ -691,6 +785,10 @@ pub(super) fn render_desktop_fee_strip(
                         </button>
                     </div>
 
+                    // Pinned amber Next Block toggle (always visible, never scrolled off) + hairline divider
+                    {render_next_block_chip_view(props)}
+                    <div class="w-px h-5 bg-white/15 shrink-0" aria-hidden="true"></div>
+
                     // Single-line horizontal carousel of multi-select Fee Band chips (never wraps onto 2 rows)
                     <div class="flex flex-nowrap items-center gap-1.5 overflow-x-auto [scrollbar-width:none] flex-1 min-w-0 pr-2 text-xs text-white">
                         {render_fee_band_chips()}
@@ -1014,7 +1112,14 @@ fn spotlight_band_dot_color(band_mask: u16) -> &'static str {
 }
 
 /// Accent hex color for the active spotlight stepper pill.
-fn spotlight_accent_color(band_mask: u16, xray_mask: u32) -> &'static str {
+fn spotlight_accent_color(
+    band_mask: u16,
+    xray_mask: u32,
+    next_block_only: bool,
+) -> &'static str {
+    if next_block_only && band_mask == 0 && xray_mask == 0 {
+        return "#f7931a";
+    }
     if band_mask != 0 && (band_mask & (band_mask - 1)) == 0 && xray_mask == 0 {
         let idx = band_mask.trailing_zeros() as usize;
         if let Some((_, color)) = FEE_BAND_META.get(idx) {
@@ -1043,18 +1148,142 @@ fn spotlight_accent_color(band_mask: u16, xray_mask: u32) -> &'static str {
             return color;
         }
     }
+    if next_block_only {
+        return "#f7931a";
+    }
     "#6897b8"
 }
 
-/// Unified active spotlight pill label combining optional multi-select Fee Bands
-/// (OR union) + 1..N X-Ray pills (including contextual Packages and Notables
-/// sub-filters) + exact matched tx count.
+/// Format a projection cutoff rate compactly (`0.45`, `2.4`, `18`).
+fn format_projection_rate(rate: f64) -> String {
+    if !rate.is_finite() || rate <= 0.0 {
+        "0.0".to_string()
+    } else if rate < 1.0 {
+        format!("{rate:.2}")
+    } else if rate < 100.0 {
+        format!("{rate:.1}")
+    } else {
+        format!("{rate:.0}")
+    }
+}
+
+/// Compact inline metrics for the pinned `Next Block` toggle chip.
+pub(super) fn format_next_block_chip_metrics(
+    proj: Option<&NextBlockProjection>,
+) -> String {
+    let Some(p) = proj else {
+        return "Warming...".to_string();
+    };
+    let count = format_compact_count(u64::from(p.projected_tx_count));
+    if !p.is_full_block {
+        if p.projected_tx_count == 0 {
+            "0".to_string()
+        } else {
+            format!("All {count}")
+        }
+    } else {
+        format!(
+            "{count} \u{00b7} \u{2265}{}",
+            format_projection_rate(p.cutoff_sat_per_vb())
+        )
+    }
+}
+
+/// Rich plain-English tooltip for the `Next Block` toggle chip.
+///
+/// Structured into 3 `\n\n` blocks matching `#btc-tooltip`'s styling
+/// (`.btc-tip-body` bright summary -> `.btc-tip-note` scannable details ->
+/// `.btc-tip-meta` monospace action footer).
+pub(super) fn format_next_block_tooltip(
+    proj: Option<&NextBlockProjection>,
+    is_active: bool,
+) -> String {
+    let action = if is_active {
+        "Active \u{00b7} Click to clear Next Block spotlight"
+    } else {
+        "Click to spotlight \u{00b7} Combines with Fee Bands & X-Ray"
+    };
+    let Some(p) = proj else {
+        return format!(
+            "Projected Next Block\nWarming up initial Block 1 template...\n\nBuilt live from my own node (3.992 MWU budget).\n\n{action}"
+        );
+    };
+    let count_str = crate::routes::observatory::helpers::format_number(
+        u64::from(p.projected_tx_count),
+    );
+    let vmb = f64::from(p.projected_vbytes) / 1_000_000.0;
+    let fill_pct = ((f64::from(p.projected_weight) / 3_992_000.0) * 100.0)
+        .clamp(0.0, 100.0);
+    let fees_btc = p.projected_total_fees as f64 / 100_000_000.0;
+
+    // Block 0 (.btc-tip-body): bright, crisp key numbers first.
+    let body = if p.is_full_block {
+        format!(
+            "Projected Next Block ({fill_pct:.0}% full \u{00b7} {vmb:.2} vMB)\n{count_str} txs \u{00b7} Est. fees {fees_btc:.4} BTC\nCutoff {} sat/vB \u{00b7} Median {} sat/vB",
+            format_projection_rate(p.cutoff_sat_per_vb()),
+            format_projection_rate(p.median_sat_per_vb()),
+        )
+    } else {
+        format!(
+            "Projected Next Block ({fill_pct:.0}% of a block \u{00b7} {vmb:.2} vMB)\nAll {count_str} enriched mempool txs fit\nEst. fees {fees_btc:.4} BTC"
+        )
+    };
+
+    // Block 1 (.btc-tip-note): scannable 1-fact-per-line details.
+    let mut notes = Vec::new();
+    if p.cpfp_rescued_count > 0 || p.parent_blocked_count > 0 {
+        notes.push(format!(
+            "Packages: {} CPFP rescued \u{00b7} {} parent-blocked",
+            crate::routes::observatory::helpers::format_number(u64::from(
+                p.cpfp_rescued_count
+            )),
+            crate::routes::observatory::helpers::format_number(u64::from(
+                p.parent_blocked_count
+            )),
+        ));
+    }
+    if p.cutoff_contested && p.tied_at_cutoff_count > 0 {
+        let slots_kvb = (u64::from(p.tied_slots_remaining_vb) + 500) / 1_000;
+        notes.push(format!(
+            "Fee floor tie: {} txs at {} sat/vB for last {} kvB",
+            crate::routes::observatory::helpers::format_number(u64::from(
+                p.tied_at_cutoff_count
+            )),
+            format_projection_rate(p.cutoff_sat_per_vb()),
+            crate::routes::observatory::helpers::format_number(slots_kvb),
+        ));
+    }
+    if let (Some(pct), n) = (p.recent_match_pct(), p.recent_match_blocks) {
+        if n > 0 {
+            let blk_word = if n == 1 { "block" } else { "blocks" };
+            notes.push(format!(
+                "Recent accuracy: {pct:.1}% (last {n} {blk_word})"
+            ));
+        }
+    }
+    if p.exceptions_truncated {
+        notes.push(
+            "Note: spotlight exception list capped at 16,384.".to_string(),
+        );
+    }
+    notes.push("Built live from my own node (3.992 MWU budget).".to_string());
+
+    format!("{body}\n\n{}\n\n{action}", notes.join("\n"))
+}
+
+/// Unified active spotlight pill label combining optional Next Block toggle +
+/// multi-select Fee Bands (OR union) + 1..N X-Ray pills (including contextual
+/// Packages and Notables sub-filters) + exact matched tx count.
 pub(super) fn format_active_spotlight_label(
     band_mask: u16,
     xray_mask: u32,
+    next_block_only: bool,
     match_count: Option<u64>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if next_block_only {
+        parts.push("Next Block".to_string());
+    }
     let selected_bands: Vec<&str> = FEE_BAND_META
         .iter()
         .enumerate()

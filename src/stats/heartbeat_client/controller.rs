@@ -22,6 +22,7 @@ use super::{
     InitialSearchParam, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
     RawTxDetailResponse,
 };
+use crate::stats::block_projection::NextBlockProjection;
 use crate::stats::heartbeat_sync::{
     ApplyEffect, ApplyOutcome, FeeBandSummary, HeartbeatDelta, HeartbeatMirror,
     HeartbeatSnapshot, QueuePosition, XRaySummary,
@@ -44,6 +45,7 @@ pub struct HeartbeatClientSignals {
     pub set_history_mode: WriteSignal<Option<HistoryModeInfo>>,
     pub set_fee_bands: WriteSignal<FeeBandSummary>,
     pub set_xray_summary: WriteSignal<XRaySummary>,
+    pub set_next_block: WriteSignal<Option<NextBlockProjection>>,
     pub set_spotlight_match_count: WriteSignal<Option<u64>>,
     pub set_arrival_rate: WriteSignal<Option<f64>>,
 }
@@ -114,9 +116,10 @@ pub(super) struct ClientState {
     last_fee_bands: FeeBandSummary,
     last_xray_summary: XRaySummary,
     /// Active canvas spotlight filter (multi-select fee-band OR bitmask +
-    /// multi-select X-Ray bitmask).
+    /// multi-select X-Ray bitmask + Next Block template toggle).
     pub(super) spotlight_band_mask: u16,
     pub(super) spotlight_xray: u32,
+    pub(super) spotlight_next_block: bool,
     pub(super) last_spotlight_match: Option<u64>,
     /// Rolling 60s arrival rate tracker fed by live `MembershipAdd` deltas.
     pub(super) arrival_tracker: ArrivalRateTracker,
@@ -862,15 +865,19 @@ impl HeartbeatClient {
             st.last_fee_bands = fee_bands;
             st.last_xray_summary = xray_summary;
             st.last_bands_refresh_ms = now_ms;
-            let spotlight_match =
-                if st.spotlight_band_mask != 0 || st.spotlight_xray != 0 {
-                    Some(st.mirror.count_matching_spotlight(
-                        st.spotlight_band_mask,
-                        st.spotlight_xray,
-                    ))
-                } else {
-                    None
-                };
+            let next_block = st.mirror.next_block_projection().cloned();
+            let spotlight_match = if st.spotlight_band_mask != 0
+                || st.spotlight_xray != 0
+                || st.spotlight_next_block
+            {
+                Some(st.mirror.count_matching_spotlight_with_next_block(
+                    st.spotlight_band_mask,
+                    st.spotlight_xray,
+                    st.spotlight_next_block,
+                ))
+            } else {
+                None
+            };
             st.last_spotlight_match = spotlight_match;
             st.arrival_tracker.reset(now_ms);
             st.last_arrival_rate_tenths = Some(None);
@@ -890,6 +897,7 @@ impl HeartbeatClient {
                 initial_search,
                 fee_bands,
                 xray_summary,
+                next_block,
                 spotlight_match,
             )
         };
@@ -906,12 +914,14 @@ impl HeartbeatClient {
             initial_search,
             fee_bands,
             xray_summary,
+            next_block,
             spotlight_match,
         ) = extracted;
 
         let _ = self.inner.signals.set_coverage_note.try_set(coverage_note);
         let _ = self.inner.signals.set_fee_bands.try_set(fee_bands);
         let _ = self.inner.signals.set_xray_summary.try_set(xray_summary);
+        let _ = self.inner.signals.set_next_block.try_set(next_block);
         let _ = self
             .inner
             .signals
@@ -1097,6 +1107,7 @@ impl HeartbeatClient {
             queue_update: Option<Option<QueuePosition>>,
             fee_bands_update: Option<FeeBandSummary>,
             xray_update: Option<XRaySummary>,
+            next_block_update: Option<NextBlockProjection>,
             spotlight_match_update: Option<Option<u64>>,
         }
 
@@ -1185,10 +1196,17 @@ impl HeartbeatClient {
                     } else {
                         None
                     };
+                    let next_block_update = match &eff {
+                        ApplyEffect::NextBlockUpdated { projection } => {
+                            Some((**projection).clone())
+                        }
+                        _ => None,
+                    };
                     let force_queue_refresh = matches!(
                         eff,
                         ApplyEffect::BlockInclusion { .. }
                             | ApplyEffect::BlockDisconnected { .. }
+                            | ApplyEffect::NextBlockUpdated { .. }
                     );
                     match &eff {
                         ApplyEffect::BlockInclusion {
@@ -1240,11 +1258,16 @@ impl HeartbeatClient {
                             };
                             let next_match = if st.spotlight_band_mask != 0
                                 || st.spotlight_xray != 0
+                                || st.spotlight_next_block
                             {
-                                Some(st.mirror.count_matching_spotlight(
-                                    st.spotlight_band_mask,
-                                    st.spotlight_xray,
-                                ))
+                                Some(
+                                    st.mirror
+                                        .count_matching_spotlight_with_next_block(
+                                            st.spotlight_band_mask,
+                                            st.spotlight_xray,
+                                            st.spotlight_next_block,
+                                        ),
+                                )
                             } else {
                                 None
                             };
@@ -1358,6 +1381,7 @@ impl HeartbeatClient {
                         queue_update,
                         fee_bands_update,
                         xray_update,
+                        next_block_update,
                         spotlight_match_update,
                     }))
                 }
@@ -1383,6 +1407,7 @@ impl HeartbeatClient {
                     queue_update,
                     fee_bands_update,
                     xray_update,
+                    next_block_update,
                     spotlight_match_update,
                 } = *applied;
                 hb_v2_apply_effect(&effect_json);
@@ -1391,6 +1416,9 @@ impl HeartbeatClient {
                 }
                 if let Some(xr) = xray_update {
                     let _ = self.inner.signals.set_xray_summary.try_set(xr);
+                }
+                if let Some(nb) = next_block_update {
+                    let _ = self.inner.signals.set_next_block.try_set(Some(nb));
                 }
                 if let Some(sm) = spotlight_match_update {
                     let _ = self

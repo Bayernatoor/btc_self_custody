@@ -2,6 +2,7 @@
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
 import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, activeSpotlightBandMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandMaskAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { getNextBlockProjection, classifyBlipNextBlock, formatNextBlockTooltipLine, NEXT_BLOCK_ACCENT_RGB } from './heartbeat-projection.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
 import { flushTxBatch, maybeClearRemovedTxids, compressSealedFlatline, countRemainingMempool } from './heartbeat-sse.js';
@@ -64,16 +65,36 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // ── Tooltip drawing ────────────────────────────────────────
 
+// Responsive canvas tooltip typography: compact on phones/narrow panes,
+// progressively clearer on desktop and ultrawide monitors without looking chunky.
+function canvasTooltipMetrics(canvasW) {
+    var w = canvasW || 800;
+    var fontStack = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    if (w >= 2000) {
+        return { fontSize: '14px ' + fontStack, lineH: 21, padding: 12, radius: 8, baselineOffset: 5 };
+    }
+    if (w >= 1400) {
+        return { fontSize: '13px ' + fontStack, lineH: 19, padding: 10, radius: 7, baselineOffset: 4 };
+    }
+    if (w >= 640) {
+        return { fontSize: '12px ' + fontStack, lineH: 18, padding: 9, radius: 6, baselineOffset: 4 };
+    }
+    return { fontSize: '11.5px ' + fontStack, lineH: 16, padding: 8, radius: 6, baselineOffset: 3 };
+}
+
 // Generic tooltip box: draws a rounded rect with lines of text, with 4-sided
 // and narrow-viewport clamping (truncating overly long lines cleanly with '...').
 // `anchorY` is the y position to place the box above; `borderColor` sets the border.
 export function drawTooltipBox(ctx, lines, canvasX, anchorY, borderColor, opts) {
     var _hb = getState();
-    var padding = (opts && opts.padding) || 8;
-    var lineH = (opts && opts.lineH) || 16;
-    var fontSize = (opts && opts.fontSize) || '12px monospace';
     var canvasW = _hb ? _hb.width : 800;
     var canvasH = _hb ? _hb.height : 400;
+    var metrics = canvasTooltipMetrics(canvasW);
+    var padding = (opts && opts.padding) || metrics.padding;
+    var lineH = (opts && opts.lineH) || metrics.lineH;
+    var fontSize = (opts && opts.fontSize) || metrics.fontSize;
+    var radius = (opts && opts.radius) || metrics.radius;
+    var baselineOffset = (opts && opts.baselineOffset != null) ? opts.baselineOffset : metrics.baselineOffset;
     var maxBoxW = Math.max(120, canvasW - 12);
     var maxTextW = Math.max(40, maxBoxW - padding * 2);
 
@@ -101,7 +122,7 @@ export function drawTooltipBox(ctx, lines, canvasX, anchorY, borderColor, opts) 
         }
         fittedLines[i] = {
             text: line,
-            color: (isObj && rawEntry.color) ? rawEntry.color : ((opts && opts.textColor) || 'rgba(255, 255, 255, 0.85)'),
+            color: (isObj && rawEntry.color) ? rawEntry.color : ((opts && opts.textColor) || 'rgba(255, 255, 255, 0.94)'),
             bold: lineBold
         };
         if (m > maxW) maxW = m;
@@ -120,17 +141,24 @@ export function drawTooltipBox(ctx, lines, canvasX, anchorY, borderColor, opts) 
     if (boxY < 6) boxY = 6;
     if (boxY > maxY) boxY = maxY;
 
-    // Background
-    ctx.fillStyle = 'rgba(10, 25, 41, 0.94)';
+    // Background + subtle elevation shadow on larger screens
+    ctx.save();
+    if (canvasW >= 640) {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+        ctx.shadowBlur = 16;
+        ctx.shadowOffsetY = 4;
+    }
+    ctx.fillStyle = 'rgba(7, 19, 32, 0.96)';
     ctx.beginPath();
-    roundRect(ctx, boxX, boxY, boxW, boxH, 5);
+    roundRect(ctx, boxX, boxY, boxW, boxH, radius);
     ctx.fill();
+    ctx.restore();
 
     // Border
     ctx.strokeStyle = borderColor;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = canvasW >= 1400 ? 1.25 : 1;
     ctx.beginPath();
-    roundRect(ctx, boxX, boxY, boxW, boxH, 5);
+    roundRect(ctx, boxX, boxY, boxW, boxH, radius);
     ctx.stroke();
 
     // Text: always left-aligned
@@ -139,7 +167,7 @@ export function drawTooltipBox(ctx, lines, canvasX, anchorY, borderColor, opts) 
         var fl = fittedLines[fi];
         ctx.font = fl.bold ? ('bold ' + fontSize) : fontSize;
         ctx.fillStyle = fl.color;
-        ctx.fillText(fl.text, boxX + padding, boxY + padding + (fi + 1) * lineH - 3);
+        ctx.fillText(fl.text, boxX + padding, boxY + padding + (fi + 1) * lineH - baselineOffset);
     }
 }
 
@@ -227,7 +255,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var _hb = getState();
     var lines = [];
     if (blip.txid) {
-        lines.push('TX: ' + blip.txid.substring(0, 16) + '...');
+        lines.push({ text: 'TX: ' + blip.txid.substring(0, 16) + '...', color: '#ffffff', bold: true });
         // Show exact lineage relationship when inspecting an unconfirmed tx family
         var tipLin = _hb && _hb._pinnedLineage;
         if (tipLin && tipLin.hasRelatives && tipLin.pinned === _hb._pinnedTxid) {
@@ -332,13 +360,18 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     // Show package membership badge in hover tooltip so visitors can spot CPFP
     // boosts, multi-tx chains, and provable 0-fee 1P1C rescues immediately.
     var bFlags = blip.flags || 0;
+    var nbProjTip = getNextBlockProjection(_hb);
+    if (nbProjTip) {
+        var nbLine = formatNextBlockTooltipLine(blip, nbProjTip);
+        if (nbLine) lines.push(nbLine);
+    }
     if (bFlags & TX_PACKAGE) {
         if (bFlags & TX_PACKAGE_1P1C) {
             lines.push({ text: 'Package: 0-fee 1P1C rescue (click to inspect tree)', color: '#8dc3e6' });
         } else if (bFlags & TX_PACKAGE_CPFP) {
             lines.push({ text: 'Package: CPFP fee boost (click to inspect tree)', color: '#7ed4ab' });
         } else if (bFlags & TX_PACKAGE_CHAIN) {
-            lines.push({ text: 'Package: multi-tx chain 3+ (click to inspect tree)', color: '#94a3b8' });
+            lines.push({ text: 'Package: multi-tx chain 3+ (click to inspect tree)', color: '#cbd5e1' });
         } else {
             lines.push({ text: 'Package: unconfirmed parent/child (click to inspect tree)', color: '#8dc3e6' });
         }
@@ -349,7 +382,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     // (SCRIPT_PARSED = 1 << 10), say so honestly.
     var spotXrayTip = _hb && _hb._spotlightXray ? (_hb._spotlightXray | 0) : 0;
     if ((spotXrayTip & 0x030713f8) !== 0 && !(bFlags & (1 << 10))) {
-        lines.push({ text: 'Script not inspected (predates restart)', color: 'rgba(148, 163, 184, 0.9)' });
+        lines.push({ text: 'Script not inspected (predates restart)', color: '#cbd5e1' });
     }
     // Show the "open detail" hint only when the live PinnedTxPanel callback isn't wired.
     if (blip.txid && _hb._pinnedBlip === blip && typeof window.__hbSelectTx !== 'function') {
@@ -375,7 +408,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
     tipY = Math.max(10, Math.min(tipY, _hb.height - 80));
     drawTooltipBox(ctx, lines, canvasX, tipY, blipColor, {
-        padding: 6, lineH: 15, fontSize: '11px monospace', textColor: 'rgba(255, 255, 255, 0.9)'
+        textColor: 'rgba(255, 255, 255, 0.94)'
     });
 }
 
@@ -1233,8 +1266,11 @@ export function drawFrame(frameTime) {
     }
 
     // ── Draw tooltip if hovering ───────────────────────────
-    // Hover preview takes priority even while another tx is pinned in the HTML panel.
-    // Suppress redundant canvas tooltip for _pinnedBlip when __hbSelectTx is active.
+    // Hover preview takes priority on desktop even while another tx is pinned in
+    // the HTML panel. On touch devices, suppress hoveredBlip whenever the live
+    // Pinned TX Drawer is open so tapping a brick never leaves a duplicate canvas
+    // tooltip floating behind the drawer.
+    var suppressTouchBlipTip = _hb._isTouch && _hb._pinnedTxid && typeof window.__hbSelectTx === 'function';
     ctx.globalAlpha = 1;
     if (_hb.hoveredBlock) {
         var hSeg = _hb.hoveredBlock;
@@ -1244,7 +1280,7 @@ export function drawFrame(frameTime) {
         var hpSeg = _hb.hoveredPendingBlock;
         var hpMidX = virtualToCanvas((hpSeg.x_start + hpSeg.x_end) / 2);
         drawPendingBlockTooltip(ctx, hpSeg, hpMidX, baseline - 30);
-    } else if (_hb.hoveredBlip && !_hb.hoveredBlip._removed) {
+    } else if (_hb.hoveredBlip && !_hb.hoveredBlip._removed && !suppressTouchBlipTip) {
         drawBlipTooltip(ctx, _hb.hoveredBlip, _hb.hoverCanvasX, baseline);
     } else if (!isHistory && _hb._pinnedBlip && !_hb._pinnedBlip._removed && _hb._pinnedBlip.x !== undefined && typeof window.__hbSelectTx !== 'function') {
         var pbx = virtualToCanvas(_hb._pinnedBlip.x);
@@ -1792,11 +1828,15 @@ var _poolSpotHalos = createRectBucket();
 // (<= maxCount, e.g. CoinJoin (2), 50+ sat/vB (5), v3/TRUC (16)) so rare needles
 // pop on a 67k-tx canvas without turning denser 200+ brick spotlights into a pile
 // of overlapping boxes at low zoom.
-function flushSpotlightHalos(ctx, pool, spotBandMask, spotXray, rf, maxCount) {
+function flushSpotlightHalos(ctx, pool, spotBandMask, spotXray, spotNextBlock, rf, maxCount) {
     var len = pool.len;
     if (len <= 0 || (len >> 2) > maxCount) return;
     var buf = pool.buf;
-    var rgb = spotXray !== 0 ? xraySpotlightAccent(spotXray) : feeBandMaskAccent(spotBandMask);
+    var rgb = spotXray !== 0
+        ? xraySpotlightAccent(spotXray)
+        : (spotBandMask !== 0
+            ? feeBandMaskAccent(spotBandMask)
+            : (spotNextBlock ? NEXT_BLOCK_ACCENT_RGB : [248, 250, 252]));
     var r = rgb[0], g = rgb[1], b = rgb[2];
     var minBox = 5;
 
@@ -1936,6 +1976,7 @@ function getColumnLodSummary(col) {
     var maxTs = 0;
     var bandsMask = 0;
     var xrayMask = 0;
+    var maxFeeRate = -1;
     var curColor = null;
     var curY0 = 0;
     var curY1 = 0;
@@ -1957,6 +1998,9 @@ function getColumnLodSummary(col) {
         if (top > h) h = top;
         var bi = feeBandIndex(b.feeRate, b.feePending);
         if (bi >= 0 && bi <= 8) bandsMask |= (1 << bi);
+        if (!b.feePending && typeof b.feeRate === 'number' && isFinite(b.feeRate) && b.feeRate > maxFeeRate) {
+            maxFeeRate = b.feeRate;
+        }
         if (b.flags) xrayMask |= txXRayPillMask(b.flags);
 
         var colPrefix = b.feePending
@@ -1990,7 +2034,8 @@ function getColumnLodSummary(col) {
         runs: runs,
         notableRuns: notableRuns,
         bandsMask: bandsMask,
-        xrayMask: xrayMask
+        xrayMask: xrayMask,
+        maxFeeRate: maxFeeRate
     };
     col._lod = summary;
     return summary;
@@ -2009,7 +2054,9 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     var colW = Math.max(1.0, 5 * zoom + 0.35);
     var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotActive = spotBandMask !== 0 || spotXray !== 0;
+    var spotNextBlock = !!_hb._spotlightNextBlock;
+    var nextBlockProj = spotNextBlock ? getNextBlockProjection(_hb) : null;
+    var spotActive = spotBandMask !== 0 || spotXray !== 0 || spotNextBlock;
     var linObjLod = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamilyLod = linObjLod ? linObjLod.family : null;
     var dimModeLod = spotActive || !!linFamilyLod;
@@ -2053,8 +2100,9 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var pxInt = Math.floor(cx);
 
                 // Determine spotlight match in O(1) via column bitmasks (falling back to
-                // exact per-blip check when multiple AND axes or fee-band + X-Ray combine).
-                var colSpotMatch = false;
+                // exact per-blip check when multiple AND axes, Next Block, or fee-band + X-Ray combine).
+                // `colSpotTier`: 0 = dimmed, 1 = contested floor (medium), 2 = solid match (bright).
+                var colSpotTier = 0;
                 if (!linFamilyLod && spotActive) {
                     var bandOk = spotBandMask === 0 || ((summary.bandsMask & spotBandMask) !== 0);
                     var andXray = spotXray & ~XRAY_NOTABLE_SUB_BITS;
@@ -2062,22 +2110,35 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     var xrayOk = spotXray === 0
                         || (((summary.xrayMask & andXray) === andXray)
                             && (orNotable === 0 || (summary.xrayMask & orNotable) !== 0));
-                    if (bandOk && xrayOk) {
+                    var nbQuickOk = !spotNextBlock || (
+                        nextBlockProj !== null
+                        && summary.maxFeeRate >= 0
+                        && (!nextBlockProj.isFullBlock
+                            || summary.maxFeeRate * (1 + 1e-12) + 1e-9 >= nextBlockProj.cutoffRate
+                            || nextBlockProj.included.size > 0
+                            || nextBlockProj.includedTail.size > 0)
+                    );
+                    if (bandOk && xrayOk && nbQuickOk) {
                         var multiAndXray = (andXray & (andXray - 1)) !== 0;
                         var combinedNotable = orNotable !== 0 && (andXray & ~(1 << 10)) !== 0;
-                        if ((spotBandMask !== 0 && spotXray !== 0) || multiAndXray || combinedNotable) {
+                        if (spotNextBlock || (spotBandMask !== 0 && spotXray !== 0) || multiAndXray || combinedNotable) {
                             for (var si = 0; si < col.length; si++) {
                                 var sb = col[si];
-                                if (sb && !sb._removed && sb.fadeStart === 0 && blipMatchesSpotlight(sb, spotBandMask, spotXray)) {
-                                    colSpotMatch = true;
+                                if (!sb || sb._removed || sb.fadeStart > 0) continue;
+                                if (!blipMatchesSpotlight(sb, spotBandMask, spotXray, spotNextBlock, nextBlockProj)) continue;
+                                if (spotNextBlock && classifyBlipNextBlock(sb, nextBlockProj) === 'contested_floor') {
+                                    if (colSpotTier < 1) colSpotTier = 1;
+                                } else {
+                                    colSpotTier = 2;
                                     break;
                                 }
                             }
                         } else {
-                            colSpotMatch = true;
+                            colSpotTier = 2;
                         }
                     }
                 }
+                var colSpotMatch = colSpotTier > 0;
 
                 var hasNotable = summary.notableRuns.length > 0;
                 var effH = summary.h;
@@ -2102,7 +2163,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
 
                 if (!isEntering) {
                     var targetPool = dimModeLod
-                        ? (colSpotMatch ? _poolNotable : _poolDimmed)
+                        ? (colSpotTier === 2 ? _poolNotable : (colSpotTier === 1 ? _poolMid : _poolDimmed))
                         : _poolSettled;
                     for (var ri = 0; ri < runs.length; ri += 3) {
                         var y0 = runs[ri];
@@ -2144,7 +2205,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                                 : 0;
                             runDropY = (rEase + rBounce) * dropHeightCol;
                             if (dimModeLod) {
-                                runPool = colSpotMatch ? _poolNotable : _poolDimmed;
+                                runPool = colSpotTier === 2 ? _poolNotable : (colSpotTier === 1 ? _poolMid : _poolDimmed);
                             } else if (rFade < 0.16) {
                                 runPool = _poolLow;
                             } else if (rFade < 0.38) {
@@ -2154,7 +2215,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                             }
                         } else {
                             runPool = dimModeLod
-                                ? (colSpotMatch ? _poolNotable : _poolDimmed)
+                                ? (colSpotTier === 2 ? _poolNotable : (colSpotTier === 1 ? _poolMid : _poolDimmed))
                                 : _poolSettled;
                         }
                         if (runDropY > maxVisDropY) maxVisDropY = runDropY;
@@ -2219,8 +2280,12 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var bPool = _poolSettled;
                 if (dimModeLod) {
                     var bMatch = (linFamilyLod && b.txid && linFamilyLod.has(b.txid))
-                        || (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBandMask, spotXray));
-                    bPool = bMatch ? _poolNotable : _poolDimmed;
+                        || (!linFamilyLod && spotActive && blipMatchesSpotlight(b, spotBandMask, spotXray, spotNextBlock, nextBlockProj));
+                    if (bMatch && !linFamilyLod && spotNextBlock && classifyBlipNextBlock(b, nextBlockProj) === 'contested_floor') {
+                        bPool = _poolMid;
+                    } else {
+                        bPool = bMatch ? _poolNotable : _poolDimmed;
+                    }
                 } else if (b.notableType) {
                     bPool = _poolNotable;
                 }
@@ -2230,6 +2295,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
 
         if (dimModeLod) {
             flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
+            flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
         } else {
             flushColorPool(ctx, _poolLow, (0.20 * rf).toFixed(2));
             flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
@@ -2237,7 +2303,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         }
         flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
         if (spotActive && !linFamilyLod) {
-            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, rf, 40);
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotNextBlock, rf, 40);
         }
     }
 
@@ -2285,7 +2351,9 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     var pinnedRx = 0, pinnedRy = 0, pinnedRw = 0, pinnedRh = 0;
     var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotActive = spotBandMask !== 0 || spotXray !== 0;
+    var spotNextBlock = !!_hb._spotlightNextBlock;
+    var nextBlockProj = spotNextBlock ? getNextBlockProjection(_hb) : null;
+    var spotActive = spotBandMask !== 0 || spotXray !== 0 || spotNextBlock;
     var linObj = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamily = linObj ? linObj.family : null;
     var revealEnd = typeof seg._revealLineEnd === 'number' ? seg._revealLineEnd : Infinity;
@@ -2430,12 +2498,15 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
         var isPinnedHere = !!(pinnedTxid && blip.txid === pinnedTxid);
         var inLineageFamily = !!(linFamily && blip.txid && linFamily.has(blip.txid));
-        var spotMatchHere = spotActive && blipMatchesSpotlight(blip, spotBandMask, spotXray);
+        var spotMatchHere = spotActive && blipMatchesSpotlight(blip, spotBandMask, spotXray, spotNextBlock, nextBlockProj);
+        var contestedFloorHere = spotMatchHere && spotNextBlock && classifyBlipNextBlock(blip, nextBlockProj) === 'contested_floor';
         var dimmedBySpot = (!!linFamily && !inLineageFamily)
             || (spotActive && !isPinnedHere && !inLineageFamily && !spotMatchHere);
 
         if (dimmedBySpot) {
             pushColorRect(_poolDimmed, baseColor, rx, ry, rw, rh);
+        } else if (contestedFloorHere && !isPinnedHere && !inLineageFamily) {
+            pushColorRect(_poolMid, baseColor, rx, ry, rw, rh);
         } else if (isNotable) {
             pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
         } else if (spotMatchHere) {
@@ -2506,7 +2577,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
     // 2b. Delicate two-pass spotlight halos only for truly sparse matches (<= 40)
     if (spotActive && !linFamily) {
-        flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, rf, 40);
+        flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotNextBlock, rf, 40);
     }
 
     // 3. Batched steel accent rings for provable 0-fee 1P1C package rescues
@@ -2637,7 +2708,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var lw = zoom > 10 ? 1.5 : zoom > 6 ? 1 : 0.5;
         var spotBandZoom = activeSpotlightBandMask(_hb);
         var spotXrayZoom = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-        var spotActiveZoom = spotBandZoom !== 0 || spotXrayZoom !== 0;
+        var spotNextBlockZoom = !!_hb._spotlightNextBlock;
+        var nextBlockProjZoom = spotNextBlockZoom ? getNextBlockProjection(_hb) : null;
+        var spotActiveZoom = spotBandZoom !== 0 || spotXrayZoom !== 0 || spotNextBlockZoom;
         _poolSpotHalos.len = 0;
         var linObjZoom = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
         var linFamZoom = linObjZoom ? linObjZoom.family : null;
@@ -2839,9 +2912,14 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     // (zero per-brick createLinearGradient allocations at 60 FPS).
                     var isPinnedZoom = !!(_hb._pinnedTxid && blip.txid === _hb._pinnedTxid);
                     var inLinZoom = !!(linFamZoom && blip.txid && linFamZoom.has(blip.txid));
-                    var spotMatchZoom = spotActiveZoom && blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom);
+                    var spotMatchZoom = spotActiveZoom && blipMatchesSpotlight(blip, spotBandZoom, spotXrayZoom, spotNextBlockZoom, nextBlockProjZoom);
+                    var contestedFloorZoom = spotMatchZoom && spotNextBlockZoom && classifyBlipNextBlock(blip, nextBlockProjZoom) === 'contested_floor';
                     var dimmedZoom = (!!linFamZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !spotMatchZoom);
-                    var drawAlpha = isHoveredBlip ? Math.min(1, bOpacity + 0.18) : (spotMatchZoom ? Math.max(bOpacity, 0.96) : bOpacity);
+                    var drawAlpha = isHoveredBlip
+                        ? Math.min(1, bOpacity + 0.18)
+                        : (contestedFloorZoom && !isPinnedZoom && !inLinZoom
+                            ? 0.62
+                            : (spotMatchZoom ? Math.max(bOpacity, 0.96) : bOpacity));
                     if (dimmedZoom) {
                         drawAlpha = Math.max(0.06, drawAlpha * 0.14);
                     }
@@ -3146,7 +3224,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         }
         if (spotActiveZoom && !linFamZoom) {
             var zoomRf = seg._revealFade !== undefined ? seg._revealFade : 1;
-            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, zoomRf, 40);
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, spotNextBlockZoom, zoomRf, 40);
         }
         } // end else (non-LOD per-blip draw)
 

@@ -23,6 +23,7 @@ fn base_snapshot(seq: u64, txs: Vec<CompactTx>) -> HeartbeatSnapshot {
         pending_blocks: vec![],
         recent_blocks: vec![],
         recent_confirmations: vec![],
+        next_block: None,
         transactions: txs,
     }
 }
@@ -216,6 +217,7 @@ fn update_pinned_from_mirror_tracks_full_tx_lifecycle_in_place() {
             vbytes_ahead: 0,
             est_blocks: 1,
             unenriched_count: 0,
+            next_block_status: None,
         })
     );
 

@@ -11,6 +11,10 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::block_projection::{
+    NextBlockIndex, NextBlockProjection, NextBlockStatus,
+};
+
 /// Wire protocol version negotiated on every snapshot, delta, and resync frame.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -600,6 +604,8 @@ pub struct HeartbeatSnapshot {
     pub recent_blocks: Vec<CanonicalBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_confirmations: Vec<ConfirmedBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_block: Option<NextBlockProjection>,
     #[serde(default)]
     pub transactions: Vec<CompactTx>,
 }
@@ -656,6 +662,9 @@ pub enum DeltaKind {
     },
     MetricsUpdated {
         node_mempool: Option<NodeMempoolAggregate>,
+    },
+    NextBlockUpdated {
+        projection: Box<NextBlockProjection>,
     },
 }
 
@@ -817,6 +826,9 @@ pub enum ApplyEffect {
     MetricsUpdated {
         node_mempool: Option<NodeMempoolAggregate>,
     },
+    NextBlockUpdated {
+        projection: Box<NextBlockProjection>,
+    },
 }
 
 /// Details-only metadata used to hydrate existing [`HeartbeatMirror`] members
@@ -843,8 +855,9 @@ pub enum MirrorTxMatch {
     },
 }
 
-/// Estimated queue depth ahead of an unconfirmed mempool transaction, computed
-/// strictly from solo fee rates (`fee / vsize`) across enriched mempool members.
+/// Estimated queue depth ahead of an unconfirmed mempool transaction, combining
+/// solo fee-rate depth (`fee / vsize`) with the server-computed package-aware
+/// Block-1 template classification when available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueuePosition {
     /// Unconfirmed transactions with a strictly higher solo fee rate.
@@ -857,6 +870,9 @@ pub struct QueuePosition {
     /// Unconfirmed transactions currently missing fee/vsize (excluded from the
     /// higher-fee count so callers can surface the caveat transparently).
     pub unenriched_count: u64,
+    /// Package-aware Block-1 template classification from the latest
+    /// [`NextBlockProjection`], if installed on the mirror.
+    pub next_block_status: Option<NextBlockStatus>,
 }
 
 /// Number of fixed fee-rate bands rendered on the Heartbeat canvas & legend:
@@ -1147,6 +1163,7 @@ pub struct ObservableState {
     pub seq: u64,
     pub coverage: Coverage,
     pub node_mempool: Option<NodeMempoolAggregate>,
+    pub next_block: Option<NextBlockProjection>,
     pub pending_blocks: Vec<PendingBlock>,
     pub recent_blocks: Vec<CanonicalBlock>,
     pub members: BTreeMap<String, CompactTx>,
@@ -1364,6 +1381,7 @@ pub struct HeartbeatMirror {
     confirmed_counter: u64,
     coverage: Coverage,
     node_mempool: Option<NodeMempoolAggregate>,
+    next_block: Option<NextBlockIndex>,
     resync_reason: Option<String>,
 }
 
@@ -1477,6 +1495,7 @@ impl HeartbeatMirror {
         }
         self.coverage = snapshot.coverage;
         self.node_mempool = snapshot.node_mempool;
+        self.next_block = snapshot.next_block.map(NextBlockIndex::new);
         self.resync_reason = None;
 
         Ok(())
@@ -1720,6 +1739,13 @@ impl HeartbeatMirror {
                     node_mempool: node_mempool.clone(),
                 })
             }
+            DeltaKind::NextBlockUpdated { projection } => {
+                self.next_block =
+                    Some(NextBlockIndex::new((**projection).clone()));
+                Some(ApplyEffect::NextBlockUpdated {
+                    projection: projection.clone(),
+                })
+            }
         };
 
         self.seq = delta.seq;
@@ -1830,6 +1856,30 @@ impl HeartbeatMirror {
         self.node_mempool.as_ref()
     }
 
+    pub fn next_block_projection(&self) -> Option<&NextBlockProjection> {
+        self.next_block.as_ref().map(NextBlockIndex::projection)
+    }
+
+    /// Classify a currently mirrored unconfirmed transaction against the active
+    /// server-computed [`NextBlockProjection`].
+    pub fn classify_next_block(&self, txid: &str) -> Option<NextBlockStatus> {
+        let tx = self.get_tx(txid)?;
+        self.classify_next_block_for(txid, tx.fee, tx.vsize)
+    }
+
+    /// Classify an unconfirmed transaction with explicit `(txid, fee, vsize)`
+    /// against the active [`NextBlockProjection`].
+    pub fn classify_next_block_for(
+        &self,
+        txid: &str,
+        fee: Option<u64>,
+        vsize: Option<u32>,
+    ) -> Option<NextBlockStatus> {
+        self.next_block
+            .as_ref()
+            .map(|idx| idx.classify(txid, fee, vsize))
+    }
+
     pub fn resync_reason(&self) -> Option<&str> {
         self.resync_reason.as_deref()
     }
@@ -1936,6 +1986,7 @@ impl HeartbeatMirror {
             seq: self.seq,
             coverage: self.coverage.clone(),
             node_mempool: self.node_mempool.clone(),
+            next_block: self.next_block_projection().cloned(),
             pending_blocks: self.pending_blocks.clone(),
             recent_blocks: self.recent_blocks.clone(),
             members: self
@@ -2059,6 +2110,7 @@ impl HeartbeatMirror {
                 pending_blocks,
                 recent_blocks: self.recent_blocks.clone(),
                 recent_confirmations,
+                next_block: self.next_block_projection().cloned(),
                 transactions: Vec::new(),
             },
             ranked_transactions,
@@ -2178,12 +2230,18 @@ impl HeartbeatMirror {
 
         let total_with_self = vbytes_ahead.saturating_add(u64::from(vsize));
         let est_blocks = total_with_self.div_ceil(BLOCK_VBYTES).max(1);
+        let next_block_status = self.classify_next_block_for(
+            exclude_txid.unwrap_or(""),
+            Some(fee),
+            Some(vsize),
+        );
 
         Some(QueuePosition {
             txs_ahead,
             vbytes_ahead,
             est_blocks,
             unenriched_count,
+            next_block_status,
         })
     }
 
@@ -2211,55 +2269,85 @@ impl HeartbeatMirror {
         band_mask: u16,
         xray_mask: u32,
     ) -> u64 {
+        self.count_matching_spotlight_with_next_block(
+            band_mask, xray_mask, false,
+        )
+    }
+
+    /// Count transactions matching an optional Fee Band bitmask (OR union),
+    /// an X-Ray pill mask (AND intersection), and an optional Next Block
+    /// projection toggle (AND intersection).
+    pub fn count_matching_spotlight_with_next_block(
+        &self,
+        band_mask: u16,
+        xray_mask: u32,
+        next_block_only: bool,
+    ) -> u64 {
         let effective_bands = band_mask & FEE_BAND_ALL_MASK;
         let effective_mask = xray_mask & ((1u32 << XRAY_FILTER_BIT_COUNT) - 1);
-        if effective_bands == 0 && effective_mask == 0 {
-            return self.members.len() as u64;
-        }
-        if effective_bands != 0 && effective_mask == 0 {
-            // Fee bands are mutually exclusive, so any OR union sums in O(1).
-            let mut total = 0u64;
-            for b in 0..FEE_BAND_COUNT {
-                if (effective_bands & (1u16 << b)) != 0 {
-                    total += self.stats.fee_bands.bands[b].tx_count;
+        if !next_block_only {
+            if effective_bands == 0 && effective_mask == 0 {
+                return self.members.len() as u64;
+            }
+            if effective_bands != 0 && effective_mask == 0 {
+                // Fee bands are mutually exclusive, so any OR union sums in O(1).
+                let mut total = 0u64;
+                for b in 0..FEE_BAND_COUNT {
+                    if (effective_bands & (1u16 << b)) != 0 {
+                        total += self.stats.fee_bands.bands[b].tx_count;
+                    }
+                }
+                return total;
+            }
+            if effective_bands == 0 {
+                if effective_mask.count_ones() == 1 {
+                    let pill = effective_mask.trailing_zeros() as usize;
+                    return match pill {
+                        0 => self.stats.raw_rbf_count,
+                        1 => self.stats.raw_segwit_count,
+                        2..XRAY_PILL_COUNT => self.stats.xray.counts[pill],
+                        13 => self.stats.xray.pkg_1p1c_count,
+                        14 => self.stats.xray.pkg_cpfp_count,
+                        15 => self.stats.xray.pkg_chain_count,
+                        16..26 => self.stats.xray.notable_counts[pill - 16],
+                        _ => self.members.len() as u64,
+                    };
+                } else if effective_mask
+                    == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C)
+                {
+                    // Every PACKAGE_1P1C/CPFP/CHAIN tx also carries PACKAGE, so the
+                    // contextual Packages sub-filter resolves in O(1).
+                    return self.stats.xray.pkg_1p1c_count;
+                } else if effective_mask
+                    == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP)
+                {
+                    return self.stats.xray.pkg_cpfp_count;
+                } else if effective_mask
+                    == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN)
+                {
+                    return self.stats.xray.pkg_chain_count;
+                } else if (effective_mask & !XRAY_NOTABLE_SUB_BITS)
+                    == XRAY_NOTABLE_BIT_ALL
+                    && (effective_mask & XRAY_NOTABLE_SUB_BITS).count_ones()
+                        == 1
+                {
+                    // Single contextual Notable sub-filter resolves in O(1).
+                    let sub_bit = effective_mask & XRAY_NOTABLE_SUB_BITS;
+                    let idx = (sub_bit.trailing_zeros() as usize) - 16;
+                    if idx < XRAY_NOTABLE_SUB_COUNT {
+                        return self.stats.xray.notable_counts[idx];
+                    }
                 }
             }
-            return total;
         }
-        if effective_bands == 0 {
-            if effective_mask.count_ones() == 1 {
-                let pill = effective_mask.trailing_zeros() as usize;
-                return match pill {
-                    0 => self.stats.raw_rbf_count,
-                    1 => self.stats.raw_segwit_count,
-                    2..XRAY_PILL_COUNT => self.stats.xray.counts[pill],
-                    13 => self.stats.xray.pkg_1p1c_count,
-                    14 => self.stats.xray.pkg_cpfp_count,
-                    15 => self.stats.xray.pkg_chain_count,
-                    16..26 => self.stats.xray.notable_counts[pill - 16],
-                    _ => self.members.len() as u64,
-                };
-            } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_1P1C) {
-                // Every PACKAGE_1P1C/CPFP/CHAIN tx also carries PACKAGE, so the
-                // contextual Packages sub-filter resolves in O(1).
-                return self.stats.xray.pkg_1p1c_count;
-            } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CPFP) {
-                return self.stats.xray.pkg_cpfp_count;
-            } else if effective_mask == (XRAY_PKG_BIT_ALL | XRAY_PKG_BIT_CHAIN)
-            {
-                return self.stats.xray.pkg_chain_count;
-            } else if (effective_mask & !XRAY_NOTABLE_SUB_BITS)
-                == XRAY_NOTABLE_BIT_ALL
-                && (effective_mask & XRAY_NOTABLE_SUB_BITS).count_ones() == 1
-            {
-                // Single contextual Notable sub-filter resolves in O(1).
-                let sub_bit = effective_mask & XRAY_NOTABLE_SUB_BITS;
-                let idx = (sub_bit.trailing_zeros() as usize) - 16;
-                if idx < XRAY_NOTABLE_SUB_COUNT {
-                    return self.stats.xray.notable_counts[idx];
-                }
+        let nb_index = if next_block_only {
+            match self.next_block.as_ref() {
+                Some(idx) => Some(idx),
+                None => return 0,
             }
-        }
+        } else {
+            None
+        };
         let mut count = 0u64;
         for member in self.members.values() {
             let tx = &member.tx;
@@ -2269,9 +2357,16 @@ impl HeartbeatMirror {
                     continue;
                 }
             }
-            if xray_matches(tx.flags, effective_mask) {
-                count += 1;
+            if !xray_matches(tx.flags, effective_mask) {
+                continue;
             }
+            if let Some(idx) = nb_index {
+                if !idx.classify(&tx.txid, tx.fee, tx.vsize).matches_spotlight()
+                {
+                    continue;
+                }
+            }
+            count += 1;
         }
         count
     }
@@ -2399,6 +2494,7 @@ mod tests {
             pending_blocks: vec![],
             recent_blocks: vec![],
             recent_confirmations: vec![],
+            next_block: None,
             transactions: txs,
         }
     }
@@ -4261,6 +4357,7 @@ mod tests {
                 vbytes_ahead: 0,
                 est_blocks: 1,
                 unenriched_count: 1,
+                next_block_status: None,
             })
         );
 
@@ -4273,6 +4370,7 @@ mod tests {
                 vbytes_ahead: 400_000,
                 est_blocks: 1,
                 unenriched_count: 1,
+                next_block_status: None,
             })
         );
 
@@ -4285,6 +4383,7 @@ mod tests {
                 vbytes_ahead: 1_000_200,
                 est_blocks: 2,
                 unenriched_count: 1,
+                next_block_status: None,
             })
         );
 
@@ -4296,6 +4395,7 @@ mod tests {
                 vbytes_ahead: 1_000_400,
                 est_blocks: 2,
                 unenriched_count: 1,
+                next_block_status: None,
             })
         );
 
@@ -5324,5 +5424,141 @@ mod tests {
             .map(|t| t.txid.clone())
             .collect();
         assert_eq!(cont_ids, rejoin_ids);
+    }
+
+    #[test]
+    fn next_block_updated_delta_matches_snapshot_rejoin_and_spotlight_counts() {
+        let mut live = HeartbeatMirror::default();
+        let tx_hi = CompactTx {
+            txid: hex_id(1),
+            first_seen: 1_700_000_001,
+            fee: Some(2_000),
+            vsize: Some(200), // 10 sat/vB -> band 4 (5-15)
+            value: Some(100_000),
+            flags: TxFlags::META_KNOWN | TxFlags::RBF,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let tx_cpfp = CompactTx {
+            txid: hex_id(2),
+            first_seen: 1_700_000_002,
+            fee: Some(100),
+            vsize: Some(200), // 0.5 sat/vB -> band 1 (<1), rescued by CPFP
+            value: Some(100_000),
+            flags: TxFlags::META_KNOWN
+                | TxFlags::PACKAGE
+                | TxFlags::PACKAGE_CPFP,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let tx_blocked = CompactTx {
+            txid: hex_id(3),
+            first_seen: 1_700_000_003,
+            fee: Some(2_000),
+            vsize: Some(200), // 10 sat/vB, held out by low parent
+            value: Some(100_000),
+            flags: TxFlags::META_KNOWN | TxFlags::PACKAGE,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        let tx_floor = CompactTx {
+            txid: hex_id(4),
+            first_seen: 1_700_000_004,
+            fee: Some(500),
+            vsize: Some(200), // exact 2.5 sat/vB contested floor -> band 3 (2-5)
+            value: Some(100_000),
+            flags: TxFlags::META_KNOWN,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        live.install_snapshot(base_snapshot(
+            1,
+            vec![tx_hi, tx_cpfp, tx_blocked, tx_floor],
+        ))
+        .expect("init");
+
+        assert_eq!(
+            live.count_matching_spotlight_with_next_block(0, 0, true),
+            0
+        );
+
+        let proj = NextBlockProjection {
+            generation: 1,
+            computed_at: 1_700_000_010,
+            package_aware: true,
+            is_full_block: true,
+            cutoff_fee: 500,
+            cutoff_vsize: 200,
+            cutoff_contested: true,
+            tied_at_cutoff_count: 10,
+            tied_slots_remaining_vb: 500,
+            projected_tx_count: 3,
+            projected_vbytes: 600,
+            projected_weight: 2_400,
+            projected_total_fees: 2_600,
+            median_fee_rate_x100: 250,
+            cpfp_rescued_count: 1,
+            parent_blocked_count: 1,
+            included_exceptions: vec![hex_id(2)],
+            included_tail_exceptions: Vec::new(),
+            excluded_exceptions: vec![hex_id(3)],
+            excluded_tail_exceptions: Vec::new(),
+            exceptions_truncated: false,
+            recent_match_bps: Some(9810),
+            recent_match_blocks: 4,
+        };
+        let (outcome, effect) = live.apply_delta_with_effect(&delta(
+            2,
+            DeltaKind::NextBlockUpdated {
+                projection: Box::new(proj.clone()),
+            },
+        ));
+        assert_eq!(outcome, ApplyOutcome::Applied);
+        assert!(matches!(effect, Some(ApplyEffect::NextBlockUpdated { .. })));
+
+        // Rejoin via snapshot produces identical observable state.
+        let snap = live
+            .to_snapshot("snap-nb".to_string(), 1_700_000_011, None)
+            .expect("snapshot");
+        assert_eq!(snap.next_block.as_ref(), Some(&proj));
+        let mut rejoined = HeartbeatMirror::default();
+        rejoined.install_snapshot(snap).expect("rejoin");
+        assert!(live.same_observable_state(&rejoined));
+
+        // Classification + QueuePosition integration
+        assert_eq!(
+            live.queue_position(&hex_id(1)).unwrap().next_block_status,
+            Some(NextBlockStatus::LikelyIn { via_cpfp: false })
+        );
+        assert_eq!(
+            live.queue_position(&hex_id(2)).unwrap().next_block_status,
+            Some(NextBlockStatus::LikelyIn { via_cpfp: true })
+        );
+        assert_eq!(
+            live.queue_position(&hex_id(3)).unwrap().next_block_status,
+            Some(NextBlockStatus::LaterBlock {
+                blocked_by_parent: true
+            })
+        );
+        assert_eq!(
+            live.queue_position(&hex_id(4)).unwrap().next_block_status,
+            Some(NextBlockStatus::ContestedAtFloor)
+        );
+
+        // Next Block spotlight alone: tx_hi (LikelyIn), tx_cpfp (LikelyIn), tx_floor (ContestedAtFloor) = 3
+        assert_eq!(
+            live.count_matching_spotlight_with_next_block(0, 0, true),
+            3
+        );
+        // Composed with band 4 (5-15 sat/vB): tx_hi only (tx_blocked is excluded!) = 1
+        assert_eq!(
+            live.count_matching_spotlight_with_next_block(1u16 << 4, 0, true),
+            1
+        );
+        // Composed with RBF (bit 0): tx_hi only = 1
+        assert_eq!(
+            live.count_matching_spotlight_with_next_block(0, 1u32 << 0, true),
+            1
+        );
     }
 }

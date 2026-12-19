@@ -6,6 +6,7 @@ use super::types::{
     InitialSearchParam, PinnedTxStatus, PinnedTxView, RawTxDetailResponse,
     SearchQuery, TxDeepDetails,
 };
+use crate::stats::block_projection::NextBlockProjection;
 use crate::stats::heartbeat_sync::{
     ApplyEffect, CanonicalBlock, CompactTx, ConfirmedBlock, Coverage,
     HeartbeatMirror, PendingBlock, QueuePosition, RbfTimelineInfo, TxFlags,
@@ -734,6 +735,8 @@ struct CanvasSnapshotPayload<'a> {
     recent_blocks: &'a [CanonicalBlock],
     pending_blocks: &'a [PendingBlock],
     recent_confirmations: Vec<ConfirmedBlock>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_block: Option<&'a NextBlockProjection>,
     coverage: &'a Coverage,
 }
 
@@ -745,6 +748,7 @@ pub fn build_canvas_snapshot_json(mirror: &HeartbeatMirror) -> String {
         recent_blocks: mirror.recent_blocks(),
         pending_blocks: mirror.pending_blocks(),
         recent_confirmations: mirror.recent_confirmations(),
+        next_block: mirror.next_block_projection(),
         coverage: mirror.coverage(),
     };
     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())

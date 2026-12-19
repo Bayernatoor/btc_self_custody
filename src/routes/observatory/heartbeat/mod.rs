@@ -61,12 +61,14 @@ use vitals::{landmark_matches, MempoolDisplay};
 #[cfg(test)]
 use xray_bar::{
     format_active_spotlight_label, format_band_chip_metrics,
+    format_next_block_chip_metrics, format_next_block_tooltip,
     format_xray_chip_metrics, format_xray_coverage_note,
 };
 use xray_bar::{
     render_desktop_fee_strip, render_spotlight_hud, SpotlightHudProps,
 };
 
+use crate::stats::block_projection::NextBlockProjection;
 use crate::stats::heartbeat_client::{
     hb_v2_exit_history_mode, hb_v2_focus_pending_slot,
     hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage, HistoryModeInfo,
@@ -268,21 +270,30 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (fee_bands, set_fee_bands) = signal(FeeBandSummary::default());
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (xray_summary, set_xray_summary) = signal(XRaySummary::default());
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (next_block_proj, set_next_block_proj) =
+        signal(Option::<NextBlockProjection>::None);
     // Mobile HUD tab (0 = Fee Bands, 1 = X-Ray); desktop always shows the slim
     // Fee Bands strip below the canvas and opens the upward tray for X-Ray.
     let (spotlight_tab, set_spotlight_tab) = signal(1u8);
     let (spotlight_drawer_open, set_spotlight_drawer_open) = signal(false);
     // Composable 9-bit fee-band mask (OR union across toggled fee ranges) +
-    // 26-bit X-Ray mask (AND intersection across top-level pills).
+    // 26-bit X-Ray mask (AND intersection across top-level pills) + Next Block
+    // template filter (AND intersection).
     let (spotlight_band_mask, set_spotlight_band_mask) = signal(0u16);
     let (spotlight_xray, set_spotlight_xray) = signal(0u32);
+    let (spotlight_next_block, set_spotlight_next_block) = signal(false);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (spotlight_match_count, set_spotlight_match_count) =
         signal(Option::<u64>::None);
     let (spotlight_step_pos, set_spotlight_step_pos) =
         signal(Option::<(usize, usize)>::None);
     Effect::new(move || {
-        let _ = (spotlight_band_mask.get(), spotlight_xray.get());
+        let _ = (
+            spotlight_band_mask.get(),
+            spotlight_xray.get(),
+            spotlight_next_block.get(),
+        );
         set_spotlight_step_pos.set(None);
     });
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
@@ -294,10 +305,14 @@ pub fn HeartbeatPage() -> impl IntoView {
     Effect::new(move || {
         let cur = pinned_tx.get().map(|t| t.txid);
         if cur != last_io_txid.get_untracked() {
+            let unpinned = cur.is_none();
             set_last_io_txid.set(cur);
             set_io_expanded.set(false);
             set_tx_panel_collapsed.set(false);
             set_copied_io.set(None);
+            if unpinned {
+                set_spotlight_step_pos.set(None);
+            }
         }
     });
     let landmark_total = heartbeat_landmarks().len();
@@ -579,6 +594,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     set_history_mode,
                     set_fee_bands,
                     set_xray_summary,
+                    set_next_block: set_next_block_proj,
                     set_spotlight_match_count,
                     set_arrival_rate,
                 });
@@ -1052,6 +1068,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         spotlight_drawer_open,
         spotlight_band_mask,
         spotlight_xray,
+        spotlight_next_block,
         io_expanded,
         set_io_expanded,
         tx_panel_collapsed,
@@ -1065,6 +1082,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     let spotlight_hud_props = SpotlightHudProps {
         fee_bands,
         xray_summary,
+        next_block_proj,
         spotlight_tab,
         set_spotlight_tab,
         spotlight_drawer_open,
@@ -1073,6 +1091,8 @@ pub fn HeartbeatPage() -> impl IntoView {
         set_spotlight_band_mask,
         spotlight_xray,
         set_spotlight_xray,
+        spotlight_next_block,
+        set_spotlight_next_block,
         spotlight_match_count,
         spotlight_step_pos,
         set_spotlight_step_pos,
@@ -1274,10 +1294,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                             id="heartbeat-xray-toggle-btn"
                             aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
                             aria-controls="heartbeat-spotlight-hud"
-                            data-tip="Toggle 13-filter Mempool X-Ray spotlight (combines with Fee Bands)"
+                            data-tip="Toggle 13-filter Mempool X-Ray spotlight (combines with Next Block & Fee Bands)"
                             class=move || {
                                 let open = spotlight_drawer_open.get();
-                                let active = spotlight_xray.get() != 0 || spotlight_band_mask.get() != 0;
+                                let active = spotlight_xray.get() != 0
+                                    || spotlight_band_mask.get() != 0
+                                    || spotlight_next_block.get();
                                 if open {
                                     "inline-flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded-lg bg-info-tint/28 border border-info-tint/80 text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-sm"
                                 } else if active {
@@ -1787,7 +1809,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     aria-controls="heartbeat-spotlight-hud"
                                     class=move || {
                                         let open = spotlight_drawer_open.get();
-                                        let active = spotlight_band_mask.get() != 0 || spotlight_xray.get() != 0;
+                                        let active = spotlight_band_mask.get() != 0
+                                            || spotlight_xray.get() != 0
+                                            || spotlight_next_block.get();
                                         if open || active {
                                             "md:hidden relative w-7 h-7 shrink-0 rounded-md bg-info-tint/25 border border-info-tint/75 text-white transition-all cursor-pointer flex items-center justify-center"
                                         } else {

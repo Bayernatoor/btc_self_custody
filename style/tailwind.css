@@ -903,9 +903,10 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   color: rgba(255, 255, 255, 0.94);
 }
 #btc-tooltip .btc-tip-note {
-  margin-top: 6px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.68);
+  margin-top: 7px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.82);
 }
 #btc-tooltip .btc-tip-meta {
   margin-top: 7px;

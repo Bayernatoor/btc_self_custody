@@ -3,6 +3,7 @@
 //! When `BITCOIN_STATS_RPC_URL` is set, this module connects to a Bitcoin Core
 //! node, ingests block data into SQLite, and serves analytics via API + server functions.
 
+pub mod block_projection;
 pub mod charts;
 pub mod hall_of_fame_data;
 /// Test-only: the SQL that re-finds each curated record. Gated rather than
@@ -21,6 +22,8 @@ pub mod types;
 pub mod api;
 #[cfg(feature = "ssr")]
 pub mod blk_reader;
+#[cfg(feature = "ssr")]
+pub mod block_template;
 #[cfg(feature = "ssr")]
 pub mod cache;
 #[cfg(feature = "ssr")]

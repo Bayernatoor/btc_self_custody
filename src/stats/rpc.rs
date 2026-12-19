@@ -462,13 +462,17 @@ struct RpcResponse<T> {
 }
 
 /// Minimal subset of a `getrawmempool true` entry: only the fields the
-/// heartbeat seed/backfill needs (`vsize`, `fees.base`, `time`). serde skips
-/// the remaining fields (wtxid, weight, ancestor/descendant accounting,
-/// depends, spentby, flags) without allocating them, so deserializing into
-/// this via [`BitcoinRpc::call_typed`] costs a fraction of the full Value tree.
+/// Typed subset of a `getrawmempool true` entry containing only the fields
+/// heartbeat seed/backfill and server-side next-block packing need (`vsize`,
+/// `weight`, `fees`, `time`, `wtxid`, `bip125-replaceable`, ancestor/descendant
+/// counts, and `depends`). serde skips the remaining fields (`spentby`,
+/// `unbroadcast`, `height`, etc.) without allocating them, so deserializing
+/// into this via [`BitcoinRpc::call_typed`] avoids building a full `Value` tree.
 #[derive(serde::Deserialize)]
 struct RawMempoolEntry {
     vsize: u32,
+    #[serde(default)]
+    weight: u32,
     fees: RawMempoolFees,
     #[serde(default)]
     time: u64,
@@ -484,6 +488,8 @@ struct RawMempoolEntry {
     descendantcount: u32,
     #[serde(default)]
     descendantsize: u32,
+    #[serde(default)]
+    depends: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -592,6 +598,9 @@ pub struct VerboseMempoolEntry {
     pub txid: String,
     pub fee: u64,
     pub vsize: u32,
+    /// Exact BIP-141 weight in weight units (WU), falling back to `vsize * 4`
+    /// if omitted by an older node.
+    pub weight: u32,
     pub time: u64,
     pub is_rbf: bool,
     pub is_segwit: bool,
@@ -599,6 +608,9 @@ pub struct VerboseMempoolEntry {
     pub is_1p1c: bool,
     pub is_cpfp: bool,
     pub is_chain: bool,
+    /// Direct unconfirmed parent txids (`depends` from `getrawmempool true`),
+    /// kept server-side for the next-block package DAG.
+    pub depends: Vec<String>,
 }
 
 /// Core captures both fields under the mempool lock. `mempool_sequence` is
@@ -786,14 +798,17 @@ pub struct PriceInfo {
     pub time: u64,
 }
 
-/// Fee, size, and package membership data for a single mempool transaction from
-/// `getmempoolentry` RPC.
+/// Fee, size, weight, and package membership data for a single mempool
+/// transaction from `getmempoolentry` RPC.
 #[derive(Debug, Clone)]
 pub struct MempoolEntryInfo {
     /// Transaction fee in satoshis.
     pub fee: u64,
     /// Virtual size in vbytes.
     pub vsize: u32,
+    /// Exact BIP-141 weight in weight units (WU), falling back to `vsize * 4`
+    /// if omitted.
+    pub weight: u32,
     /// BIP-125 replaceability from Core's `bip125-replaceable` field.
     pub is_rbf: bool,
     /// SegWit witness presence (`wtxid != txid`).
@@ -3076,6 +3091,11 @@ impl BitcoinRpc {
             })?;
         let fee_sats = (fee_btc.max(0.0) * 100_000_000.0).round() as u64;
         let vsize = result["vsize"].as_u64().unwrap_or(0) as u32;
+        let weight = result["weight"]
+            .as_u64()
+            .filter(|&w| w > 0)
+            .map(|w| w.min(u32::MAX as u64) as u32)
+            .unwrap_or_else(|| vsize.saturating_mul(4));
         let is_rbf = result["bip125-replaceable"].as_bool().unwrap_or(false);
         let is_segwit = result["wtxid"]
             .as_str()
@@ -3115,6 +3135,7 @@ impl BitcoinRpc {
         Ok(MempoolEntryInfo {
             fee: fee_sats,
             vsize,
+            weight,
             is_rbf,
             is_segwit,
             is_package: pkg.is_package,
@@ -3460,10 +3481,16 @@ impl BitcoinRpc {
                     entry.descendantsize,
                     descendant_fee_sats,
                 );
+                let weight = if entry.weight > 0 {
+                    entry.weight
+                } else {
+                    entry.vsize.saturating_mul(4)
+                };
                 entries.push(VerboseMempoolEntry {
                     txid,
                     fee: fee_sats,
                     vsize: entry.vsize,
+                    weight,
                     time: entry.time,
                     is_rbf: entry.bip125_replaceable,
                     is_segwit,
@@ -3471,10 +3498,34 @@ impl BitcoinRpc {
                     is_1p1c: pkg.is_1p1c,
                     is_cpfp: pkg.is_cpfp,
                     is_chain: pkg.is_chain,
+                    depends: entry.depends,
                 });
             }
         }
         Ok(entries)
+    }
+
+    /// Test-only helper calling `getblocktemplate '{"rules":["segwit"]}'` via
+    /// typed deserialization (skipping raw hex `"data"` fields zero-alloc) so
+    /// offline oracle tests can compare our native `GreedyAncestorPacker`
+    /// directly against Bitcoin Core's own `BlockAssembler`.
+    #[cfg(test)]
+    pub async fn get_block_template_txids(
+        &self,
+    ) -> Result<Vec<String>, StatsError> {
+        #[derive(serde::Deserialize)]
+        struct GbtTx {
+            txid: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct GbtResponse {
+            #[serde(default)]
+            transactions: Vec<GbtTx>,
+        }
+        let resp: GbtResponse = self
+            .call_typed("getblocktemplate", &[json!({ "rules": ["segwit"] })])
+            .await?;
+        Ok(resp.transactions.into_iter().map(|t| t.txid).collect())
     }
 
     /// Get the current mempool as a plain txid list (`getrawmempool false`).

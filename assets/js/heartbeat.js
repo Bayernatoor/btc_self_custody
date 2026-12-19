@@ -5,6 +5,7 @@
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
 import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
 import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY } from './heartbeat-interaction.js';
+import { installNextBlockProjection } from './heartbeat-projection.js';
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
@@ -2509,13 +2510,28 @@ window.hbV2SetPinnedTx = function(txidOrNull) {
 window.hbV2SetPinnedLineage = function(jsonOrNull) {
     return hbV2SetPinnedLineage(jsonOrNull);
 };
-window.hbV2SetSpotlightFilter = function(bandMask, xrayMask) {
+window.hbV2SetSpotlightFilter = function(bandMask, xrayMask, nextBlockOnly) {
     var _hb = getState();
     if (!_hb) return;
     _hb._spotlightBandMask = (typeof bandMask === 'number' && bandMask > 0) ? (bandMask & 0x1ff) : 0;
     _hb._spotlightBand = -1;
     _hb._spotlightXray = (typeof xrayMask === 'number' && xrayMask > 0) ? (xrayMask >>> 0) : 0;
+    _hb._spotlightNextBlock = !!nextBlockOnly;
     _hb._spotlightCursorTxid = null;
+};
+window.hbV2SetNextBlockProjection = function(jsonOrNull) {
+    var _hb = getState();
+    if (!_hb) return;
+    if (!jsonOrNull) {
+        installNextBlockProjection(_hb, null);
+        return;
+    }
+    try {
+        var parsed = typeof jsonOrNull === 'string' ? JSON.parse(jsonOrNull) : jsonOrNull;
+        installNextBlockProjection(_hb, parsed);
+    } catch (err) {
+        console.warn('[heartbeat] hbV2SetNextBlockProjection parse error:', err);
+    }
 };
 window.hbV2StepSpotlight = function(dir) {
     return hbV2StepSpotlight(dir);
@@ -2523,7 +2539,11 @@ window.hbV2StepSpotlight = function(dir) {
 window.hbV2SetSpotlightBand = function(band) {
     var _hb = getState();
     var mask = (typeof band === 'number' && band >= 0 && band <= 8) ? (1 << band) : 0;
-    window.hbV2SetSpotlightFilter(mask, _hb ? (_hb._spotlightXray || 0) : 0);
+    window.hbV2SetSpotlightFilter(
+        mask,
+        _hb ? (_hb._spotlightXray || 0) : 0,
+        _hb ? !!_hb._spotlightNextBlock : false
+    );
 };
 window.hbV2FocusBlockHeight = function(height) {
     return hbV2FocusBlockHeight(height);
