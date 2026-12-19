@@ -1637,11 +1637,11 @@ pub fn ObservatoryOverview() -> impl IntoView {
         <Title text="The Bitcoin Observatory: Live Network Readings | We Hodl BTC"/>
         <Meta
             name="description"
-            content="Live readings from my archival Bitcoin Core node: block height, recent blocks, next-block fee, mempool queue, 24-hour chain activity, difficulty adjustment, halving countdown, and recent notable transactions."
+            content="Live Bitcoin network readings, mempool heartbeat, and full-chain analytics from an archival Bitcoin Core node."
         />
         <crate::extras::schema::SocialMeta
-            title="The Bitcoin Observatory: Live Network Readings | We Hodl BTC"
-            description="Live readings from an archival Bitcoin Core node: block height, recent blocks, next-block fee, mempool queue, 24-hour chain activity, difficulty adjustment, halving countdown, and recent notable transactions."
+            title="The Bitcoin Observatory | We Hodl BTC"
+            description="Live Bitcoin network readings, mempool heartbeat, and full-chain analytics from an archival node."
             url="https://www.wehodlbtc.com/observatory"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory"/>
