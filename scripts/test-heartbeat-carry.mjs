@@ -5246,6 +5246,24 @@ runScenario('42. Crisp integer physical-pixel pitch snapping, zero-Moire settled
             const relocked = captureBrickRects(s, seg, 300.4);
             assert(Math.abs(relocked[0].w - 2) < 1e-6,
                 `42b: pixel-lock must re-engage once zoom animation stops, got w=${relocked[0].w}`);
+
+            // While live-scrolling (_smoothedLiveRate > 0, !paused), horizontal origin must glide
+            // continuously (no 1px quantized ticking at 1.6x/1.8x/0.6x) while preserving exact K spacing.
+            s.paused = false;
+            s._smoothedLiveRate = 2.4;
+            s.viewOffset = 13.00;
+            const scrollA = captureBrickRects(s, seg, 300.4);
+            s.viewOffset = 13.08; // 0.048 physical px shift -> must move smoothly, not stay frozen at 0!
+            const scrollB = captureBrickRects(s, seg, 300.4);
+            const dxScroll = scrollA[0].x - scrollB[0].x;
+            assert(Math.abs(dxScroll - (0.08 * cfg.zoom)) < 1e-6,
+                `42b: live scroll at locked pitch must glide continuously without 1px ticking, got dx=${dxScroll}`);
+            const uniqScrollX = Array.from(new Set(scrollB.map((r) => r.x))).sort((a, b) => a - b);
+            for (let si = 1; si < uniqScrollX.length; si++) {
+                assert(Math.abs((uniqScrollX[si] - uniqScrollX[si - 1]) * cfg.dpr - cfg.expectK) < 1e-6,
+                    `42b: live scroll must keep exact K=${cfg.expectK} spacing (zero Moire)`);
+            }
+            s._smoothedLiveRate = 0;
         }
     }
 

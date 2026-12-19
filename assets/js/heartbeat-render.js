@@ -2418,7 +2418,16 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         ? (lockK <= 4 ? 1.0 : SEPARATED_SETTLED_ALPHA)
         : (SEAMLESS_SETTLED_ALPHA + (SEPARATED_SETTLED_ALPHA - SEAMLESS_SETTLED_ALPHA) * sepT);
     var invDpr = 1 / effDpr;
-    var originPhys = lockK > 0 ? Math.round(-viewOffset * zoom * effDpr) : 0;
+    // Only snap horizontal origin to integer physical pixels while the camera
+    // is stationary (paused, history mode, or idle). While live-scrolling or
+    // panning at an integer pitch (e.g. 1.6x/1.8x), keep `originPhys` continuous
+    // so bricks glide smoothly at 60fps instead of ticking 1px every ~300ms
+    // while still sharing identical sub-pixel phase (zero Moire).
+    var isCameraStill = !_hb.isDragging && !_hb._momentumId
+        && (_hb._viewMode === 'history' || _hb.paused || !(_hb._smoothedLiveRate > 0));
+    var originPhys = lockK > 0
+        ? (isCameraStill ? Math.round(-viewOffset * zoom * effDpr) : (-viewOffset * zoom * effDpr))
+        : 0;
     var basePhys = lockK > 0 ? Math.round(baseline * effDpr) : 0;
     var lockWPhys = lockK > 0
         ? (lockK <= 5 ? (lockK - 1) : Math.max(2, lockK - Math.max(1, Math.round(lockK * 0.2))))
@@ -2532,7 +2541,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
             var colIdx = Math.round(bxVirt * 0.2);
             var bxPhys = Math.abs(bxVirt - colIdx * 5) < 0.01
                 ? (originPhys + colIdx * lockK)
-                : Math.round(bx * effDpr);
+                : (isCameraStill ? Math.round(bx * effDpr) : (bx * effDpr));
             rx = (bxPhys - lockHalfWPhys) * invDpr;
             rw = lockRw;
             var y0Phys = Math.round(sy * effDpr);
