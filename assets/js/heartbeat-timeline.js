@@ -391,7 +391,7 @@ export function blipMatchesSpotlight(blip, spotBandMask, spotXray) {
     return true;
 }
 
-// Accent RGB colors matching `XRAY_PILL_META` in `heartbeat.rs` 1:1 (indices 0..=12).
+// Accent RGB colors matching `XRAY_PILL_META` in `heartbeat/xray_bar.rs` 1:1 (indices 0..=12).
 var XRAY_PILL_RGB = [
     [247, 147, 26],  // 0: RBF (#f7931a)
     [59, 150, 200],  // 1: SegWit (#3b96c8)
@@ -408,7 +408,7 @@ var XRAY_PILL_RGB = [
     [52, 179, 122]   // 12: CoinJoin (#34b37a)
 ];
 
-// Accent RGB colors matching `XRAY_NOTABLE_SUB_META` in `heartbeat.rs` 1:1 (bits 16..=25).
+// Accent RGB colors matching `XRAY_NOTABLE_SUB_META` in `heartbeat/xray_bar.rs` 1:1 (bits 16..=25).
 var XRAY_NOTABLE_SUB_RGB = [
     [59, 150, 200],  // 16: PQ Script (#3b96c8)
     [155, 109, 224], // 17: Tapscript VM (#9b6de0)

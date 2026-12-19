@@ -344,7 +344,7 @@ Match the existing copy rather than introducing a new voice.
     src/helpers/markdown.rs markdown rendering for faqs/
     src/faqs/               markdown content loaded at runtime
     style/tailwind.css      Tailwind v4 config, fonts, animations
-    tasks/                  todo.md and lessons.md, live state, scanned by master-list
+    tasks/                  todo.md, lessons.md, refactor-tracker.md (live state; todo.md scanned by master-list)
     docs/                   architecture, data dictionary, heartbeat designs, ops runbooks
     notes/                  design system, guide specs, mockups
 
@@ -456,6 +456,13 @@ Rules for UI chrome (cards, pills, badges, callouts, navigation):
 - Never push without being asked. Stage work and hand over the commit command; GPG signing
   fails in sandboxed runs. **The handed-over command takes `-s`**, so it carries a
   `Signed-off-by` line: `git commit -s -m "..."`.
+- **Just-in-time modularity (before every medium+ feature):** Check `tasks/refactor-tracker.md`
+  (and any linked subsystem spec such as `notes/heartbeat-modularization-spec.md`) while scoping
+  and ask explicitly: *"Which >2,500 LOC file is this feature about to touch, and should we carve
+  out that seam first?"* Never mix pure structural code motion with new behavior in one branch —
+  ship a zero-behavior preparatory split first (`git diff --color-moved`, identical re-exports,
+  unchanged tests), put new domain logic in its own pure single-responsibility module from day 1,
+  and update `tasks/refactor-tracker.md` when a split ships or a file crosses 2,500 LOC.
 - **Self-review before handing over `git commit`.** After tests and clippy go green, switch out
   of builder mode and inspect `git diff --cached` as a hostile reviewer before presenting the
   commit command:

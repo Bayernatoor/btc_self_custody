@@ -2,7 +2,7 @@
 //! SVG layout, and researcher export builders.
 //!
 //! Shared cleanly between `ssr` (server-side analysis in `api.rs`) and `hydrate`
-//! (interactive Package Tree Inspector modal in `heartbeat.rs`).
+//! (interactive Package Tree Inspector modal in `package_inspector.rs` / `heartbeat/`).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
