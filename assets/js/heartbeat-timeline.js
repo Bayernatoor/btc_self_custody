@@ -530,6 +530,52 @@ export function brickHeightScale(zoom) {
     return zoom > 4 ? 1 + (zoom - 4) * 0.38 : 1;
 }
 
+// ── Crisp physical-pixel column grid helpers ──────────────────
+// Each brick column is 5 virtual px wide, so its physical screen period is
+// `P = 5 * zoom * dpr`. Locking settled zoom stops to integer `K` in [3..12]
+// physical pixels eliminates Nyquist Moiré waves and horizontal edge blur while
+// keeping below-floor zooms (P <= 2.55) silky seamless and high zooms (> 12.5)
+// completely free.
+export var MIN_CRISP_PHYS_COL = 3;
+export var MAX_CRISP_PHYS_COL = 12;
+export var CRISP_SNAP_MIN_PHYS_COL = 2.55;
+export var CRISP_SNAP_MAX_PHYS_COL = 12.5;
+
+// Snap `zoom` to the nearest integer physical column pitch `K / (5 * dpr)`
+// when inside the crisp pixel-grid band [2.55, 12.5] physical px.
+// `mode` may be 'nearest' (default), 'floor' (for Fit), or 'ceil'.
+// Returns `{ zoom, pitch }` or `null` when outside the snap band.
+export function snapZoomToPhysicalPitch(zoom, dpr, mode) {
+    if (!(zoom > 0) || !isFinite(zoom)) return null;
+    var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
+    var physCol = 5 * zoom * effDpr;
+    if (physCol < CRISP_SNAP_MIN_PHYS_COL || physCol > CRISP_SNAP_MAX_PHYS_COL) {
+        return null;
+    }
+    var k;
+    if (mode === 'floor') {
+        k = Math.floor(physCol + 1e-6);
+    } else if (mode === 'ceil') {
+        k = Math.ceil(physCol - 1e-6);
+    } else {
+        k = Math.round(physCol);
+    }
+    if (k < MIN_CRISP_PHYS_COL) k = MIN_CRISP_PHYS_COL;
+    if (k > MAX_CRISP_PHYS_COL) k = MAX_CRISP_PHYS_COL;
+    return { zoom: k / (5 * effDpr), pitch: k };
+}
+
+// Return the exact integer physical pitch `K` in [3..12] when `5 * zoom * dpr`
+// sits within 0.025 physical px of `K`, or `0` otherwise.
+export function crispPixelPitchForZoom(zoom, dpr) {
+    if (!(zoom > 0) || !isFinite(zoom)) return 0;
+    var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
+    var physCol = 5 * zoom * effDpr;
+    var k = Math.round(physCol);
+    if (k < MIN_CRISP_PHYS_COL || k > MAX_CRISP_PHYS_COL) return 0;
+    return Math.abs(physCol - k) < 0.025 ? k : 0;
+}
+
 // Progressive flatline width in virtual pixels for a completed (history/sealed) flatline.
 // Unknown/null uses a distinct neutral 60px width (never the 100px 10m measured width).
 export function historyFlatlineWidth(interBlockSeconds) {

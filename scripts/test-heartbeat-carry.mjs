@@ -1231,7 +1231,7 @@ runScenario('13. Bidirectional lazy-load (negative-X live prepend, genesis #0, h
         window.__hbHistoryModeChange = undefined;
     }
 
-    // 13c. Zoomed-out drawBlockSegment (lowDetail=true, skipGlow=true): <= 4 vertices & zero shadowBlur
+    // 13c. Zoomed-out drawBlockSegment (lowDetail=true, skipGlow=true): 6-point shouldered EKG needle & zero shadowBlur
     s.zoom = 0.08;
     s.viewOffset = 0;
     s.hoveredBlock = null;
@@ -1245,19 +1245,22 @@ runScenario('13. Bidirectional lazy-load (negative-X live prepend, genesis #0, h
     let lineToCount = 0;
     let maxShadowBlur = 0;
     let recordedLineWidth = 0;
+    let recordedLineJoin = '';
     let gradientCount = 0;
     let fillRectCount = 0;
+    const lodPts = [];
     const spyCtx = {
         _shadowBlur: 0,
         _lineWidth: 0,
+        lineJoin: 'miter',
         set shadowBlur(v) { this._shadowBlur = v; if (v > maxShadowBlur) maxShadowBlur = v; },
         get shadowBlur() { return this._shadowBlur; },
         set lineWidth(v) { this._lineWidth = v; recordedLineWidth = v; },
         get lineWidth() { return this._lineWidth; },
         beginPath: noop,
-        moveTo() { moveToCount += 1; },
-        lineTo() { lineToCount += 1; },
-        stroke: noop,
+        moveTo(x, y) { moveToCount += 1; lodPts.push([x, y]); },
+        lineTo(x, y) { lineToCount += 1; lodPts.push([x, y]); },
+        stroke() { recordedLineJoin = this.lineJoin; },
         fillRect() { fillRectCount += 1; },
         createLinearGradient() { gradientCount += 1; return { addColorStop: noop }; },
         save: noop,
@@ -1266,8 +1269,17 @@ runScenario('13. Bidirectional lazy-load (negative-X live prepend, genesis #0, h
 
     render.drawBlockSegment(spyCtx, lodSeg, 0, 220, '#00e676', nowSec, true, true);
     const totalVertices = moveToCount + lineToCount;
-    assert(totalVertices <= 4 && moveToCount === 1 && lineToCount === 3,
-        `lowDetail drawBlockSegment should draw 4-point polyline (1 moveTo + 3 lineTo), got moveTo=${moveToCount}, lineTo=${lineToCount}`);
+    assert(totalVertices === 6 && moveToCount === 1 && lineToCount === 5,
+        `lowDetail drawBlockSegment should draw 6-point shouldered EKG needle (1 moveTo + 5 lineTo), got moveTo=${moveToCount}, lineTo=${lineToCount}`);
+    assert(lodPts[0][1] === 220 && lodPts[1][1] === 220 && lodPts[1][0] > lodPts[0][0],
+        `lowDetail EKG needle must draw flat baseline lead-in shoulder, got ${JSON.stringify(lodPts.slice(0, 2))}`);
+    assert(lodPts[4][1] === 220 && lodPts[5][1] === 220 && lodPts[5][0] > lodPts[4][0],
+        `lowDetail EKG needle must draw flat baseline lead-out shoulder, got ${JSON.stringify(lodPts.slice(4, 6))}`);
+    for (let pi = 1; pi < lodPts.length; pi++) {
+        assert(lodPts[pi][0] >= lodPts[pi - 1][0], `lowDetail EKG needle vertices must advance monotonically in X`);
+    }
+    assert(recordedLineJoin === 'round' && spyCtx.lineJoin === 'miter',
+        `lowDetail drawBlockSegment must stroke with round lineJoin and restore previous join`);
     assert(maxShadowBlur === 0,
         `lowDetail drawBlockSegment must set zero shadowBlur, got maxShadowBlur=${maxShadowBlur}`);
     assert(recordedLineWidth === 1.25,
@@ -5095,6 +5107,174 @@ runScenario('41. Next-Block Projection exact integer parity, AND spotlight compo
     }), true);
     assert(projection.getNextBlockProjection(s) === null,
         'snapshot omitting next_block must clear stale _nextBlockProjection');
+});
+
+runScenario('42. Crisp integer physical-pixel pitch snapping, zero-Moire settled grid lock, and gesture yield', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 42a. Pure pitch snapping across 1x, 1.25x, 2x, 3x displays + floor/ceil modes
+    {
+        const s055 = timeline.snapZoomToPhysicalPitch(0.55, 1, 'nearest');
+        assert(s055 && s055.pitch === 3 && Math.abs(s055.zoom - 0.60) < 1e-9,
+            `1x 0.55x should snap to K=3 (0.60x), got ${JSON.stringify(s055)}`);
+        const s072 = timeline.snapZoomToPhysicalPitch(0.72, 1, 'nearest');
+        assert(s072 && s072.pitch === 4 && Math.abs(s072.zoom - 0.80) < 1e-9,
+            `1x 0.72x should snap to K=4 (0.80x), got ${JSON.stringify(s072)}`);
+        assert(timeline.snapZoomToPhysicalPitch(0.45, 1, 'nearest') === null,
+            '1x 0.45x (physCol=2.25) must stay in seamless zone without snapping');
+        assert(timeline.snapZoomToPhysicalPitch(3.0, 1, 'nearest') === null,
+            '1x 3.0x (physCol=15) must stay continuous above MAX_CRISP_PHYS_COL');
+
+        const sFloor = timeline.snapZoomToPhysicalPitch(0.78, 1, 'floor');
+        assert(sFloor && sFloor.pitch === 3 && Math.abs(sFloor.zoom - 0.60) < 1e-9,
+            `1x floor(0.78x) should pick K=3 (0.60x) so Fit never clips, got ${JSON.stringify(sFloor)}`);
+        const sCeil = timeline.snapZoomToPhysicalPitch(0.61, 1, 'ceil');
+        assert(sCeil && sCeil.pitch === 4 && Math.abs(sCeil.zoom - 0.80) < 1e-9,
+            `1x ceil(0.61x) should pick K=4 (0.80x), got ${JSON.stringify(sCeil)}`);
+
+        // 2x Retina & 3x Mobile & 1.25x scaled desktop
+        const s2x = timeline.snapZoomToPhysicalPitch(0.38, 2, 'nearest');
+        assert(s2x && s2x.pitch === 4 && Math.abs(s2x.zoom - 0.40) < 1e-9,
+            `2x 0.38x should snap to K=4 (0.40x), got ${JSON.stringify(s2x)}`);
+        assert(timeline.snapZoomToPhysicalPitch(0.24, 2, 'nearest') === null,
+            '2x 0.24x (physCol=2.40) must stay seamless');
+        const s3x = timeline.snapZoomToPhysicalPitch(0.34, 3, 'nearest');
+        assert(s3x && s3x.pitch === 5 && Math.abs(s3x.zoom - (5 / 15)) < 1e-9,
+            `3x 0.34x should snap to K=5 (0.333x), got ${JSON.stringify(s3x)}`);
+        const s125 = timeline.snapZoomToPhysicalPitch(0.62, 1.25, 'nearest');
+        assert(s125 && s125.pitch === 4 && Math.abs(s125.zoom - 0.64) < 1e-9,
+            `1.25x 0.62x should snap to K=4 (0.64x), got ${JSON.stringify(s125)}`);
+
+        assert(timeline.crispPixelPitchForZoom(0.60, 1) === 3, '0.60x @ 1x -> K=3');
+        assert(timeline.crispPixelPitchForZoom(0.55, 1) === 0, '0.55x @ 1x -> 0 (not exact pitch)');
+        assert(timeline.crispPixelPitchForZoom(1.60, 1) === 8, '1.60x @ 1x -> K=8');
+        assert(timeline.crispPixelPitchForZoom(1.60, 2) === 0, '1.60x @ 2x -> 0 (physCol=16 > 12)');
+        assert(timeline.crispPixelPitchForZoom(0.40, 2) === 4, '0.40x @ 2x -> K=4');
+    }
+
+    // 42b. Settled physical-pixel grid lock draws exact integer physical coords,
+    //      exact K spacing (zero Moire), exact 1-phys-px H & V mortar seams, and
+    //      yields cleanly while dragging or coasting on momentum.
+    function captureBrickRects(s, seg, baseline) {
+        const rects = [];
+        let curRects = [];
+        const spyCtx = {
+            save() {}, restore() {}, moveTo() {}, lineTo() {}, closePath() {},
+            fillRect() {}, strokeRect() {}, setLineDash() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+            beginPath() { curRects = []; },
+            rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            fill() { for (const r of curRects) rects.push(r); curRects = []; },
+            stroke() { curRects = []; },
+            fillStyle: '', strokeStyle: '', lineWidth: 1, shadowBlur: 0, shadowColor: '',
+        };
+        render.drawFlatlineSegment(spyCtx, seg, 400, 0, 400, baseline, '#2dd4bf', true, nowSec, 60, true);
+        return rects;
+    }
+
+    for (const cfg of [
+        { zoom: 0.60, dpr: 1, expectK: 3, expectWPhys: 2 },
+        { zoom: 0.80, dpr: 1, expectK: 4, expectWPhys: 3 },
+        { zoom: 0.40, dpr: 2, expectK: 4, expectWPhys: 3 },
+    ]) {
+        const s = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: cfg.zoom, dpr: cfg.dpr, viewOffset: 13.37,
+            _pixelGridPitch: cfg.expectK,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        for (let c = 0; c < 6; c++) {
+            const gx = 100 + c * 5;
+            for (let row = 0; row < 3; row++) {
+                const b = sse.buildBlip({
+                    txid: txid(42000 + c * 10 + row), fee: 500, vsize: 200,
+                    value: 50000, first_seen: nowSec - 60, flags: 0,
+                }, gx, gx, row * 3.2, nowSec - 60, false);
+                b.brickH = 3.2;
+                sse.registerBlipInSeg(seg, b);
+            }
+        }
+        const rects = captureBrickRects(s, seg, 300.4);
+        assert(rects.length === 18, `42b(${cfg.zoom}@${cfg.dpr}x): expected 18 bricks, got ${rects.length}`);
+        for (const r of rects) {
+            const px = r.x * cfg.dpr, py = r.y * cfg.dpr, pw = r.w * cfg.dpr, ph = r.h * cfg.dpr;
+            assert(Math.abs(px - Math.round(px)) < 1e-6 && Math.abs(py - Math.round(py)) < 1e-6,
+                `42b(${cfg.zoom}@${cfg.dpr}x): non-integer physical origin (${px}, ${py})`);
+            assert(Math.abs(pw - cfg.expectWPhys) < 1e-6,
+                `42b(${cfg.zoom}@${cfg.dpr}x): expected width ${cfg.expectWPhys} phys px, got ${pw}`);
+            assert(Math.abs(ph - Math.round(ph)) < 1e-6 && ph >= 1,
+                `42b(${cfg.zoom}@${cfg.dpr}x): non-integer physical height ${ph}`);
+        }
+        // Check column spacing (exact K phys px -> exact 1 phys px horizontal mortar)
+        const uniqX = Array.from(new Set(rects.map((r) => Math.round(r.x * cfg.dpr)))).sort((a, b) => a - b);
+        assert(uniqX.length === 6, `42b(${cfg.zoom}@${cfg.dpr}x): expected 6 columns, got ${uniqX.length}`);
+        for (let i = 1; i < uniqX.length; i++) {
+            assert(uniqX[i] - uniqX[i - 1] === cfg.expectK,
+                `42b(${cfg.zoom}@${cfg.dpr}x): uneven pitch ${uniqX[i] - uniqX[i - 1]} !== ${cfg.expectK} (Moire!)`);
+        }
+        // Check vertical mortar seams inside first column (exact >= 1 phys px dark gap)
+        const col0 = rects
+            .filter((r) => Math.round(r.x * cfg.dpr) === uniqX[0])
+            .sort((a, b) => b.y - a.y); // bottom-most first (highest y)
+        assert(col0.length === 3, `42b: expected 3 stacked bricks in col 0`);
+        for (let i = 1; i < col0.length; i++) {
+            const lowerTopPhys = Math.round(col0[i - 1].y * cfg.dpr);
+            const upperBotPhys = Math.round((col0[i].y + col0[i].h) * cfg.dpr);
+            assert(lowerTopPhys - upperBotPhys >= 1,
+                `42b(${cfg.zoom}@${cfg.dpr}x): vertical mortar collapsed (gap=${lowerTopPhys - upperBotPhys} phys px)`);
+        }
+
+        // Horizontal pan & momentum stay pixel-locked (no blur-on-drag pop!), while
+        // active zoom gestures (_zoomAnimRaf / _pinching) yield cleanly to smooth zoom.
+        if (cfg.zoom === 0.60 && cfg.dpr === 1) {
+            s.isDragging = true;
+            const dragRects = captureBrickRects(s, seg, 300.4);
+            assert(dragRects.length === 18 && Math.abs(dragRects[0].w - 2) < 1e-6,
+                `42b: horizontal drag must keep pixel-lock crisp (no blur-on-drag pop), got w=${dragRects[0].w}`);
+            s.isDragging = false;
+            s._momentumId = 777;
+            const momRects = captureBrickRects(s, seg, 300.4);
+            assert(momRects.length === 18 && Math.abs(momRects[0].w - 2) < 1e-6,
+                `42b: pan momentum must keep pixel-lock crisp, got w=${momRects[0].w}`);
+            s._momentumId = null;
+            s._zoomAnimRaf = 42;
+            const zoomRects = captureBrickRects(s, seg, 300.4);
+            assert(zoomRects.length === 18 && Math.abs(zoomRects[0].w - 2) > 0.05,
+                `42b: active zoom animation should yield pixel-lock for smooth continuous zoom, got w=${zoomRects[0].w}`);
+            s._zoomAnimRaf = null;
+            const relocked = captureBrickRects(s, seg, 300.4);
+            assert(Math.abs(relocked[0].w - 2) < 1e-6,
+                `42b: pixel-lock must re-engage once zoom animation stops, got w=${relocked[0].w}`);
+        }
+    }
+
+    // 42c. Control buttons (zoomOut from 0.60x -> seamless 0.40x, zoomIn from 0.60x -> 1.00x,
+    //      Fit floor-snap) land cleanly on crisp pitches with zero autosnap interference.
+    {
+        const s = resetState({
+            virtualX: 1200, width: 1000, height: 500, zoom: 0.60, dpr: 1,
+            minZoom: 0.02, maxZoom: 50, _pixelGridPitch: 3,
+        });
+        interaction.handleControlClick('zoomOut');
+        assert(Math.abs((s._zoomAnimTarget || s.zoom) - 0.40) < 1e-6,
+            `42c: zoomOut from 0.60x @ 1x must step cleanly to seamless 0.40x, got ${s._zoomAnimTarget || s.zoom}`);
+        interaction.stopZoomAnim();
+
+        s.zoom = 0.60;
+        s._pixelGridPitch = 3;
+        interaction.handleControlClick('zoomIn');
+        assert(Math.abs((s._zoomAnimTarget || s.zoom) - 1.00) < 1e-6,
+            `42c: zoomIn from 0.60x @ 1x must snap to K=5 (1.00x), got ${s._zoomAnimTarget || s.zoom}`);
+        interaction.stopZoomAnim();
+
+        // Fit with rawZoom = (1000 * 0.72) / 1000 = 0.72x -> must floor-snap to K=3 (0.60x) so left edge never clips
+        s.timeline[0].x_start = 200;
+        s.virtualX = 1200; // fspan = 1000
+        interaction.handleControlClick('fit');
+        assert(Math.abs(s.zoom - 0.60) < 1e-6 && s._pixelGridPitch === 3,
+            `42c: Fit at 0.72x raw should floor-snap to 0.60x (K=3), got zoom=${s.zoom}, pitch=${s._pixelGridPitch}`);
+    }
 });
 
 if (failures.length > 0) {

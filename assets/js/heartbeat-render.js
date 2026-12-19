@@ -1,7 +1,7 @@
 // heartbeat-render.js: Main draw loop and all drawing helpers for the heartbeat canvas.
 
 import { getState, COLORS, BG_COLOR, GRID_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
-import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, activeSpotlightBandMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandMaskAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
+import { computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor, PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, feeBandLabel, feeBandIndex, txXRayPillMask, activeSpotlightBandMask, blipMatchesSpotlight, xraySpotlightAccent, feeBandMaskAccent, overpayThreshold, overpayMultiple, formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP, TX_PACKAGE_CHAIN, XRAY_NOTABLE_SUB_BITS, formatFeeRate, brickHeightScale, crispPixelPitchForZoom, fmtBtc, formatDuration, buildFlatlineGradient, waitColor, resolveInterBlockSeconds } from './heartbeat-timeline.js';
 import { getNextBlockProjection, classifyBlipNextBlock, formatNextBlockTooltipLine, NEXT_BLOCK_ACCENT_RGB } from './heartbeat-projection.js';
 import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { stopMomentum } from './heartbeat-interaction.js';
@@ -734,6 +734,7 @@ function endBlockReveal(_hb, restoreLiveCamera) {
         _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
     }
     _hb._reveal = null;
+    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
     _hb._postRevealTrickleUntil = now + 2.5;
     maybeClearRemovedTxids(_hb);
 }
@@ -910,6 +911,7 @@ export function runBlockReveal(_hb, dt, now, w) {
             _hb.zoom = r.entryZoom;
             _hb.viewOffset = headOff(_hb.virtualX, r.entryZoom);
             _hb._reveal = null;
+            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
             _hb._postRevealTrickleUntil = now + 2.5;
             maybeClearRemovedTxids(_hb);
             return false; // back at the head, entry zoom — normal follow resumes
@@ -957,6 +959,7 @@ function runIntro(_hb, dt, now, w) {
             _hb.zoom = INTRO_TARGET_ZOOM;
             _hb.viewOffset = _hb.virtualX - (w * HEAD_POSITION_FRAC) / INTRO_TARGET_ZOOM;
             _hb._intro = null;
+            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
             return false; // at the head, resting zoom — normal follow resumes
         }
     }
@@ -1177,7 +1180,7 @@ export function drawFrame(frameTime) {
     // computeColor on elapsed) + the "last block" timer already convey the
     // wait, and a heaving baseline added motion without information.
     var spikeScreenW = 51 * POINT_WIDTH * _hb.zoom;
-    var lowDetailBlock = spikeScreenW < 14;
+    var lowDetailBlock = spikeScreenW < 20;
     var skipGlow = _hb.zoom < 0.25;
 
     // Binary-search first segment whose end >= viewLeft (O(log N) over thousands of loaded blocks)
@@ -1593,8 +1596,10 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
     var isStriking = (!!seg._strikePending && !seg._strikeStart)
         || !!(seg._strikeStart && (!now || (now - seg._strikeStart) < (SPIKE_STRIKE_SECS * SPIKE_BAM_AT + SPIKE_SHOCKWAVE_SECS)));
 
-    // Zoomed-out LOD: draw a crisp 4-point peak/trough polyline with zero blur
-    // instead of 51 sub-pixel vertices per spike.
+    // Zoomed-out LOD: draw a crisp 6-point shouldered EKG needle (flat baseline
+    // lead-in -> QRS peak/trough -> flat baseline lead-out) with rounded joins
+    // and zero blur so rapid back-to-back blocks stay readable as distinct EKG
+    // pulses instead of collapsing into a wide sawtooth (/\/\/\).
     if (lowDetail && !isHovered && !isStriking && !seg._historyTarget) {
         var minY = seg._minY;
         var minIdx = seg._minYIdx;
@@ -1609,30 +1614,42 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
             seg._minY = minY; seg._minYIdx = minIdx;
             seg._maxY = maxY; seg._maxYIdx = maxIdx;
         }
+        var rBeforeS = minIdx <= maxIdx;
+        var firstIdx = rBeforeS ? minIdx : maxIdx;
+        var secondIdx = rBeforeS ? maxIdx : minIdx;
+        var firstY = rBeforeS ? minY : maxY;
+        var secondY = rBeforeS ? maxY : minY;
+        var qStartIdx = Math.max(0, rBeforeS ? (firstIdx - 6) : (firstIdx - 3));
+        var sEndIdx = Math.min(pts.length - 1, rBeforeS ? (secondIdx + 4) : (secondIdx + 6));
         var lx1 = virtualToCanvas(seg.x_start);
         var lx2 = virtualToCanvas(seg.x_end);
-        var lMinX = virtualToCanvas(seg.x_start + minIdx * POINT_WIDTH);
-        var lMaxX = virtualToCanvas(seg.x_start + maxIdx * POINT_WIDTH);
+        var lQStartX = virtualToCanvas(seg.x_start + qStartIdx * POINT_WIDTH);
+        var lFirstX = virtualToCanvas(seg.x_start + firstIdx * POINT_WIDTH);
+        var lSecondX = virtualToCanvas(seg.x_start + secondIdx * POINT_WIDTH);
+        var lSEndX = virtualToCanvas(seg.x_start + sEndIdx * POINT_WIDTH);
+        var prevLodJoin = ctx.lineJoin;
         ctx.beginPath();
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.25;
+        ctx.lineJoin = 'round';
         ctx.shadowBlur = 0;
         ctx.moveTo(lx1, baseline);
-        if (minIdx <= maxIdx) {
-            ctx.lineTo(lMinX, baseline + minY * amp);
-            ctx.lineTo(lMaxX, baseline + maxY * amp);
-        } else {
-            ctx.lineTo(lMaxX, baseline + maxY * amp);
-            ctx.lineTo(lMinX, baseline + minY * amp);
-        }
+        ctx.lineTo(lQStartX, baseline);
+        ctx.lineTo(lFirstX, baseline + firstY * amp);
+        ctx.lineTo(lSecondX, baseline + secondY * amp);
+        ctx.lineTo(lSEndX, baseline);
         ctx.lineTo(lx2, baseline);
         ctx.stroke();
+        ctx.lineJoin = prevLodJoin;
         return;
     }
 
+    var fullSpikeW = (seg.x_end - seg.x_start) * (_hb ? _hb.zoom : 1);
+    var prevJoin = ctx.lineJoin;
     ctx.beginPath();
     ctx.strokeStyle = color;
-    ctx.lineWidth = isHovered ? 3 : 2;
+    ctx.lineWidth = isHovered ? 3 : (fullSpikeW < 30 ? 1.5 : 2);
+    ctx.lineJoin = 'round';
     if (skipGlow && !isHovered && !isStriking) {
         ctx.shadowBlur = 0;
     } else {
@@ -1652,6 +1669,7 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
         }
     }
     ctx.stroke();
+    ctx.lineJoin = prevJoin;
     ctx.shadowBlur = 0;
 
     // Radiating shockwave from the peak, fired at the BAM.
@@ -1936,18 +1954,21 @@ var LOD_MIN_BLIPS_DESKTOP = 120000;
 var LOD_MIN_BLIPS_MOBILE = 45000;
 
 // Smooth brick-separation & luminance-compensation constants across zoom.
-// When zoomed way out (colStep <= 1.8px / zoom <= 0.36x), bricks pack edge-to-edge
-// (100% pixel fill); as zoom increases from 0.36x -> 0.72x (colStep 1.8px -> 3.6px),
-// dark mortar seams open smoothly and fill alpha rises in lockstep so perceived wall
-// brightness never snaps while bricks stay crisp and fully separated from 0.72x+.
+// Below 1.8 physical px per 5px virtual column (<= 0.36x on 1x, <= 0.18x on 2x,
+// <= 0.12x on 3x), columns pack edge-to-edge (100% pixel fill); from 1.8 -> 3.6
+// physical px/col (0.36x -> 0.72x on 1x, 0.18x -> 0.36x on 2x, 0.12x -> 0.24x
+// on 3x), mortar seams open smoothly while alpha rises in lockstep. On exact
+// integer physical pitches (default 1.6x, +/- buttons, Fit, dblclick), settled
+// pixel-grid lock snaps brick edges to integer physical pixels with zero Moiré.
 var SEAMLESS_SETTLED_ALPHA = 0.74;
 var SEPARATED_SETTLED_ALPHA = 0.96;
 
-function brickSeparationFactor(zoom) {
-    var colStep = 5 * zoom;
-    if (colStep <= 1.8) return 0;
-    if (colStep >= 3.6) return 1;
-    var u = (colStep - 1.8) / 1.8;
+function brickSeparationFactor(zoom, dpr) {
+    var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
+    var physCol = 5 * zoom * effDpr;
+    if (physCol <= 1.8) return 0;
+    if (physCol >= 3.6) return 1;
+    var u = (physCol - 1.8) / 1.8;
     return u * u * (3 - 2 * u);
 }
 
@@ -2370,12 +2391,31 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
     var absCount = 0;
     var overpayThresh = (seg.x_end === null) ? overpayThreshold(_hb.nextBlockFee) : Infinity;
 
-    // Smoothly transition from seamless packed columns (zoom <= 0.36x) to crisp
-    // separated bricks (zoom >= 0.72x) with luminance-compensated fill alpha so
-    // zooming in (including the first-load intro) has zero brightness/color snaps.
+    // Engage exact physical-pixel grid lock whenever zoom rests on an integer
+    // physical pitch (`_pixelGridPitch` in [3..12] physical px, e.g. initial
+    // 1.6x, +/- buttons, Fit, or dblclick). Keep it locked during horizontal
+    // pan/momentum so panning never blurs-then-pops; yield only during active
+    // zoom animations or gestures.
+    var effDpr = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
     var colStep = 5 * zoom;
-    var sepT = brickSeparationFactor(zoom);
-    var settledAlpha = SEAMLESS_SETTLED_ALPHA + (SEPARATED_SETTLED_ALPHA - SEAMLESS_SETTLED_ALPHA) * sepT;
+    var lockK = (_hb._pixelGridPitch >= 3
+        && !_hb._zoomAnimRaf && !_hb._zoomHoldRaf
+        && !_hb._pinching && !_hb._gestureActive
+        && !_hb._zoomSliderDragging && !_hb._intro && !_hb._reveal
+        && Math.abs(colStep * effDpr - _hb._pixelGridPitch) < 0.025)
+        ? _hb._pixelGridPitch : 0;
+    var sepT = lockK > 0 ? 1 : brickSeparationFactor(zoom, effDpr);
+    var settledAlpha = lockK > 0
+        ? (lockK <= 4 ? 1.0 : SEPARATED_SETTLED_ALPHA)
+        : (SEAMLESS_SETTLED_ALPHA + (SEPARATED_SETTLED_ALPHA - SEAMLESS_SETTLED_ALPHA) * sepT);
+    var invDpr = 1 / effDpr;
+    var originPhys = lockK > 0 ? Math.round(-viewOffset * zoom * effDpr) : 0;
+    var basePhys = lockK > 0 ? Math.round(baseline * effDpr) : 0;
+    var lockWPhys = lockK > 0
+        ? (lockK <= 5 ? (lockK - 1) : Math.max(2, lockK - Math.max(1, Math.round(lockK * 0.2))))
+        : 0;
+    var lockHalfWPhys = lockWPhys >> 1;
+    var lockRw = lockWPhys * invDpr;
     var seamWBase = colStep + 0.25;
     var baseDropNotable = Math.min(200, Math.max(150, baseline * 0.50));
     var baseDropNorm = Math.min(145, Math.max(105, baseline * 0.36));
@@ -2476,7 +2516,26 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
         }
 
         var rx, ry, rw, rh;
-        if (sepT === 0) {
+        if (lockK > 0) {
+            // Exact physical-pixel grid lock: every column lands on an integer
+            // physical pixel (`originPhys + colIdx * lockK`) with exact `(K - 1)`
+            // brick width and exact 1-physical-pixel dark mortar gaps on both axes.
+            var colIdx = Math.round(bxVirt * 0.2);
+            var bxPhys = Math.abs(bxVirt - colIdx * 5) < 0.01
+                ? (originPhys + colIdx * lockK)
+                : Math.round(bx * effDpr);
+            rx = (bxPhys - lockHalfWPhys) * invDpr;
+            rw = lockRw;
+            var y0Phys = Math.round(sy * effDpr);
+            var y1Phys = Math.round((sy + bh) * effDpr);
+            var spanPhys = y1Phys - y0Phys;
+            if (spanPhys < 1) spanPhys = 1;
+            var vGapPhys = spanPhys >= 2 ? Math.max(1, Math.round(spanPhys * 0.16)) : 0;
+            var hPhys = spanPhys - vGapPhys;
+            if (hPhys < 1) hPhys = 1;
+            rh = hPhys * invDpr;
+            ry = (basePhys - y0Phys - hPhys) * invDpr - dropOffset;
+        } else if (sepT === 0) {
             rw = (isNotable && seamWBase < 1.0) ? 1.0 : seamWBase;
             rh = bh + 0.15 > 1.0 ? bh + 0.15 : 1.0;
             rx = bx - rw * 0.5;

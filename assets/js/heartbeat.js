@@ -3,7 +3,7 @@
 // that the Leptos component calls via wasm_bindgen.
 
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
-import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime } from './heartbeat-timeline.js';
+import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, crispPixelPitchForZoom } from './heartbeat-timeline.js';
 import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY } from './heartbeat-interaction.js';
 import { installNextBlockProjection } from './heartbeat-projection.js';
 import {
@@ -104,6 +104,7 @@ window.initHeartbeat = function(canvasId) {
             return true;
         })(),
         zoom: 1.6,
+        _pixelGridPitch: crispPixelPitchForZoom(1.6, dpr),
         // minZoom must go low enough to fit the whole mempool ribbon + spikes on
         // one screen even during 150k-200k congestion (~75k-100k virtual px).
         minZoom: 0.012,
@@ -278,6 +279,7 @@ window.initHeartbeat = function(canvasId) {
             canvas.width = Math.max(1, Math.round(r.width * curDpr));
             canvas.height = Math.max(1, Math.round(r.height * curDpr));
             s.dpr = curDpr;
+            s._pixelGridPitch = crispPixelPitchForZoom(s.zoom, curDpr);
             s.ctx = canvas.getContext('2d');
             if (s.ctx) {
                 if (typeof s.ctx.setTransform === 'function') {
@@ -1018,6 +1020,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                 _hb.virtualX += advancePx;
                 if (_hb.autoFollow && !_hb._pinnedTxid && !_hb._suppressLiveVisuals) {
                     _hb.zoom = 1.6;
+                    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
                     _hb.viewOffsetY = 0;
                     _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
                 }
@@ -2392,6 +2395,7 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
     _hb._announcement = null;
 
     _hb.zoom = 1.2;
+    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
     var focusSeg = targetSeg || histTimeline[Math.floor(histTimeline.length / 2)];
     if (focusSeg) {
         var mid = (focusSeg.x_start + focusSeg.x_end) / 2;
@@ -2430,6 +2434,7 @@ window.hbV2ExitHistoryMode = function() {
         _hb.timeline = backup.timeline;
         _hb.virtualX = backup.virtualX;
         _hb.zoom = backup.zoom || 1.6;
+        _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
     }
     _hb.autoFollow = true;
     _hb.paused = false;

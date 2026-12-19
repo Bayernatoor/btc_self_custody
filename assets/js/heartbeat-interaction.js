@@ -1,7 +1,7 @@
 // heartbeat-interaction.js: User input handling, momentum scrolling, control buttons
 import { getState, HEAD_POSITION_FRAC, FLATLINE_PX_PER_SEC } from './heartbeat-state.js';
 import { canvasToVirtual, virtualToCanvas, blockAtCanvasXY, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
-import { brickHeightScale } from './heartbeat-timeline.js';
+import { brickHeightScale, snapZoomToPhysicalPitch, crispPixelPitchForZoom } from './heartbeat-timeline.js';
 import { isSoundEnabled, getSoundMode, toggleSound, toggleNotableOnly, unlockAudioOnGesture } from './heartbeat-audio.js';
 
 // Clamp vertical pan (viewOffsetY shifts the baseline DOWN when positive).
@@ -155,6 +155,7 @@ function applyZoomAt(_hb, nextZoom, anchorX) {
     var ax = typeof anchorX === 'number' ? anchorX : ((_hb.width || 0) / 2);
     var vx = canvasToVirtual(ax);
     _hb.zoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, nextZoom));
+    _hb._pixelGridPitch = 0;
     _hb.viewOffset = vx - ax / _hb.zoom;
     clampViewOffsetY(_hb);
     if (_hb._focusedBlock) {
@@ -171,6 +172,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
     stopMomentum();
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
+    _hb._pixelGridPitch = 0;
 
     var clamped = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, targetZoom));
     var ax = typeof anchorX === 'number' ? anchorX : ((_hb.width || 0) / 2);
@@ -179,12 +181,16 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!(durationMs > 0) || reduced || typeof requestAnimationFrame !== 'function') {
         applyZoomAt(_hb, clamped, ax);
+        _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        syncZoomPopover(_hb);
         return;
     }
 
     var startZoom = _hb.zoom;
     if (Math.abs(clamped - startZoom) / Math.max(startZoom, 0.001) < 0.002) {
         applyZoomAt(_hb, clamped, ax);
+        _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        syncZoomPopover(_hb);
         return;
     }
 
@@ -203,7 +209,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
         var rawT = (nowTs - startTs) / durationMs;
         var t = Math.max(0, Math.min(1, rawT));
         var eased = 1 - Math.pow(1 - t, 3);
-        var z = Math.exp(startLog + (endLog - startLog) * eased);
+        var z = t >= 1 ? clamped : Math.exp(startLog + (endLog - startLog) * eased);
         s.zoom = Math.max(s.minZoom, Math.min(s.maxZoom, z));
         s.viewOffset = anchorVx - ax / s.zoom;
         clampViewOffsetY(s);
@@ -215,6 +221,8 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
         if (t >= 1) {
             s._zoomAnimRaf = null;
             s._zoomAnimTarget = null;
+            s._pixelGridPitch = crispPixelPitchForZoom(s.zoom, s.dpr);
+            syncZoomPopover(s);
             return;
         }
         s._zoomAnimRaf = requestAnimationFrame(tick);
@@ -608,6 +616,7 @@ export function setupInputHandlers(canvas) {
         var scale = typeof e.scale === 'number' && e.scale > 0 ? e.scale : 1;
         var nextZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb._gestureStartZoom * scale));
         _hb.zoom = nextZoom;
+        _hb._pixelGridPitch = 0;
         _hb.viewOffset = _hb._gestureAnchorVx - _hb._gestureAnchorX / nextZoom;
         clampViewOffsetY(_hb);
         if (_hb._focusedBlock) {
@@ -644,6 +653,8 @@ export function setupInputHandlers(canvas) {
 
         var baseZoom = _hb._zoomAnimTarget || _hb.zoom;
         var target = (e.altKey || e.shiftKey) ? (baseZoom / 2.5) : (baseZoom * 2.5);
+        var snappedDbl = snapZoomToPhysicalPitch(target, _hb.dpr, 'nearest');
+        if (snappedDbl) target = snappedDbl.zoom;
         animateZoomTo(target, mx, 180);
     });
 
@@ -956,6 +967,8 @@ export function setupInputHandlers(canvas) {
             var scale = dist / _hb._pinchStartDist;
             var newZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb._pinchStartZoom * scale));
             _hb.zoom = newZoom;
+            _hb._pixelGridPitch = 0;
+            _hb._pinchMid = mid;
             // Horizontal: keep the virtual point grabbed at gesture start glued under
             // the CURRENT finger midpoint, so the gesture zooms and pans left/right.
             _hb.viewOffset = _hb._pinchVx - mid.x / newZoom;
@@ -1186,17 +1199,31 @@ export function handleControlClick(id) {
         case 'zoomIn':
             var cx = _hb.width / 2;
             var baseIn = _hb._zoomAnimTarget || _hb.zoom;
+            var effDprIn = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
             var nextIn = Math.min(_hb.maxZoom, baseIn * 1.5);
-            if (nextIn >= 0.6 && nextIn <= 2.4) nextIn = Math.round(nextIn * 5) / 5;
-            if (nextIn <= baseIn) nextIn = Math.min(_hb.maxZoom, baseIn + 0.2);
+            var snapIn = snapZoomToPhysicalPitch(nextIn, effDprIn, 'nearest');
+            if (snapIn) nextIn = snapIn.zoom;
+            if (nextIn <= baseIn + 1e-4) {
+                var stepUp = 1 / (5 * effDprIn);
+                nextIn = Math.min(_hb.maxZoom, baseIn + Math.max(stepUp, 0.05));
+                var snapUp = snapZoomToPhysicalPitch(nextIn, effDprIn, 'ceil');
+                if (snapUp) nextIn = snapUp.zoom;
+            }
             animateZoomTo(nextIn, cx, 110);
             break;
         case 'zoomOut':
             var cx2 = _hb.width / 2;
             var baseOut = _hb._zoomAnimTarget || _hb.zoom;
+            var effDprOut = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
             var nextOut = Math.max(_hb.minZoom, baseOut / 1.5);
-            if (nextOut >= 0.6 && nextOut <= 2.4) nextOut = Math.round(nextOut * 5) / 5;
-            if (nextOut >= baseOut) nextOut = Math.max(_hb.minZoom, baseOut - 0.2);
+            var snapOut = snapZoomToPhysicalPitch(nextOut, effDprOut, 'nearest');
+            if (snapOut) nextOut = snapOut.zoom;
+            if (nextOut >= baseOut - 1e-4) {
+                var stepDown = 1 / (5 * effDprOut);
+                nextOut = Math.max(_hb.minZoom, baseOut - Math.max(stepDown, 0.05));
+                var snapDown = snapZoomToPhysicalPitch(nextOut, effDprOut, 'floor');
+                if (snapDown) nextOut = snapDown.zoom;
+            }
             animateZoomTo(nextOut, cx2, 110);
             break;
         case 'center':
@@ -1232,7 +1259,10 @@ export function handleControlClick(id) {
                     var hfStart = hfFirst.x_start;
                     var hfEnd = hfLast.x_end !== null ? hfLast.x_end : _hb.virtualX;
                     var hfSpan = Math.max(50, hfEnd - hfStart);
-                    _hb.zoom = Math.max(_hb.minZoom, Math.min((_hb.width * 0.9) / hfSpan, _hb.maxZoom));
+                    var hfRawZoom = Math.max(_hb.minZoom, Math.min((_hb.width * 0.9) / hfSpan, _hb.maxZoom));
+                    var hfSnap = snapZoomToPhysicalPitch(hfRawZoom, _hb.dpr, 'floor');
+                    _hb.zoom = hfSnap ? Math.max(_hb.minZoom, Math.min(_hb.maxZoom, hfSnap.zoom)) : hfRawZoom;
+                    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
                     _hb.viewOffset = (hfStart + hfEnd) / 2 - (_hb.width * 0.5) / _hb.zoom;
                 }
                 _hb.autoFollow = false;
@@ -1251,7 +1281,10 @@ export function handleControlClick(id) {
             var fspan = Math.max(50, _hb.virtualX - fstart);
             _hb._liveHeadFrac = null;
             var fitFrac = Math.max(0.4, HEAD_POSITION_FRAC - 0.04);
-            _hb.zoom = Math.max(_hb.minZoom, Math.min((_hb.width * fitFrac) / fspan, _hb.maxZoom));
+            var fitRawZoom = Math.max(_hb.minZoom, Math.min((_hb.width * fitFrac) / fspan, _hb.maxZoom));
+            var fitSnap = snapZoomToPhysicalPitch(fitRawZoom, _hb.dpr, 'floor');
+            _hb.zoom = fitSnap ? Math.max(_hb.minZoom, Math.min(_hb.maxZoom, fitSnap.zoom)) : fitRawZoom;
+            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
             _hb.autoFollow = true;
             _hb.paused = false;
             _hb.viewOffsetY = 0;
