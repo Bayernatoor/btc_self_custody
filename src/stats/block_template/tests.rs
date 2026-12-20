@@ -1,0 +1,929 @@
+use std::collections::{HashMap, HashSet};
+
+use super::super::block_projection::{NextBlockIndex, NextBlockStatus};
+use super::*;
+
+/// Assert helper shared by tests to prove 100.000% server-client parity across
+/// every transaction in `snapshot`.
+pub fn assert_client_parity(
+    snapshot: &DagSnapshot,
+    built: &BuiltNextBlockProjection,
+) {
+    assert!(
+        !built.projection.exceptions_truncated,
+        "parity assertion expects non-truncated exceptions"
+    );
+    let idx = NextBlockIndex::new(built.projection.clone());
+    for i in 0..snapshot.len() {
+        let txid: &str = &snapshot.txids[i];
+        let status = idx.classify(
+            txid,
+            Some(snapshot.fees[i]),
+            Some(snapshot.vsizes[i]),
+        );
+        let is_contested = built.contested_floor_txids.contains(txid);
+        let is_included = built.included_txids.contains(txid);
+        if is_contested {
+            assert_eq!(
+                status,
+                NextBlockStatus::ContestedAtFloor,
+                "contested floor tx {txid} must classify as ContestedAtFloor"
+            );
+        } else if is_included {
+            assert!(
+                matches!(status, NextBlockStatus::LikelyIn { .. }),
+                "included tx {txid} must classify as LikelyIn, got {status:?}"
+            );
+        } else {
+            assert!(
+                matches!(status, NextBlockStatus::LaterBlock { .. }),
+                "excluded tx {txid} must classify as LaterBlock, got {status:?}"
+            );
+        }
+    }
+}
+
+fn mk_id(n: u32) -> String {
+    format!("{n:064x}")
+}
+
+#[test]
+fn standalone_packing_respects_weight_budget_and_tail_skips_giant() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB):
+    // tx1: 100 sat/vB, 2,000 WU (fits -> 2,000 used)
+    // tx2:  50 sat/vB, 1,600 WU (fits -> 3,600 used)
+    // tx3:  40 sat/vB, 1,200 WU (too big for remaining 400 WU -> tail-skipped)
+    // tx4:  10 sat/vB,   400 WU (fits remaining 400 WU -> 4,000 used!)
+    // tx5:   5 sat/vB,   400 WU (out)
+    dag.upsert(mk_id(1), 50_000, 500, 2_000, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 20_000, 400, 1_600, 101, Some(vec![]));
+    dag.upsert(mk_id(3), 12_000, 300, 1_200, 102, Some(vec![]));
+    dag.upsert(mk_id(4), 1_000, 100, 400, 103, Some(vec![]));
+    dag.upsert(mk_id(5), 500, 100, 400, 104, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+
+    assert!(built.projection.is_full_block);
+    assert_eq!(built.projection.projected_weight, 4_000);
+    assert!(built.included_txids.contains(&mk_id(1)));
+    assert!(built.included_txids.contains(&mk_id(2)));
+    assert!(!built.included_txids.contains(&mk_id(3)));
+    assert!(built.included_txids.contains(&mk_id(4)));
+    assert!(!built.included_txids.contains(&mk_id(5)));
+    // Clearing cutoff is tx2 (50 sat/vB) before tail-skip, so tiny tail-fill
+    // tx4 enters via included_tail_exceptions (not CPFP) rather than falsely
+    // putting tx3 in.
+    assert_eq!(built.projection.cutoff_fee, 20_000);
+    assert_eq!(built.projection.cutoff_vsize, 400);
+    assert_eq!(built.projection.cpfp_rescued_count, 0);
+    assert!(built.projection.included_exceptions.is_empty());
+    assert_eq!(built.projection.included_tail_exceptions.len(), 1);
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(4), Some(1_000), Some(100)),
+        NextBlockStatus::LikelyIn { via_cpfp: false }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn bip331_1p1c_and_cpfp_rescue_pull_low_fee_parent_into_block_1() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB).
+    // Cutoff around 15 sat/vB:
+    // - 0-fee 1P1C parent (200 vB, 0 sats) + child (200 vB, 10,000 sats) => 25 sat/vB effective!
+    // - 1 sat/vB CPFP parent (200 vB, 200 sats) + child (200 vB, 7,800 sats) => 20 sat/vB effective!
+    // - Standalone high (200 vB, 3,000 sats = 15 sat/vB) -> fits last 200 vB!
+    // - Standalone medium (200 vB, 2,000 sats = 10 sat/vB) -> out!
+    dag.upsert(mk_id(10), 0, 200, 800, 100, Some(vec![]));
+    dag.upsert(mk_id(11), 10_000, 200, 800, 101, Some(vec![mk_id(10)]));
+
+    dag.upsert(mk_id(20), 200, 200, 800, 102, Some(vec![]));
+    dag.upsert(mk_id(21), 7_800, 200, 800, 103, Some(vec![mk_id(20)]));
+
+    dag.upsert(mk_id(30), 3_000, 200, 800, 104, Some(vec![]));
+    dag.upsert(mk_id(40), 2_000, 200, 800, 105, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+
+    assert!(built.included_txids.contains(&mk_id(10)));
+    assert!(built.included_txids.contains(&mk_id(11)));
+    assert!(built.included_txids.contains(&mk_id(20)));
+    assert!(built.included_txids.contains(&mk_id(21)));
+    assert!(built.included_txids.contains(&mk_id(30)));
+    assert!(!built.included_txids.contains(&mk_id(40)));
+    assert_eq!(built.projection.cpfp_rescued_count, 2);
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(10), Some(0), Some(200)),
+        NextBlockStatus::LikelyIn { via_cpfp: true }
+    );
+    assert_eq!(
+        idx.classify(&mk_id(20), Some(200), Some(200)),
+        NextBlockStatus::LikelyIn { via_cpfp: true }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn parent_drag_blocks_high_fee_child_and_flags_excluded_exception() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB).
+    // Standalone txs filling 500 vB at 20 sat/vB:
+    dag.upsert(mk_id(1), 5_000, 250, 1_000, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 5_000, 250, 1_000, 101, Some(vec![]));
+    // Huge 1 sat/vB parent (1,000 vB, 1,000 sats) + high-fee 50 sat/vB child (100 vB, 5,000 sats)
+    // Combined effective = 6,000 / 1,100 = 5.45 sat/vB (< 20 sat/vB cutoff)!
+    dag.upsert(mk_id(3), 1_000, 1_000, 4_000, 102, Some(vec![]));
+    dag.upsert(mk_id(4), 5_000, 100, 400, 103, Some(vec![mk_id(3)]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        2_000,
+        (None, 0),
+    );
+
+    assert!(built.included_txids.contains(&mk_id(1)));
+    assert!(built.included_txids.contains(&mk_id(2)));
+    assert!(!built.included_txids.contains(&mk_id(3)));
+    assert!(!built.included_txids.contains(&mk_id(4)));
+    assert_eq!(built.projection.parent_blocked_count, 1);
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(4), Some(5_000), Some(100)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: true
+        }
+    );
+    assert_client_parity(&snap, &built);
+
+    // Once the heavy parent confirms in a block, child becomes standalone
+    // and immediately leaps into Block 1!
+    dag.remove_txids(&[mk_id(3)]);
+    let snap2 = dag.snapshot();
+    let built2 = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap2,
+        2,
+        1_700_000_010,
+        2_000,
+        (None, 0),
+    );
+    assert!(built2.included_txids.contains(&mk_id(4)));
+    assert_client_parity(&snap2, &built2);
+}
+
+#[test]
+fn diamond_dag_counts_shared_grandparent_once_and_orders_topologically() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Diamond: GP (100 vB, 0 sats) -> P1 (100 vB, 0 sats) & P2 (100 vB, 0 sats) -> Child (100 vB, 12,000 sats)
+    // True combined size = 400 vB, combined fee = 12,000 => 30 sat/vB (NOT 24 sat/vB from double-counting GP!)
+    // Competing standalone tx at 27 sat/vB (400 vB, 10,800 sats).
+    dag.upsert(mk_id(1), 0, 100, 400, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 0, 100, 400, 101, Some(vec![mk_id(1)]));
+    dag.upsert(mk_id(3), 0, 100, 400, 102, Some(vec![mk_id(1)]));
+    dag.upsert(
+        mk_id(4),
+        12_000,
+        100,
+        400,
+        103,
+        Some(vec![mk_id(2), mk_id(3)]),
+    );
+    dag.upsert(mk_id(5), 10_800, 400, 1_600, 104, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let packed = GreedyAncestorPacker.pack(
+        &snap,
+        PackOptions {
+            max_blocks: 1,
+            block_weight_budget: 1_600,
+        },
+    );
+    assert_eq!(packed.blocks.len(), 1);
+    let b0 = &packed.blocks[0];
+    let ordered_ids: Vec<&str> = b0
+        .tx_indices
+        .iter()
+        .map(|&i| snap.txids[i as usize].as_ref())
+        .collect();
+    // Diamond wins over 27 sat/vB standalone because GP is counted once (30 > 27)
+    assert_eq!(ordered_ids.len(), 4);
+    assert!(!ordered_ids.contains(&mk_id(5).as_str()));
+    let pos = |id: u32| {
+        let s = mk_id(id);
+        ordered_ids.iter().position(|&x| x == s).unwrap()
+    };
+    assert!(pos(1) < pos(2) && pos(1) < pos(3));
+    assert!(pos(2) < pos(4) && pos(3) < pos(4));
+}
+
+#[test]
+fn sub_vbyte_weight_rounding_maintains_exact_client_parity() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Two transactions both report vsize = 111, fee = 1110 (both look like 10.0 sat/vB on client),
+    // but tx1 has exact weight 441 WU (higher sat/WU!) while tx2 has exact weight 444 WU.
+    // Budget = 444 WU -> only tx1 fits!
+    dag.upsert(mk_id(1), 1_110, 111, 441, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 1_110, 111, 444, 101, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        444,
+        (None, 0),
+    );
+    assert!(built.included_txids.contains(&mk_id(1)));
+    assert!(!built.included_txids.contains(&mk_id(2)));
+    assert!(built.projection.cutoff_contested);
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn flat_fee_floor_overflow_marks_contested_floor_honestly() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB).
+    // 1 high-fee tx: 200 vB @ 5 sat/vB
+    // 6 floor txs: 100 vB @ 1.0 sat/vB each (only 3 fit in the remaining 300 vB)
+    dag.upsert(mk_id(1), 1_000, 200, 800, 100, Some(vec![]));
+    for i in 2..=7 {
+        dag.upsert(mk_id(i), 100, 100, 400, 100 + u64::from(i), Some(vec![]));
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        2_000,
+        (None, 0),
+    );
+
+    assert!(built.projection.is_full_block);
+    assert!(built.projection.cutoff_contested);
+    assert_eq!(built.projection.cutoff_fee, 100);
+    assert_eq!(built.projection.cutoff_vsize, 100);
+    assert_eq!(built.projection.tied_at_cutoff_count, 6);
+    assert_eq!(built.projection.tied_slots_remaining_vb, 300);
+    assert!(built.projection.included_exceptions.is_empty());
+    assert!(built.projection.excluded_exceptions.is_empty());
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn quiet_sub_block_mempool_marks_all_enriched_txs_likely_in() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    dag.upsert(mk_id(1), 100, 100, 400, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 0, 200, 800, 101, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        DEFAULT_TX_WEIGHT_BUDGET,
+        (None, 0),
+    );
+    assert!(!built.projection.is_full_block);
+    assert_eq!(built.projection.projected_tx_count, 2);
+    assert!(built.projection.included_exceptions.is_empty());
+    assert!(built.projection.excluded_exceptions.is_empty());
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn zero_fit_tiny_budget_marks_all_txs_later_block() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    dag.upsert(mk_id(1), 1_000, 200, 800, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 500, 100, 400, 101, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let zero_fit = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_001,
+        100,
+        (None, 0),
+    );
+    assert!(zero_fit.projection.is_full_block);
+    assert_eq!(zero_fit.projection.projected_tx_count, 0);
+    assert_client_parity(&snap, &zero_fit);
+}
+
+#[test]
+fn non_causal_package_members_are_not_mislabeled_cpfp_or_parent_blocked() {
+    // Case A: leaf child sitting on a contested fee floor whose higher-fee
+    // parent was already packed must NOT be counted as CPFP-rescued or
+    // labeled `via_cpfp: true`.
+    let mut dag_a = MempoolDag::new();
+    dag_a.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB).
+    // Parent (200 vB @ 10 sat/vB) enters first (remaining 300 vB).
+    // Leaf child (100 vB @ 1 sat/vB, depends on parent) + 4 standalone txs
+    // (100 vB @ 1 sat/vB each) compete for the remaining 300 vB at 1 sat/vB.
+    dag_a.upsert(mk_id(1), 2_000, 200, 800, 100, Some(vec![]));
+    dag_a.upsert(mk_id(2), 100, 100, 400, 101, Some(vec![mk_id(1)]));
+    for i in 3..=6 {
+        dag_a.upsert(mk_id(i), 100, 100, 400, 100 + u64::from(i), Some(vec![]));
+    }
+    let snap_a = dag_a.snapshot();
+    let built_a = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap_a,
+        1,
+        1_700_000_000,
+        2_000,
+        (None, 0),
+    );
+    assert!(built_a.projection.cutoff_contested);
+    assert_eq!(built_a.projection.cpfp_rescued_count, 0);
+    assert!(built_a.projection.included_exceptions.is_empty());
+    let idx_a = NextBlockIndex::new(built_a.projection.clone());
+    assert_eq!(
+        idx_a.classify(&mk_id(2), Some(100), Some(100)),
+        NextBlockStatus::ContestedAtFloor
+    );
+    assert_client_parity(&snap_a, &built_a);
+
+    // Case B: root parent (no parents, has a lower-fee child) tail-skipped
+    // solely because it doesn't fit remaining weight must land in
+    // `excluded_tail_exceptions` (NOT `excluded_exceptions`) so it does NOT
+    // claim `blocked_by_parent: true` or increment `parent_blocked_count`.
+    let mut dag_b = MempoolDag::new();
+    dag_b.mark_package_graph_seeded();
+    // Budget = 400_000 WU (100,000 vB), tail_guard_wu = 1,600 WU (400 vB).
+    // tx1: 80,000 vB @ 100 sat/vB -> fits (20,000 vB left)
+    // tx2: root parent 25,000 vB @ 50 sat/vB -> skipped (25,000 > 20,000 left)!
+    // tx3: child of tx2, 100 vB @ 1 sat/vB -> below cutoff
+    // tx4..tx10: 7 standalone txs of 2,800 vB @ 10 sat/vB (19,600 vB total) -> all fit!
+    // Because 7 txs @ 10 sat/vB fit with remaining_before >= 400 vB, optimal
+    // cutoff is 10 sat/vB (1 excluded tail exception tx2 vs 7 included exceptions).
+    dag_b.upsert(mk_id(1), 8_000_000, 80_000, 320_000, 100, Some(vec![]));
+    dag_b.upsert(mk_id(2), 1_250_000, 25_000, 100_000, 101, Some(vec![]));
+    dag_b.upsert(mk_id(3), 100, 100, 400, 102, Some(vec![mk_id(2)]));
+    for i in 4..=10 {
+        dag_b.upsert(
+            mk_id(i),
+            28_000,
+            2_800,
+            11_200,
+            100 + u64::from(i),
+            Some(vec![]),
+        );
+    }
+    let snap_b = dag_b.snapshot();
+    let built_b = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap_b,
+        1,
+        1_700_000_000,
+        400_000,
+        (None, 0),
+    );
+    assert!(!built_b.included_txids.contains(&mk_id(2)));
+    assert_eq!(built_b.projection.parent_blocked_count, 0);
+    assert!(built_b.projection.excluded_exceptions.is_empty());
+    assert_eq!(built_b.projection.excluded_tail_exceptions.len(), 1);
+    let idx_b = NextBlockIndex::new(built_b.projection.clone());
+    assert_eq!(
+        idx_b.classify(&mk_id(2), Some(1_250_000), Some(25_000)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: false
+        }
+    );
+    assert_client_parity(&snap_b, &built_b);
+}
+
+#[test]
+fn flat_rate_peel_chains_below_last_standalone_set_cutoff_without_fake_cpfp() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB):
+    // - tx1 standalone: 300 vB @ 10 sat/vB -> fits (700 vB left)
+    // - CPFP pair: tx2 parent (100 vB @ 1 sat/vB) + tx3 child (100 vB @ 5 sat/vB) => 3 sat/vB eff -> fits (500 vB left)
+    // - Flat 3-tx peel chain (tx4 -> tx5 -> tx6): each 100 vB @ 2 sat/vB (NOT CPFP!) -> fits (200 vB left)
+    // - Another flat 2-tx peel chain (tx7 -> tx8): each 100 vB @ 2 sat/vB -> fits (0 vB left)
+    // - Excluded standalone tx9: 100 vB @ 1 sat/vB -> out
+    dag.upsert(mk_id(1), 3_000, 300, 1_200, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 100, 100, 400, 101, Some(vec![]));
+    dag.upsert(mk_id(3), 500, 100, 400, 102, Some(vec![mk_id(2)]));
+    dag.upsert(mk_id(4), 200, 100, 400, 103, Some(vec![]));
+    dag.upsert(mk_id(5), 200, 100, 400, 104, Some(vec![mk_id(4)]));
+    dag.upsert(mk_id(6), 200, 100, 400, 105, Some(vec![mk_id(5)]));
+    dag.upsert(mk_id(7), 200, 100, 400, 106, Some(vec![]));
+    dag.upsert(mk_id(8), 200, 100, 400, 107, Some(vec![mk_id(7)]));
+    dag.upsert(mk_id(9), 100, 100, 400, 108, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+    // Cutoff must track the 2 sat/vB package body, NOT freeze at standalone 10 sat/vB.
+    assert_eq!(built.projection.cutoff_sat_per_vb(), 2.0);
+    // Only the genuine 1 sat/vB CPFP parent (tx2) counts as CPFP-rescued.
+    assert_eq!(built.projection.cpfp_rescued_count, 1);
+    assert_eq!(built.projection.included_exceptions.len(), 1);
+    assert!(built.projection.included_tail_exceptions.is_empty());
+    // Effective vSize-weighted median stays monotonic (>= 2.0 sat/vB cutoff).
+    assert!(built.projection.median_fee_rate_x100 >= 200);
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(2), Some(100), Some(100)),
+        NextBlockStatus::LikelyIn { via_cpfp: true }
+    );
+    assert_eq!(
+        idx.classify(&mk_id(4), Some(200), Some(100)),
+        NextBlockStatus::LikelyIn { via_cpfp: false }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_packing_requeues_tail_skipped_txs_for_block_2() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 1,000 WU per block:
+    // tx1 (600 WU, 10 sat/vB) -> Block 1
+    // tx2 (600 WU,  9 sat/vB) -> tail-skipped in Block 1, MUST land first in Block 2!
+    // tx3 (400 WU,  2 sat/vB) -> fills Block 1 tail
+    // tx4 (400 WU,  1 sat/vB) -> Block 2
+    dag.upsert(mk_id(1), 1_500, 150, 600, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 1_350, 150, 600, 101, Some(vec![]));
+    dag.upsert(mk_id(3), 200, 100, 400, 102, Some(vec![]));
+    dag.upsert(mk_id(4), 100, 100, 400, 103, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let packed = GreedyAncestorPacker.pack(
+        &snap,
+        PackOptions {
+            max_blocks: 2,
+            block_weight_budget: 1_000,
+        },
+    );
+    assert_eq!(packed.blocks.len(), 2);
+    assert_eq!(packed.blocks[0].total_weight, 1_000);
+    assert_eq!(packed.blocks[1].total_weight, 1_000);
+    let b1_ids: Vec<&str> = packed.blocks[1]
+        .tx_indices
+        .iter()
+        .map(|&i| snap.txids[i as usize].as_ref())
+        .collect();
+    assert_eq!(b1_ids[0], mk_id(2));
+    assert_eq!(b1_ids[1], mk_id(4));
+}
+
+#[test]
+fn flat_peel_chain_on_contested_floor_is_not_parent_blocked() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB):
+    // - tx1 standalone: 100 vB @ 10 sat/vB -> IN (400 vB left)
+    // - Flat 6-tx peel chain (tx2 -> tx3 -> tx4 -> tx5 -> tx6 -> tx7), each 100 vB @ 1 sat/vB:
+    //   tx2..tx5 pack (400 vB -> 0 left), tx6..tx7 do NOT fit.
+    // Neither tx6 nor tx7 is dragged down by a lower-fee parent (all 1 sat/vB),
+    // and there are ZERO standalone txs at 1 sat/vB!
+    // Both P0-1 and P0-4 require: cutoff_contested == true, parent_blocked_count == 0,
+    // and tx2..tx7 all classify honestly as ContestedAtFloor.
+    dag.upsert(mk_id(1), 1_000, 100, 400, 100, Some(vec![]));
+    let mut prev = None;
+    for id in 2..=7u32 {
+        let deps = prev.map(|p| vec![mk_id(p)]).unwrap_or_default();
+        dag.upsert(mk_id(id), 100, 100, 400, 100 + u64::from(id), Some(deps));
+        prev = Some(id);
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        2_000,
+        (None, 0),
+    );
+    assert!(built.projection.cutoff_contested);
+    assert_eq!(built.projection.cutoff_sat_per_vb(), 1.0);
+    assert_eq!(built.projection.parent_blocked_count, 0);
+    assert!(built.projection.excluded_exceptions.is_empty());
+    assert_eq!(built.projection.tied_at_cutoff_count, 6);
+    let idx = NextBlockIndex::new(built.projection.clone());
+    for id in 2..=7u32 {
+        assert_eq!(
+            idx.classify(&mk_id(id), Some(100), Some(100)),
+            NextBlockStatus::ContestedAtFloor
+        );
+    }
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn tail_skipped_child_with_included_parent_is_not_parent_blocked() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB):
+    // - tx1 parent: 500 vB @ 20 sat/vB -> IN (500 vB left)
+    // - tx2 child of tx1: 600 vB @ 10 sat/vB -> parent is ALREADY IN, but
+    //   child is too large for remaining 500 vB -> tail-skipped!
+    // - tx3, tx4 standalone: 250 vB each @ 2 sat/vB -> IN (0 vB left),
+    //   so body cutoff = 2 sat/vB minimizes wire exceptions (1 vs 2).
+    // tx2 must go into excluded_tail_exceptions (`blocked_by_parent: false`),
+    // NOT excluded_exceptions (`blocked_by_parent: true`).
+    dag.upsert(mk_id(1), 10_000, 500, 2_000, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 6_000, 600, 2_400, 101, Some(vec![mk_id(1)]));
+    dag.upsert(mk_id(3), 500, 250, 1_000, 102, Some(vec![]));
+    dag.upsert(mk_id(4), 500, 250, 1_000, 103, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+    assert!(built.included_txids.contains(&mk_id(1)));
+    assert!(!built.included_txids.contains(&mk_id(2)));
+    assert!(built.included_txids.contains(&mk_id(3)));
+    assert!(built.included_txids.contains(&mk_id(4)));
+    assert_eq!(built.projection.cutoff_sat_per_vb(), 2.0);
+    assert_eq!(built.projection.parent_blocked_count, 0);
+    assert!(built.projection.excluded_exceptions.is_empty());
+    assert_eq!(built.projection.excluded_tail_exceptions.len(), 1);
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(2), Some(6_000), Some(600)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: false
+        }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn genuine_parent_drag_at_contested_floor_still_marks_parent_blocked() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 1,600 WU (400 vB):
+    // - tx1, tx2, tx3 standalone: 200 vB each @ 5 sat/vB -> tx1 & tx2 fit (400 vB full), tx3 out (contested 5 sat/vB floor!)
+    // - tx4 low-fee parent: 100 vB @ 1 sat/vB -> out
+    // - tx5 child of tx4: 100 vB @ 5 sat/vB -> combined ancestor rate is 3 sat/vB < 5 sat/vB -> genuinely dragged by tx4!
+    dag.upsert(mk_id(1), 1_000, 200, 800, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 1_000, 200, 800, 101, Some(vec![]));
+    dag.upsert(mk_id(3), 1_000, 200, 800, 102, Some(vec![]));
+    dag.upsert(mk_id(4), 100, 100, 400, 103, Some(vec![]));
+    dag.upsert(mk_id(5), 500, 100, 400, 104, Some(vec![mk_id(4)]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        1_600,
+        (None, 0),
+    );
+    assert!(built.projection.cutoff_contested);
+    assert_eq!(built.projection.parent_blocked_count, 1);
+    assert_eq!(built.projection.excluded_exceptions.len(), 1);
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(5), Some(500), Some(100)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: true
+        }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn mempool_dag_tracks_edge_count_and_noop_upserts_accurately() {
+    let mut dag = MempoolDag::new();
+    assert_eq!(dag.edge_count(), 0);
+    assert!(dag.upsert(mk_id(1), 1_000, 100, 400, 10, Some(vec![])));
+    assert!(!dag.upsert(mk_id(1), 1_000, 100, 400, 10, Some(vec![])));
+    assert!(dag.upsert(mk_id(2), 2_000, 100, 400, 11, Some(vec![mk_id(1)])));
+    assert_eq!(dag.edge_count(), 1);
+    assert!(!dag.upsert(mk_id(2), 2_000, 100, 400, 11, Some(vec![mk_id(1)])));
+    // Confirm parent -> edge stripped cleanly in O(1)
+    dag.remove_txids(&[mk_id(1)]);
+    assert_eq!(dag.edge_count(), 0);
+    let snap = dag.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(snap.parents(0).is_empty());
+}
+
+#[test]
+fn block_match_tracker_scores_rolling_accuracy_and_handles_reorg_revoke() {
+    let mut tracker = BlockMatchTracker::new();
+    let mempool: HashSet<String> = (1..=10).map(mk_id).collect();
+    let included: HashSet<String> = (1..=7).map(mk_id).collect();
+    let contested: HashSet<String> = (8..=9).map(mk_id).collect();
+    // Mined: coinbase(0) + 1..=7 (exact) + 8 (floor) + 10 (miss) + 99 (OOB unknown)
+    let mined = vec![
+        mk_id(0),
+        mk_id(1),
+        mk_id(2),
+        mk_id(3),
+        mk_id(4),
+        mk_id(5),
+        mk_id(6),
+        mk_id(7),
+        mk_id(8),
+        mk_id(10),
+        mk_id(99),
+    ];
+    let hash_a = mk_id(900_001);
+    let hash_b = mk_id(900_002);
+    let sample = tracker
+        .record_block(
+            &hash_a,
+            900_000,
+            &mined,
+            |id| mempool.contains(id),
+            &included,
+            &contested,
+        )
+        .expect("should record sample");
+    assert_eq!(sample.mined_known, 9);
+    assert_eq!(sample.mined_unknown, 1);
+    assert_eq!(sample.matched_exact, 7);
+    assert_eq!(sample.matched_with_floor, 8);
+    assert_eq!(sample.match_bps, 8889); // 8 / 9
+    assert_eq!(sample.exact_match_bps, 7778); // 7 / 9
+
+    // Duplicate height/hash is ignored while active
+    assert!(tracker
+        .record_block(
+            &hash_a,
+            900_000,
+            &mined,
+            |id| mempool.contains(id),
+            &included,
+            &contested,
+        )
+        .is_none());
+
+    // Reorg revokes orphaned block hash_a so canonical replacement hash_b scores cleanly
+    assert!(tracker.revoke_block(&hash_a));
+    assert!(!tracker.revoke_block(&hash_a));
+    assert_eq!(tracker.rolling_summary(), (None, None, 0));
+
+    let replacement = tracker
+        .record_block(
+            &hash_b,
+            900_000,
+            &[mk_id(0), mk_id(1), mk_id(2)],
+            |id| mempool.contains(id),
+            &included,
+            &contested,
+        )
+        .expect("replacement block should score after revoke");
+    assert_eq!(replacement.hash, hash_b);
+    assert_eq!(replacement.match_bps, 10_000);
+
+    let (floor_bps, exact_bps, count) = tracker.rolling_summary();
+    assert_eq!(floor_bps, Some(10_000));
+    assert_eq!(exact_bps, Some(10_000));
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn stress_50k_txs_with_packages_maintains_100pct_client_parity() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+
+    // 48,000 standalone transactions across realistic fee tiers (1..60 sat/vB)
+    // plus 1,000 2-tx CPFP / parent-blocked packages (2,000 txs total) = 50k.
+    for i in 0..48_000u32 {
+        let vsize = 140 + (i % 300);
+        let weight = vsize * 4 - (i % 4);
+        let rate = 1 + (i % 60) as u64;
+        let fee = rate * u64::from(vsize);
+        dag.upsert(
+            mk_id(i + 1),
+            fee,
+            vsize,
+            weight,
+            1_700_000_000 + u64::from(i),
+            Some(Vec::new()),
+        );
+    }
+    for p in 0..1_000u32 {
+        let parent_id = mk_id(50_000 + p * 2);
+        let child_id = mk_id(50_000 + p * 2 + 1);
+        if p % 2 == 0 {
+            // CPFP rescue: low parent + huge child
+            dag.upsert(
+                parent_id.clone(),
+                200,
+                200,
+                800,
+                1_700_050_000 + u64::from(p),
+                Some(Vec::new()),
+            );
+            dag.upsert(
+                child_id,
+                25_000,
+                150,
+                600,
+                1_700_050_001 + u64::from(p),
+                Some(vec![parent_id]),
+            );
+        } else {
+            // Parent-blocked: giant low-fee parent + small high-fee child
+            dag.upsert(
+                parent_id.clone(),
+                2_000,
+                2_000,
+                8_000,
+                1_700_060_000 + u64::from(p),
+                Some(Vec::new()),
+            );
+            dag.upsert(
+                child_id,
+                7_000,
+                100,
+                400,
+                1_700_060_001 + u64::from(p),
+                Some(vec![parent_id]),
+            );
+        }
+    }
+
+    let snap = dag.snapshot();
+    assert_eq!(snap.len(), 50_000);
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        7,
+        1_700_100_000,
+        DEFAULT_TX_WEIGHT_BUDGET,
+        (None, 0),
+    );
+    assert!(built.projection.is_full_block);
+    assert!(built.projection.projected_weight <= DEFAULT_TX_WEIGHT_BUDGET);
+    assert!(built.projection.cpfp_rescued_count > 0);
+    assert!(built.projection.parent_blocked_count > 0);
+    assert_client_parity(&snap, &built);
+}
+
+#[tokio::test]
+#[ignore = "requires live Bitcoin Core RPC via BITCOIN_STATS_RPC_URL"]
+async fn live_core_getblocktemplate_oracle_matches_greedy_packer() {
+    let mut dotenv_vars = HashMap::<String, String>::new();
+    if let Ok(contents) = std::fs::read_to_string(".env") {
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let val = v.trim().trim_matches('"').trim_matches('\'');
+                dotenv_vars.insert(k.trim().to_string(), val.to_string());
+            }
+        }
+    }
+    let get_var = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .or_else(|| dotenv_vars.get(k).cloned())
+    };
+    let cfg = crate::stats::config::StatsConfig {
+        rpc_url: get_var("BITCOIN_STATS_RPC_URL")
+            .expect("BITCOIN_STATS_RPC_URL must be set in env or .env"),
+        rpc_user: get_var("BITCOIN_STATS_RPC_USER")
+            .unwrap_or_else(|| "bitcoin".to_string()),
+        rpc_password: get_var("BITCOIN_STATS_RPC_PASSWORD").unwrap_or_default(),
+        db_path: std::path::PathBuf::from("./bitcoin_stats.db"),
+        initial_ingest_count: 0,
+        zmq_tx_url: None,
+        zmq_block_url: None,
+        zmq_sequence_url: None,
+        ops_addr: None,
+        ops_token: None,
+    };
+    let rpc = crate::stats::rpc::BitcoinRpc::new(
+        cfg.rpc_url,
+        cfg.rpc_user,
+        cfg.rpc_password,
+    );
+
+    // Fetch verbose mempool + Core's own BlockAssembler template back-to-back.
+    let entries = rpc
+        .get_raw_mempool_verbose()
+        .await
+        .expect("getrawmempool verbose failed");
+    let gbt_txids = rpc
+        .get_block_template_txids()
+        .await
+        .expect("getblocktemplate failed");
+
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    for e in &entries {
+        dag.upsert(
+            e.txid.clone(),
+            e.fee,
+            e.vsize,
+            e.weight,
+            e.time,
+            Some(e.depends.clone()),
+        );
+    }
+    let snap = dag.snapshot();
+    let t0 = std::time::Instant::now();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        0,
+        DEFAULT_TX_WEIGHT_BUDGET,
+        (None, 0),
+    );
+    let elapsed_ms = t0.elapsed().as_millis();
+
+    let mempool_set: HashSet<&str> =
+        entries.iter().map(|e| e.txid.as_str()).collect();
+    let known_gbt: Vec<&str> = gbt_txids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| mempool_set.contains(id))
+        .collect();
+    let matched_exact = known_gbt
+        .iter()
+        .filter(|&&id| built.included_txids.contains(id))
+        .count();
+    let matched_with_floor = known_gbt
+        .iter()
+        .filter(|&&id| {
+            built.included_txids.contains(id)
+                || built.contested_floor_txids.contains(id)
+        })
+        .count();
+    let denom = known_gbt.len().max(1);
+    let exact_pct = (matched_exact as f64 / denom as f64) * 100.0;
+    let floor_pct = (matched_with_floor as f64 / denom as f64) * 100.0;
+
+    eprintln!(
+        "[next-block-oracle] mempool={} gbt={} known={} exact={}/{} ({:.2}%) with_floor={}/{} ({:.2}%) contested={} pack={}ms",
+        entries.len(),
+        gbt_txids.len(),
+        known_gbt.len(),
+        matched_exact,
+        denom,
+        exact_pct,
+        matched_with_floor,
+        denom,
+        floor_pct,
+        built.projection.cutoff_contested,
+        elapsed_ms,
+    );
+    assert_client_parity(&snap, &built);
+    assert!(
+        floor_pct >= 98.0,
+        "expected >= 98.0% overlap with Core getblocktemplate (with floor ties), got {floor_pct:.2}% (exact {exact_pct:.2}%)"
+    );
+}
