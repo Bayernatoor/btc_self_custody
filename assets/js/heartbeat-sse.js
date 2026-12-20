@@ -1441,7 +1441,7 @@ export function hbV2InstallSnapshot(payloadJson, isResync) {
 function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     _hb._coverage = payload.coverage || { status: 'unknown' };
     _hb._lastSseEventTs = Date.now() / 1000;
-    installNextBlockProjection(_hb, payload.next_block || null);
+    installNextBlockProjection(_hb, payload.next_block || null, { animate: false });
 
     // Finalize any active block reveal BEFORE syncing new snapshot blocks so its
     // sealed pre-block flatline (`oldSeg`) is stripped of unharvested bricks and

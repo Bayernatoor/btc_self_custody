@@ -7,6 +7,16 @@
 
 export var NEXT_BLOCK_ACCENT_RGB = [247, 147, 26]; // Bitcoin orange (#f7931a)
 
+// Smooth Next-Block spotlight transition timing (seconds).
+// Bricks evicted from (or promoted into) Block 1 on a projection tick dissolve
+// smoothly across 3 subtle pan-invariant ember waves over ~1.27s (well inside
+// the 5s server recompute cadence) instead of snapping off abruptly.
+export var NEXT_BLOCK_FADE_SECS = 0.95;
+export var NEXT_BLOCK_WAVE_DELAY_SECS = 0.16;
+export var NEXT_BLOCK_WAVE_COUNT = 3;
+export var NEXT_BLOCK_TOTAL_FADE_SECS =
+    NEXT_BLOCK_FADE_SECS + (NEXT_BLOCK_WAVE_COUNT - 1) * NEXT_BLOCK_WAVE_DELAY_SECS;
+
 // Exact safe-integer threshold: 8e9 * 1e6 = 8e15 < Number.MAX_SAFE_INTEGER (9.007e15).
 var SAFE_FEE_MAX = 8000000000;
 var SAFE_VSIZE_MAX = 1000000;
@@ -74,16 +84,136 @@ export function buildNextBlockIndex(raw) {
     };
 }
 
+function isReducedMotionPreferred() {
+    return typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && !!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function sameProjectionCutoffAndSets(a, b) {
+    if (!a || !b) return false;
+    return a.generation === b.generation
+        && a.isFullBlock === b.isFullBlock
+        && a.cutoffFee === b.cutoffFee
+        && a.cutoffVsize === b.cutoffVsize
+        && a.cutoffContested === b.cutoffContested
+        && a.included.size === b.included.size
+        && a.includedTail.size === b.includedTail.size
+        && a.excluded.size === b.excluded.size
+        && a.excludedTail.size === b.excludedTail.size;
+}
+
+function smoothstep01(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    return t * t * (3 - 2 * t);
+}
+
 /**
  * Install (or clear with `null`) the compiled `NextBlockProjection` on `_hb`.
  * Intentionally does NOT invalidate column LOD caches (`col._lod`) so 5s
- * projection ticks incur zero GC or rebuild spikes.
+ * projection ticks incur zero GC or rebuild spikes. When a live tick replaces
+ * an earlier projection, records a short-lived transition so evicted/promoted
+ * bricks fade smoothly instead of snapping off in a single frame.
  */
-export function installNextBlockProjection(_hb, raw) {
+export function installNextBlockProjection(_hb, raw, opts) {
     if (!_hb) return null;
+    var prev = _hb._nextBlockProjection || null;
     var compiled = buildNextBlockIndex(raw);
+    var animate = !opts || opts.animate !== false;
+    if (animate && prev && compiled && sameProjectionCutoffAndSets(prev, compiled)) {
+        return prev;
+    }
     _hb._nextBlockProjection = compiled;
+
+    if (!compiled || !animate) {
+        _hb._nextBlockTransitions = null;
+        return compiled;
+    }
+    if (!prev || isReducedMotionPreferred()) {
+        return compiled;
+    }
+
+    var nowSec = (opts && typeof opts.nowSec === 'number' && isFinite(opts.nowSec))
+        ? opts.nowSec
+        : (Date.now() / 1000);
+    var prevList = _hb._nextBlockTransitions;
+    var keptOlder = null;
+    if (prevList && prevList.length > 0) {
+        var last = prevList[prevList.length - 1];
+        var lastAge = nowSec - last.startSec;
+        if (lastAge >= 0 && lastAge < NEXT_BLOCK_TOTAL_FADE_SECS) {
+            keptOlder = last;
+        }
+    }
+    var entry = { prev: prev, next: compiled, startSec: nowSec };
+    _hb._nextBlockTransitions = keptOlder ? [keptOlder, entry] : [entry];
     return compiled;
+}
+
+/**
+ * Return per-frame smoothstep transition state for active Next-Block spotlight
+ * fades, or `null` when idle/expired (auto-pruning expired entries with zero
+ * per-frame allocations via a reusable frame object on `_hb`).
+ */
+export function getActiveNextBlockTransition(_hb, nowSec) {
+    if (!_hb || !_hb._nextBlockTransitions || _hb._nextBlockTransitions.length === 0) return null;
+    if (isReducedMotionPreferred()) {
+        _hb._nextBlockTransitions = null;
+        return null;
+    }
+    var list = _hb._nextBlockTransitions;
+    var writeIdx = 0;
+    for (var i = 0; i < list.length; i++) {
+        var tr = list[i];
+        var age = nowSec - tr.startSec;
+        if (age >= -1 && age < NEXT_BLOCK_TOTAL_FADE_SECS) {
+            list[writeIdx++] = tr;
+        }
+    }
+    list.length = writeIdx;
+    if (writeIdx === 0) {
+        _hb._nextBlockTransitions = null;
+        return null;
+    }
+
+    var latest = list[writeIdx - 1];
+    var elapsed = Math.max(0, nowSec - latest.startSec);
+    var frame = _hb._nbTransFrame;
+    if (!frame) {
+        frame = { prev: null, w0: 1, w1: 1, w2: 1, olderPrev: null, olderEase: 1 };
+        _hb._nbTransFrame = frame;
+    }
+    frame.prev = latest.prev;
+    frame.w0 = smoothstep01(elapsed / NEXT_BLOCK_FADE_SECS);
+    frame.w1 = smoothstep01((elapsed - NEXT_BLOCK_WAVE_DELAY_SECS) / NEXT_BLOCK_FADE_SECS);
+    frame.w2 = smoothstep01((elapsed - NEXT_BLOCK_WAVE_DELAY_SECS * 2) / NEXT_BLOCK_FADE_SECS);
+    if (writeIdx >= 2) {
+        var older = list[writeIdx - 2];
+        var olderElapsed = Math.max(0, nowSec - older.startSec);
+        frame.olderPrev = older.prev;
+        frame.olderEase = smoothstep01((olderElapsed - NEXT_BLOCK_WAVE_DELAY_SECS) / NEXT_BLOCK_FADE_SECS);
+    } else {
+        frame.olderPrev = null;
+        frame.olderEase = 1;
+    }
+    return frame;
+}
+
+/**
+ * Deterministic pan-invariant ember wave index in `{0, 1, 2}` for staggered fades.
+ */
+export function nextBlockEmberWave(seedInt) {
+    return ((((seedInt | 0) * 2654435761) >>> 0) % NEXT_BLOCK_WAVE_COUNT);
+}
+
+/**
+ * Interpolate spotlight alpha smoothly between `fromTier` and `toTier` (`0`, `1`, `2`).
+ */
+export function evalNextBlockFadeAlpha(fromTier, toTier, ease, dimAlpha, midAlpha, highAlpha) {
+    var fromA = fromTier === 2 ? highAlpha : (fromTier === 1 ? midAlpha : dimAlpha);
+    var toA = toTier === 2 ? highAlpha : (toTier === 1 ? midAlpha : dimAlpha);
+    return fromA + (toA - fromA) * ease;
 }
 
 export function getNextBlockProjection(_hb) {

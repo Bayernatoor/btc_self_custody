@@ -5374,6 +5374,182 @@ runScenario('43. High-throughput 55 tx/s mobile momentum (zero virtualX hitching
     }
 });
 
+runScenario('44. Smooth Next-Block spotlight fade transitions across LOD, batched, and detailed renderers', () => {
+    const t0 = 1790000000;
+    const s = resetState({
+        virtualX: 800, width: 1000, height: 500, zoom: 0.6, dpr: 1, viewOffset: 0,
+        _spotlightNextBlock: true,
+    });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+
+    // 4 bricks across 4 distinct columns:
+    //  - bStayIn   (5.0 sat/vB): stays LikelyIn (2 -> 2)
+    //  - bEvicted  (0.5 sat/vB): LikelyIn -> Later when cutoff rises to 1.5 sat/vB (2 -> 0)
+    //  - bToMid    (1.5 sat/vB): LikelyIn -> ContestedAtFloor (2 -> 1)
+    //  - bPromoted (0.2 sat/vB): Later -> LikelyIn via CPFP rescue on tick 2 (0 -> 2)
+    //  - bXrayMiss (0.5 sat/vB, no RBF flag): excluded by X-Ray before AND after when RBF filter is added
+    const idStayIn = txid(44001);
+    const idEvicted = txid(44002);
+    const idToMid = txid(44003);
+    const idPromoted = txid(44004);
+    const idXrayMiss = txid(44005);
+
+    const bStayIn = sse.buildBlip({ txid: idStayIn, fee: 1000, vsize: 200, value: 100000, first_seen: t0 - 60, flags: (1 << 7) | (1 << 9) }, 100, 100, 0, t0 - 60, false);
+    const bEvicted = sse.buildBlip({ txid: idEvicted, fee: 100, vsize: 200, value: 100000, first_seen: t0 - 55, flags: (1 << 7) | (1 << 9) }, 140, 140, 0, t0 - 55, false);
+    const bToMid = sse.buildBlip({ txid: idToMid, fee: 300, vsize: 200, value: 100000, first_seen: t0 - 50, flags: (1 << 7) | (1 << 9) }, 180, 180, 0, t0 - 50, false);
+    const bPromoted = sse.buildBlip({ txid: idPromoted, fee: 40, vsize: 200, value: 100000, first_seen: t0 - 45, flags: (1 << 7) | (1 << 9) | timeline.TX_PACKAGE_CPFP }, 220, 220, 0, t0 - 45, false);
+    const bXrayMiss = sse.buildBlip({ txid: idXrayMiss, fee: 100, vsize: 200, value: 100000, first_seen: t0 - 40, flags: 1 << 9 }, 260, 260, 0, t0 - 40, false);
+
+    for (const b of [bStayIn, bEvicted, bToMid, bPromoted, bXrayMiss]) {
+        sse.registerBlipInSeg(seg, b);
+    }
+
+    const makeProj = (gen, full, cutoffFee, cutoffVsize, contested, incList) => ({
+        generation: gen,
+        computed_at: t0,
+        package_aware: true,
+        is_full_block: full,
+        cutoff_fee: cutoffFee,
+        cutoff_vsize: cutoffVsize,
+        cutoff_contested: contested,
+        tied_at_cutoff_count: contested ? 5 : 0,
+        tied_slots_remaining_vb: contested ? 400 : 0,
+        projected_tx_count: 100,
+        projected_vbytes: full ? 998000 : 400000,
+        projected_weight: full ? 3992000 : 1600000,
+        projected_total_fees: 500000,
+        median_fee_rate_x100: 150,
+        cpfp_rescued_count: incList.length,
+        parent_blocked_count: 0,
+        included_exceptions: incList,
+        included_tail_exceptions: [],
+        excluded_exceptions: [],
+        excluded_tail_exceptions: [],
+        exceptions_truncated: false,
+        recent_match_bps: 9900,
+        recent_match_blocks: 5,
+    });
+
+    // 44a. Initial install (snapshot / cold load) must NOT trigger a phantom fade transition.
+    const proj1 = makeProj(1, true, 60, 200, false, []); // cutoff 0.30 sat/vB -> bEvicted (0.5) & bToMid (1.5) are IN; bPromoted (0.2) is LATER
+    const compiled1 = projection.installNextBlockProjection(s, proj1, { animate: false, nowSec: t0 });
+    assert(projection.getActiveNextBlockTransition(s, t0 + 0.1) === null,
+        '44a: initial snapshot projection must not create a fade transition');
+
+    // Warm LOD cache before tick so we verify zero LOD invalidation on live transition.
+    const colEvicted = seg._colBlips.get(140);
+    function captureFills(drawFn) {
+        const fills = [];
+        let curFill = '';
+        let curRects = [];
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        const trackPt = (x, y) => {
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+        };
+        const resetPath = () => {
+            curRects = [];
+            minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+        };
+        const spyCtx = {
+            save() {}, restore() {}, closePath() {},
+            moveTo(x, y) { trackPt(x, y); },
+            lineTo(x, y) { trackPt(x, y); },
+            quadraticCurveTo(cpx, cpy, x, y) { trackPt(x, y); },
+            arcTo(x1, y1, x2, y2) { trackPt(x1, y1); trackPt(x2, y2); },
+            setLineDash() {}, createLinearGradient() { return { addColorStop() {} }; },
+            beginPath() { resetPath(); },
+            rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            fillRect(x, y, w, h) { fills.push({ style: curFill, rects: [{ x, y, w, h }] }); },
+            fill() {
+                if (curRects.length > 0) {
+                    fills.push({ style: curFill, rects: curRects.slice() });
+                } else if (isFinite(minX) && maxX > minX && maxY > minY) {
+                    fills.push({ style: curFill, rects: [{ x: minX, y: minY, w: maxX - minX, h: maxY - minY }] });
+                }
+                resetPath();
+            },
+            stroke() { resetPath(); },
+            strokeRect() {},
+            get fillStyle() { return curFill; }, set fillStyle(v) { curFill = v; },
+            strokeStyle: '', lineWidth: 1, shadowBlur: 0, shadowColor: '',
+        };
+        drawFn(spyCtx);
+        return fills;
+    }
+    function extractAlpha(style) {
+        const m = /,\s*([0-9.]+)\)$/.exec(style || '');
+        return m ? parseFloat(m[1]) : NaN;
+    }
+
+    captureFills((ctx) => render.drawFlatlineBlipsLOD(ctx, seg, 0, 800, 300, 0.2, t0));
+    const cachedLodEvicted = colEvicted._lod;
+    assert(cachedLodEvicted, '44a: LOD summary must exist before live tick');
+
+    // 44b. Live projection tick raising cutoff 0.30 -> 1.50 (contested) + CPFP-rescuing bPromoted
+    const proj2 = makeProj(2, true, 300, 200, true, [projection.exceptionKey(idPromoted)]);
+    const compiled2 = projection.installNextBlockProjection(s, proj2, { nowSec: t0 + 5.0 });
+    assert(colEvicted._lod === cachedLodEvicted, '44b: live transition tick must NOT invalidate col._lod');
+
+    const activeMid = projection.getActiveNextBlockTransition(s, t0 + 5.55);
+    assert(activeMid && activeMid.prev && activeMid.w0 > 0.3 && activeMid.w0 < 0.9 && activeMid.w2 < activeMid.w0,
+        `44b: mid-transition must expose staggered smoothstep waves, got ${JSON.stringify(activeMid && { w0: activeMid.w0, w1: activeMid.w1, w2: activeMid.w2 })}`);
+
+    // Duplicate identical projection must NOT reset/restart transition
+    projection.installNextBlockProjection(s, proj2, { nowSec: t0 + 5.60 });
+    assert(s._nextBlockTransitions.length === 1 && s._nextBlockTransitions[0].startSec === t0 + 5.0,
+        '44b: duplicate identical projection must not reset active transition');
+
+    // 44c. LOD renderer (far zoom): fading columns draw smooth intermediate alphas strictly in (0.10, 1.00)
+    //      and finish cleanly at 0.10 after NEXT_BLOCK_TOTAL_FADE_SECS.
+    const lodMidFills = captureFills((ctx) => render.drawFlatlineBlipsLOD(ctx, seg, 0, 800, 300, 0.2, t0 + 5.55));
+    const lodMidAlphas = lodMidFills.map((f) => extractAlpha(f.style)).filter((a) => !isNaN(a));
+    assert(lodMidAlphas.some((a) => a > 0.15 && a < 0.95 && Math.abs(a - 0.54) > 0.03),
+        `44c: LOD renderer must draw intermediate fade alphas during transition, got [${lodMidAlphas.join(', ')}]`);
+
+    // 44d. Batched renderer (far/mid desktop zoom): evicted/promoted bricks draw smooth intermediate alphas,
+    //      while X-Ray-excluded bricks stay strictly at 0.10 without falsely animating.
+    s._spotlightXray = 1 << 0; // require RBF flag (raw bit 0; excludes bXrayMiss before AND after)
+    const batchMidFills = captureFills((ctx) => render.drawFlatlineSegment(ctx, seg, 800, 0, 800, 300, '#2dd4bf', true, t0 + 5.55, 60, true));
+    const batchMidAlphas = batchMidFills.map((f) => extractAlpha(f.style)).filter((a) => !isNaN(a));
+    assert(batchMidAlphas.some((a) => a > 0.15 && a < 0.95 && Math.abs(a - 0.54) > 0.03),
+        `44d: batched renderer must draw intermediate fade alphas, got [${batchMidAlphas.join(', ')}]`);
+    // bXrayMiss sits at gx=260 -> canvas x = 260 * 0.6 = 156; assert it only appears in dimmed 0.10 pool!
+    const xrayMissHits = batchMidFills.filter((f) => f.rects.some((r) => Math.abs((r.x + r.w * 0.5) - 156) < 2));
+    assert(xrayMissHits.length > 0 && xrayMissHits.every((f) => Math.abs(extractAlpha(f.style) - 0.10) < 0.02),
+        `44d: X-Ray-excluded brick must stay dimmed at 0.10 without fading, got ${JSON.stringify(xrayMissHits.map((f) => f.style))}`);
+    s._spotlightXray = 0;
+
+    // 44e. Detailed renderer (zoom=6.0): evicted brick smoothly interpolates drawAlpha between high and dimmed.
+    s.zoom = 6.0;
+    const detEarly = captureFills((ctx) => render.drawFlatlineSegment(ctx, seg, 800, 0, 800, 300, '#2dd4bf', true, t0 + 5.20, 60, true));
+    const detLate = captureFills((ctx) => render.drawFlatlineSegment(ctx, seg, 800, 0, 800, 300, '#2dd4bf', true, t0 + 5.95, 60, true));
+    const evictedX6 = 140 * 6.0;
+    const earlyA = extractAlpha(detEarly.find((f) => f.rects.some((r) => Math.abs((r.x + r.w * 0.5) - evictedX6) < 6 && r.h > 2))?.style);
+    const lateA = extractAlpha(detLate.find((f) => f.rects.some((r) => Math.abs((r.x + r.w * 0.5) - evictedX6) < 6 && r.h > 2))?.style);
+    assert(earlyA > lateA + 0.15 && earlyA < 0.98 && lateA > 0.10,
+        `44e: detailed zoom=6 evicted brick must fade smoothly downward (early=${earlyA}, late=${lateA})`);
+    s.zoom = 0.6;
+
+    // 44f. Overlapping back-to-back tick (<1.27s later) preserves older transition carryout,
+    //      and once NEXT_BLOCK_TOTAL_FADE_SECS elapses, transitions auto-prune to null (zero leak).
+    const proj3 = makeProj(3, true, 600, 200, false, [projection.exceptionKey(idPromoted)]); // cutoff 3.0 sat/vB (evicts bToMid)
+    projection.installNextBlockProjection(s, proj3, { nowSec: t0 + 5.60 });
+    const overlap = projection.getActiveNextBlockTransition(s, t0 + 5.80);
+    assert(overlap && overlap.olderPrev === compiled1 && overlap.prev === compiled2,
+        '44f: overlapping tick must preserve older transition so mid-fade bricks do not snap');
+
+    assert(projection.getActiveNextBlockTransition(s, t0 + 7.20) === null && s._nextBlockTransitions === null,
+        '44f: expired transitions must auto-prune to null');
+
+    // Toggling Next Block spotlight off clears any active transitions cleanly.
+    projection.installNextBlockProjection(s, proj1, { nowSec: t0 + 10.0 });
+    assert(s._nextBlockTransitions && s._nextBlockTransitions.length === 1, '44f: transition armed before toggle off');
+    window.hbV2SetSpotlightFilter(0, 0, false);
+    assert(s._nextBlockTransitions === null, '44f: disabling Next Block spotlight must clear _nextBlockTransitions');
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

@@ -2527,6 +2527,7 @@ window.hbV2SetSpotlightFilter = function(bandMask, xrayMask, nextBlockOnly) {
     _hb._spotlightBand = -1;
     _hb._spotlightXray = (typeof xrayMask === 'number' && xrayMask > 0) ? (xrayMask >>> 0) : 0;
     _hb._spotlightNextBlock = !!nextBlockOnly;
+    if (!nextBlockOnly) _hb._nextBlockTransitions = null;
     _hb._spotlightCursorTxid = null;
 };
 window.hbV2SetNextBlockProjection = function(jsonOrNull) {
