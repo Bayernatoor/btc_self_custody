@@ -37,22 +37,28 @@ sweep ran on code that then changed.
     ./target/debug/we_hodl_btc          # the built binary, which listens on 3000, not 8000
     cargo leptos build --release         # production build
 
-Before pushing, the same three things CI runs, in order:
+Before pushing, run the same Rust gates CI (`general.yml`) runs:
 
     cargo fmt --check
     cargo clippy --features ssr --all-targets -- -D warnings
+    cargo clippy --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
     cargo test --features ssr
 
-`git config core.hooksPath .githooks` wires those up: `pre-commit` runs fmt only (about a
-second), `pre-push` runs all three. Green locally then means green in CI. Bypass with
-`--no-verify` if you must.
+`git config core.hooksPath .githooks` wires up the local git hooks: `pre-commit` runs fmt only
+(about a second), and `pre-push` runs fmt, SSR clippy, and SSR tests. Run WASM clippy and the
+JS/TS gates below manually when touching shared or frontend code. Bypass hooks with `--no-verify`
+if you must.
 
-**`cargo test` cannot see JavaScript, and one JS path renders attacker-controlled bytes.** So
-`deploy.yml` runs a fourth gate:
+**`cargo test` cannot see JavaScript, and one JS path renders attacker-controlled bytes.** So both
+`general.yml` and `deploy.yml` also run four JS/TS gates (after `npm ci --ignore-scripts`):
 
-    node scripts/test-heartbeat-feed-escaping.mjs
+    npm run typecheck:heartbeat                    # tsc --noEmit across Heartbeat JS modules + heartbeat-types.d.ts
+    node scripts/probe-js-modules.mjs              # evaluates every assets/js/*.js top level under a stub DOM
+    node scripts/test-heartbeat-carry.mjs          # 45 Heartbeat carry, reveal, and recovery scenarios
+    node scripts/test-heartbeat-feed-escaping.mjs  # XSS escaping check on the notable-tx feed
 
-It evaluates `heartbeat-sse.js` against a DOM shim whose `innerHTML` setter **throws**, feeds six
+`test-heartbeat-feed-escaping.mjs` evaluates `heartbeat-sse.js` (which re-exports the Whale Watch
+feed from `heartbeat-feed.js`) against a DOM shim whose `innerHTML` setter **throws**, feeds six
 XSS payloads through the notable-tx feed, and asserts each comes back as text in both the visible
 cell and the title. The `innerHTML` trap is the part that matters: it catches payloads nobody
 thought of, because it fails on the technique rather than on a blocklist.
@@ -66,11 +72,11 @@ Verify the harness itself whenever you touch it, by running it against the pre-f
 A guard nobody has watched fail is not a guard, and this project has shipped five tests that
 passed while proving nothing.
 
-**Those three prove the code compiles and does what its tests assert. They prove nothing about
+**Those gates prove the code compiles and does what its tests assert. They prove nothing about
 what an endpoint returns.** Run the app and call it before pushing:
 
     cargo leptos watch                  # one terminal
-    bash scripts/probe-endpoints.sh     # another; read-only, all 37 endpoints
+    bash scripts/probe-endpoints.sh     # another; read-only, all 70 endpoint probes
 
 On 2026-09-08 that found five bugs the three gates had passed clean, across twelve reviewed
 branches and 268 tests:
@@ -102,8 +108,8 @@ instruction is dead on a fresh clone.
 
 ### Run the checks CI cannot, because one had been failing since September
 
-**17 tests are `#[ignore]`d because they need the real database or the real node**, neither of
-which exists on a runner. That is correct, and the cost of it is that nothing runs them unless
+**24 tests are `#[ignore]`d because they need the real database, snapshot, or live node**, none of
+which exist on a runner. That is correct, and the cost of it is that nothing runs them unless
 someone remembers. Nobody did: on 2026-11-19 `the_copy_still_matches_the_chain` turned out to
 have been failing since **September**. A chart said P2PK outputs appear in roughly one block in
 seven hundred; a burst starting 2026-11-15 had made it one in a hundred, and the guard that
@@ -133,41 +139,34 @@ Two things it deliberately skips, both known gaps rather than oversights:
   tests; leaving them is a third red that teaches people to ignore the other two.
 - **The sweep tests**, which insist on `SWEEP_DRY_DB` pointing at a copy rather than the live
   file. `--with-sweep` makes the copy and removes it afterwards, and it is opt-in only because
-  the copy is most of a gigabyte.
+  the copy is several gigabytes (~2–4 GB).
 
-The four remaining `#[ignore]`d items are `dump_*` and are not tests: they assert nothing and
-print data for a human. Leave them out.
+Four of the remaining `#[ignore]`d items are `dump_*` helpers (not tests; they assert nothing
+and print data for a human). The other five are standalone live-RPC or 8.7 GiB UTXO-snapshot
+verification tests (`live_core_getblocktemplate_oracle_matches_greedy_packer`,
+`live_parse_raw_tx_matches_parse_tx_v3_on_mainnet_block`, `live_mainnet_tx_anatomy_accuracy_audit`,
+`the_snapshot_matches_the_file`, `the_snapshot_parse_matches_cores_own_accounting`) run directly
+by name when touching those subsystems.
 
-`cargo run --bin backfill_missing_heights` is a one-shot maintenance utility and needs
-`--features ssr`.
+Maintenance binaries (`backfill_missing_heights`, `rebuild_daily_blocks`, `parse_utxo_snapshot`,
+`harvest_stale_blocks`, `backfill_notable`, `backfill_unified`) all require `--features ssr`
+(e.g. `cargo run --bin backfill_missing_heights --features ssr`).
 
-### The debug binary can fail to link, and the fix is `debug = 0`
+### Dev debug info and the 4 GB DWARF link limit
 
-**Observed 2026-09-14.** `cargo build --features ssr --bin we_hodl_btc` failed at the link step
-with
+**Observed 2026-09-14.** At full `debug = 2`, linking `we_hodl_btc` exceeded the 4 GB addressable
+by 32-bit DWARF relocations (`rust-lld: error: ...(.debug_str): section too large` /
+`relocation R_X86_64_32 out of range`) or triggered the OOM killer on 31 GB RAM when incremental
+artifacts piled up.
 
-    rust-lld: error: ...(.debug_str): section too large
-
-and, at `debug = "line-tables-only"`, with hundreds of
-
-    relocation R_X86_64_32 out of range: 4313024424 is not in [0, 4294967295]
-
-which is the same cause seen twice: the debug info across the linked rlibs exceeds the 4 GB
-addressable by 32-bit relocations. At full `debug = 2` on thunder it did not reach the linker at
-all, getting SIGKILLed by the OOM killer instead (31 GB RAM, ~17 GB free).
-
-`target/debug/incremental` had grown to **46 GB**, which is worth clearing on its own, but doing so
-did not fix the link. What works:
+`Cargo.toml` now mitigates this by default with `[profile.dev] debug = "line-tables-only"` and
+`[profile.dev.package."*"] debug = false`, keeping readable file:line backtraces without the
+dependency DWARF bulk. If a low-RAM machine still hits the linker wall, override with:
 
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --features ssr --bin we_hodl_btc
 
-That is the probe as well as the fix, and it links in about 90 seconds. Nothing is committed to
-change the profile, because a debugger-less dev build is the wrong default to impose; reach for the
-env var when you need to run the binary.
-
-**Untested:** whether `cargo leptos watch` hits the same wall. It builds the same bin, so expect
-it to, and use the env var there too if it does. The lib, all tests and both `cargo check` targets
-are unaffected, so the three CI gates never see this.
+If `target/debug/incremental` grows bloated (it reached 46 GB once), clear it or run `cargo clean`
+locally.
 
 ## The toolchain pin is deliberate
 
@@ -184,7 +183,7 @@ find, commit that alone.
 Two builds from one crate:
 
 - `ssr` (default), server. Pulls in axum, tokio, rusqlite, r2d2, reqwest, zeromq, sha2,
-  tower-http, tracing-subscriber, thiserror, futures.
+  bitcoin, flate2, resvg, tower-http, tracing-subscriber, thiserror, futures.
 - `hydrate`, the WASM bundle. None of the above exist.
 
 **Anything touching `stats::{db,rpc,config,ingest,zmq_subscriber}` is ssr-only.** Referencing it
@@ -263,12 +262,10 @@ and the page died at module-eval time. ESM failure is fatal to the whole graph, 
 `heartbeat-audio.js` throwing meant `heartbeat.js` never defined its `window.*` functions and the
 page hung on "Mining blocks..." with an unrelated-looking error.
 
-After touching a module's top level, actually evaluate it:
+After touching a module's top level, actually evaluate and typecheck it:
 
-    # /tmp/claude/probe.mjs
-    globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-    globalThis.window = {};
-    const m = await import(process.argv[2]);   # file:// URL
+    node scripts/probe-js-modules.mjs
+    npm run typecheck:heartbeat
 
 Two habits that follow: assert on every scripted replacement so a stale anchor fails loudly, and
 prefer an editor-style edit over `sed`/`python` rewrites when the anchor may already have changed.
@@ -295,13 +292,11 @@ That makes the sparse axis a direct cost of fitting bounds to data, which `set_a
 deliberately: over 1Y difficulty spans 140T to 160T, under one decade, and rounding out to
 enclosing decades pins every point to the axis floor. A span-dependent rule would get both.
 
-Two consequences worth knowing before touching axis code. **The bound you set is not the bound
+One consequence worth knowing before touching axis code: **the bound you set is not the bound
 ECharts reports**, because a log axis holds its extent as an exponent: 22,900,000 comes back as
 `10^log10(22900000)` = 22900000.00000002 and prints in full, and 140e12 comes back as
 139,999,999,999,999. An `axisLabel.formatter` is therefore load-bearing rather than cosmetic on
-every log axis. And the site loads **`echarts@5`, a floating major**, so there is no pinned
-version; `echarts.version` reported 5.6.0 on 2026-09-15 while a version string inside the bundle
-reads 5.6.1. Trust the runtime value.
+every log axis. ECharts 5.6.1 is self-hosted under `/js/vendor/echarts.min.js`.
 
 Probe: `notes/chart-quality-2026-09-15/runs/axis-label-probe.md` and the pages beside it.
 
@@ -357,10 +352,11 @@ environment:
     BITCOIN_STATS_RPC_USER         BITCOIN_STATS_RPC_PASSWORD
     BITCOIN_STATS_RPC_CONCURRENCY  BITCOIN_STATS_INITIAL_INGEST
     BITCOIN_STATS_ZMQ_BLOCK        BITCOIN_STATS_ZMQ_TX
-    BITCOIN_STATS_ZMQ_SEQUENCE
+    BITCOIN_STATS_ZMQ_SEQUENCE     BITCOIN_STATS_ALLOW_EMPTY_INGEST
+    BITCOIN_STATS_OPS_ADDR         BITCOIN_STATS_OPS_TOKEN
 
-`*.db`, `*.db-shm`, `*.db-wal` are gitignored. `bitcoin_stats.db` is ~500 MB locally and is not
-reproducible quickly, so do not delete it casually.
+`*.db`, `*.db-shm`, `*.db-wal` are gitignored. `bitcoin_stats.db` is ~2–4 GB locally (~2 GB
+compacted, ~3.7 GB live with WAL) and is not reproducible quickly, so do not delete it casually.
 
 **`WHERE height % 2016 = 0` cannot use an index, so generate the heights instead.** A recursive CTE
 producing multiples of 2,016 and joining `blocks` by primary key measured **2.1ms warm against
@@ -373,45 +369,16 @@ them. Worse, block 899,136 is stamped 2025-05-31 00:01:30, so that day carries o
 difficulty and is indistinguishable from a blend day. Read the event's own row; do not infer it
 from `daily_blocks`.
 
-### The Runes classifier changed at `BACKFILL_VERSION` 15 without a re-sweep
-
-**Do this on the next bump, whatever prompts it.** On 2026-11-18 `classify` stopped treating any
-OP_RETURN of six bytes or fewer as Runes. A runestone is `6a5d` (OP_RETURN OP_13) and was already
-caught by the prefix test above it, so the length branch only ever added errors. Sampled against
-the node over three windows spanning the whole Runes era:
-
-| blocks | `6a5d` runestones | caught by the length rule |
-|---|---|---|
-| 840,000-840,009, Runes launch | 39,418 | 4 |
-| 900,000-900,009 | 12,691 | 5 |
-| 975,880-975,899 | 103,774 | 15 |
-
-What it caught was `6a00` (an empty push), `6a046e6f7065` ("nope") and similar: 0.01% to 0.04%,
-none of it Runes.
-
-**The version was deliberately not bumped**, because 0.04% is well under the chart's visual
-resolution and a full-chain sweep is not worth spending on a rounding error. The cost of that
-choice is a discontinuity: earlier rows count those outputs as Runes, later ones as DataCarrier.
-It moves `runes_count`, `runes_bytes` and `runes_fees` down a hair and `data_carrier_count` up
-the same; `op_return_count` is unaffected, since both classes are OP_RETURN either way.
-
-**Where the split falls is known, because of what production was doing that day.** A 13 to 15
-sweep was running during the deploy, and `heights_needing_backfill` orders `height DESC`, so it
-had already re-written everything from the tip down to about height 449,000 under the old rule,
-the whole Runes era included. Every block still queued was below 840,000, where the rule never
-fired, so the deploy changed nothing about the rest of that sweep. **The old classification
-therefore covers 840,000 up to the tip as it stood on 2026-11-18, and only blocks after that
-use the new rule.**
-
-So the next sweep silently fixes it, and until then nothing warns. Which is the shape the watch
-trap above is about, arrived at on purpose this time rather than by accident.
-
 ## Deployment
 
-`.github/workflows/deploy.yml` on push to master: builds on the runner, runs `cargo test --lib`,
-bumps the service-worker cache version, then rsyncs the binary and `target/site` to the droplet.
-`scripts/deploy-remote.sh` then swaps them in atomically, keeping `.prev` copies, restarts the
-`wehodlbtc` service, health-checks it, and rolls back to `.prev` on failure.
+`.github/workflows/deploy.yml` on push to master (pinned to `ubuntu-24.04` so binaries stay
+compatible with Debian 12's `GLIBC <= 2.36` on the droplet): runs `npm ci --ignore-scripts`,
+`cargo test --features ssr`, `npm run typecheck:heartbeat` plus the three JS test scripts, bumps
+the service-worker cache version, builds with `cargo leptos build --release` plus the
+`backfill_missing_heights` and `rebuild_daily_blocks` maintenance binaries, verifies GLIBC ABI
+compatibility, then rsyncs the staged artifacts to the droplet. `scripts/deploy-remote.sh` then
+swaps them in atomically, keeping `.prev` copies, restarts the `wehodlbtc` service, health-checks
+it, and rolls back to `.prev` on failure.
 
 **The running app lives in `target/` on the droplet.** `cargo clean` there deletes production.
 That constraint is remote-only; locally `target/` is disposable and worth cleaning, it reaches
@@ -484,11 +451,3 @@ Rules for UI chrome (cards, pills, badges, callouts, navigation):
 - Never drop a table. `ALTER TABLE` plus a backfill.
 - Compute in Rust, not JS. JS is for rendering only.
 - `tasks/lessons.md` gets updated right after a correction, not at session end.
-
-## Known gaps
-
-- `Cargo.toml` sets `end2end-dir = "end2end"` but the directory on disk is `e2e/`, so
-  `cargo leptos end-to-end` looks in a path that does not exist. Playwright config lives in
-  `e2e/playwright.config.ts`; `.github/workflows/e2e.yml` runs it directly.
-- `pathfinder/` and this repo were the only `active/bitcoin` projects without an `AGENTS.md`.
-  This file closes half of that.

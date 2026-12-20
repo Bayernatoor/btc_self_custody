@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The same three commands .github/workflows/general.yml runs, in the same order.
-# Keep them identical: the point of this hook is that green here means green there.
+# The Rust SSR checks from .github/workflows/general.yml, in the same order.
+# (WASM clippy and the JS/TS checks also run in CI.)
 #
 # Pushing master also triggers deploy.yml, so this is the last gate before a release.
 #
@@ -8,9 +8,7 @@
 # Bypass:  git push --no-verify
 set -euo pipefail
 
-# CI installs the current stable. A local toolchain that has fallen behind has fewer
-# clippy lints, so this hook can pass while CI fails. Printing the version makes that
-# visible; `rustup update stable` closes the gap.
+# rust-toolchain.toml pins the exact toolchain used by both local builds and CI.
 echo "pre-push: $(rustc --version)"
 
 fail() {
