@@ -1202,11 +1202,12 @@ impl HeartbeatClient {
                         }
                         _ => None,
                     };
+                    let is_next_block_updated =
+                        matches!(eff, ApplyEffect::NextBlockUpdated { .. });
                     let force_queue_refresh = matches!(
                         eff,
                         ApplyEffect::BlockInclusion { .. }
                             | ApplyEffect::BlockDisconnected { .. }
-                            | ApplyEffect::NextBlockUpdated { .. }
                     );
                     match &eff {
                         ApplyEffect::BlockInclusion {
@@ -1278,6 +1279,24 @@ impl HeartbeatClient {
                                 None
                             };
                             (fb, xr, sm)
+                        } else if is_next_block_updated
+                            && st.spotlight_next_block
+                        {
+                            let next_match = Some(
+                                st.mirror
+                                    .count_matching_spotlight_with_next_block(
+                                        st.spotlight_band_mask,
+                                        st.spotlight_xray,
+                                        true,
+                                    ),
+                            );
+                            let sm = if next_match != st.last_spotlight_match {
+                                st.last_spotlight_match = next_match;
+                                Some(next_match)
+                            } else {
+                                None
+                            };
+                            (None, None, sm)
                         } else {
                             (None, None, None)
                         };
@@ -1307,8 +1326,49 @@ impl HeartbeatClient {
                             let elapsed_ok = now_ms < st.last_queue_refresh_ms
                                 || (now_ms - st.last_queue_refresh_ms)
                                     >= 2_500.0;
+                            // On `NextBlockUpdated`, membership and fees did not
+                            // change: refresh only `next_block_status` in O(1)
+                            // instead of running an O(N) mempool queue scan.
+                            if !delta_affects_pinned
+                                && is_next_block_updated
+                                && !elapsed_ok
+                            {
+                                if matches!(
+                                    existing.status,
+                                    PinnedTxStatus::Unconfirmed
+                                ) {
+                                    if let (
+                                        Some(mut prev_q),
+                                        Some(fee),
+                                        Some(vsize),
+                                    ) = (
+                                        st.last_pinned_queue,
+                                        existing.fee,
+                                        existing.vsize,
+                                    ) {
+                                        prev_q.next_block_status =
+                                            st.mirror.classify_next_block_for(
+                                                &existing.txid,
+                                                Some(fee),
+                                                Some(vsize),
+                                            );
+                                        let next_q = Some(prev_q);
+                                        let qu =
+                                            if next_q != st.last_pinned_queue {
+                                                st.last_pinned_queue = next_q;
+                                                Some(next_q)
+                                            } else {
+                                                None
+                                            };
+                                        return (None, qu);
+                                    }
+                                } else {
+                                    return (None, None);
+                                }
+                            }
                             if !delta_affects_pinned
                                 && !force_queue_refresh
+                                && !is_next_block_updated
                                 && !elapsed_ok
                             {
                                 return (None, None);

@@ -3998,17 +3998,21 @@ export function flushTxBatch(nowMsOverride) {
     }
 
     var batch = [];
-    if (maxDrain < _hb._txBatchQueue.size) {
+    var batchKeys = [];
+    var drainAll = maxDrain >= _hb._txBatchQueue.size;
+    if (!drainAll) {
         var iter = _hb._txBatchQueue.entries();
         for (var ti = 0; ti < maxDrain; ti++) {
             var nextEnt = iter.next();
             if (nextEnt.done) break;
+            batchKeys.push(nextEnt.value[0]);
             batch.push(nextEnt.value[1]);
-            _hb._txBatchQueue.delete(nextEnt.value[0]);
         }
     } else {
-        _hb._txBatchQueue.forEach(function(tx) { batch.push(tx); });
-        _hb._txBatchQueue.clear();
+        _hb._txBatchQueue.forEach(function(tx, key) {
+            batchKeys.push(key);
+            batch.push(tx);
+        });
     }
 
     var flatlineWidth = Math.max(0, _hb.virtualX - liveSeg.x_start);
@@ -4067,10 +4071,11 @@ export function flushTxBatch(nowMsOverride) {
     var burstFreshIdx = 0;
     var agedBurstIdx = 0;
 
+    var consumedCount = 0;
     for (var i = 0; i < batch.length; i++) {
         var tx = batch[i];
-        if (!tx || !tx.txid) continue;
-        if (removedSet && removedSet.has(tx.txid)) continue;
+        if (!tx || !tx.txid) { consumedCount = i + 1; continue; }
+        if (removedSet && removedSet.has(tx.txid)) { consumedCount = i + 1; continue; }
 
         // If already placed, update in place instead of duplicating.
         if (liveSeg._blipsByTxid.has(tx.txid)) {
@@ -4081,6 +4086,7 @@ export function flushTxBatch(nowMsOverride) {
                 var dupCol = liveSeg._colBlips.get(existing.gridX);
                 if (dupCol) dupCol._lod = null;
             }
+            consumedCount = i + 1;
             continue;
         }
 
@@ -4155,18 +4161,9 @@ export function flushTxBatch(nowMsOverride) {
                 maxGx: nextFloodGx
             };
         } else if (preferDirectHead && isLiveRaf) {
-            // Live head hit its organic cap: re-queue the remaining bricks at the
-            // front of `_txBatchQueue` in exact FIFO order so `computeLiveAdvanceRate`
-            // smoothly opens `headGridX + 5` instead of spilling backward and
-            // inverting chronological order or flattening the skyline into a tabletop.
-            var requeued = new Map();
-            for (var rq = i; rq < batch.length; rq++) {
-                if (batch[rq] && batch[rq].txid) requeued.set(batch[rq].txid, batch[rq]);
-            }
-            _hb._txBatchQueue.forEach(function(rv, rk) {
-                if (!requeued.has(rk)) requeued.set(rk, rv);
-            });
-            _hb._txBatchQueue = requeued;
+            // Live head hit its organic cap: stop draining here. Unconsumed
+            // entries `batch[i..]` were never deleted from `_txBatchQueue`, so
+            // they remain at the exact FIFO front with zero Map copies.
             break;
         } else {
             fSlot = findColumnWithRoom(
@@ -4203,6 +4200,15 @@ export function flushTxBatch(nowMsOverride) {
         if (blip.notableType) {
             if (window._notableFeed) window._notableFeed(tx);
             if (animateDrop) playNotableCue(tx.txid);
+        }
+        consumedCount = i + 1;
+    }
+
+    if (drainAll && consumedCount === batch.length) {
+        _hb._txBatchQueue.clear();
+    } else {
+        for (var di = 0; di < consumedCount; di++) {
+            _hb._txBatchQueue.delete(batchKeys[di]);
         }
     }
 

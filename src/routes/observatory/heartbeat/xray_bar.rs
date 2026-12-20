@@ -37,8 +37,8 @@ pub(super) struct SpotlightHudProps {
     pub spotlight_next_block: ReadSignal<bool>,
     pub set_spotlight_next_block: WriteSignal<bool>,
     pub spotlight_match_count: ReadSignal<Option<u64>>,
-    pub spotlight_step_pos: ReadSignal<Option<(usize, usize)>>,
-    pub set_spotlight_step_pos: WriteSignal<Option<(usize, usize)>>,
+    pub spotlight_step_pos: ReadSignal<Option<(String, usize, usize)>>,
+    pub set_spotlight_step_pos: WriteSignal<Option<(String, usize, usize)>>,
     #[cfg(feature = "hydrate")]
     pub hb_client: StoredValue<Option<HeartbeatClient>, LocalStorage>,
 }
@@ -66,9 +66,7 @@ fn step_spotlight_state(props: SpotlightHudProps, dir: i32) {
         props.set_spotlight_step_pos.set(c.step_spotlight(dir));
         return;
     }
-    props
-        .set_spotlight_step_pos
-        .set(hb_v2_step_spotlight(dir).map(|(_, i, t)| (i, t)));
+    props.set_spotlight_step_pos.set(hb_v2_step_spotlight(dir));
 }
 
 fn render_next_block_chip_view(props: SpotlightHudProps) -> impl IntoView {
@@ -128,81 +126,124 @@ fn render_next_block_chip_view(props: SpotlightHudProps) -> impl IntoView {
     }
 }
 
-fn render_stepper_pill_view(props: SpotlightHudProps) -> Option<impl IntoView> {
-    let band_mask = props.spotlight_band_mask.get();
-    let mask = props.spotlight_xray.get();
-    let nb = props.spotlight_next_block.get();
-    if band_mask == 0 && mask == 0 && !nb {
-        return None;
-    }
-    let match_count = props.spotlight_match_count.get();
-    let step_pos = props.spotlight_step_pos.get();
-    // Avoid showing two conflicting totals side-by-side (`(5,845 txs) · 14/6017`)
-    // when stepping through matching bricks; show the formatted step cursor
-    // while pinned/stepping and the live match count otherwise.
-    let label = format_active_spotlight_label(
-        band_mask,
-        mask,
-        nb,
-        if step_pos.is_some() {
-            None
-        } else {
-            match_count
-        },
-    );
-    let can_step = match_count != Some(0);
-    let accent = spotlight_accent_color(band_mask, mask, nb);
-    Some(view! {
-        <div
-            class="inline-flex items-center rounded-full text-xs font-semibold tabular-nums border overflow-hidden shrink-0 max-w-full"
-            style=format!("color:{accent};border-color:{accent}99;background:{accent}28")
-        >
-            {can_step.then(|| view! {
+/// Stable reactive stepper pill: mounts its 4 buttons once while active and
+/// updates only text/class bindings on 2s match-count ticks so focus, hover
+/// tooltips, and clicks are never dropped by button remounting.
+fn render_stepper_pill_view<F>(
+    props: SpotlightHudProps,
+    extra_show: F,
+) -> impl IntoView
+where
+    F: Fn() -> bool + Send + Sync + 'static,
+{
+    let band_mask = props.spotlight_band_mask;
+    let xray = props.spotlight_xray;
+    let nb = props.spotlight_next_block;
+    let match_count = props.spotlight_match_count;
+    let step_pos = props.spotlight_step_pos;
+    let next_block_proj = props.next_block_proj;
+
+    view! {
+        <Show when=move || {
+            extra_show()
+                && (band_mask.get() != 0 || xray.get() != 0 || nb.get())
+        }>
+            <div
+                class="inline-flex items-center rounded-full text-xs font-semibold tabular-nums border overflow-hidden shrink-0 max-w-full"
+                style=move || {
+                    let accent = spotlight_accent_color(
+                        band_mask.get(),
+                        xray.get(),
+                        nb.get(),
+                    );
+                    format!(
+                        "color:{accent};border-color:{accent}99;background:{accent}28"
+                    )
+                }
+            >
                 <button
                     type="button"
                     aria-label="Previous matching transaction"
                     data-tip="Jump to previous matching brick"
-                    class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-r border-white/20 shrink-0"
+                    class=move || {
+                        if match_count.get() == Some(0) {
+                            "hidden"
+                        } else {
+                            "px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-r border-white/20 shrink-0"
+                        }
+                    }
                     on:click=move |_| step_spotlight_state(props, -1)
                 >
                     "\u{2039}"
                 </button>
-            })}
-            <span class="px-2.5 py-0.5 text-white whitespace-nowrap truncate">
-                {label}
-                {step_pos.map(|(idx, total)| {
-                    format!(
-                        " \u{00b7} #{} of {}",
-                        crate::routes::observatory::helpers::format_number(idx as u64),
-                        crate::routes::observatory::helpers::format_number(total as u64),
-                    )
-                })}
-            </span>
-            {can_step.then(|| view! {
+                <span
+                    class="px-2.5 py-0.5 text-white whitespace-nowrap truncate"
+                    data-tip=move || {
+                        if nb.get()
+                            && next_block_proj
+                                .get()
+                                .is_some_and(|p| p.cutoff_contested)
+                        {
+                            "Includes transactions tied at the contested Block 1 fee floor."
+                        } else {
+                            ""
+                        }
+                    }
+                >
+                    {move || {
+                        let bm = band_mask.get();
+                        let xm = xray.get();
+                        let is_nb = nb.get();
+                        let sp = step_pos.get();
+                        let mc = match_count.get();
+                        // Avoid showing two conflicting totals side-by-side
+                        // when stepping through matching bricks.
+                        let label = format_active_spotlight_label(
+                            bm,
+                            xm,
+                            is_nb,
+                            if sp.is_some() { None } else { mc },
+                        );
+                        match sp {
+                            Some((_, idx, total)) => format!(
+                                "{label} \u{00b7} #{} of {}",
+                                crate::routes::observatory::helpers::format_number(idx as u64),
+                                crate::routes::observatory::helpers::format_number(total as u64),
+                            ),
+                            None => label,
+                        }
+                    }}
+                </span>
                 <button
                     type="button"
                     aria-label="Next matching transaction"
                     data-tip="Jump to next matching brick"
-                    class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
+                    class=move || {
+                        if match_count.get() == Some(0) {
+                            "hidden"
+                        } else {
+                            "px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
+                        }
+                    }
                     on:click=move |_| step_spotlight_state(props, 1)
                 >
                     "\u{203a}"
                 </button>
-            })}
-            <button
-                type="button"
-                aria-label="Clear spotlight"
-                data-tip="Clear spotlight filter"
-                class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
-                on:click=move |_| {
-                    props.set_spotlight_step_pos.set(None);
-                    apply_spotlight_state(props, 0, 0, false);
-                }
-            >
-                "\u{00d7}"
-            </button>
-        </div>
-    })
+                <button
+                    type="button"
+                    aria-label="Clear spotlight"
+                    data-tip="Clear spotlight filter"
+                    class="px-2 py-0.5 text-white/90 hover:text-white hover:bg-white/15 cursor-pointer transition-colors border-l border-white/20 shrink-0"
+                    on:click=move |_| {
+                        props.set_spotlight_step_pos.set(None);
+                        apply_spotlight_state(props, 0, 0, false);
+                    }
+                >
+                    "\u{00d7}"
+                </button>
+            </div>
+        </Show>
+    }
 }
 
 fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
@@ -272,23 +313,26 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
                             {band_label}
                         </span>
                     </span>
-                    {move || {
-                        let stat = fee_bands.get().bands[idx];
-                        let txt = format_band_chip_metrics(stat);
-                        if txt.is_empty() {
-                            view! {
-                                <span class="font-mono text-xs text-white/65 tabular-nums text-right">
-                                    "0"
-                                </span>
-                            }.into_any()
-                        } else {
-                            view! {
-                                <span class="font-mono text-xs text-white/90 tabular-nums text-right truncate">
-                                    {txt}
-                                </span>
-                            }.into_any()
+                    <span
+                        class=move || {
+                            if fee_bands.get().bands[idx].tx_count == 0 {
+                                "font-mono text-xs text-white/65 tabular-nums text-right"
+                            } else {
+                                "font-mono text-xs text-white/90 tabular-nums text-right truncate"
+                            }
                         }
-                    }}
+                    >
+                        {move || {
+                            let txt = format_band_chip_metrics(
+                                fee_bands.get().bands[idx],
+                            );
+                            if txt.is_empty() {
+                                "0".to_string()
+                            } else {
+                                txt
+                            }
+                        }}
+                    </span>
                 </button>
             }
         })
@@ -308,7 +352,6 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
         let nb = spotlight_next_block.get_untracked();
         apply_spotlight_state(props, b, x, nb);
     };
-    let render_stepper_pill = move || render_stepper_pill_view(props);
     let render_fee_band_chips = move || render_fee_band_chips_view(props);
     let render_next_block_chip = move || render_next_block_chip_view(props);
 
@@ -322,7 +365,7 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                     }>
                         <div class="md:hidden shrink-0 mx-2 mb-2 flex items-center gap-1.5 pointer-events-none">
                             <div class="pointer-events-auto min-w-0 max-w-[calc(100%-3.75rem)]">
-                                {render_stepper_pill}
+                                {render_stepper_pill_view(props, move || !spotlight_drawer_open.get())}
                             </div>
                             <button
                                 type="button"
@@ -430,7 +473,7 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                             </div>
 
                             <div class="flex items-center gap-1.5 ml-auto max-w-full min-w-0">
-                                {render_stepper_pill}
+                                {render_stepper_pill_view(props, move || spotlight_drawer_open.get())}
                                 <button
                                     type="button"
                                     aria-label="Collapse spotlight drawer"
@@ -720,7 +763,7 @@ pub(super) fn render_desktop_fee_strip(
     let set_spotlight_drawer_open = props.set_spotlight_drawer_open;
     let spotlight_band_mask = props.spotlight_band_mask;
     let spotlight_xray = props.spotlight_xray;
-    let render_stepper_pill = move || render_stepper_pill_view(props);
+    let spotlight_next_block = props.spotlight_next_block;
     let render_fee_band_chips = move || render_fee_band_chips_view(props);
 
     view! {
@@ -796,20 +839,17 @@ pub(super) fn render_desktop_fee_strip(
 
                     // Right status: stepper pill when X-Ray drawer is closed & filter active, else crisp sat/vB cue on xl+
                     <div class="shrink-0">
-                        {move || {
-                            if spotlight_drawer_open.get() {
-                                return None;
-                            }
-                            if let Some(pill) = render_stepper_pill() {
-                                Some(pill.into_any())
-                            } else {
-                                Some(view! {
-                                    <span class="hidden xl:inline text-xs text-white/85 whitespace-nowrap">
-                                        "Multi-select (sat/vB)"
-                                    </span>
-                                }.into_any())
-                            }
-                        }}
+                        {render_stepper_pill_view(props, move || !spotlight_drawer_open.get())}
+                        <Show when=move || {
+                            !spotlight_drawer_open.get()
+                                && spotlight_band_mask.get() == 0
+                                && spotlight_xray.get() == 0
+                                && !spotlight_next_block.get()
+                        }>
+                            <span class="hidden xl:inline text-xs text-white/85 whitespace-nowrap">
+                                "Multi-select (sat/vB)"
+                            </span>
+                        </Show>
                     </div>
                 </div>
     }
@@ -1182,8 +1222,9 @@ pub(super) fn format_next_block_chip_metrics(
             format!("All {count}")
         }
     } else {
+        let cmp_prefix = if p.cutoff_contested { "~" } else { "\u{2265}" };
         format!(
-            "{count} \u{00b7} \u{2265}{}",
+            "{count} \u{00b7} {cmp_prefix}{}",
             format_projection_rate(p.cutoff_sat_per_vb())
         )
     }

@@ -5550,6 +5550,131 @@ runScenario('44. Smooth Next-Block spotlight fade transitions across LOD, batche
     assert(s._nextBlockTransitions === null, '44f: disabling Next Block spotlight must clear _nextBlockTransitions');
 });
 
+// ═════════════════════════════════════════════════════════════════════════════
+// Scenario 45: Adversarial v1 Hardening (P0-5..P0-8, P0-12, P1-2, P1-4)
+// ═════════════════════════════════════════════════════════════════════════════
+runScenario('45. Adversarial v1 hardening: refCol pixel-lock, exact set diff, olderPrev tiers, Fit snap, tooltip copy', () => {
+    const s = resetState();
+    const t0 = 1750000000;
+
+    // 45a (P0-5): Long-uptime pixel-grid lock anchored to visible refCol stays <1px accurate
+    //             even at virtualX = 500,000, and tightened 1e-4 tolerance rejects near-pitch drift.
+    assert(timeline.crispPixelPitchForZoom(1.6, 1) === 8, '45a: exact 1.6x @ dpr=1 locks to pitch 8');
+    assert(timeline.crispPixelPitchForZoom(1.602, 1) === 0, '45a: 1.602x (0.01px off) must NOT engage pixel lock');
+
+    const longSeg = timeline.createFlatlineSegment(499800, 1750000000, '#2dd4bf');
+    longSeg.x_end = null;
+    const bLong = sse.buildBlip({ txid: 'a'.repeat(64), fee: 500, vsize: 100, feeRate: 5, first_seen: t0 - 10 }, 500000, 500000, 0, t0 - 10, false);
+    sse.registerBlipInSeg(longSeg, bLong);
+    s.timeline = [longSeg];
+    s.virtualX = 500050;
+    s.viewOffset = 499900;
+    s.zoom = 1.6;
+    s.dpr = 1;
+    s._pixelGridPitch = 8;
+    s.paused = true;
+    const drawnX = [];
+    const mockCtx = {
+        save() {}, restore() {}, beginPath() {}, fill() {}, stroke() {},
+        moveTo() {}, lineTo() {}, fillRect() {}, strokeRect() {},
+        rect(x, y, w, h) { drawnX.push({ x, y, w, h }); },
+        set fillStyle(_) {}, set strokeStyle(_) {}, set lineWidth(_) {},
+        set globalAlpha(_) {}, set shadowBlur(_) {}, set shadowColor(_) {},
+    };
+    render.drawFlatlineSegment(mockCtx, longSeg, 500050, 499900, 500400, 300, '#2dd4bf', true, t0, 60, true);
+    const expectedCenterX = (500000 - 499900) * 1.6; // 160px
+    assert(drawnX.length > 0 && Math.abs((drawnX[0].x + drawnX[0].w * 0.5) - expectedCenterX) <= 1.0,
+        `45a: long-uptime refCol pixel-lock must stay within 1px of expected ${expectedCenterX}, got ${JSON.stringify(drawnX[0])}`);
+
+    // 45b (P0-6 + P1-4): Metadata-only generation bump must update projection WITHOUT triggering
+    //                    a fade; same-size exception swap MUST trigger a fade; inactive spotlight
+    //                    must NOT record transitions.
+    const mkP = (gen, cf, cv, contested, inc, exclTail = []) => ({
+        generation: gen,
+        computed_at: t0 + gen * 5,
+        package_aware: true,
+        is_full_block: true,
+        cutoff_fee: cf,
+        cutoff_vsize: cv,
+        cutoff_contested: contested,
+        tied_at_cutoff_count: contested ? 10 : 0,
+        tied_slots_remaining_vb: contested ? 2000 : 0,
+        projected_tx_count: 3000 + gen,
+        projected_vbytes: 990000,
+        projected_weight: 3960000,
+        projected_total_fees: 2000000,
+        median_fee_rate_x100: 200,
+        cpfp_rescued_count: inc.length,
+        parent_blocked_count: 0,
+        included_exceptions: inc,
+        included_tail_exceptions: [],
+        excluded_exceptions: [],
+        excluded_tail_exceptions: exclTail,
+        exceptions_truncated: false,
+        recent_match_bps: 9800,
+        recent_match_blocks: 5,
+    });
+    const idA = '1'.repeat(64);
+    const idB = '2'.repeat(64);
+    const idTail = '3'.repeat(64);
+    s._spotlightNextBlock = true;
+    projection.installNextBlockProjection(s, mkP(1, 200, 100, false, [projection.exceptionKey(idA)]), { animate: false, nowSec: t0 });
+    // Metadata-only bump (gen 1 -> 2, equivalent ratio 400/200 == 200/100, identical sets):
+    projection.installNextBlockProjection(s, mkP(2, 400, 200, false, [projection.exceptionKey(idA)]), { nowSec: t0 + 5 });
+    assert(s._nextBlockProjection.generation === 2 && s._nextBlockProjection.projectedTxCount === 3002,
+        '45b: metadata-only tick must still update stored projection metadata');
+    assert(projection.getActiveNextBlockTransition(s, t0 + 5.1) === null,
+        '45b: equivalent cutoff ratio + identical sets must NOT trigger spurious fade');
+
+    // Same-size exception swap (['1..1'] -> ['2..2'], even with same generation 2):
+    projection.installNextBlockProjection(s, mkP(2, 400, 200, false, [projection.exceptionKey(idB)]), { nowSec: t0 + 6 });
+    assert(projection.getActiveNextBlockTransition(s, t0 + 6.1) !== null,
+        '45b: same-size exception set swap must trigger fade even if generation collides');
+
+    // Inactive spotlight must not record transitions:
+    s._spotlightNextBlock = false;
+    s._nextBlockTransitions = null;
+    projection.installNextBlockProjection(s, mkP(3, 600, 200, false, []), { nowSec: t0 + 10 });
+    assert(s._nextBlockProjection.generation === 3 && s._nextBlockTransitions === null,
+        '45b: inactive spotlight must update projection without recording fade transitions');
+
+    // 45c (P0-7): Overlapping transitions expose exact olderW0/olderW1/olderW2 staggered waves.
+    s._spotlightNextBlock = true;
+    projection.installNextBlockProjection(s, mkP(4, 200, 100, true, []), { animate: false, nowSec: t0 + 20 });
+    projection.installNextBlockProjection(s, mkP(5, 300, 100, false, []), { nowSec: t0 + 21 });
+    projection.installNextBlockProjection(s, mkP(6, 500, 100, false, []), { nowSec: t0 + 21.4 });
+    const trOverlap = projection.getActiveNextBlockTransition(s, t0 + 21.65);
+    assert(trOverlap && trOverlap.olderPrev && trOverlap.olderW0 > trOverlap.olderW1 && trOverlap.olderW1 > trOverlap.olderW2,
+        `45c: older carryout must preserve 3 staggered wave eases, got ${JSON.stringify(trOverlap && { w0: trOverlap.olderW0, w1: trOverlap.olderW1, w2: trOverlap.olderW2 })}`);
+
+    // 45d (P0-8): snapZoomToPhysicalPitch('floor') / ('ceil') must return null instead of clamping wrong way.
+    //             physCol = 5 * 0.54 * 1 = 2.70 in [2.55, 3.0) -> floor=2 < 3 -> must return null!
+    assert(timeline.snapZoomToPhysicalPitch(0.54, 1, 'floor') === null,
+        '45d: floor mode at physCol=2.70 must return null instead of zooming IN to k=3');
+    //             physCol = 5 * 2.46 * 1 = 12.30 in (12.0, 12.5] -> ceil=13 > 12 -> must return null!
+    assert(timeline.snapZoomToPhysicalPitch(2.46, 1, 'ceil') === null,
+        '45d: ceil mode at physCol=12.30 must return null instead of zooming OUT to k=12');
+    //             Nearest mode inside band still snaps cleanly.
+    const near3 = timeline.snapZoomToPhysicalPitch(0.54, 1, 'nearest');
+    assert(near3 && near3.pitch === 3, '45d: nearest mode at physCol=2.70 still snaps to k=3');
+
+    // 45e (P0-12 + P1-2): Tooltip colors match Pinned TX Drawer, tail-skip shows truthful copy,
+    //                     getBlipNbKey caches _nbKey, and releaseRenderPools() cleans up safely.
+    const projTip = projection.buildNextBlockIndex(mkP(7, 250, 100, false, [], [projection.exceptionKey(idTail)]));
+    const bGood = { txid: idA, fee: 500, vsize: 100, feePending: false };
+    const bTail = { txid: idTail, fee: 5000, vsize: 100, feePending: false };
+    const lineGood = projection.formatNextBlockTooltipLine(bGood, projTip);
+    const lineTail = projection.formatNextBlockTooltipLine(bTail, projTip);
+    assert(lineGood && lineGood.color === '#9fd0b6',
+        `45e: likely_in tooltip color must match drawer (#9fd0b6), got ${lineGood && lineGood.color}`);
+    assert(lineTail && lineTail.text.includes('too large for remaining space') && !lineTail.text.includes('< 2.5'),
+        `45e: tail-skipped high-fee tx must not say < cutoff, got ${lineTail && lineTail.text}`);
+    assert(bTail._nbKey === projection.exceptionKey(idTail),
+        '45e: blip._nbKey must be cached after classification');
+    render.releaseRenderPools();
+    render.drawFlatlineSegment(mockCtx, longSeg, 500050, 499900, 500400, 300, '#2dd4bf', true, t0, 60, true);
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

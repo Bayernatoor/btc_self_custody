@@ -724,6 +724,9 @@ export function setupInputHandlers(canvas) {
             if (_hb._lastTouchTime && (Date.now() - _hb._lastTouchTime) < 800) {
                 return;
             }
+            // Real mouse motion after the synthetic touch window restores
+            // desktop hover semantics on hybrid touch/mouse laptops.
+            if (_hb._isTouch) _hb._isTouch = false;
             // Hover detection: ignore events whose target is an HTML overlay
             // sitting above the canvas (such as the bottom TX drawer or banners)
             // so ghost canvas tooltips never fire underneath UI chrome.
@@ -796,6 +799,12 @@ export function setupInputHandlers(canvas) {
     listen(canvas, 'click', function(e) {
         if (!_hb) return;
         if (_hb._touchTapped) { _hb._touchTapped = false; return; }
+        // Ignore synthetic compatibility clicks fired by mobile browsers right
+        // after touch gestures so tiny thumb jitter during touchend never falls
+        // through and dismisses an open Pinned TX Drawer.
+        if (_hb._lastTouchTime && (Date.now() - _hb._lastTouchTime) < 800) {
+            return;
+        }
         var dragDist = Math.abs(e.clientX - (_hb.dragStartX != null ? _hb.dragStartX : e.clientX))
             + Math.abs(e.clientY - (_hb.dragStartY != null ? _hb.dragStartY : e.clientY));
         if (dragDist > 6) return;
@@ -953,7 +962,9 @@ export function setupInputHandlers(canvas) {
             _hb._touchStartX = e.touches[0].clientX;
             _hb._touchStartY = e.touches[0].clientY;
             _hb.dragStartX = e.touches[0].clientX;
+            _hb.dragStartY = e.touches[0].clientY;
             _hb.dragStartOffset = _hb.viewOffset;
+            _hb.dragStartOffsetY = _hb.viewOffsetY || 0;
             _hb._lastDragX = e.touches[0].clientX;
             _hb._lastDragTime = Date.now();
             _hb._dragVelocity = 0;
@@ -990,17 +1001,17 @@ export function setupInputHandlers(canvas) {
             var tdy = Math.abs(e.touches[0].clientY - _hb._touchStartY);
             var travel = Math.max(tdx, tdy);
             if (travel > (_hb._touchMaxTravel || 0)) _hb._touchMaxTravel = travel;
-            // Decide direction on first significant move
+            // Decide direction on first significant move (>= 10px Manhattan or >= 8px single-axis)
             if (!_hb._touchLocked) {
-                if (tdx + tdy < 8) return; // too small to decide
+                if (travel < 8 && (tdx + tdy) < 10) return;
                 _hb._touchLocked = tdx > tdy ? 'h' : 'v';
+                _hb.hoveredBlock = null;
+                _hb.hoveredPendingBlock = null;
+                _hb.hoveredBlip = null;
+                _hb.hoveredFlatline = null;
                 if (_hb._touchLocked === 'h') {
                     _hb.isDragging = true;
                     _hb.autoFollow = false;
-                    _hb.hoveredBlock = null;
-                    _hb.hoveredPendingBlock = null;
-                    _hb.hoveredBlip = null;
-                    _hb.hoveredFlatline = null;
                 }
             }
             if (_hb._touchLocked === 'v') return; // let browser handle vertical scroll

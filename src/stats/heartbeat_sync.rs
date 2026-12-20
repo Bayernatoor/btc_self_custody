@@ -1364,6 +1364,56 @@ impl MirrorStats {
     }
 }
 
+const NB_COUNT_UNSET: u64 = u64::MAX;
+
+/// Lazy, incrementally maintained cache for solo Next-Block spotlight counts.
+/// Stays `NB_COUNT_UNSET` on the server (zero overhead) and resolves in O(1)
+/// on the browser after the first solo Next-Block query.
+#[derive(Debug)]
+struct LazyNextBlockCount(std::sync::atomic::AtomicU64);
+
+impl Default for LazyNextBlockCount {
+    fn default() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(NB_COUNT_UNSET))
+    }
+}
+
+impl LazyNextBlockCount {
+    #[inline]
+    fn invalidate(&self) {
+        self.0
+            .store(NB_COUNT_UNSET, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn get(&self) -> Option<u64> {
+        let v = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        (v != NB_COUNT_UNSET).then_some(v)
+    }
+
+    #[inline]
+    fn set(&self, val: u64) {
+        self.0.store(val, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn adjust(&self, was: bool, now: bool) {
+        if was == now {
+            return;
+        }
+        let cur = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        if cur == NB_COUNT_UNSET {
+            return;
+        }
+        let next = if now {
+            cur.saturating_add(1)
+        } else {
+            cur.saturating_sub(1)
+        };
+        self.0.store(next, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Pure, deterministic client/server mirror of the Heartbeat protocol stream.
 #[derive(Debug, Default)]
 pub struct HeartbeatMirror {
@@ -1382,6 +1432,7 @@ pub struct HeartbeatMirror {
     coverage: Coverage,
     node_mempool: Option<NodeMempoolAggregate>,
     next_block: Option<NextBlockIndex>,
+    next_block_match_count: LazyNextBlockCount,
     resync_reason: Option<String>,
 }
 
@@ -1496,6 +1547,7 @@ impl HeartbeatMirror {
         self.coverage = snapshot.coverage;
         self.node_mempool = snapshot.node_mempool;
         self.next_block = snapshot.next_block.map(NextBlockIndex::new);
+        self.next_block_match_count.invalidate();
         self.resync_reason = None;
 
         Ok(())
@@ -1596,8 +1648,22 @@ impl HeartbeatMirror {
             }
             DeltaKind::MembershipRemove { txids } => {
                 let mut removed = Vec::new();
+                let track_nb = self.next_block.is_some()
+                    && self.next_block_match_count.get().is_some();
                 for txid in txids {
                     if let Some(removed_tx) = self.members.remove(txid) {
+                        if track_nb {
+                            if let Some(ref idx) = self.next_block {
+                                let was = idx
+                                    .classify(
+                                        &removed_tx.tx.txid,
+                                        removed_tx.tx.fee,
+                                        removed_tx.tx.vsize,
+                                    )
+                                    .matches_spotlight();
+                                self.next_block_match_count.adjust(was, false);
+                            }
+                        }
                         self.stats.remove_tx(&removed_tx.tx);
                         removed.push(txid.clone());
                     }
@@ -1614,6 +1680,19 @@ impl HeartbeatMirror {
                 first_seen,
             } => {
                 if let Some(member) = self.members.get_mut(txid) {
+                    let was_nb = if self.next_block_match_count.get().is_some()
+                    {
+                        self.next_block.as_ref().is_some_and(|idx| {
+                            idx.classify(
+                                &member.tx.txid,
+                                member.tx.fee,
+                                member.tx.vsize,
+                            )
+                            .matches_spotlight()
+                        })
+                    } else {
+                        false
+                    };
                     self.stats.remove_tx(&member.tx);
                     member.tx.fee = Some(*fee);
                     member.tx.vsize = Some(*vsize);
@@ -1630,6 +1709,18 @@ impl HeartbeatMirror {
                         }
                     }
                     self.stats.add_tx(&member.tx);
+                    if self.next_block_match_count.get().is_some() {
+                        if let Some(ref idx) = self.next_block {
+                            let now_nb = idx
+                                .classify(
+                                    &member.tx.txid,
+                                    member.tx.fee,
+                                    member.tx.vsize,
+                                )
+                                .matches_spotlight();
+                            self.next_block_match_count.adjust(was_nb, now_nb);
+                        }
+                    }
                     Some(ApplyEffect::TxDetails {
                         tx: member.tx.clone(),
                     })
@@ -1692,6 +1783,8 @@ impl HeartbeatMirror {
                     }
                 }
                 let mut confirmed_txids = Vec::new();
+                let track_nb = self.next_block.is_some()
+                    && self.next_block_match_count.get().is_some();
                 for txid in txids {
                     let eligible = self
                         .members
@@ -1699,6 +1792,19 @@ impl HeartbeatMirror {
                         .is_some_and(|m| m.observed_order <= cutoff);
                     if eligible {
                         if let Some(removed_tx) = self.members.remove(txid) {
+                            if track_nb {
+                                if let Some(ref idx) = self.next_block {
+                                    let was = idx
+                                        .classify(
+                                            &removed_tx.tx.txid,
+                                            removed_tx.tx.fee,
+                                            removed_tx.tx.vsize,
+                                        )
+                                        .matches_spotlight();
+                                    self.next_block_match_count
+                                        .adjust(was, false);
+                                }
+                            }
                             self.stats.remove_tx(&removed_tx.tx);
                         }
                         self.record_confirmed(
@@ -1742,6 +1848,7 @@ impl HeartbeatMirror {
             DeltaKind::NextBlockUpdated { projection } => {
                 self.next_block =
                     Some(NextBlockIndex::new((**projection).clone()));
+                self.next_block_match_count.invalidate();
                 Some(ApplyEffect::NextBlockUpdated {
                     projection: projection.clone(),
                 })
@@ -1763,9 +1870,26 @@ impl HeartbeatMirror {
         let Some(member) = self.members.get_mut(&entry.txid) else {
             return false;
         };
+        let track_nb = self.next_block_match_count.get().is_some();
+        let was_nb = if track_nb {
+            self.next_block.as_ref().is_some_and(|idx| {
+                idx.classify(&member.tx.txid, member.tx.fee, member.tx.vsize)
+                    .matches_spotlight()
+            })
+        } else {
+            false
+        };
         self.stats.remove_tx(&member.tx);
         let changed = member.tx.apply_hydration(entry);
         self.stats.add_tx(&member.tx);
+        if track_nb {
+            if let Some(ref idx) = self.next_block {
+                let now_nb = idx
+                    .classify(&member.tx.txid, member.tx.fee, member.tx.vsize)
+                    .matches_spotlight();
+                self.next_block_match_count.adjust(was_nb, now_nb);
+            }
+        }
         changed
     }
 
@@ -2340,9 +2464,19 @@ impl HeartbeatMirror {
                 }
             }
         }
+        let solo_next_block =
+            next_block_only && effective_bands == 0 && effective_mask == 0;
         let nb_index = if next_block_only {
             match self.next_block.as_ref() {
-                Some(idx) => Some(idx),
+                Some(idx) => {
+                    if solo_next_block {
+                        if let Some(cached) = self.next_block_match_count.get()
+                        {
+                            return cached;
+                        }
+                    }
+                    Some(idx)
+                }
                 None => return 0,
             }
         } else {
@@ -2367,6 +2501,9 @@ impl HeartbeatMirror {
                 }
             }
             count += 1;
+        }
+        if solo_next_block {
+            self.next_block_match_count.set(count);
         }
         count
     }

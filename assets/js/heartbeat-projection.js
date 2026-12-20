@@ -29,6 +29,21 @@ export function exceptionKey(txid) {
     return txid.length > 16 ? txid.slice(-16) : txid;
 }
 
+/**
+ * Return (and cache on `blip._nbKey`) the 16-char suffix key for a blip so
+ * 60fps spotlight classification never allocates `txid.slice(-16)` repeatedly.
+ */
+export function getBlipNbKey(blip) {
+    if (!blip || typeof blip.txid !== 'string' || blip.txid.length === 0) return '';
+    if (blip._nbKeyTxid === blip.txid && typeof blip._nbKey === 'string') {
+        return blip._nbKey;
+    }
+    var k = exceptionKey(blip.txid);
+    blip._nbKeyTxid = blip.txid;
+    blip._nbKey = k;
+    return k;
+}
+
 function buildKeySet(list) {
     var set = new Set();
     if (Array.isArray(list)) {
@@ -84,23 +99,53 @@ export function buildNextBlockIndex(raw) {
     };
 }
 
+// Cached MediaQueryList listener so `prefers-reduced-motion: reduce` is read
+// in O(1) without calling `window.matchMedia(...)` every 60fps animation frame.
+var _rmMatchMediaFn = null;
+var _rmMql = null;
+var _rmMatches = false;
+
 function isReducedMotionPreferred() {
-    return typeof window !== 'undefined'
-        && typeof window.matchMedia === 'function'
-        && !!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+        return false;
+    }
+    if (_rmMatchMediaFn !== window.matchMedia) {
+        _rmMatchMediaFn = window.matchMedia;
+        _rmMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+        _rmMatches = !!(_rmMql && _rmMql.matches);
+        if (_rmMql && typeof _rmMql.addEventListener === 'function') {
+            _rmMql.addEventListener('change', function(e) {
+                _rmMatches = !!(e && e.matches);
+            });
+        }
+    } else if (_rmMql) {
+        _rmMatches = !!_rmMql.matches;
+    }
+    return _rmMatches;
+}
+
+function setsEqual(a, b) {
+    if (a.size !== b.size) return false;
+    if (a.size === 0) return true;
+    var iter = a.values();
+    for (var step = iter.next(); !step.done; step = iter.next()) {
+        if (!b.has(step.value)) return false;
+    }
+    return true;
 }
 
 function sameProjectionCutoffAndSets(a, b) {
     if (!a || !b) return false;
-    return a.generation === b.generation
-        && a.isFullBlock === b.isFullBlock
-        && a.cutoffFee === b.cutoffFee
-        && a.cutoffVsize === b.cutoffVsize
-        && a.cutoffContested === b.cutoffContested
-        && a.included.size === b.included.size
-        && a.includedTail.size === b.includedTail.size
-        && a.excluded.size === b.excluded.size
-        && a.excludedTail.size === b.excludedTail.size;
+    if (a.isFullBlock !== b.isFullBlock || a.cutoffContested !== b.cutoffContested) {
+        return false;
+    }
+    if (a.isFullBlock && (a.cutoffFeeBig * b.cutoffVsizeBig !== b.cutoffFeeBig * a.cutoffVsizeBig)) {
+        return false;
+    }
+    return setsEqual(a.included, b.included)
+        && setsEqual(a.includedTail, b.includedTail)
+        && setsEqual(a.excluded, b.excluded)
+        && setsEqual(a.excludedTail, b.excludedTail);
 }
 
 function smoothstep01(t) {
@@ -112,9 +157,10 @@ function smoothstep01(t) {
 /**
  * Install (or clear with `null`) the compiled `NextBlockProjection` on `_hb`.
  * Intentionally does NOT invalidate column LOD caches (`col._lod`) so 5s
- * projection ticks incur zero GC or rebuild spikes. When a live tick replaces
- * an earlier projection, records a short-lived transition so evicted/promoted
- * bricks fade smoothly instead of snapping off in a single frame.
+ * projection ticks incur zero GC or rebuild spikes. When a live tick changes
+ * the cutoff or exception sets while the Next Block spotlight is active,
+ * records a short-lived transition so evicted/promoted bricks fade smoothly
+ * instead of snapping off in a single frame.
  */
 export function installNextBlockProjection(_hb, raw, opts) {
     if (!_hb) return null;
@@ -122,6 +168,21 @@ export function installNextBlockProjection(_hb, raw, opts) {
     var compiled = buildNextBlockIndex(raw);
     var animate = !opts || opts.animate !== false;
     if (animate && prev && compiled && sameProjectionCutoffAndSets(prev, compiled)) {
+        // Cutoff and exception sets are identical: refresh metadata in place so
+        // object identity (and `_excColsBySeg` WeakMap caches) stays intact
+        // without triggering a spurious fade transition.
+        prev.raw = compiled.raw;
+        prev.generation = compiled.generation;
+        prev.computedAt = compiled.computedAt;
+        prev.packageAware = compiled.packageAware;
+        prev.tiedAtCutoffCount = compiled.tiedAtCutoffCount;
+        prev.tiedSlotsRemainingVb = compiled.tiedSlotsRemainingVb;
+        prev.projectedTxCount = compiled.projectedTxCount;
+        prev.projectedVbytes = compiled.projectedVbytes;
+        prev.projectedWeight = compiled.projectedWeight;
+        prev.projectedTotalFees = compiled.projectedTotalFees;
+        prev.cpfpRescuedCount = compiled.cpfpRescuedCount;
+        prev.parentBlockedCount = compiled.parentBlockedCount;
         return prev;
     }
     _hb._nextBlockProjection = compiled;
@@ -130,7 +191,7 @@ export function installNextBlockProjection(_hb, raw, opts) {
         _hb._nextBlockTransitions = null;
         return compiled;
     }
-    if (!prev || isReducedMotionPreferred()) {
+    if (!prev || !_hb._spotlightNextBlock || isReducedMotionPreferred()) {
         return compiled;
     }
 
@@ -181,7 +242,13 @@ export function getActiveNextBlockTransition(_hb, nowSec) {
     var elapsed = Math.max(0, nowSec - latest.startSec);
     var frame = _hb._nbTransFrame;
     if (!frame) {
-        frame = { prev: null, w0: 1, w1: 1, w2: 1, olderPrev: null, olderEase: 1 };
+        frame = {
+            prev: null,
+            w0: 1, w1: 1, w2: 1,
+            olderPrev: null,
+            olderW0: 1, olderW1: 1, olderW2: 1,
+            olderEase: 1
+        };
         _hb._nbTransFrame = frame;
     }
     frame.prev = latest.prev;
@@ -192,9 +259,15 @@ export function getActiveNextBlockTransition(_hb, nowSec) {
         var older = list[writeIdx - 2];
         var olderElapsed = Math.max(0, nowSec - older.startSec);
         frame.olderPrev = older.prev;
-        frame.olderEase = smoothstep01((olderElapsed - NEXT_BLOCK_WAVE_DELAY_SECS) / NEXT_BLOCK_FADE_SECS);
+        frame.olderW0 = smoothstep01(olderElapsed / NEXT_BLOCK_FADE_SECS);
+        frame.olderW1 = smoothstep01((olderElapsed - NEXT_BLOCK_WAVE_DELAY_SECS) / NEXT_BLOCK_FADE_SECS);
+        frame.olderW2 = smoothstep01((olderElapsed - NEXT_BLOCK_WAVE_DELAY_SECS * 2) / NEXT_BLOCK_FADE_SECS);
+        frame.olderEase = frame.olderW1;
     } else {
         frame.olderPrev = null;
+        frame.olderW0 = 1;
+        frame.olderW1 = 1;
+        frame.olderW2 = 1;
         frame.olderEase = 1;
     }
     return frame;
@@ -258,7 +331,7 @@ export function classifyBlipNextBlock(blip, proj) {
         return 'pending';
     }
     if (blip.txid) {
-        var key = exceptionKey(blip.txid);
+        var key = getBlipNbKey(blip);
         if (proj.included.size > 0 && proj.included.has(key)) {
             return 'likely_in_cpfp';
         }
@@ -305,10 +378,10 @@ function formatCutoffShort(proj) {
 export function formatNextBlockTooltipLine(blip, proj) {
     var st = classifyBlipNextBlock(blip, proj);
     if (st === 'likely_in_cpfp') {
-        return { text: 'Next Block \u00b7 Pulled in via CPFP', color: '#f7931a' };
+        return { text: 'Next Block \u00b7 Pulled in via CPFP', color: '#9fd0b6' };
     }
     if (st === 'likely_in') {
-        return { text: 'Next Block \u00b7 Likely in', color: '#f7931a' };
+        return { text: 'Next Block \u00b7 Likely in', color: '#9fd0b6' };
     }
     if (st === 'contested_floor') {
         return {
@@ -317,9 +390,16 @@ export function formatNextBlockTooltipLine(blip, proj) {
         };
     }
     if (st === 'later_blocked') {
-        return { text: 'Next Block \u00b7 Blocked by lower-fee parent', color: '#d96363' };
+        return { text: 'Next Block \u00b7 Blocked by lower-fee parent', color: '#f7931a' };
     }
     if (st === 'later') {
+        var key = blip && blip.txid ? getBlipNbKey(blip) : '';
+        if (key && proj.excludedTail.size > 0 && proj.excludedTail.has(key)) {
+            return {
+                text: 'Next Block \u00b7 Later block (too large for remaining space)',
+                color: '#cbd5e1'
+            };
+        }
         return {
             text: 'Next Block \u00b7 Later block (< ' + formatCutoffShort(proj) + ' sat/vB)',
             color: '#cbd5e1'

@@ -1028,6 +1028,16 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
     };
     assert_eq!(
         super::format_next_block_chip_metrics(Some(&full)),
+        "2.8k \u{00b7} ~2.4"
+    );
+    let full_uncontested =
+        crate::stats::block_projection::NextBlockProjection {
+            cutoff_contested: false,
+            tied_at_cutoff_count: 0,
+            ..full.clone()
+        };
+    assert_eq!(
+        super::format_next_block_chip_metrics(Some(&full_uncontested)),
         "2.8k \u{00b7} \u{2265}2.4"
     );
     let tip = super::format_next_block_tooltip(Some(&full), true);

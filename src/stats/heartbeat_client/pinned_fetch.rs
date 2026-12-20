@@ -329,11 +329,11 @@ impl HeartbeatClient {
 
     /// Step the canvas camera to the previous (`dir < 0`) or next (`dir > 0`)
     /// matching transaction under the active spotlight filter, opening its
-    /// pinned TX inspector card and returning `(1_based_index, total_on_canvas)`.
-    pub fn step_spotlight(&self, dir: i32) -> Option<(usize, usize)> {
+    /// pinned TX inspector card and returning `(txid, 1_based_index, total_on_canvas)`.
+    pub fn step_spotlight(&self, dir: i32) -> Option<(String, usize, usize)> {
         let (txid, index, total) = hb_v2_step_spotlight(dir)?;
         self.select_tx_from_canvas(&txid);
-        Some((index, total))
+        Some((txid, index, total))
     }
 
     /// Recompute and publish the rolling 60-second arrival rate (`tx/s`).
@@ -775,6 +775,7 @@ impl HeartbeatClient {
                                     .signals
                                     .set_pinned_tx
                                     .try_set(Some(pv));
+                                ok_client.set_pinned_queue_if_changed(None);
                                 if focus_camera {
                                     let _ = ok_client
                                         .inner

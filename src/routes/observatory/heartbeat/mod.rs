@@ -287,7 +287,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (spotlight_match_count, set_spotlight_match_count) =
         signal(Option::<u64>::None);
     let (spotlight_step_pos, set_spotlight_step_pos) =
-        signal(Option::<(usize, usize)>::None);
+        signal(Option::<(String, usize, usize)>::None);
     Effect::new(move || {
         let _ = (
             spotlight_band_mask.get(),
@@ -296,6 +296,13 @@ pub fn HeartbeatPage() -> impl IntoView {
         );
         set_spotlight_step_pos.set(None);
     });
+    Effect::new(move || {
+        if spotlight_match_count.get() == Some(0)
+            && spotlight_step_pos.get_untracked().is_some()
+        {
+            set_spotlight_step_pos.set(None);
+        }
+    });
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (arrival_rate, set_arrival_rate) = signal(Option::<f64>::None);
     let (io_expanded, set_io_expanded) = signal(false);
@@ -303,16 +310,21 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (copied_io, set_copied_io) = signal(Option::<String>::None);
     let (last_io_txid, set_last_io_txid) = signal(Option::<String>::None);
     Effect::new(move || {
-        let cur = pinned_tx.get().map(|t| t.txid);
+        let pinned = pinned_tx.get();
+        let cur = pinned.as_ref().map(|t| t.txid.clone());
+        let is_unconfirmed = pinned
+            .as_ref()
+            .is_some_and(|t| matches!(t.status, PinnedTxStatus::Unconfirmed));
+        if let Some((step_txid, _, _)) = spotlight_step_pos.get_untracked() {
+            if !is_unconfirmed || cur.as_deref() != Some(step_txid.as_str()) {
+                set_spotlight_step_pos.set(None);
+            }
+        }
         if cur != last_io_txid.get_untracked() {
-            let unpinned = cur.is_none();
             set_last_io_txid.set(cur);
             set_io_expanded.set(false);
             set_tx_panel_collapsed.set(false);
             set_copied_io.set(None);
-            if unpinned {
-                set_spotlight_step_pos.set(None);
-            }
         }
     });
     let landmark_total = heartbeat_landmarks().len();
@@ -600,6 +612,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                 });
                 hb_client.set_value(Some(client.clone()));
                 client.start(initial_search_param);
+                // Replay any spotlight toggles clicked before `initial_blocks`
+                // resolved so early user input is never lost.
+                let early_bands = spotlight_band_mask.get_untracked();
+                let early_xray = spotlight_xray.get_untracked();
+                let early_nb = spotlight_next_block.get_untracked();
+                if early_bands != 0 || early_xray != 0 || early_nb {
+                    client.set_spotlight(early_bands, early_xray, early_nb);
+                }
             }
         }
     });
@@ -1011,7 +1031,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         compute_recent_avg_block_secs(&recent_block_pairs.get())
     });
 
-    let network_pulse = Signal::derive(move || {
+    let network_pulse = Memo::new(move |_| {
         let live = cached_live.get();
         let (
             mempool_available,

@@ -15,7 +15,7 @@ import {
     rebuildRevealIndex, maybeClearRemovedTxids, flushTxBatch, countRemainingMempool
 } from './heartbeat-sse.js';
 import { playBlockCue, playNotableCue, tuneSound, soundSettings, setSoundPreset, detachAudioUnlock } from './heartbeat-audio.js';
-import { drawFrame } from './heartbeat-render.js';
+import { drawFrame, releaseRenderPools } from './heartbeat-render.js';
 import {
     getHeartbeatVitals, renderRhythmStrip, getHeartbeatRecentBlocks,
     heartbeatCenter, heartbeatSearchTx,
@@ -1503,6 +1503,7 @@ window.destroyHeartbeat = function() {
     }
     if (window._seenNotableTxids) window._seenNotableTxids.clear();
     detachAudioUnlock();
+    releaseRenderPools();
     setState(null);
 };
 

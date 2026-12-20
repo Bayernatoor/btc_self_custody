@@ -4666,7 +4666,18 @@
         }
 
         function position(el) {
-            if (window.innerWidth <= 640) return; // mobile uses fixed CSS positioning
+            if (!el || !el.isConnected) {
+                hide();
+                return;
+            }
+            if (window.innerWidth <= 640) {
+                // Clear any desktop inline coordinates (e.g. after rotating
+                // landscape -> portrait) so fixed mobile CSS positioning wins.
+                tip.style.left = '';
+                tip.style.top = '';
+                tip.classList.remove('tip-below');
+                return;
+            }
             var rect = el.getBoundingClientRect();
             if (rect.width === 0 && rect.height === 0) {
                 hide();

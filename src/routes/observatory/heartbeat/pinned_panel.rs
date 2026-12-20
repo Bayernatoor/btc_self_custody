@@ -635,7 +635,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                     {if is_unconfirmed {
                                                         // Reads `pinned_queue` inside its own reactive scope so 2.5s
                                                         // refreshes update only these nodes without remounting the drawer.
-                                                        let q_view = Signal::derive(move || {
+                                                        let q_view = Memo::new(move |_| {
                                                             match pinned_queue.get() {
                                                                 Some(q) => format_queue_position(q),
                                                                 None => (
@@ -649,7 +649,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                             <div
                                                                 class="border-l-2 pl-2.5 py-0.5"
                                                                 style=move || format!("border-left-color: {}", q_view.get().2)
-                                                                data-tip="Estimated from my node's live package-aware Block 1 template (3.992 MWU) and observed mempool queue.\nMiner policy or late higher-fee arrivals can still shift ordering."
+                                                                data-tip="Estimated from my own node's live package-aware Block 1 template (3.992 MWU) and observed mempool queue.\nMiner policy or late higher-fee arrivals can still shift ordering."
                                                             >
                                                                 <div class="flex items-baseline justify-between gap-2">
                                                                     <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider shrink-0">"Queue (est.)"</span>
