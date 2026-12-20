@@ -6,7 +6,7 @@ import {
     feeRateColor, PENDING_FEE_COLOR, feeBandIndex, txXRayPillMask,
     activeSpotlightBandMask, blipMatchesSpotlight, xraySpotlightAccent,
     feeBandMaskAccent, overpayThreshold, TX_PACKAGE_1P1C,
-    XRAY_NOTABLE_SUB_BITS, crispPixelPitchForZoom
+    XRAY_NOTABLE_SUB_BITS
 } from './heartbeat-timeline.js';
 import {
     getNextBlockProjection, classifyBlipNextBlock, getBlipNbKey,

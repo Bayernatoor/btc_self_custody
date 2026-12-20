@@ -2,20 +2,19 @@
 
 import { getState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, MAX_BLIPS_PER_SEGMENT } from './heartbeat-state.js';
 import {
-    computeColor, lerpColor, drawGrid, hexToRgb, feeRateColor,
+    computeColor, lerpColor, drawGrid,
     PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, activeSpotlightBandMask,
-    xraySpotlightAccent, feeBandMaskAccent, overpayThreshold,
     overpayMultiple, formatOverpayBadge, formatFeeRate,
-    TX_PACKAGE_1P1C, brickHeightScale, crispPixelPitchForZoom,
+    TX_PACKAGE_1P1C, brickHeightScale,
     buildFlatlineGradient, waitColor, resolveInterBlockSeconds
 } from './heartbeat-timeline.js';
 import {
-    getNextBlockProjection, classifyBlipNextBlock,
+    getNextBlockProjection,
     getActiveNextBlockTransition, evalNextBlockFadeAlpha,
-    nextBlockEmberWave, NEXT_BLOCK_ACCENT_RGB
+    nextBlockEmberWave
 } from './heartbeat-projection.js';
-import { canvasToVirtual, virtualToCanvas, blockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
-import { flushTxBatch, maybeClearRemovedTxids } from './heartbeat-sse.js';
+import { virtualToCanvas } from './heartbeat-blips.js';
+import { flushTxBatch } from './heartbeat-flush.js';
 import {
     NOTABLE_FRAME_STROKE, OVERPAY_STRIPE_FILL, parseRgbPrefix, roundRect,
     drawTooltipBox, drawTooltip, drawPendingBlockTooltip, drawBlipTooltip,

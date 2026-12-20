@@ -2,13 +2,12 @@
 
 import { getState, COLORS } from './heartbeat-state.js';
 import {
-    feeRateColor, PENDING_FEE_COLOR, feeBandLabel, overpayMultiple,
+    feeBandLabel, overpayMultiple,
     formatOverpayBadge, TX_PACKAGE, TX_PACKAGE_1P1C, TX_PACKAGE_CPFP,
     TX_PACKAGE_CHAIN, formatFeeRate, brickHeightScale, fmtBtc, formatDuration,
     resolveInterBlockSeconds
 } from './heartbeat-timeline.js';
 import { getNextBlockProjection, formatNextBlockTooltipLine } from './heartbeat-projection.js';
-import { countRemainingMempool } from './heartbeat-sse.js';
 
 // ── Control bar constants ──────────────────────────────────────
 var CTRL_BTNS = [

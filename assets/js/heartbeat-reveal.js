@@ -1,9 +1,8 @@
 // heartbeat-reveal.js: Cinematic block-reveal camera, BAM strike, and first-load intro.
 
 import { getState, COLORS, HEAD_POSITION_FRAC } from './heartbeat-state.js';
-import { hexToRgb, crispPixelPitchForZoom } from './heartbeat-timeline.js';
-import { stopMomentum } from './heartbeat-interaction.js';
-import { compressSealedFlatline, countRemainingMempool, maybeClearRemovedTxids } from './heartbeat-sse.js';
+import { crispPixelPitchForZoom } from './heartbeat-timeline.js';
+import { compressSealedFlatline, countRemainingMempool, maybeClearRemovedTxids } from './heartbeat-placement.js';
 
 // ── Cinematic block-reveal camera ─────────────────────────────
 // Block-reveal SEQUENCER. Instead of building the whole post-block state at once

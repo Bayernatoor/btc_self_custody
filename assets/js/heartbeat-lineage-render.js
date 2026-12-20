@@ -1,7 +1,6 @@
 // heartbeat-lineage-render.js: Pinned mempool lineage overlay (parents, children, directional arcs).
 
 import { brickHeightScale } from './heartbeat-timeline.js';
-import { virtualToCanvas } from './heartbeat-blips.js';
 import { roundRect, _prefersReducedMotion } from './heartbeat-tooltips.js';
 
 // ── Pinned mempool lineage overlay (parents / children / directional arcs) ──
