@@ -234,7 +234,7 @@ function renderRhythmDetailDom(canvas, detailEl, idx) {
 }
 
 export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
-    var canvas = document.getElementById(canvasId);
+    var canvas = /** @type {RhythmCanvasElement} */ (/** @type {unknown} */ (document.getElementById(canvasId)));
     if (!canvas) return;
 
     var blocks;
@@ -273,10 +273,13 @@ export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
         + ':' + (lastBlk.inter_block_seconds != null ? lastBlk.inter_block_seconds : '')
         + ':' + (prevBlk.inter_block_seconds != null ? prevBlk.inter_block_seconds : '');
 
-    var w, h;
-    if (_skipSliderSync && canvas._rhythmCacheKey === blocksKey && canvas._rhythmCacheW > 0 && canvas._rhythmCacheH > 0) {
-        w = canvas._rhythmCacheW;
-        h = canvas._rhythmCacheH;
+    /** @type {number} */
+    var w;
+    /** @type {number} */
+    var h;
+    if (_skipSliderSync && canvas._rhythmCacheKey === blocksKey && /** @type {number} */ (canvas._rhythmCacheW) > 0 && /** @type {number} */ (canvas._rhythmCacheH) > 0) {
+        w = /** @type {number} */ (canvas._rhythmCacheW);
+        h = /** @type {number} */ (canvas._rhythmCacheH);
     } else {
         var rect = canvas.getBoundingClientRect();
         w = rect.width || 600;
@@ -299,12 +302,13 @@ export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
         canvas._rhythmHitRegions
     );
 
+    /** @type {RhythmHitRegion[]} */
     var hitRegions;
     if (cacheValid) {
-        hitRegions = canvas._rhythmHitRegions;
+        hitRegions = /** @type {RhythmHitRegion[]} */ (canvas._rhythmHitRegions);
         if (ctx && typeof ctx.drawImage === 'function') {
             if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.drawImage(canvas._rhythmCacheCanvas, 0, 0, w, h);
+            ctx.drawImage(/** @type {HTMLCanvasElement} */ (canvas._rhythmCacheCanvas), 0, 0, w, h);
         }
     } else {
         // Render static waveform + grid + UTC hour markers once into an offscreen
@@ -472,7 +476,7 @@ export function renderRhythmStrip(canvasId, blocksJson, _skipSliderSync) {
     // ── Rhythm strip interactivity: hit regions + dynamic slider sync ──
     canvas._rhythmHitRegions = hitRegions;
 
-    var slider = document.getElementById('rhythm-strip-slider');
+    var slider = /** @type {HTMLInputElement} */ (document.getElementById('rhythm-strip-slider'));
     var detailEl = document.getElementById('rhythm-strip-detail');
 
     if (slider && detailEl && !_skipSliderSync) {
@@ -633,7 +637,7 @@ export function heartbeatSearchTx(txid) {
 // Background breathing pulse on block arrival
 export function heartbeatPulse() {
     var _hb = getState();
-    var card = document.getElementById('heartbeat-card');
+    var card = /** @type {HTMLElement} */ (document.getElementById('heartbeat-card'));
     if (!card) return;
     card.style.transition = 'box-shadow 0.3s ease-in';
     var color = (_hb && (_hb._preFlashColor || _hb.currentColor)) || COLORS.healthy;
@@ -726,7 +730,7 @@ export function heartbeatCapture(vitalsJson) {
     var offscreen = document.createElement('canvas');
     offscreen.width = cardW;
     offscreen.height = cardH;
-    var octx = offscreen.getContext('2d');
+    var octx = /** @type {CanvasRenderingContext2D} */ (offscreen.getContext('2d'));
 
     // Background
     octx.fillStyle = '#0a1929';

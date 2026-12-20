@@ -627,7 +627,12 @@ export function effectiveBlockWallTime(block, nowSec) {
     return 0;
 }
 
-// Create a block segment from block data
+/**
+ * Create a block segment from block data.
+ * @param {any} block
+ * @param {number} xStart
+ * @returns {BlockSegment}
+ */
 export function createBlockSegment(block, xStart) {
     var _hb = getState();
     var points = generatePQRST(block);
@@ -671,7 +676,12 @@ export function createBlockSegment(block, xStart) {
     };
 }
 
-// Create a flatline segment
+/**
+ * Create a flatline segment.
+ * @param {number} xStart
+ * @param {number | null} xEnd
+ * @returns {FlatlineSegment}
+ */
 export function createFlatlineSegment(xStart, xEnd) {
     return {
         type: 'flatline',

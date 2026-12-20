@@ -61,7 +61,7 @@ export function startMomentum(velocity) {
         // setState(null) the captured ref stays truthy, so a stale tick would
         // reschedule forever. getState() goes null on teardown → the loop stops.
         var s = getState();
-        if (!s || Math.abs(s._momentumVel) < 0.5) {
+        if (!s || Math.abs(/** @type {number} */ (s._momentumVel)) < 0.5) {
             if (s) s._momentumId = null;
             checkAutoFollow();
             return;
@@ -71,8 +71,8 @@ export function startMomentum(velocity) {
             : ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
         var dt60 = Math.max(0.25, Math.min(2.5, (nowTs - lastTs) / 16.6667));
         lastTs = nowTs;
-        s.viewOffset -= (s._momentumVel * dt60) / s.zoom;
-        s._momentumVel *= Math.pow(0.92, dt60); // frame-rate-independent friction
+        s.viewOffset -= (/** @type {number} */ (s._momentumVel) * dt60) / s.zoom;
+        s._momentumVel = /** @type {number} */ (s._momentumVel) * Math.pow(0.92, dt60); // frame-rate-independent friction
         s._momentumId = requestAnimationFrame(tick);
     }
     _hb._momentumId = requestAnimationFrame(tick);
@@ -248,7 +248,7 @@ export function syncZoomPopover(_hb) {
     if (!_hb || typeof document === 'undefined') return;
     var pop = document.getElementById('heartbeat-zoom-popover');
     if (!pop || pop.classList.contains('hidden')) return;
-    var slider = document.getElementById('heartbeat-zoom-slider');
+    var slider = /** @type {HTMLInputElement | null} */ (document.getElementById('heartbeat-zoom-slider'));
     if (slider && !_hb._zoomSliderDragging) {
         slider.value = String(zoomToSliderPos(_hb.zoom, _hb.minZoom, _hb.maxZoom));
     }
@@ -348,7 +348,7 @@ function setupZoomControls() {
     bindHoldZoomButton(document.getElementById('heartbeat-btn-zoom-in'), 1);
 
     var trigger = document.getElementById('heartbeat-zoom-label');
-    var pop = document.getElementById('heartbeat-zoom-popover');
+    var pop = /** @type {HTMLElement} */ (document.getElementById('heartbeat-zoom-popover'));
     var cluster = document.getElementById('heartbeat-zoom-cluster');
     if (trigger && pop) {
         listen(trigger, 'click', function(e) {
@@ -363,7 +363,7 @@ function setupZoomControls() {
         });
     }
 
-    var slider = document.getElementById('heartbeat-zoom-slider');
+    var slider = /** @type {HTMLInputElement} */ (document.getElementById('heartbeat-zoom-slider'));
     if (slider) {
         listen(slider, 'input', function() {
             var s = getState();
@@ -398,7 +398,7 @@ function setupZoomControls() {
                     if (raw === 'fit') {
                         handleControlClick('fit');
                     } else {
-                        var target = parseFloat(raw);
+                        var target = parseFloat(/** @type {string} */ (raw));
                         if (isFinite(target) && target > 0) {
                             animateZoomTo(target, (s.width || 0) / 2, 160);
                         }
@@ -451,9 +451,9 @@ export function checkControlHover(mx, my) {
 }
 
 export function listen(target, evt, fn, opts) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     target.addEventListener(evt, fn, opts);
-    _hb._listeners.push({ target: target, evt: evt, fn: fn, opts: opts });
+    /** @type {NonNullable<HeartbeatState['_listeners']>} */ (_hb._listeners).push({ target: target, evt: evt, fn: fn, opts: opts });
 }
 
 // Select and pin a brick on the canvas, notifying the Rust/WASM PinnedTxPanel
@@ -566,7 +566,7 @@ function handleCanvasTap(mx, my) {
 }
 
 export function setupInputHandlers(canvas) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     // Track listeners for cleanup in destroyHeartbeat
     _hb._listeners = [];
 
@@ -584,13 +584,13 @@ export function setupInputHandlers(canvas) {
 
         var action = computeWheelAction(e);
         if (action.kind === 'pan') {
-            _hb.viewOffset += action.dx / _hb.zoom;
+            _hb.viewOffset += /** @type {number} */ (action.dx) / _hb.zoom;
             _hb.autoFollow = false;
             checkAutoFollow();
         } else {
             var rect = canvas.getBoundingClientRect();
             var mx = e.clientX - rect.left;
-            applyZoomAt(_hb, _hb.zoom * action.factor, mx);
+            applyZoomAt(_hb, _hb.zoom * /** @type {number} */ (action.factor), mx);
         }
     }, { passive: false });
 
@@ -614,10 +614,10 @@ export function setupInputHandlers(canvas) {
         if (!_hb || !_hb._gestureActive) return;
         e.preventDefault();
         var scale = typeof e.scale === 'number' && e.scale > 0 ? e.scale : 1;
-        var nextZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb._gestureStartZoom * scale));
+        var nextZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, /** @type {number} */ (_hb._gestureStartZoom) * scale));
         _hb.zoom = nextZoom;
         _hb._pixelGridPitch = 0;
-        _hb.viewOffset = _hb._gestureAnchorVx - _hb._gestureAnchorX / nextZoom;
+        _hb.viewOffset = /** @type {number} */ (_hb._gestureAnchorVx) - /** @type {number} */ (_hb._gestureAnchorX) / nextZoom;
         clampViewOffsetY(_hb);
         if (_hb._focusedBlock) {
             _hb._focusedBlock = null;
@@ -862,7 +862,7 @@ export function setupInputHandlers(canvas) {
             && document.querySelector('[role="dialog"][aria-modal="true"]')) {
             return;
         }
-        var active = typeof document !== 'undefined' ? document.activeElement : null;
+        var active = /** @type {HTMLElement | null} */ (typeof document !== 'undefined' ? document.activeElement : null);
         var activeTag = active && active.tagName ? active.tagName.toUpperCase() : '';
         if (active && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || active.isContentEditable)) {
             return;
@@ -883,7 +883,7 @@ export function setupInputHandlers(canvas) {
         }
         if (e.repeat) return;
         if (k === '/') {
-            var searchEl = typeof document !== 'undefined' ? document.getElementById('heartbeat-tx-search') : null;
+            var searchEl = /** @type {HTMLInputElement | null} */ (typeof document !== 'undefined' ? document.getElementById('heartbeat-tx-search') : null);
             if (searchEl) {
                 e.preventDefault();
                 searchEl.focus();
@@ -979,26 +979,26 @@ export function setupInputHandlers(canvas) {
             // Two-finger gesture = pinch-zoom AND 2D pan in one motion (maps-style).
             var rect = canvas.getBoundingClientRect();
             var dist = touchDistance(e.touches[0], e.touches[1]);
-            if (!(_hb._pinchStartDist > 0) || !(dist > 0)) return;
+            if (!(/** @type {number} */ (_hb._pinchStartDist) > 0) || !(dist > 0)) return;
             var mid = touchMidpoint(e.touches[0], e.touches[1], rect);
-            var scale = dist / _hb._pinchStartDist;
-            var newZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, _hb._pinchStartZoom * scale));
+            var scale = dist / /** @type {number} */ (_hb._pinchStartDist);
+            var newZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, /** @type {number} */ (_hb._pinchStartZoom) * scale));
             _hb.zoom = newZoom;
             _hb._pixelGridPitch = 0;
             _hb._pinchMid = mid;
             // Horizontal: keep the virtual point grabbed at gesture start glued under
             // the CURRENT finger midpoint, so the gesture zooms and pans left/right.
-            _hb.viewOffset = _hb._pinchVx - mid.x / newZoom;
+            _hb.viewOffset = /** @type {number} */ (_hb._pinchVx) - mid.x / newZoom;
             // Vertical: accumulate the midpoint's y travel into viewOffsetY. It's a
             // screen-space offset (not zoom-scaled) to match the baseline convention
             // and the mouse-drag path. Clamp so you can reach the tallest stack only.
-            _hb.viewOffsetY = (_hb.viewOffsetY || 0) + (mid.y - _hb._pinchLastMidY);
+            _hb.viewOffsetY = (_hb.viewOffsetY || 0) + (mid.y - /** @type {number} */ (_hb._pinchLastMidY));
             _hb._pinchLastMidY = mid.y;
             clampViewOffsetY(_hb);
             _hb.autoFollow = false;
         } else if (e.touches.length === 1) {
-            var tdx = Math.abs(e.touches[0].clientX - _hb._touchStartX);
-            var tdy = Math.abs(e.touches[0].clientY - _hb._touchStartY);
+            var tdx = Math.abs(e.touches[0].clientX - /** @type {number} */ (_hb._touchStartX));
+            var tdy = Math.abs(e.touches[0].clientY - /** @type {number} */ (_hb._touchStartY));
             var travel = Math.max(tdx, tdy);
             if (travel > (_hb._touchMaxTravel || 0)) _hb._touchMaxTravel = travel;
             // Decide direction on first significant move (>= 10px Manhattan or >= 8px single-axis)
@@ -1249,9 +1249,10 @@ export function handleControlClick(id) {
         case 'center':
             if (_hb._viewMode === 'history') {
                 // Re-center on the requested historical target block (or window midpoint)
+                /** @type {BlockSegment | null} */
                 var hTarget = null;
                 for (var hti = 0; hti < _hb.timeline.length; hti++) {
-                    if (_hb.timeline[hti]._historyTarget) { hTarget = _hb.timeline[hti]; break; }
+                    if (/** @type {BlockSegment} */ (_hb.timeline[hti])._historyTarget) { hTarget = /** @type {BlockSegment} */ (_hb.timeline[hti]); break; }
                 }
                 if (hTarget) {
                     var hMid = (hTarget.x_start + hTarget.x_end) / 2;

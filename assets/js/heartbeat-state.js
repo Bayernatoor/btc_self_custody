@@ -22,6 +22,9 @@ export var RHYTHM_STRIP_BLOCKS = 144;  // blocks in 24hr strip
 export var MAX_BLIPS_PER_SEGMENT = 5000; // prune threshold (off-screen only)
 
 // ── Shared state ──────────────────────────────────────────
+/** @type {HeartbeatState | null} */
 let _hb = null;
+/** @returns {HeartbeatState | null} */
 export function getState() { return _hb; }
+/** @param {HeartbeatState | null} val */
 export function setState(val) { _hb = val; }

@@ -205,6 +205,7 @@ export function drawTooltip(ctx, seg, canvasX, canvasY, baseline) {
     var lm = lmMap && seg.height != null ? lmMap[String(seg.height)] : null;
     var heightLabel = seg.height != null ? seg.height.toLocaleString() : '?';
 
+    /** @type {TooltipLine[]} */
     var lines = [
         { text: 'Block #' + heightLabel, color: '#ffffff', bold: true }
     ];
@@ -252,7 +253,8 @@ export function drawPendingBlockTooltip(ctx, seg, canvasX, canvasY) {
 
 // Blip tooltip: shows fee rate and tx info for a single blip/brick
 export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
+    /** @type {TooltipLine[]} */
     var lines = [];
     if (blip.txid) {
         lines.push({ text: 'TX: ' + blip.txid.substring(0, 16) + '...', color: '#ffffff', bold: true });
@@ -349,6 +351,7 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
         if (sameDay) {
             lines.push('First seen: ' + d.toLocaleTimeString());
         } else {
+            /** @type {Intl.DateTimeFormatOptions} */
             var dateOpts = d.getFullYear() === nowD.getFullYear()
                 ? { month: 'short', day: 'numeric' }
                 : { month: 'short', day: 'numeric', year: 'numeric' };
@@ -479,7 +482,7 @@ export function drawFlatlineTooltip(ctx, info, canvasX, baseline) {
 
 // ── Control bar (bottom center) ──────────────────────────────
 export function drawControlBar(ctx, w, h) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     // Filter buttons: hide 'live' when already auto-following
     var btns = [];
     for (var fi = 0; fi < CTRL_BTNS.length; fi++) {
@@ -1047,7 +1050,7 @@ export function drawFrame(frameTime) {
         now = Date.now() / 1000;  // recovery reset lastFrameTime to ~now
     }
 
-    var ctx = _hb.ctx;
+    var ctx = /** @type {CanvasRenderingContext2D} */ (_hb.ctx);
     var w = _hb.width;
     var h = _hb.height;
     var baseline = (h < 350 ? h * 0.78 : h * 0.55) + (_hb.viewOffsetY || 0);
@@ -1505,7 +1508,7 @@ export function drawFrame(frameTime) {
 
 // Draw disconnection overlay with animated mining indicator
 export function drawDisconnectedOverlay(ctx, w, h, nowSec) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     // Semi-transparent dark overlay
     ctx.fillStyle = 'rgba(13, 33, 55, 0.55)';
     ctx.fillRect(0, 0, w, h);
@@ -1568,7 +1571,7 @@ export function drawDisconnectedOverlay(ctx, w, h, nowSec) {
 
 // Draw a single block waveform segment
 export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, now, lowDetail, skipGlow) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     var pts = seg.points;
     var color = seg.color || fallbackColor;
     var isHovered = (_hb && _hb.hoveredBlock === seg);
@@ -1732,7 +1735,7 @@ export function drawBlockSegment(ctx, seg, viewLeft, baseline, fallbackColor, no
 // it blends seamlessly into the live baseline; only on a genuinely slow block (>= 2s)
 // does it show a subtle pulsing ring on the baseline and quiet "Pending block" label.
 export function drawPendingBlockSegment(ctx, seg, baseline, nowSec) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     var cx1 = virtualToCanvas(seg.x_start);
     var cx2 = virtualToCanvas(seg.x_end);
     var slotW = Math.max(2, cx2 - cx1);
@@ -2284,7 +2287,7 @@ function getColumnLodSummary(col) {
 // pixel, preserves vertical fee-band color strata & notables, and flushes all bars
 // via the zero-GC pooled Float32Array color batcher (~14 draw calls total).
 export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     var rf = seg._revealFade !== undefined ? seg._revealFade : 1;
     var viewOffset = _hb.viewOffset;
     var colW = Math.max(1.0, 5 * zoom + 0.35);
@@ -2480,9 +2483,9 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     var fcx = (fvx - viewOffset) * zoom;
                     var fsy = fb.stackY || 0;
                     var fbh = Math.max(3.0, fb.brickH || fb.height || 6);
-                    var fColor = (ftxid === linObjLod.pinned)
+                    var fColor = (ftxid === /** @type {PinnedLineage} */ (linObjLod).pinned)
                         ? 'rgba(247, 147, 26, '
-                        : (linObjLod.descendants && linObjLod.descendants.has(ftxid) ? 'rgba(52, 179, 122, ' : 'rgba(59, 150, 200, ');
+                        : (/** @type {PinnedLineage} */ (linObjLod).descendants && /** @type {PinnedLineage} */ (linObjLod).descendants.has(ftxid) ? 'rgba(52, 179, 122, ' : 'rgba(59, 150, 200, ');
                     pushColorRect(_poolNotable, fColor, fcx - Math.max(colW, 2.0) * 0.5, baseline - fsy - fbh, Math.max(colW, 2.0), fbh);
                 });
             }
@@ -2922,7 +2925,7 @@ function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline,
 
 // Draw a flatline segment (with optional blips)
 export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, baseline, color, isLive, nowSec, waitSec, skipGlow) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     // Clamp to visible range
     var drawStart = Math.max(seg.x_start, viewLeft);
     var drawEnd = Math.min(segEnd, viewRight);
@@ -3620,7 +3623,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                 var offscreen = [];
                 var onscreen = [];
                 for (var pi = 0; pi < seg.blips.length; pi++) {
-                    var bx = seg.blips[pi].gridX || seg.blips[pi].x;
+                    var bx = /** @type {number} */ (seg.blips[pi].gridX || seg.blips[pi].x);
                     if (bx < viewLeft) {
                         offscreen.push(seg.blips[pi]);
                     } else {

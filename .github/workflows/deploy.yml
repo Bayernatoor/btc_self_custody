@@ -47,7 +47,7 @@ jobs:
           cache: npm
 
       - name: Install Node dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Run tests
         run: cargo test --features ssr
@@ -55,6 +55,7 @@ jobs:
       # cargo test cannot see JS modules, Heartbeat carry logic, or XSS escaping.
       - name: JS module & Heartbeat tests
         run: |
+          npm run typecheck:heartbeat
           node scripts/probe-js-modules.mjs
           node scripts/test-heartbeat-carry.mjs
           node scripts/test-heartbeat-feed-escaping.mjs

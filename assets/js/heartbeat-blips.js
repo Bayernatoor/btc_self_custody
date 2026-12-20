@@ -18,7 +18,11 @@ function findFirstSegIndexAtX(tl, vx, virtualX) {
     return lo;
 }
 
-// ── Hit testing: find block segment under a virtual x position ──
+/**
+ * Hit testing: find block segment under a virtual x position.
+ * @param {number} vx
+ * @returns {BlockSegment | null}
+ */
 export function blockAtVirtualX(vx) {
     var _hb = getState();
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
@@ -34,13 +38,20 @@ export function blockAtVirtualX(vx) {
     return null;
 }
 
-// 2D block hit test: requires cursor Y to sit within the block's rendered
-// PQRST spike envelope or its #height label below the baseline so clicking
-// empty sky or empty space far below the timeline does not trigger a tooltip.
+/**
+ * 2D block hit test: requires cursor Y to sit within the block's rendered
+ * PQRST spike envelope or its #height label below the baseline so clicking
+ * empty sky or empty space far below the timeline does not trigger a tooltip.
+ * @param {number} vx
+ * @param {number} cy
+ * @param {number} baseline
+ * @param {number=} padPx
+ * @returns {BlockSegment | null}
+ */
 export function blockAtCanvasXY(vx, cy, baseline, padPx) {
     var seg = blockAtVirtualX(vx);
     if (!seg) return null;
-    var pad = padPx > 0 ? padPx : 0;
+    var pad = /** @type {number} */ (padPx) > 0 ? /** @type {number} */ (padPx) : 0;
     var minY = -24;
     var maxY = 16;
     if (seg.points && seg.points.length > 0) {
@@ -57,7 +68,11 @@ export function blockAtCanvasXY(vx, cy, baseline, padPx) {
     return (cy >= topBound && cy <= bottomBound) ? seg : null;
 }
 
-// Hit testing: find pending_block segment under a virtual x position
+/**
+ * Hit testing: find pending_block segment under a virtual x position.
+ * @param {number} vx
+ * @returns {PendingBlockSegment | null}
+ */
 export function pendingBlockAtVirtualX(vx) {
     var _hb = getState();
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
@@ -73,7 +88,11 @@ export function pendingBlockAtVirtualX(vx) {
     return null;
 }
 
-// Find flatline segment under a virtual x position, with context
+/**
+ * Find flatline segment under a virtual x position, with context.
+ * @param {number} vx
+ * @returns {FlatlineHoverContext | null}
+ */
 export function flatlineAtVirtualX(vx) {
     var _hb = getState();
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
@@ -101,21 +120,34 @@ export function flatlineAtVirtualX(vx) {
     return null;
 }
 
-// Convert canvas pixel x to virtual x (zoom-aware)
+/**
+ * Convert canvas pixel x to virtual x (zoom-aware).
+ * @param {number} canvasX
+ * @returns {number}
+ */
 export function canvasToVirtual(canvasX) {
     var _hb = getState();
     if (!_hb) return 0;
     return _hb.viewOffset + canvasX / _hb.zoom;
 }
 
-// Convert virtual x to canvas pixel x (zoom-aware)
+/**
+ * Convert virtual x to canvas pixel x (zoom-aware).
+ * @param {number} vx
+ * @returns {number}
+ */
 export function virtualToCanvas(vx) {
     var _hb = getState();
     if (!_hb) return 0;
     return (vx - _hb.viewOffset) * _hb.zoom;
 }
 
-// Find nearest blip within hitRadius virtual pixels
+/**
+ * Find nearest blip within hitRadius virtual pixels.
+ * @param {number} vx
+ * @param {number} hitRadius
+ * @returns {Blip | null}
+ */
 export function blipAtVirtualX(vx, hitRadius) {
     var _hb = getState();
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
@@ -163,15 +195,22 @@ export function blipAtVirtualX(vx, hitRadius) {
     return best;
 }
 
-// 2D hit test: find which brick the cursor is inside (canvas coords).
-// Optional `padPx` adds a tight pixel tolerance around each brick's actual
-// bounding box for lower-zoom hover or finger taps without ever matching
-// empty sky above a stack.
+/**
+ * 2D hit test: find which brick the cursor is inside (canvas coords).
+ * Optional `padPx` adds a tight pixel tolerance around each brick's actual
+ * bounding box for lower-zoom hover or finger taps without ever matching
+ * empty sky above a stack.
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} baseline
+ * @param {number=} padPx
+ * @returns {Blip | null}
+ */
 export function blipAtCanvasXY(cx, cy, baseline, padPx) {
     var _hb = getState();
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return null;
     var zoom = _hb.zoom;
-    var pad = padPx > 0 ? padPx : 0;
+    var pad = /** @type {number} */ (padPx) > 0 ? /** @type {number} */ (padPx) : 0;
     var heightScale = brickHeightScale(zoom);
     var viewLeft = _hb.viewOffset;
     var viewRight = _hb.viewOffset + _hb.width / zoom;

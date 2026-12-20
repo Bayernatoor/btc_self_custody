@@ -1419,7 +1419,7 @@ function syncBlocksFromSnapshot(_hb, payload, isResync, skipPendingReserve) {
 }
 
 export function hbV2InstallSnapshot(payloadJson, isResync) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     if (!_hb) return;
 
     var payload;
@@ -1821,6 +1821,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     // bucket 0 (left of pending[0]), buckets 1..N-1 (between pending[k-1] and pending[k]),
     // and bucket N (right of pending[N-1]).
     var sortedPending = [];
+    /** @type {any[][]} */
     var postPendingBuckets = [];
     if (deferPendingForInitial) {
         for (var epo = 0; epo < payload.pending_blocks.length; epo++) {
@@ -2011,7 +2012,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         usableCols: usableCols,
         stagedStartGx: startGridX,
         endX: snapshotEndX,
-        flushAll: null
+        flushAll: /** @type {(() => void) | null} */ (null)
     };
     _hb._pendingSnapshot = snapRec;
 
@@ -3647,7 +3648,7 @@ window._hbFakeBlock = function(txCount) {
     if (!_hb) return;
     var h = 0;
     for (var i = _hb.timeline.length - 1; i >= 0; i--) {
-        if (_hb.timeline[i].type === 'block') { h = _hb.timeline[i].height; break; }
+        if (_hb.timeline[i].type === 'block') { h = /** @type {BlockSegment} */ (_hb.timeline[i]).height; break; }
     }
     var tc = txCount || 3000;
     processLiveBlock({
@@ -3764,7 +3765,7 @@ function setupBlockReveal(_hb, pr) {
 // so returning from another tab fills the elapsed stretch naturally instead of
 // stacking a skyscraper needle in a single frozen column.
 export function drainHiddenTxsAcrossGap(gapStart, gapEnd, windowStartSec, windowEndSec) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     if (!_hb) return;
     var liveSeg = getLiveFlatline(_hb);
     if (!liveSeg) return;
@@ -3945,7 +3946,7 @@ export function flushTxBatch(nowMsOverride) {
             return;
         }
         revealTrickle = !!(_hb._reveal && _hb._reveal.phase === 'return')
-            || (_hb._postRevealTrickleUntil > 0 && nowSec < _hb._postRevealTrickleUntil);
+            || (/** @type {number} */ (_hb._postRevealTrickleUntil) > 0 && nowSec < /** @type {number} */ (_hb._postRevealTrickleUntil));
     }
 
     // virtualX is advanced ONLY by drawFrame (single smooth 60fps clock).
@@ -3968,7 +3969,7 @@ export function flushTxBatch(nowMsOverride) {
     // bricks queued in `_txBatchQueue` so `computeLiveAdvanceRate` smoothly opens
     // `headGridX + 5`; only sustained floods (>=160 queued outside narrow/reveal
     // windows) advance strictly rightward column-by-column.
-    var isLiveRaf = nowMsOverride === undefined && !(_hb._lastRawFrameDt > 0.35);
+    var isLiveRaf = nowMsOverride === undefined && !(/** @type {number} */ (_hb._lastRawFrameDt) > 0.35);
     var isLiveFloodExtend = false;
     var maxDrain = Infinity;
     if (isLiveRaf) {
@@ -4020,11 +4021,11 @@ export function flushTxBatch(nowMsOverride) {
     var burstFactor = Math.min(batch.length / 20, 4);
     var spread = Math.min(flatlineWidth * 0.6, visibleVirtW * 0.35, 35 + burstFactor * 80);
 
-    if (_hb._backlogSpreadPx > 0) {
+    if (/** @type {number} */ (_hb._backlogSpreadPx) > 0) {
         var BACKLOG_SPREAD_SECS = 2.5;
         var bsElapsed = nowSec - (_hb._backlogSpreadStart || 0);
         if (bsElapsed < BACKLOG_SPREAD_SECS) {
-            var bsWide = Math.min(_hb._backlogSpreadPx * (1 - bsElapsed / BACKLOG_SPREAD_SECS), flatlineWidth);
+            var bsWide = Math.min(/** @type {number} */ (_hb._backlogSpreadPx) * (1 - bsElapsed / BACKLOG_SPREAD_SECS), flatlineWidth);
             if (bsWide > spread) spread = bsWide;
         } else {
             _hb._backlogSpreadPx = 0;
@@ -4036,7 +4037,7 @@ export function flushTxBatch(nowMsOverride) {
     // (occluded/screen-off overnight window) or on massive wake dumps (>80 txs
     // in a single flush), preventing 500px+ overnight skyscrapers.
     var isMassiveWakeDump = batch.length > 200;
-    var isThrottledOrMegaFlush = (_hb._lastRawFrameDt > 0.35) || batch.length >= 80;
+    var isThrottledOrMegaFlush = (/** @type {number} */ (_hb._lastRawFrameDt) > 0.35) || batch.length >= 80;
     var allowFlushExtend = isMassiveWakeDump || isThrottledOrMegaFlush;
     if (isMassiveWakeDump) {
         var neededBatchSpan = Math.ceil(batch.length / 8) * 5;
@@ -4482,7 +4483,7 @@ window._notableFeed = function(tx, opts) {
 
     // Cap entries
     while (list.children.length > MAX_WHALE_ENTRIES) {
-        var removed = list.lastChild;
+        var removed = /** @type {HTMLElement} */ (list.lastChild);
         if (removed && removed.dataset && removed.dataset.txid) {
             window._seenNotableTxids.delete(removed.dataset.txid);
         }
@@ -4521,7 +4522,7 @@ window._filterNotable = function(filter) {
     // Update button styles: active uses type-colored background at 20% opacity
     var btns = document.querySelectorAll('[id^="whale-filter-"]');
     for (var bi = 0; bi < btns.length; bi++) {
-        var btnEl = btns[bi];
+        var btnEl = /** @type {HTMLElement} */ (btns[bi]);
         var btnFilter = btnEl.id.replace('whale-filter-', '');
         var rgb = _filterColors[btnFilter] || '255,255,255';
         if (btnFilter === filter) {
@@ -4536,7 +4537,7 @@ window._filterNotable = function(filter) {
     }
 
     // Show/hide rows
-    var rows = list.children;
+    var rows = /** @type {HTMLCollectionOf<HTMLElement>} */ (list.children);
     for (var i = 0; i < rows.length; i++) {
         var rowType = rows[i].dataset.type;
         if (!rowType) continue;

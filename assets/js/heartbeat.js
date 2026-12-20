@@ -32,10 +32,10 @@ var HEARTBEAT_STALL_SECS = 90;
 // ── Public API ─────────────────────────────────────────────
 
 window.initHeartbeat = function(canvasId) {
-    if (getState()) window.destroyHeartbeat();
+    if (getState()) /** @type {() => void} */ (window.destroyHeartbeat)();
     if (window._seenNotableTxids) window._seenNotableTxids.clear();
 
-    var canvas = document.getElementById(canvasId);
+    var canvas = /** @type {HTMLCanvasElement} */ (document.getElementById(canvasId));
     if (!canvas) return;
 
     var container = canvas.parentElement;
@@ -58,7 +58,7 @@ window.initHeartbeat = function(canvasId) {
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
 
-    var ctx = canvas.getContext('2d');
+    var ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
     ctx.scale(dpr, dpr);
 
     var w = rect.width;
@@ -182,7 +182,7 @@ window.initHeartbeat = function(canvasId) {
         recentBlocks: []
     });
 
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
 
     // Start with a live flatline at position 0
     _hb.timeline.push(createFlatlineSegment(0, null));
@@ -307,7 +307,7 @@ window.initHeartbeat = function(canvasId) {
                 s.viewOffset = s.virtualX - (s.width * headFrac) / s.zoom;
             }
         });
-        _hb.resizeObs.observe(container);
+        _hb.resizeObs.observe(/** @type {Element} */ (container));
     }
 
     // Start animation loop
@@ -315,6 +315,7 @@ window.initHeartbeat = function(canvasId) {
 
     // Sync HTML control button states only when values actually change (avoids
     // ~360 DOM lookups and style writes/sec at 60 FPS on mobile and desktop).
+    /** @type {{ zoomText: string | null, paused: boolean | null, autoFollow: boolean | null }} */
     var _ctrlCache = { zoomText: null, paused: null, autoFollow: null };
     _hb._syncControls = function() {
         var s = getState();
@@ -367,11 +368,16 @@ window.initHeartbeat = function(canvasId) {
     };
 };
 
-// Harvest active bricks from `closingSeg` (plus any unplaced items queued in
-// `_pendingCarry` or `_pendingSnapshot` for `closingSeg`), partitioning strictly
-// by exact confirmed txids (`_exactConfirmedByHash.get(b.hash)`).
+/**
+ * Harvest active bricks from `closingSeg` (plus any unplaced items queued in
+ * `_pendingCarry` or `_pendingSnapshot` for `closingSeg`), partitioning strictly
+ * by exact confirmed txids (`_exactConfirmedByHash.get(b.hash)`).
+ * @returns {HarvestResult}
+ */
 function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLive, revealPending) {
+    /** @type {Blip[]} */
     var carriedLeftovers = [];
+    /** @type {Blip[] | null} */
     var revealConfirmed = revealPending ? [] : null;
     var maxPartsPerBlip = 2;
 
@@ -422,7 +428,7 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
             }
             blp._pendingInclusionHash = null;
             if (revealPending) {
-                revealConfirmed.push(blp);
+                /** @type {Blip[]} */ (revealConfirmed).push(blp);
                 kept.push(blp);
                 continue;
             }
@@ -632,7 +638,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
             var pendingIdx = -1;
             if (!isReplay && b.hash) {
                 for (var pti = _hb.timeline.length - 1; pti >= 0; pti--) {
-                    if (_hb.timeline[pti].type === 'pending_block' && _hb.timeline[pti].hash === b.hash) {
+                    if (_hb.timeline[pti].type === 'pending_block' && /** @type {PendingBlockSegment} */ (_hb.timeline[pti]).hash === b.hash) {
                         pendingIdx = pti;
                         break;
                     }
@@ -671,20 +677,22 @@ window.pushHeartbeatBlocks = function(json, replay) {
 
             var blockSeg;
             var blockIdx = -1;
+            /** @type {FlatlineSegment | null} */
             var closingSeg = null;
             var targetLiveSeg = null;
             var absorbX = _hb.virtualX;
+            /** @type {HarvestResult} */
             var harvestRes = { carriedLeftovers: [], revealConfirmed: revealPending ? [] : null, maxPartsPerBlip: 2, postClearedCount: 0 };
 
             if (pendingIdx >= 0) {
                 // ── Path A: Replace reserved pending_block slot in place ──
-                var pendingSeg = _hb.timeline[pendingIdx];
+                var pendingSeg = /** @type {PendingBlockSegment} */ (_hb.timeline[pendingIdx]);
                 if (_hb.hoveredPendingBlock === pendingSeg) _hb.hoveredPendingBlock = null;
                 closingSeg = (pendingIdx > 0 && _hb.timeline[pendingIdx - 1].type === 'flatline')
-                    ? _hb.timeline[pendingIdx - 1]
+                    ? /** @type {FlatlineSegment} */ (_hb.timeline[pendingIdx - 1])
                     : null;
                 var postFlatline = (pendingIdx + 1 < _hb.timeline.length && _hb.timeline[pendingIdx + 1].type === 'flatline')
-                    ? _hb.timeline[pendingIdx + 1]
+                    ? /** @type {FlatlineSegment} */ (_hb.timeline[pendingIdx + 1])
                     : null;
 
                 if (closingSeg) {
@@ -784,8 +792,8 @@ window.pushHeartbeatBlocks = function(json, replay) {
                 }
 
                 if (insertBeforeIdx > 0 && _hb.timeline[insertBeforeIdx - 1].type === 'flatline') {
-                    var gapFlat = _hb.timeline[insertBeforeIdx - 1];
-                    var nextConfirmed = _hb.timeline[insertBeforeIdx];
+                    var gapFlat = /** @type {FlatlineSegment} */ (_hb.timeline[insertBeforeIdx - 1]);
+                    var nextConfirmed = /** @type {BlockSegment} */ (_hb.timeline[insertBeforeIdx]);
                     var oldNextStart = nextConfirmed.x_start;
 
                     // Re-resolve rawInter strictly against the block immediately before gapFlat.
@@ -816,7 +824,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                     afterFlat.color = flatColorForInter(afterInter);
                     afterFlat._compressed = true;
 
-                    var shiftDelta = afterFlat.x_end - oldNextStart;
+                    var shiftDelta = /** @type {number} */ (afterFlat.x_end) - oldNextStart;
                     _hb.timeline.splice(insertBeforeIdx, 0, blockSeg, afterFlat);
                     blockIdx = insertBeforeIdx;
 
@@ -837,7 +845,7 @@ window.pushHeartbeatBlocks = function(json, replay) {
                     harvestLive = false;
                     revealPending = false;
                 } else {
-                    closingSeg = _hb.timeline[_hb.timeline.length - 1];
+                    closingSeg = /** @type {FlatlineSegment | null} */ (_hb.timeline[_hb.timeline.length - 1]);
                     if (closingSeg && closingSeg.type === 'flatline' && closingSeg.x_end === null) {
                         if (isReplay) {
                             closingSeg.x_end = closingSeg.x_start + historyFlatlineWidth(rawInter);
@@ -1061,7 +1069,7 @@ function pruneTimeline() {
 // mempool segment with a staggered drop-in. Density mirrors live/history: ~10
 // bricks per 5px column, skip a column once it hits the 35%-height cap.
 function placeCarriedLeftovers(leftovers, staggerSecs) {
-    var _hb = getState();
+    var _hb = /** @type {HeartbeatState} */ (getState());
     if (!_hb || !leftovers || leftovers.length === 0) return;
     var seg = _hb.timeline[_hb.timeline.length - 1];
     if (!seg || seg.type !== 'flatline' || seg.x_end !== null) return;
@@ -1211,7 +1219,7 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
     var i = 0;
     var placed = 0;
     var lastPlacedCol = 0;
-    var carryRec = { seg: seg, items: plannedCarry, nextIdx: 0, flushAll: null };
+    var carryRec = { seg: seg, items: plannedCarry, nextIdx: 0, flushAll: /** @type {(() => void) | null} */ (null) };
     _hb._pendingCarry = carryRec;
     _hb._pendingCarryByTxid = pendingCarryByTxid;
     var placeChunk = function(drainAll) {
@@ -1524,7 +1532,7 @@ function _hbBeforeUnload() {
 function replayQueuedBlock(qb) {
     var _hb = getState();
     if (_hb) _hb._harvestLive = true;
-    window.pushHeartbeatBlocks(JSON.stringify([{
+    /** @type {(blocksJson: string, isReplay?: boolean) => void} */ (window.pushHeartbeatBlocks)(JSON.stringify([{
         hash: qb.hash || null,
         height: qb.height,
         timestamp: qb.timestamp || Math.floor(Date.now() / 1000),
@@ -1549,7 +1557,7 @@ function catchUpBlocks(queued, extraPreBlockTxs) {
 
     var maxH = 0;
     for (var hi = _hb.timeline.length - 1; hi >= 0; hi--) {
-        if (_hb.timeline[hi].type === 'block') { maxH = _hb.timeline[hi].height; break; }
+        if (_hb.timeline[hi].type === 'block') { maxH = /** @type {BlockSegment} */ (_hb.timeline[hi]).height; break; }
     }
 
     // Deduplicate by height keeping only the last queued entry per height so a
@@ -1575,7 +1583,7 @@ function catchUpBlocks(queued, extraPreBlockTxs) {
                 var hasPendingSlot = false;
                 if (qb.hash && _hb.timeline) {
                     for (var psi = _hb.timeline.length - 1; psi >= 0; psi--) {
-                        if (_hb.timeline[psi].type === 'pending_block' && _hb.timeline[psi].hash === qb.hash) {
+                        if (_hb.timeline[psi].type === 'pending_block' && /** @type {PendingBlockSegment} */ (_hb.timeline[psi]).hash === qb.hash) {
                             hasPendingSlot = true;
                             break;
                         }
@@ -1705,7 +1713,7 @@ function _recoverTimelineInner(_hb, gapSecs) {
     // Check whether any queued block is actually newer than our current timeline tip.
     var maxH = 0;
     for (var hi = _hb.timeline.length - 1; hi >= 0; hi--) {
-        if (_hb.timeline[hi].type === 'block') { maxH = _hb.timeline[hi].height; break; }
+        if (_hb.timeline[hi].type === 'block') { maxH = /** @type {BlockSegment} */ (_hb.timeline[hi]).height; break; }
     }
     var newQueued = queuedBlocks.filter(function(b) { return b && b.height && b.height > maxH; });
 
@@ -2353,7 +2361,7 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
         flat.inter_block_seconds = rawInter;
         flat.color = rawInter === null ? UNKNOWN_INTERVAL_COLOR : waitColor(Math.max(0, rawInter));
         histTimeline.push(flat);
-        hx = flat.x_end;
+        hx = /** @type {number} */ (flat.x_end);
 
         var blkCopy = Object.assign({}, blk, { inter_block_seconds: rawInter });
         var bSeg = createBlockSegment(blkCopy, hx);
@@ -2399,7 +2407,7 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
     _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
     var focusSeg = targetSeg || histTimeline[Math.floor(histTimeline.length / 2)];
     if (focusSeg) {
-        var mid = (focusSeg.x_start + focusSeg.x_end) / 2;
+        var mid = (focusSeg.x_start + /** @type {number} */ (focusSeg.x_end)) / 2;
         _hb.viewOffset = mid - ((_hb.width || 800) * 0.5) / _hb.zoom;
     } else {
         _hb.viewOffset = 0;
@@ -2499,7 +2507,7 @@ function _hbVisibilityChange() {
         _hb._hiddenSince = Date.now() / 1000;
         return;
     }
-    var gapSecs = _hb._hiddenSince > 0 ? (Date.now() / 1000 - _hb._hiddenSince) : 0;
+    var gapSecs = /** @type {number} */ (_hb._hiddenSince) > 0 ? (Date.now() / 1000 - /** @type {number} */ (_hb._hiddenSince)) : 0;
     _hb._hiddenSince = 0;
     recoverTimeline(gapSecs);
 }
@@ -2551,7 +2559,7 @@ window.hbV2StepSpotlight = function(dir) {
 window.hbV2SetSpotlightBand = function(band) {
     var _hb = getState();
     var mask = (typeof band === 'number' && band >= 0 && band <= 8) ? (1 << band) : 0;
-    window.hbV2SetSpotlightFilter(
+    /** @type {(bandMask: number, xrayMask?: number, nextBlockOnly?: boolean) => void} */ (window.hbV2SetSpotlightFilter)(
         mask,
         _hb ? (_hb._spotlightXray || 0) : 0,
         _hb ? !!_hb._spotlightNextBlock : false
@@ -2595,8 +2603,8 @@ window.getHeartbeatConnectionState = function() {
     var _hb = getState();
     if (!_hb) return 'live';
     var conn = _hb._v2ConnState || 'live';
-    if (conn === 'live' && _hb._lastSseEventTs > 0 &&
-        (Date.now() / 1000 - _hb._lastSseEventTs) > HEARTBEAT_STALL_SECS) {
+    if (conn === 'live' && /** @type {number} */ (_hb._lastSseEventTs) > 0 &&
+        (Date.now() / 1000 - /** @type {number} */ (_hb._lastSseEventTs)) > HEARTBEAT_STALL_SECS) {
         return 'stale';
     }
     return conn;

@@ -60,6 +60,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+      - name: Install Node devDependencies (no install scripts)
+        run: npm ci --ignore-scripts
+      - name: Typecheck Heartbeat JS (JSDoc + tsc --noEmit)
+        run: npm run typecheck:heartbeat
       - name: Probe JS modules
         run: node scripts/probe-js-modules.mjs
       - name: Heartbeat carry & soak suite

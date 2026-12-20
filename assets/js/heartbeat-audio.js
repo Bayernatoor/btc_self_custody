@@ -211,7 +211,7 @@ export function unlockAudioOnGesture() {
         _detachUnlockFn = null;
         for (var i = 0; i < events.length; i++) {
             try {
-                window.removeEventListener(events[i], onGesture, { passive: true });
+                window.removeEventListener(events[i], onGesture, /** @type {EventListenerOptions} */ (/** @type {unknown} */ ({ passive: true })));
             } catch (e) {
                 try { window.removeEventListener(events[i], onGesture, false); } catch (e2) {}
             }

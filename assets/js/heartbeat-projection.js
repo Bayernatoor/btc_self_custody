@@ -23,6 +23,8 @@ var SAFE_VSIZE_MAX = 1000000;
 
 /**
  * Compact 16-char (64-bit) suffix key matching Rust `block_projection::exception_key`.
+ * @param {string} txid
+ * @returns {string}
  */
 export function exceptionKey(txid) {
     if (typeof txid !== 'string') return '';
@@ -32,6 +34,8 @@ export function exceptionKey(txid) {
 /**
  * Return (and cache on `blip._nbKey`) the 16-char suffix key for a blip so
  * 60fps spotlight classification never allocates `txid.slice(-16)` repeatedly.
+ * @param {Blip | null | undefined} blip
+ * @returns {string}
  */
 export function getBlipNbKey(blip) {
     if (!blip || typeof blip.txid !== 'string' || blip.txid.length === 0) return '';
@@ -58,6 +62,8 @@ function buildKeySet(list) {
 /**
  * Compile a raw JSON `NextBlockProjection` payload into an O(1) indexed object
  * with pre-built `Set`s and pre-converted `BigInt` cutoff terms.
+ * @param {NextBlockProjectionRaw | null | undefined} raw
+ * @returns {NextBlockProjectionIndex | null}
  */
 export function buildNextBlockIndex(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -161,6 +167,10 @@ function smoothstep01(t) {
  * the cutoff or exception sets while the Next Block spotlight is active,
  * records a short-lived transition so evicted/promoted bricks fade smoothly
  * instead of snapping off in a single frame.
+ * @param {HeartbeatState | null | undefined} _hb
+ * @param {NextBlockProjectionRaw | null | undefined} raw
+ * @param {{ animate?: boolean, nowSec?: number }=} opts
+ * @returns {NextBlockProjectionIndex | null}
  */
 export function installNextBlockProjection(_hb, raw, opts) {
     if (!_hb) return null;
@@ -216,6 +226,9 @@ export function installNextBlockProjection(_hb, raw, opts) {
  * Return per-frame smoothstep transition state for active Next-Block spotlight
  * fades, or `null` when idle/expired (auto-pruning expired entries with zero
  * per-frame allocations via a reusable frame object on `_hb`).
+ * @param {HeartbeatState | null | undefined} _hb
+ * @param {number} nowSec
+ * @returns {NextBlockTransitionFrame | null}
  */
 export function getActiveNextBlockTransition(_hb, nowSec) {
     if (!_hb || !_hb._nextBlockTransitions || _hb._nextBlockTransitions.length === 0) return null;
@@ -289,6 +302,10 @@ export function evalNextBlockFadeAlpha(fromTier, toTier, ease, dimAlpha, midAlph
     return fromA + (toA - fromA) * ease;
 }
 
+/**
+ * @param {HeartbeatState | null | undefined} _hb
+ * @returns {NextBlockProjectionIndex | null}
+ */
 export function getNextBlockProjection(_hb) {
     return (_hb && _hb._nextBlockProjection) ? _hb._nextBlockProjection : null;
 }
@@ -298,6 +315,10 @@ export function getNextBlockProjection(_hb) {
  * returning `-1`, `0`, or `1`. Mirrors Rust `compare_fee_rate` (u128) 1:1.
  * Uses zero-alloc safe IEEE-754 integers for normal mainnet values and falls
  * back to `BigInt` for extreme values above `8e9` sats or `1e6` vB.
+ * @param {number} fee
+ * @param {number} vsize
+ * @param {NextBlockProjectionIndex} proj
+ * @returns {-1 | 0 | 1}
  */
 export function compareFeeRateExact(fee, vsize, proj) {
     var f = Math.trunc(fee);
@@ -323,6 +344,9 @@ export function compareFeeRateExact(fee, vsize, proj) {
  *   - `'later_blocked'`    : solo rate > cutoff, held out by lower-fee ancestor
  *   - `'later'`            : below projected Block 1 cutoff
  *   - `'pending'`          : projection unavailable or tx fee/vsize unenriched
+ * @param {Blip | null | undefined} blip
+ * @param {NextBlockProjectionIndex | null | undefined} proj
+ * @returns {NextBlockClassification}
  */
 export function classifyBlipNextBlock(blip, proj) {
     if (!proj || !blip) return 'pending';
@@ -357,6 +381,9 @@ export function classifyBlipNextBlock(blip, proj) {
 /**
  * True when `blip` should be highlighted under the `Next Block` spotlight
  * filter (solid `likely_in`, `likely_in_cpfp`, and honest `contested_floor`).
+ * @param {Blip | null | undefined} blip
+ * @param {NextBlockProjectionIndex | null | undefined} proj
+ * @returns {boolean}
  */
 export function blipMatchesNextBlock(blip, proj) {
     var st = classifyBlipNextBlock(blip, proj);
@@ -374,6 +401,9 @@ function formatCutoffShort(proj) {
 /**
  * Build a styled canvas hover tooltip line describing `blip`'s projected
  * Block-1 status, or `null` when pending / unavailable.
+ * @param {Blip | null | undefined} blip
+ * @param {NextBlockProjectionIndex | null | undefined} proj
+ * @returns {TooltipLineObject | null}
  */
 export function formatNextBlockTooltipLine(blip, proj) {
     var st = classifyBlipNextBlock(blip, proj);
@@ -394,7 +424,7 @@ export function formatNextBlockTooltipLine(blip, proj) {
     }
     if (st === 'later') {
         var key = blip && blip.txid ? getBlipNbKey(blip) : '';
-        if (key && proj.excludedTail.size > 0 && proj.excludedTail.has(key)) {
+        if (key && /** @type {NextBlockProjectionIndex} */ (proj).excludedTail.size > 0 && /** @type {NextBlockProjectionIndex} */ (proj).excludedTail.has(key)) {
             return {
                 text: 'Next Block \u00b7 Later block (too large for remaining space)',
                 color: '#cbd5e1'
