@@ -700,6 +700,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 1,
         unenriched_count: 0,
         next_block_status: None,
+        projected_block: None,
     });
     assert_eq!(p, "~Next block");
     assert_eq!(d, "Top of mempool \u{00b7} no higher-fee txs ahead");
@@ -711,6 +712,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 1,
         unenriched_count: 2,
         next_block_status: None,
+        projected_block: None,
     });
     assert_eq!(p, "~Next block");
     assert_eq!(d, "<0.01 vMB of higher-fee txs ahead (1 tx)");
@@ -722,6 +724,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 1,
         unenriched_count: 250,
         next_block_status: None,
+        projected_block: None,
     });
     assert_eq!(
         d_many_un,
@@ -734,6 +737,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 4,
         unenriched_count: 0,
         next_block_status: None,
+        projected_block: None,
     });
     assert_eq!(p, "~4 blocks");
     assert_eq!(d, "3.42 vMB of higher-fee txs ahead (4,200 txs)");
@@ -745,6 +749,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 15,
         unenriched_count: 0,
         next_block_status: None,
+        projected_block: None,
     });
     assert_eq!(p, "~15 blocks");
     assert_eq!(d, "14.80 vMB of higher-fee txs ahead (22,000 txs)");
@@ -762,6 +767,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 32,
         unenriched_count: 0,
         next_block_status: None,
+        projected_block: None,
     });
     assert_eq!(c, "#cbd5e1");
 
@@ -776,6 +782,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
             next_block_status: Some(NextBlockStatus::LikelyIn {
                 via_cpfp: true,
             }),
+            projected_block: None,
         });
     assert_eq!(p_cpfp, "Next Block (via CPFP)");
     assert!(d_cpfp.contains("higher-fee child"));
@@ -789,6 +796,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         next_block_status: Some(NextBlockStatus::LaterBlock {
             blocked_by_parent: true,
         }),
+        projected_block: None,
     });
     assert_eq!(p_blk, "Waiting on lower-fee parent");
     assert_eq!(c_blk, "#f7931a");
@@ -799,6 +807,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         est_blocks: 1,
         unenriched_count: 0,
         next_block_status: Some(NextBlockStatus::ContestedAtFloor),
+        projected_block: None,
     });
     assert_eq!(p_tie, "Contested (Next Block)");
     assert_eq!(c_tie, "#e5b83b");
@@ -1005,6 +1014,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         exceptions_truncated: false,
         recent_match_bps: Some(9820),
         recent_match_blocks: 5,
+        upcoming_blocks: vec![],
     };
     assert_eq!(
         super::format_next_block_chip_metrics(Some(&quiet)),

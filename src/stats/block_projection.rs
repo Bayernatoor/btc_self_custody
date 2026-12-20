@@ -14,6 +14,133 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Maximum sequential projected blocks computed and broadcast (`Block +1..=+4`).
+pub const MAX_PROJECTED_BLOCKS: usize = 4;
+
+/// 4-bit spotlight bitmask covering all projected blocks (`bit 0 = +1 .. bit 3 = +4`).
+pub const BLOCK_SPOTLIGHT_ALL_MASK: u8 = 0b1111;
+
+/// Compact summary and exact lower cutoff of an upcoming projected block
+/// beyond Block 1 (`block_offset` in `2..=4`: Block +2, +3, +4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectedBlockSummary {
+    /// 1-based projected block number (`2`, `3`, or `4`).
+    pub block_offset: u8,
+    /// True when the mempool continues past this block; false when this block
+    /// drains the entire remaining enriched mempool.
+    pub is_full_block: bool,
+    /// Exact client-comparable lower cutoff ratio (`cutoff_fee / cutoff_vsize`).
+    /// Always satisfies `cutoff_vsize >= 1`. Zero (`0 / 1`) when `!is_full_block`.
+    pub cutoff_fee: u64,
+    pub cutoff_vsize: u32,
+    /// True when unboosted transactions at this block's exact cutoff overflow
+    /// into the following block.
+    pub cutoff_contested: bool,
+    pub tied_at_cutoff_count: u32,
+    pub tied_slots_remaining_vb: u32,
+    pub tx_count: u32,
+    pub vbytes: u32,
+    pub weight: u32,
+    pub total_fees: u64,
+    /// vSize-weighted median effective fee rate inside this block (`sat/vB * 100`).
+    pub median_fee_rate_x100: u32,
+    /// Count of CPFP/1P1C rescues pulled into this block despite solo rate <= cutoff.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cpfp_rescued_count: u32,
+    /// Exact 16-hex-char suffix keys for CPFP/1P1C parents pulled into this
+    /// block despite solo fee rate `<= cutoff` (`via_cpfp == true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub included_exceptions: Vec<String>,
+    /// Exact 16-hex-char suffix keys for non-CPFP transactions included in this
+    /// block despite solo fee rate `<= cutoff` (sub-vbyte rounding or tail fill).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub included_tail_exceptions: Vec<String>,
+    /// Exact 16-hex-char suffix keys for transactions NOT packed into this
+    /// block despite falling through prior blocks with solo fee rate `>= cutoff`
+    /// (parent-blocked into a later block or tail-skipped).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_exceptions: Vec<String>,
+}
+
+impl ProjectedBlockSummary {
+    /// Cutoff fee rate in sat/vB (`0.0` when this block drains the rest of the mempool).
+    pub fn cutoff_sat_per_vb(&self) -> f64 {
+        if !self.is_full_block || self.cutoff_vsize == 0 {
+            0.0
+        } else {
+            self.cutoff_fee as f64 / f64::from(self.cutoff_vsize)
+        }
+    }
+
+    /// Median fee rate of this projected block in sat/vB.
+    pub fn median_sat_per_vb(&self) -> f64 {
+        f64::from(self.median_fee_rate_x100) / 100.0
+    }
+
+    /// True if `self` and `other` have identical exact cutoff fee ratios.
+    pub fn same_cutoff_ratio(&self, other: &Self) -> bool {
+        if !self.is_full_block && !other.is_full_block {
+            return true;
+        }
+        if self.is_full_block != other.is_full_block {
+            return false;
+        }
+        let a_v = u128::from(self.cutoff_vsize.max(1));
+        let b_v = u128::from(other.cutoff_vsize.max(1));
+        u128::from(self.cutoff_fee) * b_v == u128::from(other.cutoff_fee) * a_v
+    }
+
+    /// True if this block's summary shifted materially from `prev`.
+    pub fn is_materially_different(&self, prev: &Self) -> bool {
+        if self.block_offset != prev.block_offset
+            || self.is_full_block != prev.is_full_block
+            || self.cutoff_contested != prev.cutoff_contested
+        {
+            return true;
+        }
+        if !self.same_cutoff_ratio(prev) {
+            let cur = self.cutoff_sat_per_vb();
+            let old = prev.cutoff_sat_per_vb();
+            let diff = (cur - old).abs();
+            if diff >= 0.01 || diff >= old * 0.02 {
+                return true;
+            }
+        }
+        let tx_diff = self.tx_count.abs_diff(prev.tx_count);
+        if tx_diff >= (prev.tx_count / 25).max(10) {
+            return true;
+        }
+        let vb_diff = self.vbytes.abs_diff(prev.vbytes);
+        if vb_diff >= (prev.vbytes / 25).max(5_000) {
+            return true;
+        }
+        let med_diff = self
+            .median_fee_rate_x100
+            .abs_diff(prev.median_fee_rate_x100);
+        if med_diff >= (prev.median_fee_rate_x100 / 25).max(10) {
+            return true;
+        }
+        let exc_shifted = |a: &[String], b: &[String]| -> bool {
+            let small = a.len() <= 64 && b.len() <= 64;
+            if small {
+                a != b
+            } else {
+                a.len().abs_diff(b.len()) >= (b.len() / 20).max(5)
+            }
+        };
+        exc_shifted(&self.included_exceptions, &prev.included_exceptions)
+            || exc_shifted(
+                &self.included_tail_exceptions,
+                &prev.included_tail_exceptions,
+            )
+            || exc_shifted(&self.excluded_exceptions, &prev.excluded_exceptions)
+    }
+}
+
 /// Compact 16-char (64-bit) suffix key used for `included_exceptions` and
 /// `excluded_exceptions` wire entries. Cuts exception wire size by ~72% while
 /// preserving 64 bits of SHA-256d collision resistance (birthday collision
@@ -103,6 +230,10 @@ pub struct NextBlockProjection {
     /// Number of recently mined blocks included in `recent_match_bps` (max 12).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub recent_match_blocks: u8,
+    /// Projected upcoming blocks beyond Block 1 (`block_offset` 2, 3, 4),
+    /// omitted when the entire enriched mempool fits inside Block 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upcoming_blocks: Vec<ProjectedBlockSummary>,
 }
 
 impl NextBlockProjection {
@@ -136,6 +267,7 @@ impl NextBlockProjection {
             exceptions_truncated: false,
             recent_match_bps: None,
             recent_match_blocks: 0,
+            upcoming_blocks: Vec::new(),
         }
     }
 
@@ -307,7 +439,16 @@ impl NextBlockProjection {
             .projected_total_fees
             .abs_diff(prev.projected_total_fees);
         let fee_thresh = (prev.projected_total_fees / 50).max(1_000);
-        fee_diff >= fee_thresh
+        if fee_diff >= fee_thresh {
+            return true;
+        }
+        if self.upcoming_blocks.len() != prev.upcoming_blocks.len() {
+            return true;
+        }
+        self.upcoming_blocks
+            .iter()
+            .zip(prev.upcoming_blocks.iter())
+            .any(|(cur, old)| cur.is_materially_different(old))
     }
 }
 
@@ -333,6 +474,94 @@ impl NextBlockStatus {
     pub const fn matches_spotlight(self) -> bool {
         matches!(self, Self::LikelyIn { .. } | Self::ContestedAtFloor)
     }
+}
+
+/// Multi-block projected confirmation placement across Blocks `+1..=+4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockProjectionTier {
+    /// Solidly packed into projected Block `block` (`1..=4`).
+    /// `via_cpfp` is true when pulled into this block by a higher-fee child
+    /// despite solo fee rate `<= cutoff`.
+    InBlock { block: u8, via_cpfp: bool },
+    /// Tied at an overflowing exact fee-rate floor starting at `block` (`1..=4`)
+    /// and spilling through `through_block` (`block..=4`).
+    ContestedFloor { block: u8, through_block: u8 },
+    /// Outside projected Blocks `+1..=+4` (or outside the deepest projected block).
+    /// `blocked_by_parent` is true when solo rate beats Block 1's cutoff yet
+    /// an unconfirmed ancestor drags the transaction past Block 4.
+    Later { blocked_by_parent: bool },
+    /// Fee or vsize is not yet enriched on the client.
+    Pending,
+}
+
+impl BlockProjectionTier {
+    /// 4-bit mask (`bit 0 = +1 .. bit 3 = +4`) of projected blocks this
+    /// transaction belongs to (solidly or as a contested-floor contender).
+    /// Returns `0` for `Later` and `Pending`.
+    #[inline]
+    pub const fn block_mask(self) -> u8 {
+        match self {
+            Self::InBlock { block, .. } => {
+                if block >= 1 && block <= 4 {
+                    1u8 << (block - 1)
+                } else {
+                    0
+                }
+            }
+            Self::ContestedFloor {
+                block,
+                through_block,
+            } => {
+                let mut mask = 0u8;
+                let mut b = block;
+                while b <= through_block && b <= 4 {
+                    if b >= 1 {
+                        mask |= 1u8 << (b - 1);
+                    }
+                    b += 1;
+                }
+                mask
+            }
+            Self::Later { .. } | Self::Pending => 0,
+        }
+    }
+
+    /// True when this transaction matches any active bit in `block_mask` (`0..=15`).
+    #[inline]
+    pub const fn matches_block_mask(self, block_mask: u8) -> bool {
+        (self.block_mask() & (block_mask & BLOCK_SPOTLIGHT_ALL_MASK)) != 0
+    }
+}
+
+/// Given a transaction tied at `start_block`'s (`1..=4`) contested floor
+/// `(cf, cv)`, compute the highest projected block (`start_block..=4`) reached
+/// by overflow from that exact fee-rate floor.
+pub fn contested_through_block(
+    proj: &NextBlockProjection,
+    start_block: u8,
+    cf: u64,
+    cv: u32,
+) -> u8 {
+    let mut through = start_block;
+    for b in &proj.upcoming_blocks {
+        if b.block_offset <= through {
+            continue;
+        }
+        if b.block_offset == through.saturating_add(1) {
+            through = b.block_offset;
+            let same_floor = b.is_full_block
+                && b.cutoff_contested
+                && compare_fee_rate(cf, cv, b.cutoff_fee, b.cutoff_vsize)
+                    == Ordering::Equal;
+            if !same_floor {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    through.min(MAX_PROJECTED_BLOCKS as u8)
 }
 
 /// Compare `(fee, vsize)` against `(cutoff_fee, cutoff_vsize)` using exact
@@ -404,8 +633,15 @@ pub fn classify_tx_with_sets(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpcomingBlockSets {
+    included_cpfp: HashSet<String>,
+    included_tail: HashSet<String>,
+    excluded: HashSet<String>,
+}
+
 /// Indexed wrapper around [`NextBlockProjection`] held by `HeartbeatMirror` so
-/// per-tx lookups stay O(1) across 50k+ transactions.
+/// per-tx lookups stay O(1) across 50k+ transactions for Blocks `+1..=+4`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NextBlockIndex {
     projection: NextBlockProjection,
@@ -413,6 +649,7 @@ pub struct NextBlockIndex {
     included_tail: HashSet<String>,
     excluded_parent: HashSet<String>,
     excluded_tail: HashSet<String>,
+    upcoming_sets: Vec<UpcomingBlockSets>,
 }
 
 impl NextBlockIndex {
@@ -424,12 +661,22 @@ impl NextBlockIndex {
         let included_tail = to_set(&projection.included_tail_exceptions);
         let excluded_parent = to_set(&projection.excluded_exceptions);
         let excluded_tail = to_set(&projection.excluded_tail_exceptions);
+        let upcoming_sets = projection
+            .upcoming_blocks
+            .iter()
+            .map(|b| UpcomingBlockSets {
+                included_cpfp: to_set(&b.included_exceptions),
+                included_tail: to_set(&b.included_tail_exceptions),
+                excluded: to_set(&b.excluded_exceptions),
+            })
+            .collect();
         Self {
             projection,
             included_cpfp,
             included_tail,
             excluded_parent,
             excluded_tail,
+            upcoming_sets,
         }
     }
 
@@ -437,6 +684,7 @@ impl NextBlockIndex {
         &self.projection
     }
 
+    /// Classify a transaction strictly for Block 1 (`NextBlockStatus`).
     pub fn classify(
         &self,
         txid: &str,
@@ -453,6 +701,109 @@ impl NextBlockIndex {
             fee,
             vsize,
         )
+    }
+
+    /// Classify a transaction across all projected blocks (`+1..=+4`, `Later`,
+    /// or `Pending`) in O(1), mirroring JS `classifyBlipBlock` 1:1.
+    pub fn classify_block(
+        &self,
+        txid: &str,
+        fee: Option<u64>,
+        vsize: Option<u32>,
+    ) -> BlockProjectionTier {
+        let b1 = self.classify(txid, fee, vsize);
+        let blocked_by_parent = match b1 {
+            NextBlockStatus::Pending => return BlockProjectionTier::Pending,
+            NextBlockStatus::LikelyIn { via_cpfp } => {
+                return BlockProjectionTier::InBlock { block: 1, via_cpfp };
+            }
+            NextBlockStatus::ContestedAtFloor => {
+                let through = contested_through_block(
+                    &self.projection,
+                    1,
+                    self.projection.cutoff_fee,
+                    self.projection.cutoff_vsize,
+                );
+                return BlockProjectionTier::ContestedFloor {
+                    block: 1,
+                    through_block: through,
+                };
+            }
+            NextBlockStatus::LaterBlock { blocked_by_parent } => {
+                blocked_by_parent
+            }
+        };
+
+        let (Some(fee), Some(vsize)) = (fee, vsize) else {
+            return BlockProjectionTier::Pending;
+        };
+        if vsize == 0 {
+            return BlockProjectionTier::Pending;
+        }
+        let key = exception_key(txid);
+
+        for (summary, sets) in self
+            .projection
+            .upcoming_blocks
+            .iter()
+            .zip(self.upcoming_sets.iter())
+        {
+            if sets.included_cpfp.contains(key) {
+                return BlockProjectionTier::InBlock {
+                    block: summary.block_offset,
+                    via_cpfp: true,
+                };
+            }
+            if sets.included_tail.contains(key) {
+                return BlockProjectionTier::InBlock {
+                    block: summary.block_offset,
+                    via_cpfp: false,
+                };
+            }
+            if sets.excluded.contains(key) {
+                continue;
+            }
+            if !summary.is_full_block {
+                return BlockProjectionTier::InBlock {
+                    block: summary.block_offset,
+                    via_cpfp: false,
+                };
+            }
+            match compare_fee_rate(
+                fee,
+                vsize,
+                summary.cutoff_fee,
+                summary.cutoff_vsize,
+            ) {
+                Ordering::Greater => {
+                    return BlockProjectionTier::InBlock {
+                        block: summary.block_offset,
+                        via_cpfp: false,
+                    };
+                }
+                Ordering::Equal => {
+                    if summary.cutoff_contested {
+                        let through = contested_through_block(
+                            &self.projection,
+                            summary.block_offset,
+                            summary.cutoff_fee,
+                            summary.cutoff_vsize,
+                        );
+                        return BlockProjectionTier::ContestedFloor {
+                            block: summary.block_offset,
+                            through_block: through,
+                        };
+                    }
+                    return BlockProjectionTier::InBlock {
+                        block: summary.block_offset,
+                        via_cpfp: false,
+                    };
+                }
+                Ordering::Less => {}
+            }
+        }
+
+        BlockProjectionTier::Later { blocked_by_parent }
     }
 }
 
@@ -485,6 +836,7 @@ mod tests {
             exceptions_truncated: false,
             recent_match_bps: Some(9740),
             recent_match_blocks: 8,
+            upcoming_blocks: Vec::new(),
         }
     }
 
@@ -633,6 +985,143 @@ mod tests {
         assert_eq!(
             kidx.classify(&full_id, Some(100), Some(200)),
             NextBlockStatus::LikelyIn { via_cpfp: true }
+        );
+    }
+
+    #[test]
+    fn classify_block_handles_multi_block_waterfall_cpfp_and_contested_spans() {
+        let mut proj = sample_full_projection(false);
+        // Block 1 cutoff: 2.5 sat/vB (uncontested)
+        // Block 2 cutoff: 1.5 sat/vB (contested, spilling into Block 3)
+        // Block 3 cutoff: 1.0 sat/vB (uncontested)
+        // Block 4 drains remaining mempool (is_full_block = false)
+        proj.upcoming_blocks = vec![
+            ProjectedBlockSummary {
+                block_offset: 2,
+                is_full_block: true,
+                cutoff_fee: 150,
+                cutoff_vsize: 100, // 1.5 sat/vB
+                cutoff_contested: true,
+                tied_at_cutoff_count: 500,
+                tied_slots_remaining_vb: 200_000,
+                tx_count: 2_600,
+                vbytes: 998_000,
+                weight: 3_992_000,
+                total_fees: 2_000_000,
+                median_fee_rate_x100: 190,
+                cpfp_rescued_count: 1,
+                included_exceptions: vec!["cpfp_into_b2".to_string()],
+                included_tail_exceptions: Vec::new(),
+                excluded_exceptions: vec!["blocked_past_b2".to_string()],
+            },
+            ProjectedBlockSummary {
+                block_offset: 3,
+                is_full_block: true,
+                cutoff_fee: 100,
+                cutoff_vsize: 100, // 1.0 sat/vB
+                cutoff_contested: false,
+                tied_at_cutoff_count: 0,
+                tied_slots_remaining_vb: 0,
+                tx_count: 2_400,
+                vbytes: 998_000,
+                weight: 3_992_000,
+                total_fees: 1_200_000,
+                median_fee_rate_x100: 120,
+                cpfp_rescued_count: 0,
+                included_exceptions: Vec::new(),
+                included_tail_exceptions: Vec::new(),
+                excluded_exceptions: Vec::new(),
+            },
+            ProjectedBlockSummary {
+                block_offset: 4,
+                is_full_block: true,
+                cutoff_fee: 50,
+                cutoff_vsize: 100, // 0.5 sat/vB
+                cutoff_contested: false,
+                tied_at_cutoff_count: 0,
+                tied_slots_remaining_vb: 0,
+                tx_count: 2_100,
+                vbytes: 998_000,
+                weight: 3_992_000,
+                total_fees: 700_000,
+                median_fee_rate_x100: 75,
+                cpfp_rescued_count: 0,
+                included_exceptions: Vec::new(),
+                included_tail_exceptions: Vec::new(),
+                excluded_exceptions: Vec::new(),
+            },
+        ];
+        let idx = NextBlockIndex::new(proj);
+
+        // Block 1 solid
+        assert_eq!(
+            idx.classify_block("b1", Some(300), Some(100)),
+            BlockProjectionTier::InBlock {
+                block: 1,
+                via_cpfp: false
+            }
+        );
+        // Block 2 solid (2.0 sat/vB)
+        assert_eq!(
+            idx.classify_block("b2", Some(200), Some(100)),
+            BlockProjectionTier::InBlock {
+                block: 2,
+                via_cpfp: false
+            }
+        );
+        // CPFP parent pulled into Block 2 despite 0.2 sat/vB solo rate
+        assert_eq!(
+            idx.classify_block("cpfp_into_b2", Some(20), Some(100)),
+            BlockProjectionTier::InBlock {
+                block: 2,
+                via_cpfp: true
+            }
+        );
+        // Contested floor at Block 2 (1.5 sat/vB) spans Blocks 2..=3
+        let tie23 = idx.classify_block("tie_b2", Some(150), Some(100));
+        assert_eq!(
+            tie23,
+            BlockProjectionTier::ContestedFloor {
+                block: 2,
+                through_block: 3
+            }
+        );
+        assert_eq!(tie23.block_mask(), 0b0110);
+        assert!(tie23.matches_block_mask(0b0010)); // +2
+        assert!(tie23.matches_block_mask(0b0100)); // +3
+        assert!(!tie23.matches_block_mask(0b0001)); // +1
+        assert!(!tie23.matches_block_mask(0b1000)); // +4
+
+        // Blocked past Block 2 (2.0 sat/vB) lands in Block 3
+        assert_eq!(
+            idx.classify_block("blocked_past_b2", Some(200), Some(100)),
+            BlockProjectionTier::InBlock {
+                block: 3,
+                via_cpfp: false
+            }
+        );
+        // Block 3 solid (1.2 sat/vB)
+        assert_eq!(
+            idx.classify_block("b3", Some(120), Some(100)),
+            BlockProjectionTier::InBlock {
+                block: 3,
+                via_cpfp: false
+            }
+        );
+        // Block 4 solid (0.7 sat/vB)
+        assert_eq!(
+            idx.classify_block("b4", Some(70), Some(100)),
+            BlockProjectionTier::InBlock {
+                block: 4,
+                via_cpfp: false
+            }
+        );
+        // Below Block 4 cutoff (0.2 sat/vB) -> Later
+        assert_eq!(
+            idx.classify_block("b5_plus", Some(20), Some(100)),
+            BlockProjectionTier::Later {
+                blocked_by_parent: false
+            }
         );
     }
 }

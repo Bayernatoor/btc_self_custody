@@ -218,6 +218,7 @@ fn update_pinned_from_mirror_tracks_full_tx_lifecycle_in_place() {
             est_blocks: 1,
             unenriched_count: 0,
             next_block_status: None,
+            projected_block: None,
         })
     );
 

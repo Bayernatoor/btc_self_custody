@@ -12,7 +12,8 @@ use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::block_projection::{
-    NextBlockIndex, NextBlockProjection, NextBlockStatus,
+    BlockProjectionTier, NextBlockIndex, NextBlockProjection, NextBlockStatus,
+    BLOCK_SPOTLIGHT_ALL_MASK,
 };
 
 /// Wire protocol version negotiated on every snapshot, delta, and resync frame.
@@ -873,6 +874,9 @@ pub struct QueuePosition {
     /// Package-aware Block-1 template classification from the latest
     /// [`NextBlockProjection`], if installed on the mirror.
     pub next_block_status: Option<NextBlockStatus>,
+    /// Multi-block package-aware projection tier (`+1..=+4`, contested floor
+    /// span, or `Later`), if a [`NextBlockProjection`] is installed.
+    pub projected_block: Option<BlockProjectionTier>,
 }
 
 /// Number of fixed fee-rate bands rendered on the Heartbeat canvas & legend:
@@ -1364,53 +1368,91 @@ impl MirrorStats {
     }
 }
 
-const NB_COUNT_UNSET: u64 = u64::MAX;
-
-/// Lazy, incrementally maintained cache for solo Next-Block spotlight counts.
-/// Stays `NB_COUNT_UNSET` on the server (zero overhead) and resolves in O(1)
-/// on the browser after the first solo Next-Block query.
+/// Lazy, incrementally maintained cache for solo projected-block spotlight
+/// counts across any combination of Blocks `+1..=+4` (`block_mask: 1..=15`).
+///
+/// Each transaction is bucketed by its exact 4-bit
+/// [`BlockProjectionTier::block_mask`] (`0..16`), so single blocks and
+/// multi-block `ContestedFloor` spans compose with zero double-counting.
+/// Stays invalid on the server (zero overhead) and resolves every subset query
+/// in O(1) on the browser after the first solo block query.
 #[derive(Debug)]
-struct LazyNextBlockCount(std::sync::atomic::AtomicU64);
+struct LazyBlockMaskCounts {
+    valid: std::sync::atomic::AtomicBool,
+    buckets: [std::sync::atomic::AtomicU64; 16],
+}
 
-impl Default for LazyNextBlockCount {
+impl Default for LazyBlockMaskCounts {
     fn default() -> Self {
-        Self(std::sync::atomic::AtomicU64::new(NB_COUNT_UNSET))
+        Self {
+            valid: std::sync::atomic::AtomicBool::new(false),
+            buckets: std::array::from_fn(|_| {
+                std::sync::atomic::AtomicU64::new(0)
+            }),
+        }
     }
 }
 
-impl LazyNextBlockCount {
+impl LazyBlockMaskCounts {
     #[inline]
-    fn invalidate(&self) {
-        self.0
-            .store(NB_COUNT_UNSET, std::sync::atomic::Ordering::Relaxed);
+    fn invalidate(&mut self) {
+        self.valid
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     #[inline]
-    fn get(&self) -> Option<u64> {
-        let v = self.0.load(std::sync::atomic::Ordering::Relaxed);
-        (v != NB_COUNT_UNSET).then_some(v)
+    fn is_valid(&self) -> bool {
+        self.valid.load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[inline]
-    fn set(&self, val: u64) {
-        self.0.store(val, std::sync::atomic::Ordering::Relaxed);
+    fn query(&self, block_mask: u8) -> Option<u64> {
+        if !self.is_valid() {
+            return None;
+        }
+        let mask = block_mask & BLOCK_SPOTLIGHT_ALL_MASK;
+        let mut total = 0u64;
+        for b in 1..16usize {
+            if ((b as u8) & mask) != 0 {
+                total = total.saturating_add(
+                    self.buckets[b].load(std::sync::atomic::Ordering::Relaxed),
+                );
+            }
+        }
+        Some(total)
     }
 
     #[inline]
-    fn adjust(&self, was: bool, now: bool) {
-        if was == now {
+    fn populate(&self, counts: [u64; 16]) {
+        for (slot, val) in self.buckets.iter().zip(counts) {
+            slot.store(val, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.valid.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[inline]
+    fn adjust(&mut self, old_mask: u8, new_mask: u8) {
+        let old = (old_mask & BLOCK_SPOTLIGHT_ALL_MASK) as usize;
+        let new = (new_mask & BLOCK_SPOTLIGHT_ALL_MASK) as usize;
+        if old == new || !self.is_valid() {
             return;
         }
-        let cur = self.0.load(std::sync::atomic::Ordering::Relaxed);
-        if cur == NB_COUNT_UNSET {
-            return;
+        if old != 0 {
+            let prev =
+                self.buckets[old].load(std::sync::atomic::Ordering::Relaxed);
+            self.buckets[old].store(
+                prev.saturating_sub(1),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
-        let next = if now {
-            cur.saturating_add(1)
-        } else {
-            cur.saturating_sub(1)
-        };
-        self.0.store(next, std::sync::atomic::Ordering::Relaxed);
+        if new != 0 {
+            let prev =
+                self.buckets[new].load(std::sync::atomic::Ordering::Relaxed);
+            self.buckets[new].store(
+                prev.saturating_add(1),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
     }
 }
 
@@ -1432,7 +1474,7 @@ pub struct HeartbeatMirror {
     coverage: Coverage,
     node_mempool: Option<NodeMempoolAggregate>,
     next_block: Option<NextBlockIndex>,
-    next_block_match_count: LazyNextBlockCount,
+    block_mask_match_counts: LazyBlockMaskCounts,
     resync_reason: Option<String>,
 }
 
@@ -1547,7 +1589,7 @@ impl HeartbeatMirror {
         self.coverage = snapshot.coverage;
         self.node_mempool = snapshot.node_mempool;
         self.next_block = snapshot.next_block.map(NextBlockIndex::new);
-        self.next_block_match_count.invalidate();
+        self.block_mask_match_counts.invalidate();
         self.resync_reason = None;
 
         Ok(())
@@ -1649,19 +1691,20 @@ impl HeartbeatMirror {
             DeltaKind::MembershipRemove { txids } => {
                 let mut removed = Vec::new();
                 let track_nb = self.next_block.is_some()
-                    && self.next_block_match_count.get().is_some();
+                    && self.block_mask_match_counts.is_valid();
                 for txid in txids {
                     if let Some(removed_tx) = self.members.remove(txid) {
                         if track_nb {
                             if let Some(ref idx) = self.next_block {
-                                let was = idx
-                                    .classify(
+                                let old_mask = idx
+                                    .classify_block(
                                         &removed_tx.tx.txid,
                                         removed_tx.tx.fee,
                                         removed_tx.tx.vsize,
                                     )
-                                    .matches_spotlight();
-                                self.next_block_match_count.adjust(was, false);
+                                    .block_mask();
+                                self.block_mask_match_counts
+                                    .adjust(old_mask, 0);
                             }
                         }
                         self.stats.remove_tx(&removed_tx.tx);
@@ -1680,18 +1723,18 @@ impl HeartbeatMirror {
                 first_seen,
             } => {
                 if let Some(member) = self.members.get_mut(txid) {
-                    let was_nb = if self.next_block_match_count.get().is_some()
-                    {
-                        self.next_block.as_ref().is_some_and(|idx| {
-                            idx.classify(
+                    let track_nb = self.block_mask_match_counts.is_valid();
+                    let old_mask = if track_nb {
+                        self.next_block.as_ref().map_or(0, |idx| {
+                            idx.classify_block(
                                 &member.tx.txid,
                                 member.tx.fee,
                                 member.tx.vsize,
                             )
-                            .matches_spotlight()
+                            .block_mask()
                         })
                     } else {
-                        false
+                        0
                     };
                     self.stats.remove_tx(&member.tx);
                     member.tx.fee = Some(*fee);
@@ -1709,16 +1752,17 @@ impl HeartbeatMirror {
                         }
                     }
                     self.stats.add_tx(&member.tx);
-                    if self.next_block_match_count.get().is_some() {
+                    if track_nb {
                         if let Some(ref idx) = self.next_block {
-                            let now_nb = idx
-                                .classify(
+                            let new_mask = idx
+                                .classify_block(
                                     &member.tx.txid,
                                     member.tx.fee,
                                     member.tx.vsize,
                                 )
-                                .matches_spotlight();
-                            self.next_block_match_count.adjust(was_nb, now_nb);
+                                .block_mask();
+                            self.block_mask_match_counts
+                                .adjust(old_mask, new_mask);
                         }
                     }
                     Some(ApplyEffect::TxDetails {
@@ -1784,7 +1828,7 @@ impl HeartbeatMirror {
                 }
                 let mut confirmed_txids = Vec::new();
                 let track_nb = self.next_block.is_some()
-                    && self.next_block_match_count.get().is_some();
+                    && self.block_mask_match_counts.is_valid();
                 for txid in txids {
                     let eligible = self
                         .members
@@ -1794,15 +1838,15 @@ impl HeartbeatMirror {
                         if let Some(removed_tx) = self.members.remove(txid) {
                             if track_nb {
                                 if let Some(ref idx) = self.next_block {
-                                    let was = idx
-                                        .classify(
+                                    let old_mask = idx
+                                        .classify_block(
                                             &removed_tx.tx.txid,
                                             removed_tx.tx.fee,
                                             removed_tx.tx.vsize,
                                         )
-                                        .matches_spotlight();
-                                    self.next_block_match_count
-                                        .adjust(was, false);
+                                        .block_mask();
+                                    self.block_mask_match_counts
+                                        .adjust(old_mask, 0);
                                 }
                             }
                             self.stats.remove_tx(&removed_tx.tx);
@@ -1848,7 +1892,7 @@ impl HeartbeatMirror {
             DeltaKind::NextBlockUpdated { projection } => {
                 self.next_block =
                     Some(NextBlockIndex::new((**projection).clone()));
-                self.next_block_match_count.invalidate();
+                self.block_mask_match_counts.invalidate();
                 Some(ApplyEffect::NextBlockUpdated {
                     projection: projection.clone(),
                 })
@@ -1870,24 +1914,32 @@ impl HeartbeatMirror {
         let Some(member) = self.members.get_mut(&entry.txid) else {
             return false;
         };
-        let track_nb = self.next_block_match_count.get().is_some();
-        let was_nb = if track_nb {
-            self.next_block.as_ref().is_some_and(|idx| {
-                idx.classify(&member.tx.txid, member.tx.fee, member.tx.vsize)
-                    .matches_spotlight()
+        let track_nb = self.block_mask_match_counts.is_valid();
+        let old_mask = if track_nb {
+            self.next_block.as_ref().map_or(0, |idx| {
+                idx.classify_block(
+                    &member.tx.txid,
+                    member.tx.fee,
+                    member.tx.vsize,
+                )
+                .block_mask()
             })
         } else {
-            false
+            0
         };
         self.stats.remove_tx(&member.tx);
         let changed = member.tx.apply_hydration(entry);
         self.stats.add_tx(&member.tx);
         if track_nb {
             if let Some(ref idx) = self.next_block {
-                let now_nb = idx
-                    .classify(&member.tx.txid, member.tx.fee, member.tx.vsize)
-                    .matches_spotlight();
-                self.next_block_match_count.adjust(was_nb, now_nb);
+                let new_mask = idx
+                    .classify_block(
+                        &member.tx.txid,
+                        member.tx.fee,
+                        member.tx.vsize,
+                    )
+                    .block_mask();
+                self.block_mask_match_counts.adjust(old_mask, new_mask);
             }
         }
         changed
@@ -2002,6 +2054,26 @@ impl HeartbeatMirror {
         self.next_block
             .as_ref()
             .map(|idx| idx.classify(txid, fee, vsize))
+    }
+
+    /// Classify a currently mirrored unconfirmed transaction across all
+    /// projected blocks (`+1..=+4`, contested floor span, or `Later`).
+    pub fn classify_block(&self, txid: &str) -> Option<BlockProjectionTier> {
+        let tx = self.get_tx(txid)?;
+        self.classify_block_for(txid, tx.fee, tx.vsize)
+    }
+
+    /// Classify an unconfirmed transaction with explicit `(txid, fee, vsize)`
+    /// across all projected blocks (`+1..=+4`, contested floor span, or `Later`).
+    pub fn classify_block_for(
+        &self,
+        txid: &str,
+        fee: Option<u64>,
+        vsize: Option<u32>,
+    ) -> Option<BlockProjectionTier> {
+        self.next_block
+            .as_ref()
+            .map(|idx| idx.classify_block(txid, fee, vsize))
     }
 
     pub fn resync_reason(&self) -> Option<&str> {
@@ -2359,6 +2431,11 @@ impl HeartbeatMirror {
             Some(fee),
             Some(vsize),
         );
+        let projected_block = self.classify_block_for(
+            exclude_txid.unwrap_or(""),
+            Some(fee),
+            Some(vsize),
+        );
 
         Some(QueuePosition {
             txs_ahead,
@@ -2366,6 +2443,7 @@ impl HeartbeatMirror {
             est_blocks,
             unenriched_count,
             next_block_status,
+            projected_block,
         })
     }
 
@@ -2407,9 +2485,31 @@ impl HeartbeatMirror {
         xray_mask: u32,
         next_block_only: bool,
     ) -> u64 {
+        self.count_matching_spotlight_with_block_mask(
+            band_mask,
+            xray_mask,
+            u8::from(next_block_only),
+        )
+    }
+
+    /// Count transactions matching an optional Fee Band bitmask (OR union),
+    /// an X-Ray pill mask (AND intersection), and an optional projected-block
+    /// bitmask (`block_mask: 0..=15`, where bit `k-1` selects Block `+k`).
+    ///
+    /// Solo projected-block queries (any subset of `+1..=+4` with no band or
+    /// X-Ray filter) resolve in O(1) after the first scan via the incrementally
+    /// maintained 16-bucket [`LazyBlockMaskCounts`] cache, with zero
+    /// double-counting for multi-block `ContestedFloor` spans.
+    pub fn count_matching_spotlight_with_block_mask(
+        &self,
+        band_mask: u16,
+        xray_mask: u32,
+        block_mask: u8,
+    ) -> u64 {
         let effective_bands = band_mask & FEE_BAND_ALL_MASK;
         let effective_mask = xray_mask & ((1u32 << XRAY_FILTER_BIT_COUNT) - 1);
-        if !next_block_only {
+        let effective_blocks = block_mask & BLOCK_SPOTLIGHT_ALL_MASK;
+        if effective_blocks == 0 {
             if effective_bands == 0 && effective_mask == 0 {
                 return self.members.len() as u64;
             }
@@ -2464,16 +2564,37 @@ impl HeartbeatMirror {
                 }
             }
         }
-        let solo_next_block =
-            next_block_only && effective_bands == 0 && effective_mask == 0;
-        let nb_index = if next_block_only {
+        let solo_blocks = effective_blocks != 0
+            && effective_bands == 0
+            && effective_mask == 0;
+        let nb_index = if effective_blocks != 0 {
             match self.next_block.as_ref() {
                 Some(idx) => {
-                    if solo_next_block {
-                        if let Some(cached) = self.next_block_match_count.get()
+                    if solo_blocks {
+                        if let Some(cached) =
+                            self.block_mask_match_counts.query(effective_blocks)
                         {
                             return cached;
                         }
+                        let mut buckets = [0u64; 16];
+                        for member in self.members.values() {
+                            let tx = &member.tx;
+                            let mask = idx
+                                .classify_block(&tx.txid, tx.fee, tx.vsize)
+                                .block_mask();
+                            if mask != 0 {
+                                buckets[mask as usize] =
+                                    buckets[mask as usize].saturating_add(1);
+                            }
+                        }
+                        self.block_mask_match_counts.populate(buckets);
+                        let mut total = 0u64;
+                        for (b, &cnt) in buckets.iter().enumerate().skip(1) {
+                            if ((b as u8) & effective_blocks) != 0 {
+                                total = total.saturating_add(cnt);
+                            }
+                        }
+                        return total;
                     }
                     Some(idx)
                 }
@@ -2495,15 +2616,14 @@ impl HeartbeatMirror {
                 continue;
             }
             if let Some(idx) = nb_index {
-                if !idx.classify(&tx.txid, tx.fee, tx.vsize).matches_spotlight()
+                if !idx
+                    .classify_block(&tx.txid, tx.fee, tx.vsize)
+                    .matches_block_mask(effective_blocks)
                 {
                     continue;
                 }
             }
             count += 1;
-        }
-        if solo_next_block {
-            self.next_block_match_count.set(count);
         }
         count
     }
@@ -4495,6 +4615,7 @@ mod tests {
                 est_blocks: 1,
                 unenriched_count: 1,
                 next_block_status: None,
+                projected_block: None,
             })
         );
 
@@ -4508,6 +4629,7 @@ mod tests {
                 est_blocks: 1,
                 unenriched_count: 1,
                 next_block_status: None,
+                projected_block: None,
             })
         );
 
@@ -4521,6 +4643,7 @@ mod tests {
                 est_blocks: 2,
                 unenriched_count: 1,
                 next_block_status: None,
+                projected_block: None,
             })
         );
 
@@ -4533,6 +4656,7 @@ mod tests {
                 est_blocks: 2,
                 unenriched_count: 1,
                 next_block_status: None,
+                projected_block: None,
             })
         );
 
@@ -5643,6 +5767,7 @@ mod tests {
             exceptions_truncated: false,
             recent_match_bps: Some(9810),
             recent_match_blocks: 4,
+            upcoming_blocks: Vec::new(),
         };
         let (outcome, effect) = live.apply_delta_with_effect(&delta(
             2,
@@ -5696,6 +5821,242 @@ mod tests {
         assert_eq!(
             live.count_matching_spotlight_with_next_block(0, 1u32 << 0, true),
             1
+        );
+    }
+
+    #[test]
+    fn multi_block_bucket_cache_counts_unions_without_double_counting_and_tracks_mutations(
+    ) {
+        use crate::stats::block_projection::ProjectedBlockSummary;
+
+        let mut live = HeartbeatMirror::default();
+        // tx1: 10 sat/vB -> Block +1 (mask 0b0001)
+        // tx2:  5 sat/vB -> ContestedFloor(1..=2) (mask 0b0011)
+        // tx3:  3 sat/vB -> Block +2 (mask 0b0010)
+        // tx4:  2 sat/vB -> Block +3 (mask 0b0100)
+        // tx5:  1 sat/vB -> Block +4 (mask 0b1000)
+        // tx6: 0.5 sat/vB -> Later (mask 0b0000)
+        let mk_tx = |id: u8, fee: u64, vsize: u32, flags: u32| CompactTx {
+            txid: hex_id(id),
+            fee: Some(fee),
+            vsize: Some(vsize),
+            value: Some(100_000),
+            first_seen: 1_700_000_000 + u64::from(id),
+            flags,
+            op_return_text: None,
+            observed_order: 0,
+        };
+        live.install_snapshot(base_snapshot(
+            1,
+            vec![
+                mk_tx(1, 2_000, 200, TxFlags::RBF),
+                mk_tx(2, 1_000, 200, 0),
+                mk_tx(3, 600, 200, TxFlags::RBF),
+                mk_tx(4, 400, 200, 0),
+                mk_tx(5, 200, 200, 0),
+                mk_tx(6, 100, 200, 0),
+            ],
+        ))
+        .expect("init");
+
+        let proj = NextBlockProjection {
+            generation: 1,
+            computed_at: 1_700_000_010,
+            package_aware: true,
+            is_full_block: true,
+            cutoff_fee: 1_000,
+            cutoff_vsize: 200, // 5 sat/vB contested -> spans into Block +2!
+            cutoff_contested: true,
+            tied_at_cutoff_count: 2,
+            tied_slots_remaining_vb: 200,
+            projected_tx_count: 2,
+            projected_vbytes: 400,
+            projected_weight: 1_600,
+            projected_total_fees: 3_000,
+            median_fee_rate_x100: 750,
+            cpfp_rescued_count: 0,
+            parent_blocked_count: 0,
+            included_exceptions: Vec::new(),
+            included_tail_exceptions: Vec::new(),
+            excluded_exceptions: Vec::new(),
+            excluded_tail_exceptions: Vec::new(),
+            exceptions_truncated: false,
+            recent_match_bps: None,
+            recent_match_blocks: 0,
+            upcoming_blocks: vec![
+                ProjectedBlockSummary {
+                    block_offset: 2,
+                    is_full_block: true,
+                    cutoff_fee: 600,
+                    cutoff_vsize: 200, // 3 sat/vB uncontested
+                    cutoff_contested: false,
+                    tied_at_cutoff_count: 0,
+                    tied_slots_remaining_vb: 0,
+                    tx_count: 2,
+                    vbytes: 400,
+                    weight: 1_600,
+                    total_fees: 1_600,
+                    median_fee_rate_x100: 400,
+                    cpfp_rescued_count: 0,
+                    included_exceptions: Vec::new(),
+                    included_tail_exceptions: Vec::new(),
+                    excluded_exceptions: Vec::new(),
+                },
+                ProjectedBlockSummary {
+                    block_offset: 3,
+                    is_full_block: true,
+                    cutoff_fee: 400,
+                    cutoff_vsize: 200, // 2 sat/vB uncontested
+                    cutoff_contested: false,
+                    tied_at_cutoff_count: 0,
+                    tied_slots_remaining_vb: 0,
+                    tx_count: 1,
+                    vbytes: 200,
+                    weight: 800,
+                    total_fees: 400,
+                    median_fee_rate_x100: 200,
+                    cpfp_rescued_count: 0,
+                    included_exceptions: Vec::new(),
+                    included_tail_exceptions: Vec::new(),
+                    excluded_exceptions: Vec::new(),
+                },
+                ProjectedBlockSummary {
+                    block_offset: 4,
+                    is_full_block: true,
+                    cutoff_fee: 200,
+                    cutoff_vsize: 200, // 1 sat/vB uncontested
+                    cutoff_contested: false,
+                    tied_at_cutoff_count: 0,
+                    tied_slots_remaining_vb: 0,
+                    tx_count: 1,
+                    vbytes: 200,
+                    weight: 800,
+                    total_fees: 200,
+                    median_fee_rate_x100: 100,
+                    cpfp_rescued_count: 0,
+                    included_exceptions: Vec::new(),
+                    included_tail_exceptions: Vec::new(),
+                    excluded_exceptions: Vec::new(),
+                },
+            ],
+        };
+        live.apply_delta(delta(
+            2,
+            DeltaKind::NextBlockUpdated {
+                projection: Box::new(proj),
+            },
+        ));
+
+        // First solo query populates the 16-bucket cache.
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0001),
+            2
+        ); // tx1, tx2
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0010),
+            2
+        ); // tx2, tx3
+           // Union +1|+2 must count contested tx2 ONCE -> {tx1, tx2, tx3} = 3!
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0011),
+            3
+        );
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0100),
+            1
+        ); // tx4
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b1000),
+            1
+        ); // tx5
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b1111),
+            5
+        ); // tx1..tx5
+
+        // Composed with X-Ray RBF: +1|+2 & RBF -> {tx1, tx3} = 2
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 1u32 << 0, 0b0011),
+            2
+        );
+
+        // Incremental mutation 1: MembershipAdd (pending -> mask 0) + TxDetails
+        // promotes tx7 into Block +3 (2 sat/vB).
+        live.apply_delta(delta(
+            3,
+            DeltaKind::MembershipAdd {
+                txid: hex_id(7),
+                first_seen: 1_700_000_020,
+            },
+        ));
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0100),
+            1
+        );
+        live.apply_delta(delta(
+            4,
+            DeltaKind::TxDetails {
+                txid: hex_id(7),
+                fee: 400,
+                vsize: 200,
+                value: Some(50_000),
+                flags: 0,
+                op_return_text: None,
+                first_seen: None,
+            },
+        ));
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0100),
+            2
+        );
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b1111),
+            6
+        );
+
+        // Incremental mutation 2: MembershipRemove removes contested tx2 (0b0011).
+        live.apply_delta(delta(
+            5,
+            DeltaKind::MembershipRemove {
+                txids: vec![hex_id(2)],
+            },
+        ));
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0001),
+            1
+        ); // tx1
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0010),
+            1
+        ); // tx3
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0011),
+            2
+        ); // tx1, tx3
+
+        // Incremental mutation 3: BlockObserved + BlockInclusion confirms tx1.
+        live.apply_delta(delta(
+            6,
+            DeltaKind::BlockObserved {
+                hash: hex_id(0xaa),
+                observed_at: 1_700_000_030,
+            },
+        ));
+        live.apply_delta(delta(
+            7,
+            DeltaKind::BlockInclusion {
+                hash: hex_id(0xaa),
+                height: 900_001,
+                txids: vec![hex_id(1)],
+            },
+        ));
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0001),
+            0
+        );
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b1111),
+            4
         );
     }
 }

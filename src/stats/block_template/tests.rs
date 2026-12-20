@@ -1,10 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
-use super::super::block_projection::{NextBlockIndex, NextBlockStatus};
+use super::super::block_projection::{
+    BlockProjectionTier, NextBlockIndex, NextBlockStatus, MAX_PROJECTED_BLOCKS,
+};
 use super::*;
 
 /// Assert helper shared by tests to prove 100.000% server-client parity across
-/// every transaction in `snapshot`.
+/// every transaction in `snapshot` for Block 1 (`classify`) and all projected
+/// blocks `+1..=+4` (`classify_block`).
 pub fn assert_client_parity(
     snapshot: &DagSnapshot,
     built: &BuiltNextBlockProjection,
@@ -14,6 +17,17 @@ pub fn assert_client_parity(
         "parity assertion expects non-truncated exceptions"
     );
     let idx = NextBlockIndex::new(built.projection.clone());
+    let last_block_contested = built
+        .projection
+        .upcoming_blocks
+        .last()
+        .map_or(built.projection.cutoff_contested, |b| b.cutoff_contested);
+    let max_offset = built
+        .projection
+        .upcoming_blocks
+        .last()
+        .map_or(1u8, |b| b.block_offset);
+
     for i in 0..snapshot.len() {
         let txid: &str = &snapshot.txids[i];
         let status = idx.classify(
@@ -39,6 +53,49 @@ pub fn assert_client_parity(
                 matches!(status, NextBlockStatus::LaterBlock { .. }),
                 "excluded tx {txid} must classify as LaterBlock, got {status:?}"
             );
+        }
+
+        let assigned = built.block_assignments[i];
+        let tier = idx.classify_block(
+            txid,
+            Some(snapshot.fees[i]),
+            Some(snapshot.vsizes[i]),
+        );
+        match tier {
+            BlockProjectionTier::InBlock { block, .. } => {
+                assert_eq!(
+                    assigned, block,
+                    "tx {txid} classified as InBlock({block}) but packer assigned block {assigned}"
+                );
+            }
+            BlockProjectionTier::ContestedFloor {
+                block,
+                through_block,
+            } => {
+                assert!(
+                    (1..=MAX_PROJECTED_BLOCKS as u8).contains(&block)
+                        && through_block >= block
+                        && through_block <= MAX_PROJECTED_BLOCKS as u8,
+                    "invalid ContestedFloor span {block}..={through_block} for tx {txid}"
+                );
+                let in_span = assigned >= block && assigned <= through_block;
+                let spills_past_horizon = assigned == 0
+                    && through_block == max_offset
+                    && last_block_contested;
+                assert!(
+                    in_span || spills_past_horizon,
+                    "tx {txid} classified as ContestedFloor({block}..={through_block}) but packer assigned block {assigned} (max_offset={max_offset}, last_contested={last_block_contested})"
+                );
+            }
+            BlockProjectionTier::Later { .. } => {
+                assert_eq!(
+                    assigned, 0,
+                    "tx {txid} classified as Later but packer assigned block {assigned}"
+                );
+            }
+            BlockProjectionTier::Pending => {
+                panic!("enriched tx {txid} must not classify as Pending");
+            }
         }
     }
 }
@@ -807,6 +864,355 @@ fn stress_50k_txs_with_packages_maintains_100pct_client_parity() {
     assert!(built.projection.projected_weight <= DEFAULT_TX_WEIGHT_BUDGET);
     assert!(built.projection.cpfp_rescued_count > 0);
     assert!(built.projection.parent_blocked_count > 0);
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_four_block_waterfall_maintains_exact_parity() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB) per block.
+    // Five distinct fee tiers of 2x250 vB each -> Blocks +1, +2, +3, +4, and Later.
+    let rates: [u64; 5] = [50, 30, 15, 5, 1];
+    let mut next_id = 1u32;
+    for rate in rates {
+        for _ in 0..2 {
+            dag.upsert(
+                mk_id(next_id),
+                rate * 250,
+                250,
+                1_000,
+                1_700_000_000 + u64::from(next_id),
+                Some(Vec::new()),
+            );
+            next_id += 1;
+        }
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_100,
+        2_000,
+        (None, 0),
+    );
+
+    assert!(built.projection.is_full_block);
+    assert_eq!(built.projection.upcoming_blocks.len(), 3);
+    assert_eq!(
+        built
+            .projection
+            .upcoming_blocks
+            .iter()
+            .map(|b| b.block_offset)
+            .collect::<Vec<_>>(),
+        vec![2, 3, 4]
+    );
+    assert!(built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .all(|b| b.is_full_block));
+    assert_eq!(built.projection.cutoff_sat_per_vb(), 50.0);
+    assert_eq!(
+        built.projection.upcoming_blocks[0].cutoff_sat_per_vb(),
+        30.0
+    );
+    assert_eq!(
+        built.projection.upcoming_blocks[1].cutoff_sat_per_vb(),
+        15.0
+    );
+    assert_eq!(built.projection.upcoming_blocks[2].cutoff_sat_per_vb(), 5.0);
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify_block(&mk_id(1), Some(50 * 250), Some(250)),
+        BlockProjectionTier::InBlock {
+            block: 1,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(3), Some(30 * 250), Some(250)),
+        BlockProjectionTier::InBlock {
+            block: 2,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(5), Some(15 * 250), Some(250)),
+        BlockProjectionTier::InBlock {
+            block: 3,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(7), Some(5 * 250), Some(250)),
+        BlockProjectionTier::InBlock {
+            block: 4,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(9), Some(250), Some(250)),
+        BlockProjectionTier::Later {
+            blocked_by_parent: false
+        }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_cpfp_rescue_lifts_parent_into_block_2() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB) per block.
+    // Block 1: 2x250 vB @ 40 sat/vB.
+    dag.upsert(mk_id(1), 10_000, 250, 1_000, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 10_000, 250, 1_000, 101, Some(vec![]));
+    // CPFP package: parent 200 vB @ 1 sat/vB + child 200 vB @ 49 sat/vB
+    // => combined 25 sat/vB (loses Block 1 to 40 sat/vB, wins Block 2 over 10 sat/vB!).
+    dag.upsert(mk_id(10), 200, 200, 800, 102, Some(vec![]));
+    dag.upsert(mk_id(11), 9_800, 200, 800, 103, Some(vec![mk_id(10)]));
+    // Standalone 100 vB @ 20 sat/vB (fills remaining 100 vB of Block 2).
+    dag.upsert(mk_id(20), 2_000, 100, 400, 104, Some(vec![]));
+    // Standalone 250 vB @ 10 sat/vB (lands in Block 3).
+    dag.upsert(mk_id(30), 2_500, 250, 1_000, 105, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_200,
+        2_000,
+        (None, 0),
+    );
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify_block(&mk_id(10), Some(200), Some(200)),
+        BlockProjectionTier::InBlock {
+            block: 2,
+            via_cpfp: true
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(11), Some(9_800), Some(200)),
+        BlockProjectionTier::InBlock {
+            block: 2,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(30), Some(2_500), Some(250)),
+        BlockProjectionTier::InBlock {
+            block: 3,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(built.projection.upcoming_blocks[0].cpfp_rescued_count, 1);
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_parent_drag_delays_high_fee_child_until_block_3() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB) per block.
+    // Block 1: 500 vB @ 40 sat/vB.
+    dag.upsert(mk_id(1), 20_000, 500, 2_000, 100, Some(vec![]));
+    // Block 2: 500 vB @ 20 sat/vB.
+    dag.upsert(mk_id(2), 10_000, 500, 2_000, 101, Some(vec![]));
+    // Package: heavy parent 400 vB @ 1 sat/vB (400 sats) + high child 100 vB @ 60 sat/vB (6,000 sats)
+    // Combined = 6,400 / 500 = 12.8 sat/vB -> blocked out of Blocks 1 & 2, lands together in Block 3!
+    dag.upsert(mk_id(10), 400, 400, 1_600, 102, Some(vec![]));
+    dag.upsert(mk_id(11), 6_000, 100, 400, 103, Some(vec![mk_id(10)]));
+    // Block 4: 500 vB @ 5 sat/vB.
+    dag.upsert(mk_id(20), 2_500, 500, 2_000, 104, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_300,
+        2_000,
+        (None, 0),
+    );
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&mk_id(11), Some(6_000), Some(100)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: true
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(10), Some(400), Some(400)),
+        BlockProjectionTier::InBlock {
+            block: 3,
+            via_cpfp: true
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(11), Some(6_000), Some(100)),
+        BlockProjectionTier::InBlock {
+            block: 3,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(20), Some(2_500), Some(500)),
+        BlockProjectionTier::InBlock {
+            block: 4,
+            via_cpfp: false
+        }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_tail_skip_spills_giant_tx_into_block_2() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB) per block.
+    // Block 1: tx1 (700 vB @ 50) + tx3 (200 vB @ 10, tail-fill), skipping giant tx2 (400 vB @ 40).
+    // Block 2: giant tx2 (400 vB @ 40) + tx4 (600 vB @ 5).
+    // Block 3: tx5 (500 vB @ 2).
+    dag.upsert(mk_id(1), 35_000, 700, 2_800, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 16_000, 400, 1_600, 101, Some(vec![]));
+    dag.upsert(mk_id(3), 2_000, 200, 800, 102, Some(vec![]));
+    dag.upsert(mk_id(4), 3_000, 600, 2_400, 103, Some(vec![]));
+    dag.upsert(mk_id(5), 1_000, 500, 2_000, 104, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_400,
+        4_000,
+        (None, 0),
+    );
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify_block(&mk_id(2), Some(16_000), Some(400)),
+        BlockProjectionTier::InBlock {
+            block: 2,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(3), Some(2_000), Some(200)),
+        BlockProjectionTier::InBlock {
+            block: 1,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(5), Some(1_000), Some(500)),
+        BlockProjectionTier::InBlock {
+            block: 3,
+            via_cpfp: false
+        }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_flat_floor_spans_blocks_1_to_3_and_clears_before_block_4() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB) per block.
+    // 1 high-fee tx: 200 vB @ 20 sat/vB.
+    // 11 flat-floor txs: 100 vB @ 2 sat/vB each (1,100 vB total):
+    //   Block 1 takes 3 (300 vB) -> contested at 2 sat/vB
+    //   Block 2 takes 5 (500 vB) -> contested at 2 sat/vB
+    //   Block 3 takes remaining 3 (300 vB) + 2 low txs (200 vB @ 1 sat/vB) -> cutoff 1 sat/vB!
+    //   Block 4 takes remaining 3 low txs (300 vB @ 1 sat/vB).
+    dag.upsert(mk_id(1), 4_000, 200, 800, 100, Some(vec![]));
+    for i in 2..=12 {
+        dag.upsert(mk_id(i), 200, 100, 400, 100 + u64::from(i), Some(vec![]));
+    }
+    for i in 13..=17 {
+        dag.upsert(mk_id(i), 100, 100, 400, 100 + u64::from(i), Some(vec![]));
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_500,
+        2_000,
+        (None, 0),
+    );
+
+    assert!(built.projection.cutoff_contested);
+    assert_eq!(built.projection.upcoming_blocks.len(), 3);
+    assert!(built.projection.upcoming_blocks[0].cutoff_contested);
+    assert_eq!(built.projection.upcoming_blocks[0].cutoff_sat_per_vb(), 2.0);
+    assert!(built.projection.upcoming_blocks[1].cutoff_contested);
+    assert_eq!(built.projection.upcoming_blocks[1].cutoff_sat_per_vb(), 1.0);
+    assert!(!built.projection.upcoming_blocks[2].is_full_block);
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify_block(&mk_id(1), Some(4_000), Some(200)),
+        BlockProjectionTier::InBlock {
+            block: 1,
+            via_cpfp: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(5), Some(200), Some(100)),
+        BlockProjectionTier::ContestedFloor {
+            block: 1,
+            through_block: 3
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&mk_id(14), Some(100), Some(100)),
+        BlockProjectionTier::ContestedFloor {
+            block: 3,
+            through_block: 4
+        }
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn multi_block_quiet_two_block_mempool_drains_in_block_2() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB) per block.
+    // Total backlog = 700 vB -> Block 1 full (500 vB), Block 2 partial (200 vB), no Block 3/4.
+    dag.upsert(mk_id(1), 5_000, 500, 2_000, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 200, 200, 800, 101, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_600,
+        2_000,
+        (None, 0),
+    );
+
+    assert!(built.projection.is_full_block);
+    assert_eq!(built.projection.upcoming_blocks.len(), 1);
+    let b2 = &built.projection.upcoming_blocks[0];
+    assert_eq!(b2.block_offset, 2);
+    assert!(!b2.is_full_block);
+    assert_eq!(b2.tx_count, 1);
+    assert_eq!(b2.vbytes, 200);
+    assert!(b2.included_exceptions.is_empty());
+    assert!(b2.excluded_exceptions.is_empty());
     assert_client_parity(&snap, &built);
 }
 
