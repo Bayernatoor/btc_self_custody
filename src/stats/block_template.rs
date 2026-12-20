@@ -10,6 +10,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -53,19 +54,24 @@ pub struct DagNodeMeta {
     pub vsize: u32,
     pub weight: u32,
     pub first_seen: u64,
-    /// Direct unconfirmed parent txids (`depends` from Core RPC).
-    pub depends: Vec<String>,
+    /// Direct unconfirmed parent txids (`depends` from Core RPC), stored as
+    /// shared `Arc<str>` so `DagSnapshot` and reverse edges incur zero heap
+    /// string clones.
+    pub depends: Vec<Arc<str>>,
 }
 
 /// Authoritative server-side mempool dependency graph kept in lockstep with
 /// `HeartbeatStore`'s live mempool membership.
 #[derive(Clone, Debug, Default)]
 pub struct MempoolDag {
-    nodes: HashMap<String, DagNodeMeta>,
+    nodes: HashMap<Arc<str>, DagNodeMeta>,
     /// Reverse index (`parent_txid -> child_txids`) so block confirmation and
     /// removal strip departed parents in O(affected_children) instead of
     /// scanning the entire mempool.
-    children: HashMap<String, Vec<String>>,
+    children: HashMap<Arc<str>, Vec<Arc<str>>>,
+    /// Incrementally maintained sum of `depends.len()` across all nodes so
+    /// `/ops` and `/metrics` read `edge_count()` in O(1) without scanning.
+    edge_count: usize,
     generation: u64,
     package_graph_seeded: bool,
 }
@@ -99,10 +105,23 @@ impl MempoolDag {
     }
 
     pub fn edge_count(&self) -> usize {
-        self.nodes.values().map(|n| n.depends.len()).sum()
+        self.edge_count
+    }
+
+    fn intern_txid(&self, txid: &str) -> Arc<str> {
+        if let Some((existing, _)) = self.nodes.get_key_value(txid) {
+            Arc::clone(existing)
+        } else if let Some((existing, _)) = self.children.get_key_value(txid) {
+            Arc::clone(existing)
+        } else {
+            Arc::from(txid)
+        }
     }
 
     /// Insert or update an enriched mempool member.
+    ///
+    /// Returns `true` when the DAG was actually inserted or mutated, `false`
+    /// when the entry was ignored (`vsize == 0`) or completely unchanged.
     ///
     /// When `depends` is `None` (for example cold-start SQLite hydration that
     /// lacks dependency edges), existing `depends` edges are preserved.
@@ -116,18 +135,20 @@ impl MempoolDag {
         weight: u32,
         first_seen: u64,
         depends: Option<Vec<String>>,
-    ) {
+    ) -> bool {
         if vsize == 0 {
-            return;
+            return false;
         }
-        let normalized_depends = depends.map(|mut d| {
+        let normalized_depends: Option<Vec<Arc<str>>> = depends.map(|mut d| {
             d.retain(|p| p != &txid);
             d.sort_unstable();
             d.dedup();
-            d
+            d.into_iter().map(|p| self.intern_txid(&p)).collect()
         });
 
-        if let Some(existing) = self.nodes.get(&txid) {
+        if let Some((existing_key, existing)) =
+            self.nodes.get_key_value(txid.as_str())
+        {
             let eff_weight = if weight > 0 {
                 weight
             } else if existing.vsize == vsize && existing.weight > 0 {
@@ -149,26 +170,30 @@ impl MempoolDag {
                 && existing.first_seen == next_first_seen
                 && !depends_changed;
             if unchanged {
-                return;
+                return false;
             }
+            let key_arc = Arc::clone(existing_key);
             let old_depends = if depends_changed {
                 Some(existing.depends.clone())
             } else {
                 None
             };
             if let Some(old_d) = old_depends {
+                self.edge_count = self.edge_count.saturating_sub(old_d.len());
                 for p in &old_d {
-                    self.unlink_child(p, &txid);
+                    self.unlink_child(p.as_ref(), key_arc.as_ref());
                 }
             }
             if let Some(new_d) = &normalized_depends {
                 if depends_changed {
+                    self.edge_count =
+                        self.edge_count.saturating_add(new_d.len());
                     for p in new_d {
-                        self.link_child(p, &txid);
+                        self.link_child(Arc::clone(p), Arc::clone(&key_arc));
                     }
                 }
             }
-            if let Some(slot) = self.nodes.get_mut(&txid) {
+            if let Some(slot) = self.nodes.get_mut(key_arc.as_ref()) {
                 slot.fee = fee;
                 slot.vsize = vsize;
                 slot.weight = eff_weight;
@@ -178,20 +203,22 @@ impl MempoolDag {
                 }
             }
             self.generation = self.generation.wrapping_add(1);
-            return;
+            return true;
         }
 
+        let key_arc: Arc<str> = self.intern_txid(&txid);
         let eff_weight = if weight > 0 {
             weight
         } else {
             vsize.saturating_mul(4)
         };
         let deps = normalized_depends.unwrap_or_default();
+        self.edge_count = self.edge_count.saturating_add(deps.len());
         for p in &deps {
-            self.link_child(p, &txid);
+            self.link_child(Arc::clone(p), Arc::clone(&key_arc));
         }
         self.nodes.insert(
-            txid,
+            key_arc,
             DagNodeMeta {
                 fee,
                 vsize,
@@ -201,6 +228,7 @@ impl MempoolDag {
             },
         );
         self.generation = self.generation.wrapping_add(1);
+        true
     }
 
     /// Remove departed or confirmed txids and strip them from any surviving
@@ -215,23 +243,28 @@ impl MempoolDag {
             departed.iter().map(String::as_str).collect();
 
         for txid in departed {
-            if let Some(old) = self.nodes.remove(txid) {
+            if let Some(old) = self.nodes.remove(txid.as_str()) {
                 changed = true;
+                self.edge_count =
+                    self.edge_count.saturating_sub(old.depends.len());
                 for parent in &old.depends {
-                    if !departed_set.contains(parent.as_str()) {
-                        self.unlink_child(parent, txid);
+                    if !departed_set.contains(parent.as_ref()) {
+                        self.unlink_child(parent.as_ref(), txid.as_str());
                     }
                 }
             }
-            if let Some(kids) = self.children.remove(txid) {
+            if let Some(kids) = self.children.remove(txid.as_str()) {
                 for child_id in kids {
-                    if departed_set.contains(child_id.as_str()) {
+                    if departed_set.contains(child_id.as_ref()) {
                         continue;
                     }
-                    if let Some(child) = self.nodes.get_mut(&child_id) {
+                    if let Some(child) = self.nodes.get_mut(child_id.as_ref()) {
                         let before = child.depends.len();
-                        child.depends.retain(|p| p != txid);
-                        if child.depends.len() != before {
+                        child.depends.retain(|p| p.as_ref() != txid.as_str());
+                        let removed_edges = before - child.depends.len();
+                        if removed_edges > 0 {
+                            self.edge_count =
+                                self.edge_count.saturating_sub(removed_edges);
                             changed = true;
                         }
                     }
@@ -249,28 +282,29 @@ impl MempoolDag {
         let removed: Vec<String> = self
             .nodes
             .keys()
-            .filter(|id| !surviving.contains(id.as_str()))
-            .cloned()
+            .filter(|id| !surviving.contains(id.as_ref()))
+            .map(|id| id.to_string())
             .collect();
         self.remove_txids(&removed);
     }
 
     /// Clone a dense, lock-free [`DagSnapshot`] suitable for off-lock packing
-    /// on `spawn_blocking`.
+    /// on `spawn_blocking`. Uses shared `Arc<str>` txids (zero heap string
+    /// clones) and flat CSR adjacency arrays (zero per-node `Vec` allocations).
     pub fn snapshot(&self) -> DagSnapshot {
         let n = self.nodes.len();
-        let mut txids = Vec::with_capacity(n);
+        let mut txids: Vec<Arc<str>> = Vec::with_capacity(n);
         let mut fees = Vec::with_capacity(n);
         let mut vsizes = Vec::with_capacity(n);
         let mut weights = Vec::with_capacity(n);
         let mut first_seen = Vec::with_capacity(n);
-        let mut raw_depends: Vec<&[String]> = Vec::with_capacity(n);
+        let mut raw_depends: Vec<&[Arc<str>]> = Vec::with_capacity(n);
         let mut id_to_idx: HashMap<&str, u32> = HashMap::with_capacity(n);
 
         for (txid, meta) in &self.nodes {
             let idx = txids.len() as u32;
-            id_to_idx.insert(txid.as_str(), idx);
-            txids.push(txid.clone());
+            id_to_idx.insert(txid.as_ref(), idx);
+            txids.push(Arc::clone(txid));
             fees.push(meta.fee);
             vsizes.push(meta.vsize);
             weights.push(meta.weight);
@@ -278,21 +312,55 @@ impl MempoolDag {
             raw_depends.push(meta.depends.as_slice());
         }
 
-        let mut parents: Vec<Vec<u32>> = vec![Vec::new(); n];
-        let mut children: Vec<Vec<u32>> = vec![Vec::new(); n];
+        // Two-pass flat CSR build: zero per-node Vec<u32> heap allocations.
+        let mut parent_offsets = vec![0u32; n + 1];
+        let mut parent_edges: Vec<u32> = Vec::with_capacity(self.edge_count);
+        let mut child_counts = vec![0u32; n];
 
         for (i, deps) in raw_depends.into_iter().enumerate() {
+            parent_offsets[i] = parent_edges.len() as u32;
             if deps.is_empty() {
                 continue;
             }
             let child_idx = i as u32;
+            let row_start = parent_edges.len();
             for p_txid in deps {
-                if let Some(&p_idx) = id_to_idx.get(p_txid.as_str()) {
-                    if p_idx != child_idx && !parents[i].contains(&p_idx) {
-                        parents[i].push(p_idx);
-                        children[p_idx as usize].push(child_idx);
+                if let Some(&p_idx) = id_to_idx.get(p_txid.as_ref()) {
+                    if p_idx != child_idx
+                        && !parent_edges[row_start..].contains(&p_idx)
+                    {
+                        parent_edges.push(p_idx);
+                        child_counts[p_idx as usize] =
+                            child_counts[p_idx as usize].saturating_add(1);
                     }
                 }
+            }
+        }
+        parent_offsets[n] = parent_edges.len() as u32;
+
+        let mut child_offsets = vec![0u32; n + 1];
+        let mut total_child_edges = 0u32;
+        for i in 0..n {
+            child_offsets[i] = total_child_edges;
+            total_child_edges =
+                total_child_edges.saturating_add(child_counts[i]);
+        }
+        child_offsets[n] = total_child_edges;
+
+        let mut child_edges = vec![0u32; total_child_edges as usize];
+        let mut write_pos = child_offsets[..n].to_vec();
+        for i in 0..n {
+            let start = parent_offsets[i] as usize;
+            let end = parent_offsets[i + 1] as usize;
+            if start == end {
+                continue;
+            }
+            let child_idx = i as u32;
+            for &p_idx in &parent_edges[start..end] {
+                let pu = p_idx as usize;
+                let pos = write_pos[pu] as usize;
+                child_edges[pos] = child_idx;
+                write_pos[pu] += 1;
             }
         }
 
@@ -304,21 +372,23 @@ impl MempoolDag {
             vsizes,
             weights,
             first_seen,
-            parents,
-            children,
+            parent_offsets,
+            parent_edges,
+            child_offsets,
+            child_edges,
         }
     }
 
-    fn link_child(&mut self, parent: &str, child: &str) {
-        let entry = self.children.entry(parent.to_string()).or_default();
-        if !entry.iter().any(|c| c == child) {
-            entry.push(child.to_string());
+    fn link_child(&mut self, parent: Arc<str>, child: Arc<str>) {
+        let entry = self.children.entry(parent).or_default();
+        if !entry.iter().any(|c| c.as_ref() == child.as_ref()) {
+            entry.push(child);
         }
     }
 
     fn unlink_child(&mut self, parent: &str, child: &str) {
         if let Some(entry) = self.children.get_mut(parent) {
-            entry.retain(|c| c != child);
+            entry.retain(|c| c.as_ref() != child);
             if entry.is_empty() {
                 self.children.remove(parent);
             }
@@ -332,13 +402,15 @@ impl MempoolDag {
 pub struct DagSnapshot {
     pub generation: u64,
     pub package_aware: bool,
-    pub txids: Vec<String>,
+    pub txids: Vec<Arc<str>>,
     pub fees: Vec<u64>,
     pub vsizes: Vec<u32>,
     pub weights: Vec<u32>,
     pub first_seen: Vec<u64>,
-    pub parents: Vec<Vec<u32>>,
-    pub children: Vec<Vec<u32>>,
+    parent_offsets: Vec<u32>,
+    parent_edges: Vec<u32>,
+    child_offsets: Vec<u32>,
+    child_edges: Vec<u32>,
 }
 
 impl DagSnapshot {
@@ -351,8 +423,22 @@ impl DagSnapshot {
     }
 
     #[inline]
+    pub fn parents(&self, idx: usize) -> &[u32] {
+        let start = self.parent_offsets[idx] as usize;
+        let end = self.parent_offsets[idx + 1] as usize;
+        &self.parent_edges[start..end]
+    }
+
+    #[inline]
+    pub fn children(&self, idx: usize) -> &[u32] {
+        let start = self.child_offsets[idx] as usize;
+        let end = self.child_offsets[idx + 1] as usize;
+        &self.child_edges[start..end]
+    }
+
+    #[inline]
     pub fn is_standalone(&self, idx: usize) -> bool {
-        self.parents[idx].is_empty() && self.children[idx].is_empty()
+        self.parents(idx).is_empty() && self.children(idx).is_empty()
     }
 }
 
@@ -490,7 +576,7 @@ impl GreedyAncestorPacker {
             cursor += 1;
             total_fee = total_fee.saturating_add(snapshot.fees[u]);
             total_weight = total_weight.saturating_add(snapshot.weights[u]);
-            for &p in &snapshot.parents[u] {
+            for &p in snapshot.parents(u) {
                 let pu = p as usize;
                 if !included[pu] && stamp_buf[pu] != cur {
                     stamp_buf[pu] = cur;
@@ -537,7 +623,7 @@ impl GreedyAncestorPacker {
                     None => {
                         state.insert(u, 1);
                         stack.push((u, true));
-                        for &p in &snapshot.parents[u as usize] {
+                        for &p in snapshot.parents(u as usize) {
                             if stamp_buf[p as usize] == subset_stamp
                                 && !state.contains_key(&p)
                             {
@@ -570,7 +656,7 @@ impl GreedyAncestorPacker {
         out.clear();
         let mut queue: Vec<u32> = Vec::with_capacity(roots.len() * 2);
         for &r in roots {
-            for &c in &snapshot.children[r as usize] {
+            for &c in snapshot.children(r as usize) {
                 let cu = c as usize;
                 if !included[cu] && stamp_buf[cu] != cur {
                     stamp_buf[cu] = cur;
@@ -583,7 +669,7 @@ impl GreedyAncestorPacker {
         while cursor < queue.len() {
             let u = queue[cursor] as usize;
             cursor += 1;
-            for &c in &snapshot.children[u] {
+            for &c in snapshot.children(u) {
                 let cu = c as usize;
                 if !included[cu] && stamp_buf[cu] != cur {
                     stamp_buf[cu] = cur;
@@ -595,12 +681,54 @@ impl GreedyAncestorPacker {
     }
 }
 
+/// Deterministic standalone descending order: exact `u128` fee/weight, then
+/// earlier `first_seen`, then lexicographical `txid`.
+#[inline]
+fn cmp_standalone_desc(snapshot: &DagSnapshot, a: u32, b: u32) -> Ordering {
+    let au = a as usize;
+    let bu = b as usize;
+    let lhs = u128::from(snapshot.fees[bu]) * u128::from(snapshot.weights[au]);
+    let rhs = u128::from(snapshot.fees[au]) * u128::from(snapshot.weights[bu]);
+    lhs.cmp(&rhs)
+        .then_with(|| snapshot.first_seen[au].cmp(&snapshot.first_seen[bu]))
+        .then_with(|| snapshot.txids[au].cmp(&snapshot.txids[bu]))
+}
+
+/// Lazily partition and sort the next `chunk_size` standalone candidates in
+/// exact descending order so Block-1 packing over a 100k-tx mempool only
+/// sorts the top chunk (~16k) instead of the entire tail.
+fn ensure_standalone_sorted_upto(
+    snapshot: &DagSnapshot,
+    standalone: &mut [u32],
+    sorted_upto: &mut usize,
+    needed_idx: usize,
+    chunk_size: usize,
+) {
+    if needed_idx < *sorted_upto || *sorted_upto >= standalone.len() {
+        return;
+    }
+    let start = *sorted_upto;
+    let end = (start.saturating_add(chunk_size))
+        .max(needed_idx.saturating_add(1))
+        .min(standalone.len());
+    if end < standalone.len() {
+        standalone[start..].select_nth_unstable_by(end - start, |&a, &b| {
+            cmp_standalone_desc(snapshot, a, b)
+        });
+    }
+    standalone[start..end]
+        .sort_unstable_by(|&a, &b| cmp_standalone_desc(snapshot, a, b));
+    *sorted_upto = end;
+}
+
 impl TemplatePacker for GreedyAncestorPacker {
     fn pack(
         &self,
         snapshot: &DagSnapshot,
         opts: PackOptions,
     ) -> PackedTemplate {
+        const STANDALONE_SORT_CHUNK: usize = 16_384;
+
         let n = snapshot.len();
         if n == 0 || opts.max_blocks == 0 || opts.block_weight_budget == 0 {
             return PackedTemplate { blocks: Vec::new() };
@@ -619,20 +747,16 @@ impl TemplatePacker for GreedyAncestorPacker {
             }
         }
 
-        // Pre-sort standalone transactions descending by exact `u128` fee/weight.
-        standalone.sort_unstable_by(|&a, &b| {
-            let au = a as usize;
-            let bu = b as usize;
-            let lhs = u128::from(snapshot.fees[bu])
-                * u128::from(snapshot.weights[au]);
-            let rhs = u128::from(snapshot.fees[au])
-                * u128::from(snapshot.weights[bu]);
-            lhs.cmp(&rhs)
-                .then_with(|| {
-                    snapshot.first_seen[au].cmp(&snapshot.first_seen[bu])
-                })
-                .then_with(|| snapshot.txids[au].cmp(&snapshot.txids[bu]))
-        });
+        let mut sorted_upto = 0usize;
+        if !standalone.is_empty() {
+            ensure_standalone_sorted_upto(
+                snapshot,
+                &mut standalone,
+                &mut sorted_upto,
+                0,
+                STANDALONE_SORT_CHUNK,
+            );
+        }
 
         let mut included = vec![false; n];
         let mut pkg_gen = vec![0u32; n];
@@ -664,7 +788,12 @@ impl TemplatePacker for GreedyAncestorPacker {
             }
         }
 
-        let mut remaining_standalone = standalone;
+        // Zero-copy multi-block standalone cursor: `s_cursor` advances across
+        // `standalone` once across all blocks, while `carry_standalone` holds
+        // only the small set of tail-skipped standalone items from the prior
+        // block (already in exact descending order) and merges in O(1)/step.
+        let mut s_cursor = 0usize;
+        let mut carry_standalone: Vec<u32> = Vec::new();
         let mut blocks = Vec::with_capacity(opts.max_blocks);
 
         // Ignore only the final ~0.4% dust tail (<= 16,000 WU / 4 kvB on mainnet)
@@ -674,7 +803,7 @@ impl TemplatePacker for GreedyAncestorPacker {
         let tail_guard_wu = (opts.block_weight_budget / 250).min(16_000);
 
         for block_index in 0..opts.max_blocks {
-            let mut s_cursor = 0usize;
+            let mut carry_cursor = 0usize;
             let mut skipped_standalone: Vec<u32> = Vec::new();
             let mut skipped_packaged: Vec<PackageHeapItem> = Vec::new();
             let mut tx_indices: Vec<u32> = Vec::with_capacity(3_500);
@@ -693,12 +822,43 @@ impl TemplatePacker for GreedyAncestorPacker {
                 if tail_skips >= MAX_CONSECUTIVE_TAIL_SKIPS {
                     break;
                 }
-                while s_cursor < remaining_standalone.len()
-                    && included[remaining_standalone[s_cursor] as usize]
+                while carry_cursor < carry_standalone.len()
+                    && included[carry_standalone[carry_cursor] as usize]
                 {
+                    carry_cursor += 1;
+                }
+                loop {
+                    if s_cursor >= standalone.len() {
+                        break;
+                    }
+                    ensure_standalone_sorted_upto(
+                        snapshot,
+                        &mut standalone,
+                        &mut sorted_upto,
+                        s_cursor,
+                        STANDALONE_SORT_CHUNK,
+                    );
+                    if !included[standalone[s_cursor] as usize] {
+                        break;
+                    }
                     s_cursor += 1;
                 }
-                let best_s = remaining_standalone.get(s_cursor).copied();
+                let best_carry = carry_standalone.get(carry_cursor).copied();
+                let best_main = standalone.get(s_cursor).copied();
+                let (best_s, from_carry) = match (best_carry, best_main) {
+                    (Some(c), Some(m)) => {
+                        if cmp_standalone_desc(snapshot, c, m)
+                            != Ordering::Greater
+                        {
+                            (Some(c), true)
+                        } else {
+                            (Some(m), false)
+                        }
+                    }
+                    (Some(c), None) => (Some(c), true),
+                    (None, Some(m)) => (Some(m), false),
+                    (None, None) => (None, false),
+                };
 
                 let best_p = loop {
                     match heap.peek().copied() {
@@ -734,7 +894,11 @@ impl TemplatePacker for GreedyAncestorPacker {
 
                 if !take_package {
                     let s_idx = best_s.expect("standalone candidate present");
-                    s_cursor += 1;
+                    if from_carry {
+                        carry_cursor += 1;
+                    } else {
+                        s_cursor += 1;
+                    }
                     let su = s_idx as usize;
                     let w = snapshot.weights[su];
                     let remaining_before =
@@ -901,10 +1065,45 @@ impl TemplatePacker for GreedyAncestorPacker {
             });
 
             if block_index + 1 < opts.max_blocks {
-                // Re-queue tail-skipped candidates for the subsequent projected block.
-                skipped_standalone
-                    .extend_from_slice(&remaining_standalone[s_cursor..]);
-                remaining_standalone = skipped_standalone;
+                // Retain tail-skipped standalone items (plus any unconsumed
+                // carry items from earlier blocks) in exact descending order
+                // without copying `standalone[s_cursor..]`.
+                if carry_cursor < carry_standalone.len() {
+                    let mut merged = Vec::with_capacity(
+                        skipped_standalone.len()
+                            + (carry_standalone.len() - carry_cursor),
+                    );
+                    let mut a = 0usize;
+                    let mut b = carry_cursor;
+                    while a < skipped_standalone.len()
+                        && b < carry_standalone.len()
+                    {
+                        let sa = skipped_standalone[a];
+                        let cb = carry_standalone[b];
+                        if included[cb as usize] {
+                            b += 1;
+                            continue;
+                        }
+                        if cmp_standalone_desc(snapshot, sa, cb)
+                            != Ordering::Greater
+                        {
+                            merged.push(sa);
+                            a += 1;
+                        } else {
+                            merged.push(cb);
+                            b += 1;
+                        }
+                    }
+                    merged.extend_from_slice(&skipped_standalone[a..]);
+                    for &cb in &carry_standalone[b..] {
+                        if !included[cb as usize] {
+                            merged.push(cb);
+                        }
+                    }
+                    carry_standalone = merged;
+                } else {
+                    carry_standalone = skipped_standalone;
+                }
                 for item in skipped_packaged {
                     let iu = item.idx as usize;
                     if !included[iu] && pkg_gen[iu] == item.gen {
@@ -1034,17 +1233,21 @@ pub fn build_next_block_projection(
 
     let n = snapshot.len();
     let mut in_block = vec![false; n];
-    let mut eff_rate_by_idx = vec![(0u64, 1u32); n];
+    // Compact map: only included transactions with children can ever be
+    // CPFP-rescued, avoiding a 1.6 MiB dense Vec on a 100k-tx mempool.
+    let mut eff_rate_by_idx: HashMap<u32, (u64, u32)> = HashMap::new();
     let mut included_txids = HashSet::with_capacity(block0.tx_indices.len());
     for (k, &idx) in block0.tx_indices.iter().enumerate() {
         let u = idx as usize;
         in_block[u] = true;
-        if let Some(&er) = block0.tx_eff_rates.get(k) {
-            if er.1 > 0 {
-                eff_rate_by_idx[u] = er;
+        if !snapshot.children(u).is_empty() {
+            if let Some(&er) = block0.tx_eff_rates.get(k) {
+                if er.1 > 0 {
+                    eff_rate_by_idx.insert(idx, er);
+                }
             }
         }
-        included_txids.insert(snapshot.txids[u].clone());
+        included_txids.insert(snapshot.txids[u].to_string());
     }
 
     // Quiet mempool: every enriched unconfirmed transaction fits in Block 1.
@@ -1081,6 +1284,57 @@ pub fn build_next_block_projection(
         };
     }
 
+    let is_pulled_up = |i: usize| -> bool {
+        if !in_block[i] || snapshot.children(i).is_empty() {
+            return false;
+        }
+        eff_rate_by_idx.get(&(i as u32)).is_some_and(|&(ef, ev)| {
+            compare_fee_rate(ef, ev, snapshot.fees[i], snapshot.vsizes[i])
+                == Ordering::Greater
+        })
+    };
+
+    // Exact parent-drag predicate: an unincluded transaction is genuinely
+    // `blocked_by_parent` only when it still has at least one unincluded parent
+    // AND its unincluded ancestor set has a strictly lower fee-per-weight rate
+    // than its own solo rate. Flat peel chains on a contested floor and
+    // children whose high-fee parent already packed into Block 1 return false.
+    let mut dragged_cache: HashMap<u32, bool> = HashMap::new();
+    let mut drag_stamp_buf: Vec<u32> = Vec::new();
+    let mut drag_stamp: u32 = 0;
+    let mut drag_scratch_anc: Vec<u32> = Vec::with_capacity(32);
+    let mut is_dragged_by_parent = |i: usize| -> bool {
+        if in_block[i] || snapshot.parents(i).is_empty() {
+            return false;
+        }
+        if let Some(&cached) = dragged_cache.get(&(i as u32)) {
+            return cached;
+        }
+        let has_unincluded_parent =
+            snapshot.parents(i).iter().any(|&p| !in_block[p as usize]);
+        let dragged = if !has_unincluded_parent {
+            false
+        } else {
+            if drag_stamp_buf.is_empty() {
+                drag_stamp_buf.resize(n, 0);
+            }
+            let (anc_fee, anc_weight) =
+                GreedyAncestorPacker::collect_unincluded_ancestors(
+                    snapshot,
+                    i as u32,
+                    &in_block,
+                    &mut drag_stamp_buf,
+                    &mut drag_stamp,
+                    &mut drag_scratch_anc,
+                );
+            anc_weight > 0
+                && u128::from(anc_fee) * u128::from(snapshot.weights[i])
+                    < u128::from(snapshot.fees[i]) * u128::from(anc_weight)
+        };
+        dragged_cache.insert(i as u32, dragged);
+        dragged
+    };
+
     // Determine exact client-comparable cutoff `(cutoff_fee, cutoff_vsize)`.
     // Compare up to 3 natural clearing-rate candidates:
     //  1. `pre_skip_cutoff` (`marginal_standalone_rate` / `marginal_any_rate`)
@@ -1094,19 +1348,18 @@ pub fn build_next_block_projection(
         .or(block0.marginal_any_rate)
         .map(|(f, v)| (f, v.max(1)))
         .unwrap_or((0, 1));
-    let count_all_exc = |cf: u64, cv: u32| -> usize {
+    let mut count_all_exc = |cf: u64, cv: u32| -> usize {
         let mut in_eq = false;
         let mut out_eq = false;
         for (i, &is_in) in in_block.iter().enumerate() {
-            if !snapshot.is_standalone(i) {
-                continue;
-            }
             if compare_fee_rate(snapshot.fees[i], snapshot.vsizes[i], cf, cv)
                 == Ordering::Equal
             {
                 if is_in {
-                    in_eq = true;
-                } else {
+                    if !is_pulled_up(i) {
+                        in_eq = true;
+                    }
+                } else if !is_dragged_by_parent(i) {
                     out_eq = true;
                 }
             }
@@ -1119,22 +1372,13 @@ pub fn build_next_block_projection(
             let client_contested = cmp == Ordering::Equal && contested;
             let client_in = cmp == Ordering::Greater
                 || (cmp == Ordering::Equal && !contested);
-            if client_contested {
-                let (ef, ev) = eff_rate_by_idx[i];
-                let pulled = !snapshot.children[i].is_empty()
-                    && compare_fee_rate(
-                        ef,
-                        ev,
-                        snapshot.fees[i],
-                        snapshot.vsizes[i],
-                    ) == Ordering::Greater;
-                if (is_in && !pulled)
-                    || (!is_in && snapshot.parents[i].is_empty())
-                {
-                    continue;
-                }
+            if client_contested
+                && ((is_in && !is_pulled_up(i))
+                    || (!is_in && !is_dragged_by_parent(i)))
+            {
+                continue;
             }
-            if is_in != client_in {
+            if is_in != client_in || (!is_in && client_contested) {
                 exc += 1;
             }
         }
@@ -1162,14 +1406,12 @@ pub fn build_next_block_projection(
     }
     let (cutoff_fee, cutoff_vsize) = best_cutoff;
 
-    // Detect exact-cutoff tie contestation over standalone transactions.
+    // Detect exact-cutoff tie contestation across all unboosted/undragged
+    // transactions (both standalone and flat-rate package chains).
     let mut in_at_cutoff: u32 = 0;
     let mut out_at_cutoff: u32 = 0;
     let mut in_at_cutoff_vb: u32 = 0;
     for (i, &is_in_block) in in_block.iter().enumerate() {
-        if !snapshot.is_standalone(i) {
-            continue;
-        }
         if compare_fee_rate(
             snapshot.fees[i],
             snapshot.vsizes[i],
@@ -1178,10 +1420,12 @@ pub fn build_next_block_projection(
         ) == Ordering::Equal
         {
             if is_in_block {
-                in_at_cutoff = in_at_cutoff.saturating_add(1);
-                in_at_cutoff_vb =
-                    in_at_cutoff_vb.saturating_add(snapshot.vsizes[i]);
-            } else {
+                if !is_pulled_up(i) {
+                    in_at_cutoff = in_at_cutoff.saturating_add(1);
+                    in_at_cutoff_vb =
+                        in_at_cutoff_vb.saturating_add(snapshot.vsizes[i]);
+                }
+            } else if !is_dragged_by_parent(i) {
                 out_at_cutoff = out_at_cutoff.saturating_add(1);
             }
         }
@@ -1218,26 +1462,17 @@ pub fn build_next_block_projection(
         let client_contested = cmp == Ordering::Equal && cutoff_contested;
         let client_in = cmp == Ordering::Greater
             || (cmp == Ordering::Equal && !cutoff_contested);
-        let has_children = !snapshot.children[i].is_empty();
-        let has_parents = !snapshot.parents[i].is_empty();
-        let (eff_fee, eff_vsize) = eff_rate_by_idx[i];
-        let pulled_up_by_package = is_in_block
-            && has_children
-            && compare_fee_rate(
-                eff_fee,
-                eff_vsize,
-                snapshot.fees[i],
-                snapshot.vsizes[i],
-            ) == Ordering::Greater;
+        let pulled_up_by_package = is_pulled_up(i);
+        let dragged_by_parent = is_dragged_by_parent(i);
 
         // Transactions sitting at an overflowing contested floor whose outcome
         // is NOT explained by a child rescue or parent drag classify honestly
         // as `ContestedAtFloor`.
         if client_contested
             && ((is_in_block && !pulled_up_by_package)
-                || (!is_in_block && !has_parents))
+                || (!is_in_block && !dragged_by_parent))
         {
-            contested_floor_txids.insert(snapshot.txids[i].clone());
+            contested_floor_txids.insert(snapshot.txids[i].to_string());
             continue;
         }
 
@@ -1251,7 +1486,7 @@ pub fn build_next_block_projection(
             }
         } else if !is_in_block && (client_in || client_contested) {
             let key = exception_key(&snapshot.txids[i]).to_string();
-            if has_parents {
+            if dragged_by_parent {
                 excluded_exceptions.push(key);
                 parent_blocked_count = parent_blocked_count.saturating_add(1);
             } else {
@@ -1319,6 +1554,7 @@ pub fn build_next_block_projection(
 /// last pre-block projection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlockMatchSample {
+    pub hash: String,
     pub height: u64,
     /// Mined non-coinbase transactions that were present in our mempool before
     /// the block arrived.
@@ -1375,6 +1611,7 @@ impl BlockMatchTracker {
     /// against the pre-block mempool membership and projection.
     pub fn record_block<F>(
         &mut self,
+        hash: &str,
         height: u64,
         mined_txids: &[String],
         in_mempool: F,
@@ -1388,8 +1625,13 @@ impl BlockMatchTracker {
         if mined_txids.len() <= 1 || pre_block_included.is_empty() {
             return None;
         }
-        // Ignore duplicate height reports (e.g. redundant inclusion notifications).
-        if self.samples.iter().any(|s| s.height == height) {
+        // Ignore duplicate hash or active-height reports (reorged blocks are
+        // revoked first via `revoke_block` before the canonical replacement lands).
+        if self
+            .samples
+            .iter()
+            .any(|s| s.hash == hash || s.height == height)
+        {
             return None;
         }
 
@@ -1427,6 +1669,7 @@ impl BlockMatchTracker {
         .min(10_000) as u16;
 
         let sample = BlockMatchSample {
+            hash: hash.to_string(),
             height,
             mined_known,
             mined_unknown,
@@ -1440,6 +1683,14 @@ impl BlockMatchTracker {
             self.samples.pop_front();
         }
         Some(sample)
+    }
+
+    /// Retract a previously scored block by hash when a chain reorg disconnects it
+    /// so the canonical replacement at the same height can be scored cleanly.
+    pub fn revoke_block(&mut self, hash: &str) -> bool {
+        let before = self.samples.len();
+        self.samples.retain(|s| s.hash != hash);
+        self.samples.len() != before
     }
 
     /// Weighted rolling accuracy across all retained blocks:
@@ -1484,7 +1735,7 @@ pub fn assert_client_parity(
     );
     let idx = NextBlockIndex::new(built.projection.clone());
     for i in 0..snapshot.len() {
-        let txid = &snapshot.txids[i];
+        let txid: &str = &snapshot.txids[i];
         let status = idx.classify(
             txid,
             Some(snapshot.fees[i]),
@@ -1705,7 +1956,7 @@ mod tests {
         let ordered_ids: Vec<&str> = b0
             .tx_indices
             .iter()
-            .map(|&i| snap.txids[i as usize].as_str())
+            .map(|&i| snap.txids[i as usize].as_ref())
             .collect();
         // Diamond wins over 27 sat/vB standalone because GP is counted once (30 > 27)
         assert_eq!(ordered_ids.len(), 4);
@@ -1996,14 +2247,176 @@ mod tests {
         let b1_ids: Vec<&str> = packed.blocks[1]
             .tx_indices
             .iter()
-            .map(|&i| snap.txids[i as usize].as_str())
+            .map(|&i| snap.txids[i as usize].as_ref())
             .collect();
         assert_eq!(b1_ids[0], mk_id(2));
         assert_eq!(b1_ids[1], mk_id(4));
     }
 
     #[test]
-    fn block_match_tracker_scores_rolling_accuracy_and_skips_coinbase() {
+    fn flat_peel_chain_on_contested_floor_is_not_parent_blocked() {
+        let mut dag = MempoolDag::new();
+        dag.mark_package_graph_seeded();
+        // Budget = 2,000 WU (500 vB):
+        // - tx1 standalone: 100 vB @ 10 sat/vB -> IN (400 vB left)
+        // - Flat 6-tx peel chain (tx2 -> tx3 -> tx4 -> tx5 -> tx6 -> tx7), each 100 vB @ 1 sat/vB:
+        //   tx2..tx5 pack (400 vB -> 0 left), tx6..tx7 do NOT fit.
+        // Neither tx6 nor tx7 is dragged down by a lower-fee parent (all 1 sat/vB),
+        // and there are ZERO standalone txs at 1 sat/vB!
+        // Both P0-1 and P0-4 require: cutoff_contested == true, parent_blocked_count == 0,
+        // and tx2..tx7 all classify honestly as ContestedAtFloor.
+        dag.upsert(mk_id(1), 1_000, 100, 400, 100, Some(vec![]));
+        let mut prev = None;
+        for id in 2..=7u32 {
+            let deps = prev.map(|p| vec![mk_id(p)]).unwrap_or_default();
+            dag.upsert(
+                mk_id(id),
+                100,
+                100,
+                400,
+                100 + u64::from(id),
+                Some(deps),
+            );
+            prev = Some(id);
+        }
+
+        let snap = dag.snapshot();
+        let built = build_next_block_projection(
+            &GreedyAncestorPacker,
+            &snap,
+            1,
+            1_700_000_000,
+            2_000,
+            (None, 0),
+        );
+        assert!(built.projection.cutoff_contested);
+        assert_eq!(built.projection.cutoff_sat_per_vb(), 1.0);
+        assert_eq!(built.projection.parent_blocked_count, 0);
+        assert!(built.projection.excluded_exceptions.is_empty());
+        assert_eq!(built.projection.tied_at_cutoff_count, 6);
+        let idx = NextBlockIndex::new(built.projection.clone());
+        for id in 2..=7u32 {
+            assert_eq!(
+                idx.classify(&mk_id(id), Some(100), Some(100)),
+                NextBlockStatus::ContestedAtFloor
+            );
+        }
+        assert_client_parity(&snap, &built);
+    }
+
+    #[test]
+    fn tail_skipped_child_with_included_parent_is_not_parent_blocked() {
+        let mut dag = MempoolDag::new();
+        dag.mark_package_graph_seeded();
+        // Budget = 4,000 WU (1,000 vB):
+        // - tx1 parent: 500 vB @ 20 sat/vB -> IN (500 vB left)
+        // - tx2 child of tx1: 600 vB @ 10 sat/vB -> parent is ALREADY IN, but
+        //   child is too large for remaining 500 vB -> tail-skipped!
+        // - tx3, tx4 standalone: 250 vB each @ 2 sat/vB -> IN (0 vB left),
+        //   so body cutoff = 2 sat/vB minimizes wire exceptions (1 vs 2).
+        // tx2 must go into excluded_tail_exceptions (`blocked_by_parent: false`),
+        // NOT excluded_exceptions (`blocked_by_parent: true`).
+        dag.upsert(mk_id(1), 10_000, 500, 2_000, 100, Some(vec![]));
+        dag.upsert(mk_id(2), 6_000, 600, 2_400, 101, Some(vec![mk_id(1)]));
+        dag.upsert(mk_id(3), 500, 250, 1_000, 102, Some(vec![]));
+        dag.upsert(mk_id(4), 500, 250, 1_000, 103, Some(vec![]));
+
+        let snap = dag.snapshot();
+        let built = build_next_block_projection(
+            &GreedyAncestorPacker,
+            &snap,
+            1,
+            1_700_000_000,
+            4_000,
+            (None, 0),
+        );
+        assert!(built.included_txids.contains(&mk_id(1)));
+        assert!(!built.included_txids.contains(&mk_id(2)));
+        assert!(built.included_txids.contains(&mk_id(3)));
+        assert!(built.included_txids.contains(&mk_id(4)));
+        assert_eq!(built.projection.cutoff_sat_per_vb(), 2.0);
+        assert_eq!(built.projection.parent_blocked_count, 0);
+        assert!(built.projection.excluded_exceptions.is_empty());
+        assert_eq!(built.projection.excluded_tail_exceptions.len(), 1);
+        let idx = NextBlockIndex::new(built.projection.clone());
+        assert_eq!(
+            idx.classify(&mk_id(2), Some(6_000), Some(600)),
+            NextBlockStatus::LaterBlock {
+                blocked_by_parent: false
+            }
+        );
+        assert_client_parity(&snap, &built);
+    }
+
+    #[test]
+    fn genuine_parent_drag_at_contested_floor_still_marks_parent_blocked() {
+        let mut dag = MempoolDag::new();
+        dag.mark_package_graph_seeded();
+        // Budget = 1,600 WU (400 vB):
+        // - tx1, tx2, tx3 standalone: 200 vB each @ 5 sat/vB -> tx1 & tx2 fit (400 vB full), tx3 out (contested 5 sat/vB floor!)
+        // - tx4 low-fee parent: 100 vB @ 1 sat/vB -> out
+        // - tx5 child of tx4: 100 vB @ 5 sat/vB -> combined ancestor rate is 3 sat/vB < 5 sat/vB -> genuinely dragged by tx4!
+        dag.upsert(mk_id(1), 1_000, 200, 800, 100, Some(vec![]));
+        dag.upsert(mk_id(2), 1_000, 200, 800, 101, Some(vec![]));
+        dag.upsert(mk_id(3), 1_000, 200, 800, 102, Some(vec![]));
+        dag.upsert(mk_id(4), 100, 100, 400, 103, Some(vec![]));
+        dag.upsert(mk_id(5), 500, 100, 400, 104, Some(vec![mk_id(4)]));
+
+        let snap = dag.snapshot();
+        let built = build_next_block_projection(
+            &GreedyAncestorPacker,
+            &snap,
+            1,
+            1_700_000_000,
+            1_600,
+            (None, 0),
+        );
+        assert!(built.projection.cutoff_contested);
+        assert_eq!(built.projection.parent_blocked_count, 1);
+        assert_eq!(built.projection.excluded_exceptions.len(), 1);
+        let idx = NextBlockIndex::new(built.projection.clone());
+        assert_eq!(
+            idx.classify(&mk_id(5), Some(500), Some(100)),
+            NextBlockStatus::LaterBlock {
+                blocked_by_parent: true
+            }
+        );
+        assert_client_parity(&snap, &built);
+    }
+
+    #[test]
+    fn mempool_dag_tracks_edge_count_and_noop_upserts_accurately() {
+        let mut dag = MempoolDag::new();
+        assert_eq!(dag.edge_count(), 0);
+        assert!(dag.upsert(mk_id(1), 1_000, 100, 400, 10, Some(vec![])));
+        assert!(!dag.upsert(mk_id(1), 1_000, 100, 400, 10, Some(vec![])));
+        assert!(dag.upsert(
+            mk_id(2),
+            2_000,
+            100,
+            400,
+            11,
+            Some(vec![mk_id(1)])
+        ));
+        assert_eq!(dag.edge_count(), 1);
+        assert!(!dag.upsert(
+            mk_id(2),
+            2_000,
+            100,
+            400,
+            11,
+            Some(vec![mk_id(1)])
+        ));
+        // Confirm parent -> edge stripped cleanly in O(1)
+        dag.remove_txids(&[mk_id(1)]);
+        assert_eq!(dag.edge_count(), 0);
+        let snap = dag.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert!(snap.parents(0).is_empty());
+    }
+
+    #[test]
+    fn block_match_tracker_scores_rolling_accuracy_and_handles_reorg_revoke() {
         let mut tracker = BlockMatchTracker::new();
         let mempool: HashSet<String> = (1..=10).map(mk_id).collect();
         let included: HashSet<String> = (1..=7).map(mk_id).collect();
@@ -2022,8 +2435,11 @@ mod tests {
             mk_id(10),
             mk_id(99),
         ];
+        let hash_a = mk_id(900_001);
+        let hash_b = mk_id(900_002);
         let sample = tracker
             .record_block(
+                &hash_a,
                 900_000,
                 &mined,
                 |id| mempool.contains(id),
@@ -2038,9 +2454,10 @@ mod tests {
         assert_eq!(sample.match_bps, 8889); // 8 / 9
         assert_eq!(sample.exact_match_bps, 7778); // 7 / 9
 
-        // Duplicate height is ignored
+        // Duplicate height/hash is ignored while active
         assert!(tracker
             .record_block(
+                &hash_a,
                 900_000,
                 &mined,
                 |id| mempool.contains(id),
@@ -2049,9 +2466,27 @@ mod tests {
             )
             .is_none());
 
+        // Reorg revokes orphaned block hash_a so canonical replacement hash_b scores cleanly
+        assert!(tracker.revoke_block(&hash_a));
+        assert!(!tracker.revoke_block(&hash_a));
+        assert_eq!(tracker.rolling_summary(), (None, None, 0));
+
+        let replacement = tracker
+            .record_block(
+                &hash_b,
+                900_000,
+                &[mk_id(0), mk_id(1), mk_id(2)],
+                |id| mempool.contains(id),
+                &included,
+                &contested,
+            )
+            .expect("replacement block should score after revoke");
+        assert_eq!(replacement.hash, hash_b);
+        assert_eq!(replacement.match_bps, 10_000);
+
         let (floor_bps, exact_bps, count) = tracker.rolling_summary();
-        assert_eq!(floor_bps, Some(8889));
-        assert_eq!(exact_bps, Some(7778));
+        assert_eq!(floor_bps, Some(10_000));
+        assert_eq!(exact_bps, Some(10_000));
         assert_eq!(count, 1);
     }
 

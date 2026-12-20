@@ -6,6 +6,7 @@
 //! never held across RPC, SQLite, network I/O, or snapshot JSON serialization.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -191,12 +192,22 @@ struct StoreInner {
     /// Most recent server-computed Block-1 included txid set (updated on every
     /// pack even when minor <2% churn suppresses an SSE delta).
     last_included_txids: HashSet<String>,
-    /// Most recent server-computed contested-floor standalone txid set.
+    /// Most recent server-computed contested-floor txid set.
     last_contested_floor_txids: HashSet<String>,
+    /// `structural_epoch` at which `last_included_txids` was computed; cleared
+    /// on block confirmation, reorg, or checkpoint reset so back-to-back blocks
+    /// can never score against a stale pre-block template.
+    last_included_structural_epoch: u64,
+    /// Whether `last_included_txids` was built from a package-graph-seeded DAG
+    /// (scoring before initial verbose seed would under-report accuracy).
+    last_projection_package_aware: bool,
+    /// Wall-clock unix timestamp when `last_included_txids` was computed, used
+    /// to exclude post-projection arrivals from empirical match scoring.
+    last_projection_computed_at: u64,
     /// `dag.generation()` at the last completed projection pack.
     last_projection_dag_gen: u64,
     /// True when the latest pack deferred a minor large-list exception diff
-    /// under the 15s coalesce window so an idle mempool still flushes cleanly.
+    /// under the 15s/20s coalesce window so an idle mempool still flushes cleanly.
     projection_deferred_flush: bool,
     /// Monotonic counter bumped on structural events (`apply_block_inclusion`,
     /// `disconnect_block`, and checkpoint resets) so an in-flight off-lock pack
@@ -225,6 +236,9 @@ pub struct HeartbeatStore {
     /// Wakes the background next-block projection worker immediately on block
     /// confirmation, reorg, checkpoint reset, or initial verbose DAG seed.
     projection_notify: Arc<tokio::sync::Notify>,
+    /// Set on `disconnect_block` so the reconcile loop performs a one-shot
+    /// verbose DAG refresh to restore stripped parent edges on re-admitted txs.
+    reorg_dag_refresh_pending: AtomicBool,
     max_replay_events: usize,
     max_replay_bytes: usize,
 }
@@ -287,6 +301,9 @@ impl HeartbeatStore {
                 match_tracker: BlockMatchTracker::new(),
                 last_included_txids: HashSet::new(),
                 last_contested_floor_txids: HashSet::new(),
+                last_included_structural_epoch: 0,
+                last_projection_package_aware: false,
+                last_projection_computed_at: 0,
                 last_projection_dag_gen: 0,
                 projection_deferred_flush: false,
                 structural_epoch: 0,
@@ -297,6 +314,7 @@ impl HeartbeatStore {
             snapshot_build_lock: tokio::sync::Mutex::new(()),
             live_tx,
             projection_notify: Arc::new(tokio::sync::Notify::new()),
+            reorg_dag_refresh_pending: AtomicBool::new(false),
             max_replay_events,
             max_replay_bytes,
         }
@@ -972,21 +990,36 @@ impl HeartbeatStore {
                 Coverage::Partial { reason } => reason == "block_connected",
                 Coverage::Unknown { .. } => false,
             };
+            // Score ONLY when the stored pre-block projection was built from a
+            // package-aware DAG on this exact structural_epoch (prevents
+            // back-to-back blocks from scoring Block N+1 against Block N's
+            // already-mined template).
             if inner.initialized
                 && coverage_scorable
+                && inner.last_projection_package_aware
+                && inner.last_included_structural_epoch
+                    == inner.structural_epoch
                 && !inner.last_included_txids.is_empty()
             {
+                let last_computed_at = inner.last_projection_computed_at;
                 let StoreInner {
                     ref mirror,
+                    ref dag,
                     ref mut match_tracker,
                     ref last_included_txids,
                     ref last_contested_floor_txids,
                     ..
                 } = *inner;
                 if let Some(sample) = match_tracker.record_block(
+                    &hash,
                     height,
                     &txids,
-                    |id| mirror.has_tx(id),
+                    |id| {
+                        dag.contains(id)
+                            && mirror.get_tx(id).is_some_and(|tx| {
+                                tx.first_seen <= last_computed_at
+                            })
+                    },
                     last_included_txids,
                     last_contested_floor_txids,
                 ) {
@@ -1000,6 +1033,11 @@ impl HeartbeatStore {
                     );
                 }
             }
+            // Invalidate the scored pre-block template immediately so a rapid
+            // follow-up block cannot reuse stale pre-block sets.
+            inner.last_included_txids.clear();
+            inner.last_contested_floor_txids.clear();
+            inner.last_projection_package_aware = false;
             inner.structural_epoch = inner.structural_epoch.wrapping_add(1);
             inner.dag.remove_txids(&txids);
             let now = now_unix_secs();
@@ -1031,11 +1069,21 @@ impl HeartbeatStore {
         *self.write_snapshot_cache() = None;
     }
 
-    /// Retract a disconnected block hash (reorg) and invalidate `snapshot_cache`
-    /// so visitors never receive an already-orphaned tip block.
+    /// Retract a disconnected block hash (reorg), revoke its match sample if
+    /// scored, schedule a one-shot verbose DAG refresh to restore stripped
+    /// parent edges on re-admitted transactions, and invalidate `snapshot_cache`.
     pub fn disconnect_block(&self, hash: String) {
         {
             let mut inner = self.write_inner();
+            if inner.match_tracker.revoke_block(&hash) {
+                tracing::info!(
+                    hash = %hash,
+                    "Revoked orphaned block from Heartbeat next-block match tracker"
+                );
+            }
+            inner.last_included_txids.clear();
+            inner.last_contested_floor_txids.clear();
+            inner.last_projection_package_aware = false;
             inner.structural_epoch = inner.structural_epoch.wrapping_add(1);
             let now = now_unix_secs();
             self.emit_delta_locked(
@@ -1045,7 +1093,15 @@ impl HeartbeatStore {
             );
             *self.write_snapshot_cache() = None;
         }
+        self.reorg_dag_refresh_pending
+            .store(true, Ordering::Release);
         self.projection_notify.notify_one();
+    }
+
+    /// Consume the one-shot flag indicating a reorg occurred and the reconcile
+    /// loop should run a verbose DAG refresh to restore stripped parent edges.
+    pub fn take_reorg_dag_refresh_pending(&self) -> bool {
+        self.reorg_dag_refresh_pending.swap(false, Ordering::AcqRel)
     }
 
     /// Update mempool coverage status, emitting only when the status changes.
@@ -1230,6 +1286,9 @@ impl HeartbeatStore {
             inner.stream_epoch = new_epoch.clone();
             inner.seq = 1;
             inner.initialized = true;
+            inner.last_included_txids.clear();
+            inner.last_contested_floor_txids.clear();
+            inner.last_projection_package_aware = false;
             inner.structural_epoch = inner.structural_epoch.wrapping_add(1);
             inner.node_observed_at = Some(observed_at);
             inner.replay.clear();
@@ -1374,39 +1433,64 @@ impl HeartbeatStore {
         if entries.is_empty() {
             return 0;
         }
-
         let mut inner = self.write_inner();
-        let mut updated_txids = Vec::new();
-        let mut seen_updated = HashSet::new();
+        self.hydrate_details_locked(&mut inner, entries, true)
+    }
+
+    fn hydrate_details_locked(
+        &self,
+        inner: &mut StoreInner,
+        entries: &[TxMetadataHydration],
+        upsert_dag: bool,
+    ) -> usize {
+        let mut updated_count = 0usize;
+        let mut updated_txids: Vec<String> = Vec::new();
+        let mut seen_updated: HashSet<String> = HashSet::new();
 
         for entry in entries {
-            if inner.mirror.hydrate_member_details(entry)
-                && seen_updated.insert(entry.txid.clone())
-            {
-                updated_txids.push(entry.txid.clone());
+            if inner.mirror.hydrate_member_details(entry) {
+                if updated_count <= 256 {
+                    if seen_updated.insert(entry.txid.clone()) {
+                        updated_count += 1;
+                        if updated_count <= 256 {
+                            updated_txids.push(entry.txid.clone());
+                        } else {
+                            // Exceeded incremental delta threshold: drop
+                            // per-txid allocations immediately so bulk seed
+                            // does not clone 100k txid strings twice.
+                            updated_txids.clear();
+                            updated_txids.shrink_to_fit();
+                            seen_updated.clear();
+                            seen_updated.shrink_to_fit();
+                        }
+                    }
+                } else {
+                    updated_count += 1;
+                }
             }
-            if let Some(tx) = inner.mirror.get_tx(&entry.txid) {
-                if let (Some(fee), Some(vsize)) = (tx.fee, tx.vsize) {
-                    if vsize > 0 {
-                        let first_seen = tx.first_seen;
-                        inner.dag.upsert(
-                            entry.txid.clone(),
-                            fee,
-                            vsize,
-                            0,
-                            first_seen,
-                            None,
-                        );
+            if upsert_dag {
+                if let Some(tx) = inner.mirror.get_tx(&entry.txid) {
+                    if let (Some(fee), Some(vsize)) = (tx.fee, tx.vsize) {
+                        if vsize > 0 {
+                            let first_seen = tx.first_seen;
+                            inner.dag.upsert(
+                                entry.txid.clone(),
+                                fee,
+                                vsize,
+                                0,
+                                first_seen,
+                                None,
+                            );
+                        }
                     }
                 }
             }
         }
 
-        if updated_txids.is_empty() {
+        if updated_count == 0 {
             return 0;
         }
 
-        let updated_count = updated_txids.len();
         let can_emit_deltas = inner.initialized
             && updated_count <= 256
             && updated_txids.iter().all(|txid| {
@@ -1422,7 +1506,7 @@ impl HeartbeatStore {
                 if let Some(tx) = inner.mirror.get_tx(&txid).cloned() {
                     if let (Some(fee), Some(vsize)) = (tx.fee, tx.vsize) {
                         self.emit_delta_locked(
-                            &mut inner,
+                            inner,
                             now,
                             DeltaKind::TxDetails {
                                 txid,
@@ -1463,6 +1547,83 @@ impl HeartbeatStore {
         }
 
         updated_count
+    }
+
+    fn hydrate_dag_from_verbose_locked(
+        inner: &mut StoreInner,
+        entries: &[VerboseMempoolEntry],
+        mark_seeded: bool,
+    ) -> (usize, bool) {
+        let initialized = inner.initialized;
+        let StoreInner {
+            ref mirror,
+            ref mut dag,
+            ..
+        } = *inner;
+        let was_seeded = dag.is_package_graph_seeded();
+        let mut updated = 0usize;
+        let mut changed = false;
+        for entry in entries {
+            if entry.vsize == 0 {
+                continue;
+            }
+            if initialized && !mirror.has_tx(&entry.txid) {
+                continue;
+            }
+            let first_seen = if entry.time > 0 {
+                entry.time
+            } else {
+                mirror.get_tx(&entry.txid).map_or(0, |t| t.first_seen)
+            };
+            if dag.upsert(
+                entry.txid.clone(),
+                entry.fee,
+                entry.vsize,
+                entry.weight,
+                first_seen,
+                Some(entry.depends.clone()),
+            ) {
+                changed = true;
+            }
+            updated += 1;
+        }
+        if mark_seeded && (!entries.is_empty() || mirror.tx_count() == 0) {
+            dag.mark_package_graph_seeded();
+            if !was_seeded {
+                changed = true;
+            }
+        }
+        (updated, changed)
+    }
+
+    /// Combined single-lock hydration for boot seed and verbose backfill:
+    /// applies mirror metadata details and exact DAG `weight`/`depends` under
+    /// one write lock, skipping redundant weight-0 DAG upserts and waking the
+    /// projection worker only when the DAG actually changed.
+    pub fn hydrate_details_and_dag(
+        &self,
+        hydration: &[TxMetadataHydration],
+        entries: &[VerboseMempoolEntry],
+        mark_seeded: bool,
+    ) -> (usize, usize) {
+        let (hydrated, dag_updated, dag_changed) = {
+            let mut inner = self.write_inner();
+            let h = if hydration.is_empty() {
+                0
+            } else {
+                self.hydrate_details_locked(&mut inner, hydration, false)
+            };
+            let (d, changed) = Self::hydrate_dag_from_verbose_locked(
+                &mut inner,
+                entries,
+                mark_seeded,
+            );
+            (h, d, changed)
+        };
+        if dag_changed {
+            self.projection_notify.notify_one();
+        }
+        (hydrated, dag_updated)
     }
 
     /// Incrementally OR new flag bits (e.g. live `TxFlags::PACKAGE*` parent
@@ -1549,42 +1710,15 @@ impl HeartbeatStore {
         entries: &[VerboseMempoolEntry],
         mark_seeded: bool,
     ) -> usize {
-        let mut updated = 0usize;
-        {
+        let (updated, changed) = {
             let mut inner = self.write_inner();
-            let initialized = inner.initialized;
-            let StoreInner {
-                ref mirror,
-                ref mut dag,
-                ..
-            } = *inner;
-            for entry in entries {
-                if entry.vsize == 0 {
-                    continue;
-                }
-                if initialized && !mirror.has_tx(&entry.txid) {
-                    continue;
-                }
-                let first_seen = if entry.time > 0 {
-                    entry.time
-                } else {
-                    mirror.get_tx(&entry.txid).map_or(0, |t| t.first_seen)
-                };
-                dag.upsert(
-                    entry.txid.clone(),
-                    entry.fee,
-                    entry.vsize,
-                    entry.weight,
-                    first_seen,
-                    Some(entry.depends.clone()),
-                );
-                updated += 1;
-            }
-            if mark_seeded && (!entries.is_empty() || mirror.tx_count() == 0) {
-                dag.mark_package_graph_seeded();
-            }
-        }
-        if updated > 0 || mark_seeded {
+            Self::hydrate_dag_from_verbose_locked(
+                &mut inner,
+                entries,
+                mark_seeded,
+            )
+        };
+        if changed {
             self.projection_notify.notify_one();
         }
         updated
@@ -1649,8 +1783,20 @@ impl HeartbeatStore {
             if !inner.initialized {
                 return false;
             }
+            let deferred_due = inner.projection_deferred_flush
+                && inner.mirror.next_block_projection().is_some_and(|prev| {
+                    let prev_exc = prev
+                        .included_exceptions
+                        .len()
+                        .saturating_add(prev.included_tail_exceptions.len())
+                        .saturating_add(prev.excluded_exceptions.len())
+                        .saturating_add(prev.excluded_tail_exceptions.len());
+                    let coalesce_secs = if prev_exc > 1_000 { 20 } else { 15 };
+                    now_unix_secs()
+                        >= prev.computed_at.saturating_add(coalesce_secs)
+                });
             if !force_emit
-                && !inner.projection_deferred_flush
+                && !deferred_due
                 && inner.dag.generation() == inner.last_projection_dag_gen
                 && inner.mirror.next_block_projection().is_some()
             {
@@ -1690,6 +1836,9 @@ impl HeartbeatStore {
         inner.last_projection_build_ms = elapsed_ms;
         inner.last_included_txids = built.included_txids;
         inner.last_contested_floor_txids = built.contested_floor_txids;
+        inner.last_included_structural_epoch = snap_structural_epoch;
+        inner.last_projection_package_aware = built.projection.package_aware;
+        inner.last_projection_computed_at = computed_at;
 
         let prev_proj = inner.mirror.next_block_projection();
         let should_emit = force_emit
@@ -3176,5 +3325,119 @@ mod tests {
             vec![hex_id(1000), child.clone()],
         );
         assert_eq!(store.projection_ops_summary().rolling_blocks, 1);
+    }
+
+    #[test]
+    fn back_to_back_blocks_and_reorgs_do_not_corrupt_match_tracker() {
+        let store = HeartbeatStore::new();
+        let tx1 = hex_id(1);
+        let tx2 = hex_id(2);
+        let tx3 = hex_id(3);
+
+        // First test P1-4: before package_aware seed, scoring must be skipped.
+        let members = [&tx1, &tx2, &tx3];
+        store.install_checkpoint(&members, true, 1_700_000_000);
+        store.enrich_tx(tx1.clone(), 1_000, 100, 10_000, 0, None);
+        store.enrich_tx(tx2.clone(), 900, 100, 10_000, 0, None);
+        store.enrich_tx(tx3.clone(), 800, 100, 10_000, 0, None);
+        assert!(store.recompute_next_block_projection(true));
+        assert!(!store.projection_ops_summary().package_aware);
+
+        // Now seed package graph via combined single-lock `hydrate_details_and_dag`.
+        let (h, d) = store.hydrate_details_and_dag(
+            &[],
+            &[
+                VerboseMempoolEntry {
+                    txid: tx1.clone(),
+                    fee: 1_000,
+                    vsize: 100,
+                    weight: 400,
+                    time: 1_700_000_001,
+                    is_rbf: false,
+                    is_segwit: true,
+                    is_package: false,
+                    is_1p1c: false,
+                    is_cpfp: false,
+                    is_chain: false,
+                    depends: Vec::new(),
+                },
+                VerboseMempoolEntry {
+                    txid: tx2.clone(),
+                    fee: 900,
+                    vsize: 100,
+                    weight: 400,
+                    time: 1_700_000_002,
+                    is_rbf: false,
+                    is_segwit: true,
+                    is_package: false,
+                    is_1p1c: false,
+                    is_cpfp: false,
+                    is_chain: false,
+                    depends: Vec::new(),
+                },
+                VerboseMempoolEntry {
+                    txid: tx3.clone(),
+                    fee: 800,
+                    vsize: 100,
+                    weight: 400,
+                    time: 1_700_000_003,
+                    is_rbf: false,
+                    is_segwit: true,
+                    is_package: false,
+                    is_1p1c: false,
+                    is_cpfp: false,
+                    is_chain: false,
+                    depends: Vec::new(),
+                },
+            ],
+            true,
+        );
+        assert_eq!(h, 0);
+        assert_eq!(d, 3);
+        assert!(store.recompute_next_block_projection(true));
+        assert!(store.projection_ops_summary().package_aware);
+
+        // Block N mines tx1 -> scores cleanly (1 block recorded).
+        let blk_n = hex_id(500);
+        store.observe_block(blk_n.clone(), 1_700_000_010);
+        store.apply_block_inclusion(
+            blk_n.clone(),
+            900_010,
+            vec![hex_id(901), tx1.clone()],
+        );
+        assert_eq!(store.projection_ops_summary().rolling_blocks, 1);
+
+        // Back-to-back Block N+1 arrives BEFORE `recompute_next_block_projection`
+        // runs: stale pre-Block-N template was cleared, so Block N+1 must NOT
+        // score against stale sets!
+        let blk_n1 = hex_id(501);
+        store.observe_block(blk_n1.clone(), 1_700_000_011);
+        store.apply_block_inclusion(
+            blk_n1,
+            900_011,
+            vec![hex_id(902), tx2.clone()],
+        );
+        assert_eq!(store.projection_ops_summary().rolling_blocks, 1);
+
+        // Reorg disconnects Block N -> revokes sample and sets reorg DAG refresh flag.
+        assert!(!store.take_reorg_dag_refresh_pending());
+        store.disconnect_block(blk_n);
+        assert!(store.take_reorg_dag_refresh_pending());
+        assert!(!store.take_reorg_dag_refresh_pending());
+        assert_eq!(store.projection_ops_summary().rolling_blocks, 0);
+
+        // Recompute and mine canonical replacement Block N' at height 900_010 -> scores!
+        assert!(store.recompute_next_block_projection(true));
+        let blk_n_canon = hex_id(502);
+        store.observe_block(blk_n_canon.clone(), 1_700_000_020);
+        store.apply_block_inclusion(
+            blk_n_canon,
+            900_010,
+            vec![hex_id(903), tx3.clone()],
+        );
+        let ops = store.projection_ops_summary();
+        assert_eq!(ops.rolling_blocks, 1);
+        assert_eq!(ops.last_block_height, Some(900_010));
+        assert_eq!(ops.rolling_match_bps, Some(10_000));
     }
 }

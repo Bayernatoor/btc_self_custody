@@ -1332,7 +1332,6 @@ pub fn spawn_background_tasks(
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs();
-                        let hydration = verbose_entries_to_hydration(&entries);
                         let db = state.db.clone();
                         let entries_db = Arc::clone(&entries);
                         let inserted = tokio::task::spawn_blocking(move || {
@@ -1383,16 +1382,20 @@ pub fn spawn_background_tasks(
                         tracing::info!(
                             "Mempool seed: {inserted}/{count} txs inserted from getrawmempool"
                         );
+                        // Build hydration vector after SQLite commit finishes so
+                        // peak RSS does not hold DB transaction buffers and the
+                        // hydration Vec simultaneously.
                         let store = Arc::clone(&state.heartbeat_store);
                         let entries_dag = Arc::clone(&entries);
                         let (hydrated, dag_seeded) =
                             tokio::task::spawn_blocking(move || {
-                                let h = store.hydrate_details(&hydration);
-                                let d = store.hydrate_dag_from_verbose(
+                                let hydration =
+                                    verbose_entries_to_hydration(&entries_dag);
+                                store.hydrate_details_and_dag(
+                                    &hydration,
                                     &entries_dag,
                                     true,
-                                );
-                                (h, d)
+                                )
                             })
                             .await
                             .unwrap_or((0, 0));
@@ -1530,37 +1533,41 @@ pub fn spawn_background_tasks(
                         .ok()
                         .flatten();
 
-                        // Backfill ZMQ-missed txs, but only when the table has
-                        // drifted far enough below the node to be worth the heavy
-                        // verbose fetch (see the block comment above).
+                        // Backfill ZMQ-missed txs when drift exceeds threshold,
+                        // or run a one-shot verbose DAG refresh after a chain
+                        // reorg to restore stripped parent edges on re-admitted txs.
                         let drift =
                             db_count.map_or(0, |c| node_count.saturating_sub(c));
-                        if drift >= BACKFILL_DRIFT_THRESHOLD {
+                        let reorg_refresh = state
+                            .heartbeat_store
+                            .take_reorg_dag_refresh_pending();
+                        if drift >= BACKFILL_DRIFT_THRESHOLD || reorg_refresh {
                             match state.rpc.get_raw_mempool_verbose().await {
                                 Ok(entries) if !entries.is_empty() => {
                                     let entries = Arc::new(entries);
-                                    let hydration =
-                                        verbose_entries_to_hydration(&entries);
                                     let store =
                                         Arc::clone(&state.heartbeat_store);
                                     let entries_dag = Arc::clone(&entries);
-                                    let hydrated =
+                                    let (hydrated, dag_refreshed) =
                                         tokio::task::spawn_blocking(move || {
-                                            let h =
-                                                store.hydrate_details(&hydration);
-                                            let _ = store
-                                                .hydrate_dag_from_verbose(
+                                            let hydration =
+                                                verbose_entries_to_hydration(
                                                     &entries_dag,
-                                                    true,
                                                 );
-                                            h
+                                            store.hydrate_details_and_dag(
+                                                &hydration,
+                                                &entries_dag,
+                                                true,
+                                            )
                                         })
                                         .await
-                                        .unwrap_or(0);
-                                    if hydrated > 0 {
+                                        .unwrap_or((0, 0));
+                                    if hydrated > 0 || reorg_refresh {
                                         tracing::info!(
                                             hydrated,
-                                            "Mempool reconcile: hydrated HeartbeatStore details from getrawmempool"
+                                            dag_refreshed,
+                                            reorg_refresh,
+                                            "Mempool reconcile: hydrated HeartbeatStore details and DAG from getrawmempool"
                                         );
                                         if hydrated > 256 {
                                             state
@@ -1891,7 +1898,13 @@ pub fn spawn_background_tasks(
                         }
                         continue;
                     }
-                    _ = notify.notified() => true,
+                    _ = notify.notified() => {
+                        // Reset the periodic 5s timer so an immediate forced
+                        // recompute is not followed milliseconds later by a
+                        // redundant interval tick.
+                        interval.reset();
+                        true
+                    }
                     _ = interval.tick() => false,
                 };
                 let store = Arc::clone(&proj_store);
