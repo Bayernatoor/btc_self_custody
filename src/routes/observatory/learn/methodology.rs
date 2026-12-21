@@ -21,7 +21,7 @@ const TOC_ITEMS: &[(&str, &str)] = &[
 pub fn MethodologyPage() -> impl IntoView {
     view! {
         <Title text="Data Methodology | We Hodl BTC"/>
-        <Meta name="description" content="Technical data methodology for The Bitcoin Observatory: archival Bitcoin Core ingestion, vbyte-weighted fees, script classification, embedded protocols (Inscriptions, Runes, Counterparty, Stamps), Lookout v3 forensics, Post-Quantum UTXO stock, mining pools, and daily rollups."/>
+        <Meta name="description" content="How The Bitcoin Observatory sources, parses, classifies, and aggregates Bitcoin blockchain data directly from an archival Bitcoin Core node."/>
         <crate::extras::schema::SocialMeta
             title="Data Methodology | The Bitcoin Observatory"
             description="How The Bitcoin Observatory sources, parses, classifies, and aggregates Bitcoin blockchain data directly from an archival Bitcoin Core node."

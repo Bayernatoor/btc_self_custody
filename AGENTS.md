@@ -423,6 +423,9 @@ Rules for UI chrome (cards, pills, badges, callouts, navigation):
 - Never push without being asked. Stage work and hand over the commit command; GPG signing
   fails in sandboxed runs. **The handed-over command takes `-s`**, so it carries a
   `Signed-off-by` line: `git commit -s -m "..."`.
+- **Match commit message detail to the size of the change.** A quick fix gets a short one-liner;
+  a larger or multi-part branch gets a clear, structured body explaining what was done without
+  filler. Do not include a `Verified:` section in commit messages.
 - **Just-in-time modularity (before every medium+ feature):** Check `tasks/refactor-tracker.md`
   (and any linked subsystem spec such as `notes/heartbeat-modularization-spec.md`) while scoping
   and ask explicitly: *"Which >2,500 LOC file is this feature about to touch, and should we carve

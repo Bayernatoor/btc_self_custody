@@ -408,11 +408,9 @@ pub fn SignalingPage() -> impl IntoView {
 
     let proposal_count = PROPOSALS.len();
     let meta_desc = format!(
-        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361, Waystone #3789, and Hashstone #3835)."
+        "Live Bitcoin BIP-9 and BIP-54 signaling, soft-fork activation history, and neutral guides to {proposal_count} active consensus proposals."
     );
-    let social_desc = format!(
-        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to {proposal_count} active consensus proposals."
-    );
+    let social_desc = meta_desc.clone();
 
     view! {
         <Title text="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"/>

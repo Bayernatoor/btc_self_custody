@@ -285,6 +285,7 @@ fn UnknownChart(slug: Signal<String>) -> impl IntoView {
     // chart rather than a wrong URL, so say which it is and offer the way out.
     view! {
         <Title text="Chart not found | We Hodl BTC"/>
+        <Meta name="description" content="This Bitcoin Observatory chart URL does not exist. Browse Network, Fees, Mining, Embedded Data, and Post-Quantum charts."/>
         <Meta name="robots" content="noindex"/>
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-8 text-center">
             <h1 class="text-xl text-white font-semibold mb-2">"No such chart"</h1>
@@ -2750,33 +2751,126 @@ fn InfoTip(text: &'static str) -> impl IntoView {
     }
 }
 
-/// The page `<meta name="description">` for a chart.
+/// Short, plain-English `<meta name="description">` and `og:description` for a
+/// chart page.
 ///
-/// The unit clause is dropped for `Unit::Count`, whose label is the word
-/// "count", because a sentence ending "measured in count" is generated from a
-/// fallback rather than describing the chart. Every other unit names
-/// something. Extracted from the component so it can be asserted: a phrase
-/// search cannot guard a sentence that exists only in the output.
-fn meta_description(meta: &ChartMeta) -> String {
-    // `Mixed` and `Count` are not units a sentence can name. Weekday Activity
-    // is the one `Mixed` chart, and it shipped the meta description
-    // "... measured in mixed, from my own node", which is what a search
-    // result showed.
-    if meta.unit == registry::Unit::Count || meta.unit == registry::Unit::Mixed
-    {
-        format!(
-            "{} for the Bitcoin network, from my own node. Downloadable as \
-             CSV.",
-            meta.title
-        )
+/// Every registered chart gets a single concise sentence (~45-105 chars) so
+/// shared links on X, Nostr, Discord, and search results immediately explain
+/// what is being linked, with no robotic unit templates or interactive UI
+/// instructions ("Click legend items", "Select ALL", "in the range").
+pub(crate) fn meta_description(meta: &ChartMeta) -> String {
+    if let Some(curated) = curated_meta_description(meta.slug) {
+        return curated.to_string();
+    }
+    // Fallback for any newly added chart not yet in the curated table: take
+    // the first clean sentence from the chart's own description, strip UI
+    // hints, and bound on a word boundary.
+    let raw = if meta.has_daily() {
+        meta.desc_daily
     } else {
+        meta.desc_per_block
+    };
+    let first_sentence = raw.split(". ").next().unwrap_or(raw).trim();
+    let cleaned = first_sentence
+        .replace(" present in the selected range", "")
+        .replace(" within this range", "")
+        .replace(" in the range", "");
+    let trimmed = cleaned.trim_end_matches('.');
+    if trimmed.chars().count() <= 145 {
+        format!("{trimmed}.")
+    } else {
+        let mut cut = 142;
+        while cut > 0 && !trimmed.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let slice = &trimmed[..cut];
+        let head = match slice.rfind(char::is_whitespace) {
+            Some(pos) if pos > 40 => &slice[..pos],
+            _ => slice,
+        };
         format!(
-            "{} for the Bitcoin network, measured in {}, from my own node. \
-             Downloadable as CSV.",
-            meta.title,
-            meta.unit.label()
+            "{}.",
+            head.trim_end_matches(|c: char| c.is_whitespace()
+                || matches!(c, ',' | ';' | ':' | '-'))
         )
     }
+}
+
+fn curated_meta_description(slug: &str) -> Option<&'static str> {
+    Some(match slug {
+        "all-embedded-share" => "Share of Bitcoin block weight occupied by OP_RETURN outputs and Ordinals inscription witness data.",
+        "coinbase-payouts" => "Daily average number of outputs created in each Bitcoin block's coinbase transaction.",
+        "inscription-envelope" => "Ordinals inscription witness data per Bitcoin block split into body payload and envelope overhead.",
+        "inscription-fee-share" => "Share of total Bitcoin transaction fees paid by transactions carrying Ordinals inscriptions.",
+        "inscription-share" => "Share of Bitcoin block weight occupied by Ordinals inscription witness data.",
+        "inscriptions" => "Daily average number of Ordinals inscriptions embedded per Bitcoin block.",
+        "op-block-share" => "Share of Bitcoin block weight spent on non-coinbase OP_RETURN outputs.",
+        "opreturn-bytes" => "Daily average Bitcoin OP_RETURN script volume per block in kilobytes, broken down by protocol.",
+        "opreturn-count" => "Daily average number of Bitcoin OP_RETURN outputs per block, broken down by protocol.",
+        "runes-pct" => "Share of detected Bitcoin OP_RETURN outputs by protocol: Runes, Omni, Counterparty, and Other.",
+        "unified-count" => "Daily average embedded data items per Bitcoin block: OP_RETURN outputs and Ordinals inscriptions.",
+        "unified-volume" => "Daily average embedded data volume per Bitcoin block in kilobytes across OP_RETURN and inscriptions.",
+        "avg-fee-tx" => "Daily average Bitcoin transaction fee paid per transaction, in satoshis.",
+        "btc-volume" => "Daily total non-coinbase Bitcoin output value transferred on chain, in BTC.",
+        "fee-heatmap" => "Bitcoin transaction fee rate percentiles from p10 to p90 across each block, in sat/vB.",
+        "fee-pressure" => "Scatter plot of Bitcoin block fullness against median transaction fee rate in sat/vB.",
+        "fee-revenue-share" => "Share of Bitcoin miner block revenue coming from transaction fees versus the block subsidy.",
+        "fees" => "Daily average transaction fees earned by Bitcoin miners per block, in BTC.",
+        "halving-era" => "Comparison of Bitcoin block size, transactions, fees, and fee share across every halving era.",
+        "max-tx-fee" => "Highest single transaction fee paid in each Bitcoin block, in BTC.",
+        "median-rate" => "Daily average median Bitcoin transaction fee rate per block, in sat/vB.",
+        "protocol-fees" => "Daily average Bitcoin transaction fees per block paid by Ordinals inscriptions and Runes.",
+        "subsidy-fees" => "Bitcoin miner revenue per block split between the scheduled block subsidy and transaction fees.",
+        "hash-rate" => "Estimated daily Bitcoin network hash rate derived from mining difficulty.",
+        "diff-adjustment" => "Percentage change in Bitcoin mining difficulty at each 2,016-block retarget.",
+        "diff-ribbon" => "Bitcoin Difficulty Ribbon: seven moving averages of mining difficulty from 7 to 128 days.",
+        "difficulty" => "Daily Bitcoin mining difficulty, adjusting every 2,016 blocks (~2 weeks).",
+        "diversity" => "Bitcoin mining pool concentration measured by the Herfindahl-Hirschman Index (HHI).",
+        "empty-blocks" => "Monthly count of empty Bitcoin blocks carrying only the coinbase transaction.",
+        "empty-by-pool" => "Empty coinbase-only Bitcoin blocks grouped by the mining pool that mined them.",
+        "miner-dominance" => "Share of Bitcoin blocks mined by each identified mining pool, with unattributed blocks separated.",
+        "address-types" => "Daily total Bitcoin outputs created by script type, from legacy P2PKH to SegWit and Taproot.",
+        "address-types-pct" => "Share of Bitcoin payment outputs across all six script types, from P2PK and P2PKH to Taproot.",
+        "pq-exposed-value" => "Daily share of newly created Bitcoin value landing in outputs that publish a public key on chain.",
+        "pq-exposure" => "Daily share of newly created Bitcoin outputs whose public key is exposed on chain at creation.",
+        "pq-p2pk-creation" => "Daily average P2PK outputs created per Bitcoin block, paying directly to a raw public key.",
+        "avg-tx-size" => "Daily average serialized Bitcoin transaction size in bytes.",
+        "batching" => "Daily average inputs and outputs per Bitcoin transaction.",
+        "chain-size" => "Cumulative Bitcoin blockchain size over time in gigabytes.",
+        "cumulative-adoption" => "Running total of native SegWit v0 and Taproot outputs created on Bitcoin.",
+        "fullness-dist" => "Distribution of Bitcoin blocks by weight utilization percentage, from near-empty to full.",
+        "interval" => "Daily average minutes between Bitcoin blocks compared against the 10-minute target.",
+        "largest-tx" => "Size of the largest single transaction in each Bitcoin block, in kilobytes.",
+        "multi-velocity" => "30-day change in each Bitcoin address type's share of outputs, in percentage points.",
+        "p2pkh-sunset" => "Share of Bitcoin outputs still paying legacy P2PKH addresses over time.",
+        "rbf" => "Daily share of Bitcoin transactions signaling replace-by-fee (BIP 125).",
+        "segwit" => "Daily share of Bitcoin transactions using Segregated Witness (SegWit).",
+        "size" => "Daily average Bitcoin block size in megabytes.",
+        "taproot" => "Daily average Taproot (P2TR) outputs created per Bitcoin block.",
+        "taproot-spend-types" => "Daily average Taproot key-path versus script-path spends per Bitcoin block.",
+        "time-dist" => "Distribution of inter-block arrival times on Bitcoin compared against the 10-minute average.",
+        "tps" => "Daily average Bitcoin on-chain throughput in transactions per second.",
+        "tx-type-evolution" => "Share of Bitcoin transactions by input type: Legacy, SegWit v0, and Taproot.",
+        "txcount" => "Daily average number of transactions confirmed per Bitcoin block.",
+        "utxo-flow" => "Daily average inputs spent versus outputs created per Bitcoin block.",
+        "utxo-growth" => "Daily net change in the spendable Bitcoin UTXO set: outputs created minus inputs spent.",
+        "weekday" => "Average Bitcoin transaction count and fees per block grouped by UTC day of the week.",
+        "weight-util" => "Daily average Bitcoin block weight utilization as a percentage of the 4M weight unit limit.",
+        "witness-pct" => "Share of Bitcoin witness outputs split between native SegWit v0 and Taproot (P2TR).",
+        "witness-share" => "Witness data as a percentage of serialized Bitcoin block size.",
+        "witness-versions" => "Daily average SegWit v0 versus Taproot (P2TR) output counts per Bitcoin block.",
+        "pq-exposed-stock" => "Unspent BTC held in key-exposed script types (P2PK, Taproot, bare multisig) over time.",
+        "utxo-value-by-type" => "Total unspent BTC held across every Bitcoin script type over time.",
+        "same-tx-reuse" => "Daily Bitcoin same-transaction address reuse and legacy uncompressed 65-byte public keys.",
+        "coinjoin-activity" => "Daily count of detected equal-output collaborative (CoinJoin) transactions on Bitcoin.",
+        "timelocks-spending" => "Daily Bitcoin nLockTime transactions, CSV relative timelock inputs, and non-SIGHASH_ALL spends.",
+        "witness-split" => "Daily Bitcoin witness stack volume split between SegWit v0 and Taproot, in megabytes.",
+        "sub1-zerofee-txs" => "Daily count of sub-1 sat/vB and zero-fee non-coinbase transactions on Bitcoin.",
+        "unclaimed-rewards" => "Cumulative BTC permanently left unclaimed in Bitcoin coinbase block rewards over time.",
+        "merged-mining-tags" => "Daily Bitcoin blocks carrying merged-mining commitments in coinbase OP_RETURN outputs.",
+        "stamps-counterparty" => "Daily count of Counterparty OP_RETURN outputs and Bitcoin Stamps transactions.",
+        _ => return None,
+    })
 }
 
 /// What each key figure means, in a sentence a reader new to this can use.
@@ -3521,38 +3615,58 @@ mod tests {
         }
     }
 
-    /// No chart's page description may end up saying "measured in count".
-    ///
-    /// The clause is dropped, not filled, for the 20-odd charts that really
-    /// are counts, where naming the unit adds nothing.
-    ///
-    /// Asserted against the generator rather than searched for in the source,
-    /// because this sentence exists only in the output.
+    /// Every chart's `<meta name="description">` / `og:description` must be a
+    /// concise, standalone human sentence (40..=145 chars) with no robotic
+    /// template filler or interactive UI copy.
     #[test]
-    fn no_generated_description_names_a_generic_unit() {
+    fn every_chart_meta_description_is_concise_and_natural() {
+        let mut seen = std::collections::HashSet::new();
         for meta in super::registry::CHARTS {
+            assert!(
+                super::curated_meta_description(meta.slug).is_some(),
+                "{}: missing curated meta description in single_chart.rs",
+                meta.slug
+            );
             let d = super::meta_description(meta);
-            assert!(!d.contains("measured in count"), "{}: {d}", meta.slug);
-            // `Mixed` is as generic as `Count` and was not exempt, so
-            // Weekday Activity shipped "measured in mixed" as its search
-            // result. It is the only `Mixed` chart, and the word names no
-            // unit, so it takes the same fallback.
-            assert!(!d.contains("measured in mixed"), "{}: {d}", meta.slug);
-            assert!(d.starts_with(meta.title), "{}: {d}", meta.slug);
-            // And the clause is present wherever the unit names something,
-            // or dropping it would be hiding the unit rather than the
-            // fallback.
-            if meta.unit != super::registry::Unit::Count
-                && meta.unit != super::registry::Unit::Mixed
-            {
+            let len = d.chars().count();
+            assert!(
+                (40..=145).contains(&len),
+                "{}: description length {len} outside 40..=145: {d}",
+                meta.slug
+            );
+            assert!(
+                d.ends_with('.'),
+                "{}: description should end with a period: {d}",
+                meta.slug
+            );
+            for banned in [
+                "measured in ",
+                "Downloadable as CSV",
+                "from my own node",
+                "Click legend",
+                "Select ALL",
+                "in the range",
+                "within this range",
+                "per-block ranges only",
+                "...",
+            ] {
                 assert!(
-                    d.contains("measured in "),
-                    "{} declares {:?} but its description does not say so: \
-                     {d}",
-                    meta.slug,
-                    meta.unit
+                    !d.contains(banned),
+                    "{}: description contains banned phrase {banned:?}: {d}",
+                    meta.slug
                 );
             }
+            let lower = d.to_ascii_lowercase();
+            assert!(
+                lower.contains("bitcoin") || lower.contains("btc"),
+                "{}: description should clearly identify Bitcoin/BTC: {d}",
+                meta.slug
+            );
+            assert!(
+                seen.insert(d.clone()),
+                "{}: duplicate meta description across charts: {d}",
+                meta.slug
+            );
         }
     }
 

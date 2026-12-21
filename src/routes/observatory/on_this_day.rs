@@ -202,6 +202,39 @@ fn strip_inline_html(input: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Bound a meta/social description to `max_chars` cleanly on a word boundary.
+fn bound_meta_words(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let limit = max_chars.saturating_sub(3);
+    let mut last_space = None;
+    let mut limit_byte = trimmed.len();
+    for (i, (byte_idx, ch)) in trimmed.char_indices().enumerate() {
+        if i == limit {
+            limit_byte = byte_idx;
+            break;
+        }
+        if ch.is_whitespace() {
+            last_space = Some(byte_idx);
+        }
+    }
+    if trimmed[limit_byte..]
+        .chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+    {
+        last_space = Some(limit_byte);
+    }
+    let cut = last_space.filter(|&p| p > 0).unwrap_or(limit_byte);
+    let head = trimmed[..cut].trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(c, '.' | ',' | ';' | ':' | '-' | '—' | '–')
+    });
+    format!("{head}...")
+}
+
 /// Year card showing one year's data for the selected date. Displays block range,
 /// key metrics, event badges, direct share link, and extra adoption/embedded data metrics.
 #[component]
@@ -643,7 +676,7 @@ pub fn OnThisDayPage() -> impl IntoView {
             }
         };
         let desc = match event.and_then(|e| e.short_context) {
-                Some(ctx) => strip_inline_html(ctx),
+                Some(ctx) => bound_meta_words(&strip_inline_html(ctx), 158),
                 None => format!(
                     "Bitcoin on {pretty_date}: blocks mined, transactions, fees, price, and supply verified from my own node."
                 ),

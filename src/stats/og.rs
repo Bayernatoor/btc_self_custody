@@ -16,14 +16,17 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::api::SharedStatsState;
-use super::charts::kpi::{self, Kpis};
 use super::charts::registry::{
     self, ChartMeta, Daily, ExtendedChart, MiningChart, Shape, Source, Unit,
 };
 use super::charts::{self};
 use super::db;
 use super::error::StatsError;
-use super::types::{BlockSummary, DailyAggregate, HistogramBucket};
+use super::og_plots::{build_chart_card_data, render_plot_svg};
+pub use super::og_plots::{
+    AlignedSeries, BadgeTone, ChartPlot, NamedSeries, RankedBarItem,
+};
+use super::types::{BlockSummary, DailyAggregate, HistogramBucket, MinerShare};
 
 /// Standard OpenGraph / Twitter Card dimensions (1.91:1).
 pub const OG_WIDTH: u32 = 1200;
@@ -114,18 +117,69 @@ pub fn xml_escape(input: &str) -> String {
     out
 }
 
-/// Truncate a string gracefully to at most `max_chars` characters.
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
+/// Truncate a string cleanly on a word boundary to at most `max_chars` characters.
+pub fn truncate_words(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
     }
-    let keep = max_chars.saturating_sub(3);
-    let mut out: String = s.chars().take(keep).collect();
-    out.push_str("...");
-    out
+    if max_chars <= 3 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let limit = max_chars - 3;
+    let mut last_space_byte: Option<usize> = None;
+    let mut limit_byte = trimmed.len();
+    for (i, (byte_idx, ch)) in trimmed.char_indices().enumerate() {
+        if i == limit {
+            limit_byte = byte_idx;
+            break;
+        }
+        if ch.is_whitespace() {
+            last_space_byte = Some(byte_idx);
+        }
+    }
+    // Also check if the character right at `limit` is whitespace (so the word
+    // ending right at `limit` fits completely).
+    if trimmed[limit_byte..]
+        .chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+    {
+        last_space_byte = Some(limit_byte);
+    }
+    let cut = match last_space_byte {
+        Some(pos) if pos > 0 => pos,
+        _ => limit_byte,
+    };
+    let head = trimmed[..cut].trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(c, '.' | ',' | ';' | ':' | '-' | '—' | '–')
+    });
+    format!("{head}...")
 }
 
-fn fmt_int_commas(n: u64) -> String {
+/// Clean an OG card subtitle by removing interactive-UI instructions (range
+/// selectors, legend toggles) that make no sense on a static social card.
+fn clean_og_subtitle(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for tail in [
+        ". Click legend items to toggle lines",
+        ". Select ALL for the full stored history",
+        ". A mean flattens the spikes, so use a range of 1M or shorter to see them",
+        ". A transaction carrying both counts in both lines",
+    ] {
+        if let Some(stripped) = s.strip_suffix(tail) {
+            s = stripped.to_string();
+        }
+    }
+    s = s
+        .replace(" present in the selected range", "")
+        .replace(" within this range", "")
+        .replace(" in the range", "");
+    s
+}
+
+pub(crate) fn fmt_int_commas(n: u64) -> String {
     let s = n.to_string();
     let bytes = s.as_bytes();
     bytes
@@ -136,7 +190,7 @@ fn fmt_int_commas(n: u64) -> String {
         .join(",")
 }
 
-fn fmt_metric_num(v: f64) -> String {
+pub(crate) fn fmt_metric_num(v: f64) -> String {
     let a = v.abs();
     if a >= 1e21 {
         format!("{:.1}Z", v / 1e21)
@@ -164,8 +218,37 @@ fn fmt_metric_num(v: f64) -> String {
     }
 }
 
-fn fmt_with_unit(v: f64, unit: Unit) -> String {
-    unit.qualify(&fmt_metric_num(v))
+fn fmt_hashrate_compact(v: f64) -> String {
+    let a = v.abs();
+    if a >= 1e21 {
+        format!("{:.1} ZH/s", v / 1e21)
+    } else if a >= 1e18 {
+        format!("{:.1} EH/s", v / 1e18)
+    } else if a >= 1e15 {
+        format!("{:.1} PH/s", v / 1e15)
+    } else if a >= 1e12 {
+        format!("{:.1} TH/s", v / 1e12)
+    } else if a >= 1e9 {
+        format!("{:.1} GH/s", v / 1e9)
+    } else if a >= 1e6 {
+        format!("{:.1} MH/s", v / 1e6)
+    } else if a >= 1e3 {
+        format!("{:.1} kH/s", v / 1e3)
+    } else {
+        format!("{v:.0} H/s")
+    }
+}
+
+/// Compact unit formatting for OG cards so hero figures and stat chips never
+/// overflow or clip (e.g. `850.2 EH/s`, `10.05 min`, `420 B`).
+pub(crate) fn fmt_with_unit_compact(v: f64, unit: Unit) -> String {
+    match unit {
+        Unit::HashesPerSecond => fmt_hashrate_compact(v),
+        Unit::Minutes => format!("{} min", fmt_metric_num(v)),
+        Unit::Seconds => format!("{} s", fmt_metric_num(v)),
+        Unit::Bytes => format!("{} B", fmt_metric_num(v)),
+        _ => unit.qualify(&fmt_metric_num(v)),
+    }
 }
 
 fn cache_get(key: &str) -> Option<Vec<u8>> {
@@ -235,7 +318,7 @@ fn respond_card(bytes: Vec<u8>, fmt: CardFormat) -> Response {
 /// Extract numeric y-series points from a built ECharts option so any chart
 /// builder automatically drives a clean sparkline without duplicating formulas.
 /// Returns `(values, first_label, last_label, dominant_band_name)`.
-fn extract_sparkline_series(
+pub(crate) fn extract_sparkline_series(
     opt: &serde_json::Value,
     shape: Shape,
 ) -> (Vec<f64>, Option<String>, Option<String>, Option<String>) {
@@ -321,16 +404,6 @@ fn extract_sparkline_series(
                     raw_vals.push(y);
                 }
             }
-            if x_cats.is_none() {
-                // Time axis [ms, y, ...]
-                let ts_to_date = |pt: &serde_json::Value| -> Option<String> {
-                    let ms = pt.as_array()?.first()?.as_f64()? as i64;
-                    chrono::DateTime::from_timestamp_millis(ms)
-                        .map(|d| d.format("%Y-%m-%d").to_string())
-                };
-                first_label = arr.first().and_then(ts_to_date);
-                last_label = arr.last().and_then(ts_to_date);
-            }
         }
     }
 
@@ -339,6 +412,22 @@ fn extract_sparkline_series(
             cats.first().and_then(|v| v.as_str()).map(|s| s.to_string());
         last_label =
             cats.last().and_then(|v| v.as_str()).map(|s| s.to_string());
+    } else if let Some(arr) = series
+        .first()
+        .and_then(|s| s.get("data"))
+        .and_then(|d| d.as_array())
+    {
+        // Time axis [ms, y, ...] (applies to both single-series and stacked per-block charts).
+        let ts_to_date = |pt: &serde_json::Value| -> Option<String> {
+            let ms = pt.as_array()?.first()?.as_f64()? as i64;
+            if ms < 1_230_768_000_000 {
+                return None;
+            }
+            chrono::DateTime::from_timestamp_millis(ms)
+                .map(|d| d.format("%Y-%m-%d").to_string())
+        };
+        first_label = arr.first().and_then(ts_to_date);
+        last_label = arr.last().and_then(ts_to_date);
     }
 
     (raw_vals, first_label, last_label, dominant_band)
@@ -347,7 +436,7 @@ fn extract_sparkline_series(
 /// Downsample a numeric series to at most `max_pts` buckets while preserving
 /// exact first/last endpoints and exact global min/max indices so sparkline
 /// extremes always match the PEAK and LOW cards.
-fn downsample_points(vals: &[f64], max_pts: usize) -> Vec<f64> {
+pub(crate) fn downsample_points(vals: &[f64], max_pts: usize) -> Vec<f64> {
     if vals.len() <= max_pts || max_pts < 4 {
         return vals.to_vec();
     }
@@ -393,26 +482,28 @@ fn downsample_points(vals: &[f64], max_pts: usize) -> Vec<f64> {
 }
 
 /// Build SVG `<path>` strings (line + area fill) plus peak and terminal coordinates.
-struct SparklinePaths {
-    line_path: String,
-    area_path: String,
-    last_x: f64,
-    last_y: f64,
-    peak_x: f64,
-    peak_y: f64,
+pub(crate) struct SparklinePaths {
+    pub(crate) line_path: String,
+    pub(crate) area_path: String,
+    pub(crate) last_x: f64,
+    pub(crate) last_y: f64,
+    pub(crate) peak_x: f64,
+    pub(crate) peak_y: f64,
 }
 
-fn build_sparkline_paths(
+pub(crate) fn build_sparkline_paths(
     vals: &[f64],
     x0: f64,
     y0: f64,
     w: f64,
     h: f64,
 ) -> Option<SparklinePaths> {
-    if vals.len() < 2 {
+    let finite: Vec<f64> =
+        vals.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.len() < 2 {
         return None;
     }
-    let sampled = downsample_points(vals, 180);
+    let sampled = downsample_points(&finite, 180);
     let mut min_v = f64::INFINITY;
     let mut max_v = f64::NEG_INFINITY;
     let mut peak_idx = 0usize;
@@ -478,20 +569,18 @@ pub struct ChartCardData {
     pub category: String,
     pub range_pill: String,
     pub latest_text: String,
-    pub delta_text: Option<(String, bool)>,
-    pub peak_text: Option<String>,
-    pub low_text: Option<String>,
-    pub values: Vec<f64>,
-    pub start_label: Option<String>,
-    pub end_label: Option<String>,
+    pub badge: Option<(String, BadgeTone)>,
+    pub chips: Vec<(String, String)>,
+    pub plot: ChartPlot,
     pub tip_height: Option<u64>,
     pub date_utc: String,
 }
 
 /// Render a 1200x630 dark Observatory SVG social proof card for a chart.
 pub fn render_chart_card_svg(data: &ChartCardData) -> String {
-    let title = xml_escape(&truncate_chars(&data.title, 44));
-    let subtitle = xml_escape(&truncate_chars(&data.subtitle, 82));
+    let title = xml_escape(&truncate_words(&data.title, 44));
+    let subtitle =
+        xml_escape(&truncate_words(&clean_og_subtitle(&data.subtitle), 104));
     let category = xml_escape(&data.category.to_ascii_uppercase());
     let range_pill = xml_escape(&data.range_pill);
     let latest = xml_escape(&data.latest_text);
@@ -509,81 +598,110 @@ pub fn render_chart_card_svg(data: &ChartCardData) -> String {
         )),
     };
 
-    // Delta pill geometry (positioned neatly right of latest reading)
-    let delta_svg = match &data.delta_text {
-        Some((txt, positive)) => {
-            let escaped = xml_escape(txt);
-            let approx_w = (txt.chars().count() as u32 * 11 + 32).max(96);
-            let latest_x_offset =
-                74 + (data.latest_text.chars().count() as u32 * 31).min(420);
-            let (bg, stroke, fg) = if *positive {
-                ("rgba(60,179,124,0.20)", "rgba(60,179,124,0.55)", "#7ed4ab")
-            } else {
-                ("rgba(217,99,99,0.20)", "rgba(217,99,99,0.55)", "#efa1a1")
-            };
-            format!(
-                r##"<rect x="{latest_x_offset}" y="206" width="{approx_w}" height="34" rx="17" fill="{bg}" stroke="{stroke}" stroke-width="1.2"/>
-<text x="{}" y="229" fill="{fg}" font-size="18" font-family="Questrial" text-anchor="middle">{escaped}</text>"##,
-                latest_x_offset + approx_w / 2
-            )
-        }
-        None => String::new(),
+    // Scale hero font slightly for wide values so badge and right chips never collide.
+    let latest_chars = data.latest_text.chars().count();
+    let (hero_size, char_px) = if latest_chars > 14 {
+        (44u32, 23u32)
+    } else if latest_chars > 11 {
+        (50u32, 26u32)
+    } else {
+        (56u32, 29u32)
     };
 
-    // Peak & Low right-aligned chips
-    let peak_low_svg = match (&data.peak_text, &data.low_text) {
-        (Some(pk), Some(lw)) => format!(
-            r##"<rect x="820" y="176" width="150" height="66" rx="12" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
-<text x="836" y="198" fill="rgba(255,255,255,0.65)" font-size="13" font-family="Questrial">PEAK</text>
-<text x="836" y="228" fill="#ffffff" font-size="22" font-family="Questrial">{}</text>
-<rect x="984" y="176" width="150" height="66" rx="12" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
-<text x="1000" y="198" fill="rgba(255,255,255,0.65)" font-size="13" font-family="Questrial">LOW</text>
-<text x="1000" y="228" fill="#ffffff" font-size="22" font-family="Questrial">{}</text>"##,
-            xml_escape(&truncate_chars(pk, 12)),
-            xml_escape(&truncate_chars(lw, 12))
-        ),
+    // Right-aligned stat chips (up to 2 chips, 162px wide each: x=798 and x=974).
+    let chip_left_edge = match data.chips.len() {
+        0 => 1136u32,
+        1 => 974u32,
+        _ => 798u32,
+    };
+    let mut chips_svg = String::new();
+    let shown_chips = data.chips.len().min(2);
+    for (idx, (lbl, val)) in data.chips.iter().take(shown_chips).enumerate() {
+        let cx = if shown_chips == 1 {
+            974u32
+        } else if idx == 0 {
+            798u32
+        } else {
+            974u32
+        };
+        let lbl_esc = xml_escape(&lbl.to_ascii_uppercase());
+        let val_trim = truncate_words(val, 14);
+        let val_size = if val_trim.chars().count() > 11 {
+            18
+        } else {
+            21
+        };
+        let val_esc = xml_escape(&val_trim);
+        chips_svg.push_str(&format!(
+            r##"<rect x="{cx}" y="176" width="162" height="66" rx="12" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="{}" y="198" fill="rgba(255,255,255,0.65)" font-size="13" font-family="Questrial">{lbl_esc}</text>
+<text x="{}" y="228" fill="#ffffff" font-size="{val_size}" font-family="Questrial">{val_esc}</text>"##,
+            cx + 16,
+            cx + 16
+        ));
+    }
+
+    // Badge / Delta pill positioned neatly right of hero reading, clamped before chips.
+    let badge_svg = match &data.badge {
+        Some((raw_txt, tone)) if !data.latest_text.is_empty() => {
+            let hero_right = 64 + (latest_chars as u32 * char_px).min(460);
+            let pill_x = hero_right + 18;
+            let max_pill_w = chip_left_edge.saturating_sub(pill_x + 16);
+            if max_pill_w >= 88 {
+                let max_chars = ((max_pill_w.saturating_sub(28)) / 10)
+                    .clamp(6, 22) as usize;
+                let txt = truncate_words(raw_txt, max_chars);
+                let approx_w = ((txt.chars().count() as u32 * 10 + 30).max(88))
+                    .min(max_pill_w);
+                let escaped = xml_escape(&txt);
+                let (bg, stroke, fg) = match tone {
+                    BadgeTone::Positive => (
+                        "rgba(60,179,124,0.20)",
+                        "rgba(60,179,124,0.55)",
+                        "#7ed4ab",
+                    ),
+                    BadgeTone::Negative => (
+                        "rgba(217,99,99,0.20)",
+                        "rgba(217,99,99,0.55)",
+                        "#efa1a1",
+                    ),
+                    BadgeTone::Caution => (
+                        "rgba(224,165,60,0.20)",
+                        "rgba(224,165,60,0.55)",
+                        "#edc474",
+                    ),
+                    BadgeTone::Neutral => (
+                        "rgba(247,147,26,0.16)",
+                        "rgba(247,147,26,0.48)",
+                        "#f4a949",
+                    ),
+                };
+                format!(
+                    r##"<rect x="{pill_x}" y="206" width="{approx_w}" height="34" rx="17" fill="{bg}" stroke="{stroke}" stroke-width="1.2"/>
+<text x="{}" y="229" fill="{fg}" font-size="17" font-family="Questrial" text-anchor="middle">{escaped}</text>"##,
+                    pill_x + approx_w / 2
+                )
+            } else {
+                String::new()
+            }
+        }
         _ => String::new(),
     };
 
-    // Sparkline plot area (x: 64..1136, y: 268..526)
-    let plot_svg = if let Some(sp) =
-        build_sparkline_paths(&data.values, 78.0, 286.0, 1044.0, 204.0)
-    {
-        let start_lbl =
-            xml_escape(data.start_label.as_deref().unwrap_or("Start"));
-        let end_lbl = xml_escape(data.end_label.as_deref().unwrap_or("Latest"));
-        format!(
-            r##"<rect x="64" y="268" width="1072" height="258" rx="14" fill="#091726" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
-<line x1="78" y1="322" x2="1122" y2="322" stroke="rgba(255,255,255,0.07)" stroke-dasharray="4 6"/>
-<line x1="78" y1="388" x2="1122" y2="388" stroke="rgba(255,255,255,0.07)" stroke-dasharray="4 6"/>
-<line x1="78" y1="454" x2="1122" y2="454" stroke="rgba(255,255,255,0.07)" stroke-dasharray="4 6"/>
-<path d="{area}" fill="url(#amberFill)"/>
-<path d="{line}" fill="none" stroke="#f7931a" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="{px:.1}" cy="{py:.1}" r="5" fill="#3b96c8" stroke="#091726" stroke-width="2"/>
-<circle cx="{lx:.1}" cy="{ly:.1}" r="11" fill="rgba(247,147,26,0.28)"/>
-<circle cx="{lx:.1}" cy="{ly:.1}" r="5.5" fill="#f7931a" stroke="#ffffff" stroke-width="2"/>
-<text x="78" y="514" fill="rgba(255,255,255,0.62)" font-size="13" font-family="Questrial">{start_lbl}</text>
-<text x="1122" y="514" fill="rgba(255,255,255,0.78)" font-size="13" font-family="Questrial" text-anchor="end">{end_lbl}</text>"##,
-            area = sp.area_path,
-            line = sp.line_path,
-            px = sp.peak_x,
-            py = sp.peak_y,
-            lx = sp.last_x,
-            ly = sp.last_y,
-        )
+    let plot_svg = render_plot_svg(&data.plot);
+
+    let hero_svg = if data.latest_text.is_empty() {
+        String::new()
     } else {
-        // Fallback panel for non-sparkline shapes (donuts, gauges, histograms)
         format!(
-            r##"<rect x="64" y="268" width="1072" height="258" rx="14" fill="#091726" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
-<text x="600" y="390" fill="#f7931a" font-size="28" font-family="Questrial" text-anchor="middle">Live Interactive Chart on We Hodl BTC</text>
-<text x="600" y="430" fill="rgba(255,255,255,0.75)" font-size="18" font-family="Questrial" text-anchor="middle">{subtitle}</text>"##
+            r##"<text x="64" y="238" fill="#ffffff" font-size="{hero_size}" font-family="Questrial">{latest}</text>"##
         )
     };
 
     let cat_w = (data.category.chars().count() as u32 * 10 + 30).max(96);
     let range_w = (data.range_pill.chars().count() as u32 * 10 + 28).max(88);
-    let range_x = 1136 - range_w;
-    let cat_x = range_x - cat_w - 12;
+    let range_x = 1136u32.saturating_sub(range_w);
+    let cat_x = range_x.saturating_sub(cat_w + 12);
 
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
@@ -624,12 +742,12 @@ pub fn render_chart_card_svg(data: &ChartCardData) -> String {
 
 <!-- Chart Title & Hero Value -->
 <text x="64" y="134" fill="#ffffff" font-size="40" font-family="Questrial">{title}</text>
-<text x="64" y="164" fill="rgba(255,255,255,0.72)" font-size="18" font-family="Questrial">{subtitle}</text>
-<text x="64" y="238" fill="#ffffff" font-size="56" font-family="Questrial">{latest}</text>
-{delta_svg}
-{peak_low_svg}
+<text x="64" y="164" fill="rgba(255,255,255,0.72)" font-size="17" font-family="Questrial">{subtitle}</text>
+{hero_svg}
+{badge_svg}
+{chips_svg}
 
-<!-- Sparkline -->
+<!-- Plot -->
 {plot_svg}
 
 <!-- Provenance Footer -->
@@ -760,7 +878,7 @@ pub fn render_block_card_svg(b: &db::FullBlockRow) -> String {
     let miner = if b.miner.trim().is_empty() {
         "Unknown Pool".to_string()
     } else {
-        truncate_chars(b.miner.trim(), 28)
+        truncate_words(b.miner.trim(), 28)
     };
     let hash_short = if b.hash.len() > 24 {
         format!("{}...{}", &b.hash[..14], &b.hash[b.hash.len() - 10..])
@@ -1004,20 +1122,20 @@ pub fn render_almanac_card_svg(d: &AlmanacCardData) -> String {
 
     let age_w = (age_pill.chars().count() as u32 * 10 + 30).max(96);
     let date_w = (date_pill.chars().count() as u32 * 10 + 30).max(116);
-    let date_x = 1136 - date_w;
-    let age_x = date_x - age_w - 12;
+    let date_x = 1136u32.saturating_sub(date_w);
+    let age_x = date_x.saturating_sub(age_w + 12);
 
     // Event banner when this date/year has a curated Archives milestone.
     let (event_svg, row1_y, row2_y, tile_h) = if let Some(ref ev_title) =
         d.event_title
     {
-        let ev_t = xml_escape(&truncate_chars(ev_title, 62));
+        let ev_t = xml_escape(&truncate_words(ev_title, 62));
         let ev_c = d
             .event_context
             .as_deref()
             .map(strip_html_tags)
             .unwrap_or_default();
-        let ev_c_esc = xml_escape(&truncate_chars(&ev_c, 108));
+        let ev_c_esc = xml_escape(&truncate_words(&ev_c, 108));
         let banner = format!(
             r##"<rect x="64" y="190" width="1072" height="86" rx="14" fill="rgba(247,147,26,0.12)" stroke="rgba(247,147,26,0.42)" stroke-width="1.2"/>
 <circle cx="92" cy="222" r="6" fill="#f7931a"/>
@@ -1118,16 +1236,80 @@ pub fn render_almanac_card_svg(d: &AlmanacCardData) -> String {
     )
 }
 
-fn build_chart_option_from_db(
+fn query_miner_shares(
+    conn: &rusqlite::Connection,
+    from_ts: u64,
+    to_ts: u64,
+    is_all: bool,
+) -> Vec<MinerShare> {
+    let rows = if is_all {
+        db::query_miner_dominance_daily(conn, 0, u64::MAX)
+    } else {
+        db::query_miner_dominance_daily(conn, from_ts, to_ts)
+    }
+    .unwrap_or_default();
+    let total: u64 = rows.iter().map(|r| r.count).sum();
+    rows.into_iter()
+        .map(|r| MinerShare {
+            miner: r.miner,
+            count: r.count,
+            percentage: if total > 0 {
+                (r.count as f64 / total as f64 * 100.0 * 100.0).round() / 100.0
+            } else {
+                0.0
+            },
+        })
+        .collect()
+}
+
+fn build_extended_option(
+    which: ExtendedChart,
+    ext: &super::types::ExtendedSeriesData,
+) -> serde_json::Value {
+    match which {
+        ExtendedChart::PqExposedStock => charts::pq_exposed_stock_chart(ext),
+        ExtendedChart::UtxoValueByType => charts::utxo_value_by_type_chart(ext),
+        ExtendedChart::SameTxReuse => charts::same_tx_reuse_chart(ext),
+        ExtendedChart::CoinjoinActivity => charts::coinjoin_activity_chart(ext),
+        ExtendedChart::TimelocksSpending => {
+            charts::timelocks_spending_chart(ext)
+        }
+        ExtendedChart::WitnessSplit => charts::witness_split_chart(ext),
+        ExtendedChart::Sub1ZeroFeeTxs => charts::sub1_zerofee_txs_chart(ext),
+        ExtendedChart::UnclaimedRewards => charts::unclaimed_rewards_chart(ext),
+    }
+}
+
+/// Build the ECharts option JSON for any registered chart directly from SQLite.
+///
+/// Exhaustive across [`Source`] so adding a new chart source requires wiring it
+/// here instead of silently falling back to an empty card.
+/// Returns `(option_json, is_daily, effective_range_label)`.
+pub(crate) fn build_chart_option_from_db(
     conn: &rusqlite::Connection,
     meta: &'static ChartMeta,
-    days_back: i64,
+    explicit_range: Option<&str>,
     tip_height: u64,
     latest_ts: u64,
-) -> (Option<serde_json::Value>, bool) {
+) -> (Option<serde_json::Value>, bool, &'static str) {
+    // `halving-era` compares multiple halving eras and returns a no-data hint
+    // whenever < 2 eras fall inside the window; default to ALL when no explicit
+    // `?range=` was requested (matching single_chart.rs).
+    let effective_raw = match explicit_range {
+        Some(r) => Some(r),
+        None if meta.slug == "halving-era" => Some("all"),
+        None => None,
+    };
+    let (range_key, days_back, mut range_label) =
+        normalize_range(effective_raw);
+    let is_all = range_key == "all";
     let to_ts = latest_ts.max(1);
-    let from_ts = to_ts.saturating_sub((days_back.max(1) as u64) * 86_400);
-    let use_daily = meta.has_daily() && days_back > 30;
+    let from_ts = if is_all {
+        0
+    } else {
+        to_ts.saturating_sub((days_back.max(1) as u64) * 86_400)
+    };
+    let use_daily = meta.has_daily() && (is_all || days_back > 30);
 
     match meta.source {
         Source::Dashboard { per_block, daily } => {
@@ -1141,10 +1323,13 @@ fn build_chart_option_from_db(
                             .map(DailyAggregate::from)
                             .collect();
                         if !aggs.is_empty() {
-                            return (Some(f(&aggs)), true);
+                            return (Some(f(&aggs)), true, range_label);
                         }
                     }
                 }
+            }
+            if days_back > 30 {
+                range_label = "1M";
             }
             let block_span = (days_back.clamp(1, 30) as u64) * 144;
             let from_h = tip_height.saturating_sub(block_span);
@@ -1152,10 +1337,10 @@ fn build_chart_option_from_db(
                 let blocks: Vec<BlockSummary> =
                     rows.into_iter().map(BlockSummary::from).collect();
                 if !blocks.is_empty() {
-                    return (Some(per_block(&blocks)), false);
+                    return (Some(per_block(&blocks)), false, range_label);
                 }
             }
-            (None, use_daily)
+            (None, use_daily, range_label)
         }
         Source::Fees => {
             if use_daily {
@@ -1168,11 +1353,16 @@ fn build_chart_option_from_db(
                         return (
                             Some(charts::fees_chart_daily_unit(&aggs, "btc")),
                             true,
+                            range_label,
                         );
                     }
                 }
             }
-            let from_h = tip_height.saturating_sub(144 * 7);
+            if days_back > 30 {
+                range_label = "1M";
+            }
+            let block_span = (days_back.clamp(1, 30) as u64) * 144;
+            let from_h = tip_height.saturating_sub(block_span);
             if let Ok(rows) = db::query_blocks(conn, from_h, tip_height) {
                 let blocks: Vec<BlockSummary> =
                     rows.into_iter().map(BlockSummary::from).collect();
@@ -1180,10 +1370,11 @@ fn build_chart_option_from_db(
                     return (
                         Some(charts::fees_chart_unit(&blocks, "btc")),
                         false,
+                        range_label,
                     );
                 }
             }
-            (None, use_daily)
+            (None, use_daily, range_label)
         }
         Source::ChainSize => {
             if let Ok(rows) =
@@ -1192,8 +1383,9 @@ fn build_chart_option_from_db(
                 let aggs: Vec<DailyAggregate> =
                     rows.into_iter().map(DailyAggregate::from).collect();
                 if !aggs.is_empty() {
+                    let before_ts = (from_ts / 86_400) * 86_400;
                     let offset =
-                        db::query_cumulative_size_before_ts(conn, from_ts)
+                        db::query_cumulative_size_before_ts(conn, before_ts)
                             .unwrap_or(0);
                     let chain_total = db::query_cumulative_size(
                         conn,
@@ -1208,73 +1400,299 @@ fn build_chart_option_from_db(
                             chain_total,
                         )),
                         true,
+                        range_label,
                     );
                 }
             }
-            (None, true)
+            (None, true, range_label)
         }
-        Source::Mining(MiningChart::EmptyBlocks) => {
-            if let Ok(rows) =
-                db::query_empty_blocks_monthly(conn, from_ts, to_ts)
+        Source::DiffAdjustment => {
+            if use_daily {
+                if let (Ok(rows), Ok(retargets)) = (
+                    db::query_daily_aggregates_fast(conn, from_ts, to_ts),
+                    db::query_retargets_for_window(conn, from_ts, to_ts),
+                ) {
+                    let aggs: Vec<DailyAggregate> =
+                        rows.into_iter().map(DailyAggregate::from).collect();
+                    if !aggs.is_empty() {
+                        let opt = charts::difficulty_adjustment_chart_daily(
+                            &aggs, &retargets,
+                        );
+                        if opt
+                            .get("series")
+                            .and_then(|s| s.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                        {
+                            return (Some(opt), true, range_label);
+                        }
+                    }
+                }
+            }
+            if days_back > 30 {
+                range_label = "1M";
+            }
+            let block_span = (days_back.clamp(14, 30) as u64) * 144;
+            let from_h = tip_height.saturating_sub(block_span);
+            if let Ok(rows) = db::query_blocks(conn, from_h, tip_height) {
+                let blocks: Vec<BlockSummary> =
+                    rows.into_iter().map(BlockSummary::from).collect();
+                if !blocks.is_empty() {
+                    return (
+                        Some(charts::difficulty_adjustment_chart(&blocks)),
+                        false,
+                        range_label,
+                    );
+                }
+            }
+            (None, use_daily, range_label)
+        }
+        Source::FullnessDist => {
+            let (q_from, q_to) = if is_all {
+                (0, u64::MAX)
+            } else {
+                (from_ts, to_ts)
+            };
+            if let Ok(rows) = db::query_fullness_histogram(conn, q_from, q_to) {
+                let buckets: Vec<HistogramBucket> = rows
+                    .into_iter()
+                    .map(|(label, count)| HistogramBucket { label, count })
+                    .collect();
+                if buckets.iter().any(|b| b.count > 0) {
+                    return (
+                        Some(charts::block_fullness_histogram_from_buckets(
+                            &buckets,
+                        )),
+                        true,
+                        range_label,
+                    );
+                }
+            }
+            (None, true, range_label)
+        }
+        Source::TimeDist => {
+            let (q_from, q_to) = if is_all {
+                (0, u64::MAX)
+            } else {
+                (from_ts, to_ts)
+            };
+            if let Ok(rows) = db::query_block_time_histogram(conn, q_from, q_to)
             {
                 let buckets: Vec<HistogramBucket> = rows
                     .into_iter()
                     .map(|(label, count)| HistogramBucket { label, count })
                     .collect();
-                if !buckets.is_empty() {
-                    return (Some(charts::empty_blocks_chart(&buckets)), true);
+                if buckets.iter().any(|b| b.count > 0) {
+                    return (
+                        Some(charts::block_time_histogram_from_buckets(
+                            &buckets,
+                        )),
+                        true,
+                        range_label,
+                    );
                 }
             }
-            (None, true)
+            (None, true, range_label)
+        }
+        Source::Mining(MiningChart::Dominance) => {
+            let shares = query_miner_shares(conn, from_ts, to_ts, is_all);
+            if !shares.is_empty() {
+                return (
+                    Some(charts::miner_dominance_chart(&shares)),
+                    true,
+                    range_label,
+                );
+            }
+            (None, true, range_label)
+        }
+        Source::Mining(MiningChart::Diversity) => {
+            let shares = query_miner_shares(conn, from_ts, to_ts, is_all);
+            if !shares.is_empty() {
+                return (
+                    Some(charts::mining_diversity_chart(&shares)),
+                    true,
+                    range_label,
+                );
+            }
+            (None, true, range_label)
+        }
+        Source::Mining(MiningChart::EmptyBlocks) => {
+            let heights = if is_all {
+                Some((0, tip_height))
+            } else {
+                db::query_height_range_for_window(conn, from_ts, to_ts)
+                    .ok()
+                    .flatten()
+            };
+            let mut buckets: Vec<HistogramBucket> = heights
+                .and_then(|(fh, th)| {
+                    db::query_empty_blocks_monthly(conn, fh, th).ok()
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(label, count)| HistogramBucket { label, count })
+                .collect();
+            if buckets.len() < 2 && explicit_range.is_none() && !is_all {
+                if let Ok(rows) =
+                    db::query_empty_blocks_monthly(conn, 0, tip_height)
+                {
+                    if !rows.is_empty() {
+                        buckets = rows
+                            .into_iter()
+                            .map(|(label, count)| HistogramBucket {
+                                label,
+                                count,
+                            })
+                            .collect();
+                        range_label = "ALL";
+                    }
+                }
+            }
+            if !buckets.is_empty() {
+                return (
+                    Some(charts::empty_blocks_chart(&buckets)),
+                    true,
+                    range_label,
+                );
+            }
+            (None, true, range_label)
+        }
+        Source::Mining(MiningChart::EmptyByPool) => {
+            let heights = if is_all {
+                Some((0, tip_height))
+            } else {
+                db::query_height_range_for_window(conn, from_ts, to_ts)
+                    .ok()
+                    .flatten()
+            };
+            let mut buckets: Vec<HistogramBucket> = heights
+                .and_then(|(fh, th)| {
+                    db::query_empty_blocks_by_pool(conn, fh, th).ok()
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(label, count)| HistogramBucket { label, count })
+                .collect();
+            if buckets.is_empty() && explicit_range.is_none() && !is_all {
+                if let Ok(rows) =
+                    db::query_empty_blocks_by_pool(conn, 0, tip_height)
+                {
+                    if !rows.is_empty() {
+                        buckets = rows
+                            .into_iter()
+                            .map(|(label, count)| HistogramBucket {
+                                label,
+                                count,
+                            })
+                            .collect();
+                        range_label = "ALL";
+                    }
+                }
+            }
+            if !buckets.is_empty() {
+                return (
+                    Some(charts::empty_blocks_by_pool_chart(&buckets)),
+                    true,
+                    range_label,
+                );
+            }
+            (None, true, range_label)
         }
         Source::Extended(which) => {
+            if use_daily {
+                if let Ok(ext) =
+                    db::query_extended_series_daily(conn, from_ts, to_ts)
+                {
+                    if !ext.points.is_empty() {
+                        return (
+                            Some(build_extended_option(which, &ext)),
+                            true,
+                            range_label,
+                        );
+                    }
+                }
+            }
+            if days_back > 30 {
+                range_label = "1M";
+            }
+            let block_span = (days_back.clamp(1, 30) as u64) * 144;
+            let from_h = tip_height.saturating_sub(block_span);
             if let Ok(ext) =
-                db::query_extended_series_daily(conn, from_ts, to_ts)
+                db::query_extended_series_blocks(conn, from_h, tip_height)
             {
                 if !ext.points.is_empty() {
-                    let v = match which {
-                        ExtendedChart::PqExposedStock => {
-                            charts::pq_exposed_stock_chart(&ext)
-                        }
-                        ExtendedChart::UtxoValueByType => {
-                            charts::utxo_value_by_type_chart(&ext)
-                        }
-                        ExtendedChart::SameTxReuse => {
-                            charts::same_tx_reuse_chart(&ext)
-                        }
-                        ExtendedChart::CoinjoinActivity => {
-                            charts::coinjoin_activity_chart(&ext)
-                        }
-                        ExtendedChart::TimelocksSpending => {
-                            charts::timelocks_spending_chart(&ext)
-                        }
-                        ExtendedChart::WitnessSplit => {
-                            charts::witness_split_chart(&ext)
-                        }
-                        ExtendedChart::Sub1ZeroFeeTxs => {
-                            charts::sub1_zerofee_txs_chart(&ext)
-                        }
-                        ExtendedChart::UnclaimedRewards => {
-                            charts::unclaimed_rewards_chart(&ext)
-                        }
-                    };
-                    return (Some(v), true);
+                    return (
+                        Some(build_extended_option(which, &ext)),
+                        false,
+                        range_label,
+                    );
                 }
             }
-            (None, true)
+            (None, true, range_label)
         }
         Source::MergedMining => {
-            if let Ok(mm) =
-                db::query_merged_mining_series_daily(conn, from_ts, to_ts)
-            {
-                if !mm.points.is_empty() {
-                    return (Some(charts::merged_mining_tags_chart(&mm)), true);
+            if use_daily {
+                if let Ok(mm) =
+                    db::query_merged_mining_series_daily(conn, from_ts, to_ts)
+                {
+                    if !mm.points.is_empty() {
+                        return (
+                            Some(charts::merged_mining_tags_chart(&mm)),
+                            true,
+                            range_label,
+                        );
+                    }
                 }
             }
-            (None, true)
+            if days_back > 30 {
+                range_label = "1M";
+            }
+            let block_span = (days_back.clamp(1, 30) as u64) * 144;
+            let from_h = tip_height.saturating_sub(block_span);
+            if let Ok(mm) =
+                db::query_merged_mining_series_blocks(conn, from_h, tip_height)
+            {
+                if !mm.points.is_empty() {
+                    return (
+                        Some(charts::merged_mining_tags_chart(&mm)),
+                        false,
+                        range_label,
+                    );
+                }
+            }
+            (None, true, range_label)
         }
-        _ => (None, use_daily),
     }
+}
+
+/// Build a complete chart card from SQLite for a given slug metadata & optional
+/// `?range=` parameter (shared by the HTTP handler and automated tests).
+pub(crate) fn build_chart_card_from_db(
+    conn: &rusqlite::Connection,
+    meta: &'static ChartMeta,
+    explicit_range: Option<&str>,
+    date_utc: String,
+) -> Result<ChartCardData, String> {
+    let stats = db::query_stats(conn).map_err(|e| format!("DB stats: {e}"))?;
+    let (tip_height, latest_ts) = stats
+        .map(|s| (Some(s.max_height), s.latest_timestamp))
+        .unwrap_or((None, chrono::Utc::now().timestamp() as u64));
+
+    let (opt, is_daily, range_label) = build_chart_option_from_db(
+        conn,
+        meta,
+        explicit_range,
+        tip_height.unwrap_or(0),
+        latest_ts,
+    );
+
+    Ok(build_chart_card_data(
+        meta,
+        opt.as_ref(),
+        is_daily,
+        range_label,
+        tip_height,
+        date_utc,
+    ))
 }
 
 /// `GET /api/stats/og/chart/{file}` where `file` is `<slug>.png` or `<slug>.svg`.
@@ -1290,9 +1708,12 @@ pub async fn get_og_chart_card(
         return Err(StatsError::NotFound(format!("Unknown chart: {slug}")));
     };
 
-    let (range_key, days_back, range_label) =
-        normalize_range(query.range.as_deref());
-    let cache_key = format!("chart:{slug}:{range_key}:{fmt:?}");
+    let explicit_range = query.range.clone();
+    let cache_range_key = match explicit_range.as_deref() {
+        Some(r) => normalize_range(Some(r)).0,
+        None => "default",
+    };
+    let cache_key = format!("chart:{slug}:{cache_range_key}:{fmt:?}");
     if let Some(hit) = cache_get(&cache_key) {
         return Ok(respond_card(hit, fmt));
     }
@@ -1301,140 +1722,13 @@ pub async fn get_og_chart_card(
     let bytes =
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
             let conn = db_pool.get().map_err(|e| format!("DB pool: {e}"))?;
-            let stats =
-                db::query_stats(&conn).map_err(|e| format!("DB stats: {e}"))?;
-            let (tip_height, latest_ts) = stats
-                .map(|s| (Some(s.max_height), s.latest_timestamp))
-                .unwrap_or((None, chrono::Utc::now().timestamp() as u64));
-
-            let (opt, is_daily) = build_chart_option_from_db(
+            let date_utc = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let card = build_chart_card_from_db(
                 &conn,
                 meta,
-                days_back,
-                tip_height.unwrap_or(0),
-                latest_ts,
-            );
-
-            let (values, start_label, end_label, dominant_band) = opt
-                .as_ref()
-                .map(|o| extract_sparkline_series(o, meta.shape))
-                .unwrap_or_default();
-
-            let (latest_text, delta_text, peak_text, low_text) =
-                if let Some(ref o) = opt {
-                    let json_str = serde_json::to_string(o).unwrap_or_default();
-                    let kpis = if meta.is_cumulative_stock() {
-                        kpi::compute_stock_windowed(
-                            &json_str, meta.shape, meta.unit, None,
-                        )
-                    } else {
-                        kpi::compute_windowed(
-                            &json_str,
-                            meta.shape,
-                            meta.unit,
-                            meta.plots_interval_totals(is_daily),
-                            None,
-                        )
-                    };
-                    match kpis {
-                        Kpis::Series {
-                            first,
-                            last,
-                            peak,
-                            low,
-                            ..
-                        } => {
-                            let latest_s = fmt_with_unit(last, meta.unit);
-                            let delta = if meta.reports_change()
-                                && first.abs() > 1e-12
-                                && (last / first).abs() < 10_000.0
-                            {
-                                let pct = (last - first) / first.abs() * 100.0;
-                                Some((format!("{pct:+.1}%"), pct >= 0.0))
-                            } else {
-                                None
-                            };
-                            (
-                                latest_s,
-                                delta,
-                                Some(fmt_with_unit(peak.y, meta.unit)),
-                                Some(fmt_with_unit(low.y, meta.unit)),
-                            )
-                        }
-                        Kpis::Bands {
-                            total_latest,
-                            dominant,
-                            dominant_share_pct,
-                            ..
-                        } => {
-                            let is_pct =
-                                matches!(meta.shape, Shape::StackedPercent);
-                            let hero = if is_pct {
-                                fmt_with_unit(dominant_share_pct, meta.unit)
-                            } else {
-                                fmt_with_unit(total_latest, meta.unit)
-                            };
-                            let band_badge = if is_pct {
-                                let name =
-                                    dominant_band.clone().unwrap_or(dominant);
-                                Some((truncate_chars(&name, 16), true))
-                            } else {
-                                None
-                            };
-                            (
-                                hero,
-                                band_badge,
-                                values
-                                    .iter()
-                                    .copied()
-                                    .reduce(f64::max)
-                                    .map(|v| fmt_with_unit(v, meta.unit)),
-                                values
-                                    .iter()
-                                    .copied()
-                                    .reduce(f64::min)
-                                    .map(|v| fmt_with_unit(v, meta.unit)),
-                            )
-                        }
-                        _ => (
-                            values
-                                .last()
-                                .map(|&v| fmt_with_unit(v, meta.unit))
-                                .unwrap_or_else(|| {
-                                    meta.category.label().to_string()
-                                }),
-                            None,
-                            None,
-                            None,
-                        ),
-                    }
-                } else {
-                    (meta.category.label().to_string(), None, None, None)
-                };
-
-            let card = ChartCardData {
-                slug: meta.slug.to_string(),
-                title: meta.title.to_string(),
-                subtitle: if is_daily {
-                    meta.desc_daily.to_string()
-                } else {
-                    meta.desc_per_block.to_string()
-                },
-                category: meta.category.label().to_string(),
-                range_pill: format!(
-                    "{range_label} | {}",
-                    if is_daily { "DAILY" } else { "PER-BLOCK" }
-                ),
-                latest_text,
-                delta_text,
-                peak_text,
-                low_text,
-                values,
-                start_label,
-                end_label,
-                tip_height,
-                date_utc: chrono::Utc::now().format("%Y-%m-%d").to_string(),
-            };
+                explicit_range.as_deref(),
+                date_utc,
+            )?;
             let svg = render_chart_card_svg(&card);
             match fmt {
                 CardFormat::Svg => Ok(svg.into_bytes()),
@@ -1528,6 +1822,9 @@ pub async fn get_og_block_card(
     let Ok(height) = stem.parse::<u64>() else {
         return Err(StatsError::BadRequest("Invalid block height".into()));
     };
+    if height > i64::MAX as u64 {
+        return Err(StatsError::NotFound(format!("Block {height} not found")));
+    }
 
     let cache_key = format!("block:{height}:{fmt:?}");
     if let Some(hit) = cache_get(&cache_key) {
@@ -1739,12 +2036,16 @@ mod tests {
             category: "Network".into(),
             range_pill: "1Y | DAILY".into(),
             latest_text: "3,455".into(),
-            delta_text: Some(("+16.9%".into(), true)),
-            peak_text: Some("5,602".into()),
-            low_text: Some("2,364".into()),
-            values: vec![2800.0, 3100.0, 4200.0, 5602.0, 3900.0, 3455.0],
-            start_label: Some("2025-12-12".into()),
-            end_label: Some("2026-12-11".into()),
+            badge: Some(("+16.9%".into(), BadgeTone::Positive)),
+            chips: vec![
+                ("PEAK".into(), "5,602".into()),
+                ("LOW".into(), "2,364".into()),
+            ],
+            plot: ChartPlot::Sparkline {
+                values: vec![2800.0, 3100.0, 4200.0, 5602.0, 3900.0, 3455.0],
+                start_label: Some("2025-12-12".into()),
+                end_label: Some("2026-12-11".into()),
+            },
             tip_height: Some(979_731),
             date_utc: "2026-12-12".into(),
         };
@@ -1856,5 +2157,439 @@ mod tests {
         let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
         let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
         assert_eq!((w, h), (OG_WIDTH, OG_HEIGHT));
+    }
+
+    #[test]
+    fn truncate_words_never_splits_mid_word() {
+        let s = "Share of each block's weight in detected protocol data and witness scripts";
+        let out = truncate_words(s, 40);
+        assert!(out.chars().count() <= 40, "too long: {out}");
+        assert!(out.ends_with("..."), "missing ellipsis: {out}");
+        let stem = out.trim_end_matches("...");
+        assert!(
+            s.starts_with(stem),
+            "truncated stem {stem:?} not a prefix of source"
+        );
+        // The character immediately after `stem` in `s` must be whitespace or punctuation.
+        let next_ch = s[stem.len()..].chars().next().unwrap();
+        assert!(
+            next_ch.is_whitespace() || matches!(next_ch, ',' | ';' | ':'),
+            "cut mid-word before {next_ch:?}: {out}"
+        );
+    }
+
+    #[test]
+    fn fmt_with_unit_compact_keeps_hashrate_and_time_short() {
+        assert_eq!(
+            fmt_with_unit_compact(850.2e18, Unit::HashesPerSecond),
+            "850.2 EH/s"
+        );
+        assert_eq!(fmt_with_unit_compact(10.05, Unit::Minutes), "10.05 min");
+        assert_eq!(fmt_with_unit_compact(420.0, Unit::Bytes), "420.0 B");
+    }
+
+    #[test]
+    fn app_root_does_not_emit_duplicate_global_meta_description() {
+        let app_src = include_str!("../app.rs");
+        let app_fn = app_src
+            .split("pub fn App()")
+            .nth(1)
+            .expect("App() component in app.rs");
+        let before_router = app_fn
+            .split("<Router>")
+            .next()
+            .expect("<Router> inside App()");
+        assert!(
+            !before_router.contains(r#"name="description""#),
+            "Global <Meta name=\"description\"> inside App() causes duplicate \
+             description tags on every route in SSR HTML"
+        );
+    }
+
+    /// Seed an in-memory SQLite DB spanning multiple halving eras, retarget
+    /// boundaries, mining pools, empty blocks, embedded protocols, and
+    /// extended stats so every single chart in `registry::CHARTS` produces
+    /// real plotted data.
+    fn seed_full_og_test_db() -> rusqlite::Connection {
+        use super::super::rpc::Block;
+
+        let conn =
+            rusqlite::Connection::open_in_memory().expect("in-memory DB");
+        db::init_schema(&conn).expect("init_schema");
+
+        let pools = [
+            "Foundry USA",
+            "AntPool",
+            "ViaBTC",
+            "F2Pool",
+            "MARA Pool",
+            "OCEAN / alice",
+            "Unknown",
+        ];
+
+        let mut blocks: Vec<Block> = Vec::new();
+        let make_block = |height: u64,
+                          ts: u64,
+                          diff: f64,
+                          miner: &str,
+                          empty: bool,
+                          day_idx: u64|
+         -> Block {
+            let n_tx = if empty { 1 } else { 2_200 + (day_idx % 900) };
+            let weight = if empty {
+                1_200
+            } else {
+                3_200_000 + ((day_idx * 17_311) % 780_000)
+            };
+            let fees = if empty {
+                0
+            } else {
+                18_000_000 + (day_idx % 25) * 1_500_000
+            };
+            let rate = if empty {
+                0.0
+            } else {
+                3.5 + ((day_idx % 20) as f64) * 0.85
+            };
+            Block {
+                hash: format!("{height:064x}"),
+                height,
+                time: ts,
+                n_tx,
+                size: weight / 2,
+                weight,
+                difficulty: diff,
+                op_return_count: if empty { 0 } else { 180 + (day_idx % 60) },
+                op_return_bytes: if empty {
+                    0
+                } else {
+                    7_200 + (day_idx % 900)
+                },
+                runes_count: if empty { 0 } else { 120 + (day_idx % 40) },
+                runes_bytes: if empty { 0 } else { 3_600 + (day_idx % 500) },
+                omni_count: if empty { 0 } else { 4 },
+                omni_bytes: if empty { 0 } else { 160 },
+                counterparty_count: if empty { 0 } else { 12 },
+                counterparty_bytes: if empty { 0 } else { 640 },
+                data_carrier_count: if empty { 0 } else { 44 },
+                data_carrier_bytes: if empty { 0 } else { 2_800 },
+                version: 0x2000_0000,
+                total_fees: fees,
+                median_fee: if empty { 0 } else { 1_200 },
+                median_fee_rate: rate,
+                weighted_median_fee_rate: rate,
+                miner: miner.to_string(),
+                segwit_spend_count: if empty { 0 } else { 1_600 },
+                taproot_spend_count: if empty { 0 } else { 520 },
+                p2pk_count: if empty { 0 } else { 2 },
+                p2pkh_count: if empty { 0 } else { 420 },
+                p2sh_count: if empty { 0 } else { 310 },
+                p2wpkh_count: if empty { 0 } else { 1_450 },
+                p2wsh_count: if empty { 0 } else { 150 },
+                p2tr_count: if empty { 0 } else { 520 + (day_idx % 90) },
+                multisig_count: if empty { 0 } else { 15 },
+                unknown_script_count: if empty { 0 } else { 8 },
+                p2pk_value: if empty { 0 } else { 50_000_000 },
+                p2tr_value: if empty { 0 } else { 8_000_000_000 },
+                multisig_value: if empty { 0 } else { 120_000_000 },
+                coinbase_output_count: 4,
+                unspendable_output_count: if empty { 1 } else { 181 },
+                taproot_keypath_count: if empty { 0 } else { 390 },
+                taproot_scriptpath_count: if empty { 0 } else { 130 },
+                input_count: if empty { 0 } else { 4_600 },
+                output_count: if empty { 4 } else { 5_400 + (day_idx % 300) },
+                rbf_count: if empty { 0 } else { 1_100 },
+                witness_bytes: if empty { 0 } else { 780_000 },
+                inscription_count: if empty { 0 } else { 45 + (day_idx % 20) },
+                inscription_bytes: if empty { 0 } else { 140_000 },
+                inscription_envelope_bytes: if empty { 0 } else { 165_000 },
+                brc20_count: if empty { 0 } else { 12 },
+                brc20_bytes: if empty { 0 } else { 1_800 },
+                total_output_value: if empty { 0 } else { 140_000_000_000 },
+                total_input_value: if empty { 0 } else { 140_018_000_000 },
+                fee_rate_p10: rate * 0.4,
+                fee_rate_p25: rate * 0.7,
+                fee_rate_p75: rate * 1.4,
+                fee_rate_p90: rate * 2.1,
+                stamps_count: if empty { 0 } else { 6 },
+                largest_tx_size: if empty { 220 } else { 48_000 },
+                max_tx_fee: if empty { 0 } else { 450_000 },
+                inscription_fees: if empty { 0 } else { 3_200_000 },
+                runes_fees: if empty { 0 } else { 4_100_000 },
+                legacy_tx_count: if empty { 0 } else { 400 },
+                segwit_tx_count: if empty { 0 } else { 1_250 },
+                taproot_tx_count: if empty { 0 } else { 550 },
+                coinbase_op_return_tags: "RSKBLOCK,CORE".to_string(),
+                ..Default::default()
+            }
+        };
+
+        // Era 3 anchor block (2023-06-15 UTC) so halving-era sees >= 2 eras.
+        blocks.push(make_block(
+            0,
+            1_686_830_400,
+            50e12,
+            "Foundry USA",
+            false,
+            0,
+        ));
+
+        // 160 consecutive daily blocks in Era 4 (2025-10-01 .. 2026-03-09 UTC),
+        // with retarget multiples at 2016, 4032, 6048, 8064, 10080 so
+        // `query_retargets_for_window` finds both positive and negative steps.
+        let base_ts: u64 = 1_759_276_800; // 2025-10-01 00:00:00 UTC
+        let retarget_specs: [(u64, u64, f64); 5] = [
+            (2016, 10, 102e12),
+            (4032, 30, 108e12),
+            (6048, 50, 104e12),
+            (8064, 70, 112e12),
+            (10080, 90, 109e12),
+        ];
+        let mut cur_diff = 100e12;
+        for day in 0u64..160 {
+            let mut h = 20_000 + day * 2;
+            for &(rh, rday, rdiff) in &retarget_specs {
+                if day == rday {
+                    cur_diff = rdiff;
+                    h = rh;
+                }
+            }
+            let ts = base_ts + day * 86_400 + 3_600;
+            let miner = pools[(day as usize) % pools.len()];
+            let is_empty = day % 25 == 5;
+            blocks.push(make_block(h, ts, cur_diff, miner, is_empty, day));
+            // Second block 8..14 minutes later on the same day so inter-block
+            // intervals populate `time-dist` cleanly.
+            let h2 = h + 1;
+            let gap = 300 + ((day * 73) % 900);
+            let miner2 = pools[((day + 2) as usize) % pools.len()];
+            blocks.push(make_block(h2, ts + gap, cur_diff, miner2, false, day));
+        }
+
+        db::insert_blocks_in_conn(&conn, &blocks).expect("insert_blocks");
+
+        // Populate `block_extended_stats` for every inserted block so all 8
+        // Extended charts and MergedMining have rich daily & per-block rows.
+        {
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO block_extended_stats (
+                        height, same_tx_reuse_tx_count, same_tx_reuse_value,
+                        uncompressed_pubkey_count,
+                        net_p2pk_value, net_p2tr_value, net_multisig_value,
+                        net_p2pkh_value, net_p2sh_value, net_p2wpkh_value,
+                        net_p2wsh_value, net_p2a_value, net_other_value,
+                        timelock_height_count, timelock_time_count,
+                        csv_input_count, sighash_non_all_count,
+                        coinjoin_tx_count, coinjoin_value, dust_output_count,
+                        sub1_satvb_tx_count, zero_fee_tx_count,
+                        unclaimed_reward_sats,
+                        segwit_v0_witness_bytes, taproot_witness_bytes
+                    ) VALUES (
+                        ?1, 14, 250000000, 9,
+                        50000000, 420000000, 15000000,
+                        300000000, 180000000, 950000000,
+                        210000000, 500000, 1000000,
+                        120, 18, 45, 22,
+                        11, 800000000, 35,
+                        95, 4, 10000,
+                        520000, 260000
+                    )",
+                )
+                .expect("prepare ext insert");
+            for b in &blocks {
+                stmt.execute(rusqlite::params![b.height])
+                    .expect("insert ext row");
+            }
+        }
+
+        db::rebuild_daily_blocks_force(&conn).expect("rebuild_daily_blocks");
+        db::rebuild_daily_extended_stats(&conn)
+            .expect("rebuild_daily_extended_stats");
+        conn
+    }
+
+    #[test]
+    fn every_registered_chart_renders_real_og_card_without_fallback() {
+        let conn = seed_full_og_test_db();
+        let category_labels =
+            ["Network", "Fees", "Mining", "Embedded Data", "Post-Quantum"];
+
+        for meta in registry::CHARTS {
+            let card = build_chart_card_from_db(
+                &conn,
+                meta,
+                None,
+                "2026-03-10".into(),
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", meta.slug));
+
+            assert!(
+                !matches!(card.plot, ChartPlot::Empty { .. }),
+                "{} fell back to ChartPlot::Empty!",
+                meta.slug
+            );
+            assert!(
+                !card.latest_text.is_empty(),
+                "{} has empty hero reading",
+                meta.slug
+            );
+            assert!(
+                !category_labels.contains(&card.latest_text.as_str()),
+                "{} printed bare category name {:?} as hero reading",
+                meta.slug,
+                card.latest_text
+            );
+            if !meta.has_daily() {
+                assert_eq!(
+                    card.range_pill, "1M | PER-BLOCK",
+                    "{} is per-block only and must not advertise 1Y",
+                    meta.slug
+                );
+            }
+
+            let svg = render_chart_card_svg(&card);
+            for forbidden in [
+                "Live Interactive Chart",
+                "1970-01-01",
+                "NaN",
+                "Click legend",
+                "Select ALL",
+                "measured in ",
+            ] {
+                assert!(
+                    !svg.contains(forbidden),
+                    "{} SVG contains forbidden text {forbidden:?}",
+                    meta.slug
+                );
+            }
+            // Validate every single one of the 71 SVGs parses cleanly via usvg.
+            let opts = resvg::usvg::Options {
+                fontdb: Arc::clone(&FONT_DB),
+                font_family: "Questrial".to_string(),
+                ..Default::default()
+            };
+            resvg::usvg::Tree::from_str(&svg, &opts).unwrap_or_else(|e| {
+                panic!("{} SVG parse failed: {e}", meta.slug)
+            });
+        }
+
+        // Verify per-block stacked charts preserve real date bounds (not "Start"/"Latest"),
+        // fee-heatmap includes p90, and diff-ribbon preserves leading-null x alignment.
+        let tx_evo = build_chart_card_from_db(
+            &conn,
+            registry::find("tx-type-evolution").unwrap(),
+            None,
+            "2026-03-10".into(),
+        )
+        .unwrap();
+        let tx_evo_svg = render_chart_card_svg(&tx_evo);
+        assert!(
+            !tx_evo_svg.contains(">Start<") && !tx_evo_svg.contains(">Latest<"),
+            "tx-type-evolution lost date axis bounds"
+        );
+
+        let heatmap = build_chart_card_from_db(
+            &conn,
+            registry::find("fee-heatmap").unwrap(),
+            None,
+            "2026-03-10".into(),
+        )
+        .unwrap();
+        let heatmap_svg = render_chart_card_svg(&heatmap);
+        assert!(
+            heatmap_svg.contains(">Median<") && heatmap_svg.contains(">p90<"),
+            "fee-heatmap must render both Median and p90"
+        );
+
+        let ribbon = build_chart_card_from_db(
+            &conn,
+            registry::find("diff-ribbon").unwrap(),
+            None,
+            "2026-03-10".into(),
+        )
+        .unwrap();
+        if let ChartPlot::MultiLine { ref series, .. } = ribbon.plot {
+            let longest = series.last().expect("longest MA series");
+            assert!(
+                longest.values.first().is_some_and(Option::is_none),
+                "diff-ribbon longest MA must preserve leading None warm-up slots"
+            );
+        } else {
+            panic!("diff-ribbon should render as MultiLine");
+        }
+
+        // Verify explicit 1m and all ranges render cleanly without overflow or fallback.
+        for &(slug, range) in &[
+            ("txcount", "1m"),
+            ("fees", "1m"),
+            ("diff-adjustment", "all"),
+            ("miner-dominance", "all"),
+            ("fullness-dist", "all"),
+        ] {
+            let meta = registry::find(slug).unwrap();
+            let card = build_chart_card_from_db(
+                &conn,
+                meta,
+                Some(range),
+                "2026-03-10".into(),
+            )
+            .unwrap();
+            assert!(
+                !matches!(card.plot, ChartPlot::Empty { .. }),
+                "{slug}?range={range}"
+            );
+            let svg = render_chart_card_svg(&card);
+            assert!(!svg.contains("NaN"), "{slug}?range={range}");
+        }
+
+        // Verify exact plot shapes and valid 1200x630 PNG rasterization for
+        // every non-sparkline chart shape plus key multi-series & compact-unit charts.
+        let shape_checks: &[(&str, &str)] = &[
+            ("miner-dominance", "horizontal"),
+            ("diversity", "gauge"),
+            ("empty-by-pool", "horizontal"),
+            ("diff-adjustment", "signed"),
+            ("fullness-dist", "vertical"),
+            ("time-dist", "vertical"),
+            ("empty-blocks", "vertical"),
+            ("weekday", "vertical"),
+            ("halving-era", "vertical"),
+            ("fee-pressure", "scatter"),
+            ("fee-heatmap", "multiline"),
+            ("diff-ribbon", "multiline"),
+            ("hash-rate", "sparkline"),
+        ];
+        for &(slug, expected_kind) in shape_checks {
+            let meta = registry::find(slug).expect(slug);
+            let card = build_chart_card_from_db(
+                &conn,
+                meta,
+                None,
+                "2026-03-10".into(),
+            )
+            .expect(slug);
+            let actual_kind = match card.plot {
+                ChartPlot::Sparkline { .. } => "sparkline",
+                ChartPlot::MultiLine { .. } => "multiline",
+                ChartPlot::VerticalBars { .. } => "vertical",
+                ChartPlot::SignedBars { .. } => "signed",
+                ChartPlot::HorizontalBars { .. } => "horizontal",
+                ChartPlot::Gauge { .. } => "gauge",
+                ChartPlot::Scatter { .. } => "scatter",
+                ChartPlot::Empty { .. } => "empty",
+            };
+            assert_eq!(
+                actual_kind, expected_kind,
+                "{slug}: expected {expected_kind} plot, got {actual_kind}"
+            );
+            let svg = render_chart_card_svg(&card);
+            let png = rasterize_svg_to_png(&svg)
+                .unwrap_or_else(|e| panic!("{slug} PNG failed: {e}"));
+            assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n", "{slug} PNG magic");
+            let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+            let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+            assert_eq!((w, h), (OG_WIDTH, OG_HEIGHT), "{slug} PNG dimensions");
+        }
     }
 }

@@ -180,7 +180,6 @@ pub fn App() -> impl IntoView {
 
     view! {
         <Title text="We Hodl BTC - The Bitcoin Observatory & Self-Custody Guides"/>
-        <Meta name="description" content="The Bitcoin Observatory and free Bitcoin self-custody guides: interactive blockchain charts, live mempool Heartbeat, The Lookout notable transaction archive, and Horizon consensus tracking from an archival Bitcoin Core node."/>
         <Meta name="keywords" content="Bitcoin, self-custody, hardware wallet, Sparrow Wallet, multisig, Bitcoin security, blockchain analytics, Bitcoin charts, mining difficulty, SegWit, Taproot, BIP signaling, mempool, Bitcoin node"/>
 
         <Router>
@@ -191,6 +190,9 @@ pub fn App() -> impl IntoView {
                 <NavBar/>
                 <main class="flex-1">
                     <Routes fallback=|| view! {
+                        <Title text="Page Not Found | We Hodl BTC"/>
+                        <Meta name="description" content="The requested page could not be found on We Hodl BTC."/>
+                        <Meta name="robots" content="noindex"/>
                         <div class="flex flex-col items-center justify-center min-h-[60vh] px-6 opacity-0 animate-fadeinone">
                             <div class="text-[4rem] lg:text-[5rem] font-title text-white/10 font-bold mb-4">"404"</div>
                             <h1 class="text-xl lg:text-2xl text-white font-semibold mb-2">"Page not found"</h1>
@@ -242,6 +244,9 @@ pub fn App() -> impl IntoView {
                             <Route path=path!("/learn/protocols") view=ProtocolGuidePage/>
                             <Route path=path!("/learn/methodology") view=MethodologyPage/>
                             <Route path=path!("/*any") view=|| view! {
+                                <Title text="Page Not Found | The Bitcoin Observatory | We Hodl BTC"/>
+                                <Meta name="description" content="This Bitcoin Observatory page could not be found."/>
+                                <Meta name="robots" content="noindex"/>
                                 <div class="flex flex-col items-center justify-center min-h-[40vh] px-6">
                                     <div class="text-[4rem] font-title text-white/10 font-bold mb-4">"404"</div>
                                     <h1 class="text-xl text-white font-semibold mb-2">"Page not found"</h1>
@@ -345,6 +350,9 @@ fn RedirectTxAnatomy() -> impl IntoView {
         .into_any()
     } else {
         view! {
+            <Title text="Invalid Transaction ID | We Hodl BTC"/>
+            <Meta name="description" content="The requested Bitcoin transaction ID is not valid. Expected an 8 to 64 character hexadecimal TXID."/>
+            <Meta name="robots" content="noindex"/>
             <div class="flex flex-col items-center justify-center min-h-[40vh] px-6 text-center">
                 <div class="text-[4rem] font-title text-white/10 font-bold mb-4">"404"</div>
                 <h1 class="text-xl text-white font-semibold mb-2">"Invalid transaction ID"</h1>

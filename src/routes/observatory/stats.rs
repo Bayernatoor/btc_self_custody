@@ -1356,10 +1356,10 @@ pub fn StatsSummaryPage() -> impl IntoView {
 
     view! {
         <Title text="The Logbook: Bitcoin Network Statistics by Range | We Hodl BTC"/>
-        <Meta name="description" content="Range-filtered Bitcoin network observations and clickable block records from 2009 to present: transactions, Core vbyte-weighted fees, SegWit and Taproot adoption, inscriptions, Runes, Counterparty, Bitcoin Stamps, mining pools, and price boundaries."/>
+        <Meta name="description" content="Range-filtered Bitcoin statistics and block records from 2009 to present: transactions, fees, SegWit, Taproot, inscriptions, Runes, and mining pools."/>
         <crate::extras::schema::SocialMeta
             title="The Logbook: Bitcoin Network Statistics by Range | We Hodl BTC"
-            description="Range-filtered Bitcoin network observations and clickable block records from 2009 to present: transactions, Core vbyte-weighted fees, SegWit and Taproot adoption, inscriptions, Runes, Counterparty, Bitcoin Stamps, mining pools, and price boundaries."
+            description="Range-filtered Bitcoin statistics and block records from 2009 to present: transactions, fees, SegWit, Taproot, inscriptions, Runes, and mining pools."
             url="https://www.wehodlbtc.com/observatory/logbook"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/logbook"/>

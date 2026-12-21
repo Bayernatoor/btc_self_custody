@@ -39,7 +39,7 @@ const ARTICLES: &[Article] = &[
 pub fn LearnIndexPage() -> impl IntoView {
     view! {
         <Title text="Learn | We Hodl BTC"/>
-        <Meta name="description" content="Educational guides and interactive technical references for Bitcoin: post-quantum security and SHRINCS, embedding protocol specs, and Observatory data methodology."/>
+        <Meta name="description" content="Technical Bitcoin guides and interactive references: post-quantum security and SHRINCS, embedding protocol specs, and Observatory methodology."/>
         <crate::extras::schema::SocialMeta
             title="Observatory Learn: Post-Quantum & SHRINCS, Protocols & Methodology | We Hodl BTC"
             description="Educational technical guides on Bitcoin post-quantum signatures (SHRINCS, P2MR), embedding protocols, and Observatory data methodology."

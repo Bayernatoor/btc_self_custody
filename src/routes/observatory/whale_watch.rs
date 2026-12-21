@@ -801,10 +801,10 @@ pub fn WhaleWatchPage() -> impl IntoView {
 
     view! {
         <Title text="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"/>
-        <Meta name="description" content="The Lookout: full-history and live archive of notable Bitcoin transactions from 2009 to present. Tracks whale transfers, dormant coin wakes, script-level post-quantum spends, non-standard policy transactions, fee outliers, large inscriptions, consolidations, fan-outs, and readable OP_RETURN messages."/>
+        <Meta name="description" content="Live and historical archive of notable Bitcoin transactions since 2009: whales, dormant coins, post-quantum spends, fee outliers, and OP_RETURN messages."/>
         <crate::extras::schema::SocialMeta
             title="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"
-            description="Full-history and live archive of notable Bitcoin transactions from 2009 to present: whales, 10y+ dormant coins, quantum-safe spends, non-standard policy txs, fee outliers, and readable OP_RETURN messages."
+            description="Live and historical archive of notable Bitcoin transactions since 2009: whales, dormant coins, post-quantum spends, fee outliers, and OP_RETURN messages."
             url="https://www.wehodlbtc.com/observatory/lookout"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/lookout"/>

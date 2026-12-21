@@ -222,16 +222,25 @@ pub fn GuideTwoSegment() -> impl IntoView {
                             } else {
                                 match level.steps.iter().find(|s| s.id == seg) {
                                     Some(step) => render_step_page(step, lid).into_any(),
-                                    None => view! { <p class="text-white text-center p-8">"Step not found."</p> }.into_any(),
+                                    None => render_guide_not_found("Step not found.").into_any(),
                                 }
                             }
                         }
-                        None => view! { <p class="text-white text-center p-8">"Guide not found."</p> }.into_any(),
+                        None => render_guide_not_found("Guide not found.").into_any(),
                     }
                 }
-                _ => view! { <p class="text-white text-center p-8">"Invalid guide URL."</p> }.into_any(),
+                _ => render_guide_not_found("Invalid guide URL.").into_any(),
             }
         }}
+    }
+}
+
+fn render_guide_not_found(msg: &'static str) -> impl IntoView {
+    view! {
+        <Title text="Guide Not Found | We Hodl BTC"/>
+        <Meta name="description" content="This Bitcoin self-custody guide URL could not be found on We Hodl BTC."/>
+        <Meta name="robots" content="noindex"/>
+        <p class="text-white text-center p-8">{msg}</p>
     }
 }
 
@@ -242,8 +251,13 @@ pub fn GuideTwoSegment() -> impl IntoView {
 fn render_under_construction(level: &'static GuideLevelDef) -> impl IntoView {
     let page_title =
         format!("{} | Under maintenance | We Hodl BTC", level.name);
+    let page_desc = format!(
+        "The {} Bitcoin self-custody guide is offline while it is reworked after the Coldcard RNG disclosure.",
+        level.name
+    );
     view! {
         <Title text=page_title/>
+        <Meta name="description" content=page_desc/>
         <Meta name="robots" content="noindex"/>
         <div class="flex flex-col items-center justify-center min-h-[60vh] max-w-2xl mx-auto px-6 py-16 text-center opacity-0 animate-fadeinone">
             <div class="w-14 h-14 rounded-2xl bg-caution-tint/10 border border-caution-tint/25 flex items-center justify-center mb-6">
@@ -614,11 +628,11 @@ pub fn GuideWalletPage() -> impl IntoView {
                         Some(part) => render_part_page(part, pid, lid, level).into_any(),
                         None => match guides::find_wallet(wid) {
                             Some(wallet) => render_wallet_page(wallet, pid, lid, level).into_any(),
-                            None => view! { <p class="text-white text-center p-8">"Guide not found."</p> }.into_any(),
+                            None => render_guide_not_found("Guide not found.").into_any(),
                         },
                     }
                 }
-                _ => view! { <p class="text-white text-center p-8">"Invalid wallet URL."</p> }.into_any(),
+                _ => render_guide_not_found("Invalid wallet URL.").into_any(),
             }
         }}
     }

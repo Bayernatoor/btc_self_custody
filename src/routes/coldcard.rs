@@ -145,7 +145,7 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
         <Title text="COLDCARD Seed Vulnerability: What To Do | We Hodl BTC"/>
         <Meta
             name="description"
-            content="COLDCARD generated wallet seeds from a predictable random number generator from March 2021 onward. Work out how urgently you need to move your bitcoin, and what to move it to."
+            content="COLDCARD generated wallet seeds from a predictable RNG from March 2021 onward. Check how urgently you need to move your bitcoin and migrate safely."
         />
         <crate::extras::schema::SocialMeta
             title="COLDCARD Seed Vulnerability: What To Do | We Hodl BTC"

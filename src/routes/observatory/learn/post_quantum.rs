@@ -1090,11 +1090,11 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
         <Title text="Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide | We Hodl BTC"/>
         <Meta
             name="description"
-            content="Interactive technical reference on Bitcoin post-quantum security: address-type key exposure, P2MR script trees, BIP-363 SHRINCS hybrid signatures, WOTS+C key-reuse simulator, BIP-141 block-space math, Waystone (#3789) vs. Hashstone (#3835) vs. Hashcover comparison, and 25 primary reading links across perspectives."
+            content="Interactive technical guide to Bitcoin post-quantum security: key exposure, P2MR, BIP-363 SHRINCS signatures, WOTS+C simulator, and upgrade proposals."
         />
         <crate::extras::schema::SocialMeta
             title="Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide | We Hodl BTC"
-            description="Interactive BIP-363 SHRINCS Merkle map, WOTS+C simulator, address-exposure checker, Waystone (#3789) vs. Hashstone (#3835) comparison, and 25 primary sources."
+            description="Interactive BIP-363 SHRINCS Merkle map, WOTS+C simulator, address-exposure checker, Waystone (#3789) vs. Hashstone (#3835), and 25 primary sources."
             url="https://www.wehodlbtc.com/observatory/learn/post-quantum"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/post-quantum"/>

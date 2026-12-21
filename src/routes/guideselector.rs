@@ -146,7 +146,7 @@ pub fn guide_selector_view(
 
     view! {
         <Title text="Choose Your Bitcoin Self-Custody Guide | We Hodl BTC"/>
-        <Meta name="description" content="Choose your Bitcoin self-custody guide: Basic (mobile wallets), Intermediate (hardware wallet + own node), or Advanced (2-of-3 multisig with geographic separation)."/>
+        <Meta name="description" content="Choose your Bitcoin self-custody guide: Basic (mobile wallets), Intermediate (hardware wallet and own node), or Advanced (2-of-3 multisig)."/>
         <crate::extras::schema::SocialMeta
             title="Choose Your Bitcoin Self-Custody Guide | We Hodl BTC"
             description="Free step-by-step Bitcoin self-custody guides: Basic mobile and desktop wallets, Intermediate hardware wallets, and Advanced multisig."

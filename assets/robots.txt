@@ -1,7 +1,8 @@
 User-agent: *
 Allow: /
 
-# API endpoints - not for indexing
+# Dynamic OG preview cards stay crawlable; other API endpoints are not for indexing
+Allow: /api/stats/og/
 Disallow: /api/
 
 # Meta's headless-browser web indexer fires full WASM/JS sweeps and pollutes

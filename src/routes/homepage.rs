@@ -115,7 +115,7 @@ mod homepage_tests {
 pub fn HomePage() -> impl IntoView {
     view! {
         <Title text="We Hodl BTC - The Bitcoin Observatory & Self-Custody Guides"/>
-        <Meta name="description" content="The Bitcoin Observatory and free Bitcoin self-custody guides: interactive blockchain charts, live mempool Heartbeat, The Lookout, and the Bitcoin Almanac powered by an archival Bitcoin Core node, alongside step-by-step wallet guides."/>
+        <Meta name="description" content="Full-chain Bitcoin analytics, live mempool Heartbeat, and free open-source Bitcoin self-custody guides powered by an archival Bitcoin Core node."/>
         <crate::extras::schema::SocialMeta
             title="We Hodl BTC - The Bitcoin Observatory & Self-Custody Guides"
             description="Full-chain Bitcoin analytics from an archival Bitcoin Core node and free, open-source self-custody guides."

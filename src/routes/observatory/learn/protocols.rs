@@ -133,7 +133,7 @@ const PROTOCOLS: &[Protocol] = &[
 pub fn ProtocolGuidePage() -> impl IntoView {
     view! {
         <Title text="Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps | We Hodl BTC"/>
-        <Meta name="description" content="Technical guide to data embedding protocols on Bitcoin. Compare Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes with encoding rules, UTXO impact, and pruning trade-offs."/>
+        <Meta name="description" content="Technical guide to Bitcoin data-embedding protocols: Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes."/>
         <crate::extras::schema::SocialMeta
             title="Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps | We Hodl BTC"
             description="Technical guide to data embedding protocols on Bitcoin: Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes."

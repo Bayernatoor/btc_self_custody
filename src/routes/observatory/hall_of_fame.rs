@@ -216,11 +216,9 @@ pub fn HallOfFamePage() -> impl IntoView {
 
     let archive_count = HALL_OF_FAME.len();
     let meta_desc = format!(
-        "The Archives: {archive_count} searchable landmark Bitcoin blocks and transactions from 2009 to present, with in-app block and transaction inspectors. Genesis block, Pizza Day, SegWit, Taproot, 20M BTC, Grind-PQ, the 184 billion BTC bug, record blocks, and more."
+        "{archive_count} searchable landmark Bitcoin blocks and transactions from 2009 to present, with built-in block and transaction inspectors."
     );
-    let social_desc = format!(
-        "{archive_count} searchable landmark Bitcoin blocks and transactions from 2009 to present, with in-app block and transaction inspectors."
-    );
+    let social_desc = meta_desc.clone();
 
     view! {
         <Title text="The Archives: Remarkable Blocks & Transactions | We Hodl BTC"/>

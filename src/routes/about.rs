@@ -27,10 +27,10 @@ pub fn AboutPage() -> impl IntoView {
 
     view! {
         <Title text="About | We Hodl BTC"/>
-        <Meta name="description" content="We Hodl BTC is an open-source Bitcoin education project. Free self-custody guides, live blockchain analytics, and network monitoring powered by an archival Bitcoin Core node."/>
+        <Meta name="description" content="We Hodl BTC is an open-source Bitcoin education project: free self-custody guides and The Bitcoin Observatory powered by an archival node."/>
         <crate::extras::schema::SocialMeta
             title="About | We Hodl BTC"
-            description="We Hodl BTC is an open-source Bitcoin education project: free self-custody guides and The Bitcoin Observatory powered by an archival Bitcoin Core node."
+            description="We Hodl BTC is an open-source Bitcoin education project: free self-custody guides and The Bitcoin Observatory powered by an archival node."
             url="https://www.wehodlbtc.com/about"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/about"/>

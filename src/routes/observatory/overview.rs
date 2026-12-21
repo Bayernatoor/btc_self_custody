@@ -1633,16 +1633,48 @@ pub fn ObservatoryOverview() -> impl IntoView {
         1_000,
     );
 
+    let requested_block = leptos_router::hooks::use_query_map()
+        .get_untracked()
+        .get("block")
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&h| h <= i64::MAX as u64);
+
+    let (
+        page_title,
+        meta_desc,
+        social_title,
+        social_desc,
+        social_url,
+        social_img,
+    ) = if let Some(h) = requested_block {
+        let pretty = format_number(h);
+        (
+                format!("Block #{pretty} | The Bitcoin Observatory | We Hodl BTC"),
+                format!("Bitcoin Block #{pretty} metrics: transactions, fees, median fee rate, and block weight verified from an archival node."),
+                format!("Bitcoin Block #{pretty} | We Hodl BTC"),
+                format!("Bitcoin Block #{pretty}: transactions, total fees, median fee rate, and weight utilization from an archival node."),
+                format!("https://www.wehodlbtc.com/observatory?block={h}"),
+                format!("https://www.wehodlbtc.com/api/stats/og/block/{h}.png"),
+            )
+    } else {
+        (
+                "The Bitcoin Observatory: Live Network Readings | We Hodl BTC".to_string(),
+                "Live Bitcoin network readings, mempool heartbeat, and full-chain analytics from an archival Bitcoin Core node.".to_string(),
+                "The Bitcoin Observatory | We Hodl BTC".to_string(),
+                "Live Bitcoin network readings, mempool heartbeat, and full-chain analytics from an archival node.".to_string(),
+                "https://www.wehodlbtc.com/observatory".to_string(),
+                "https://www.wehodlbtc.com/api/stats/og/network.png".to_string(),
+            )
+    };
+
     view! {
-        <Title text="The Bitcoin Observatory: Live Network Readings | We Hodl BTC"/>
-        <Meta
-            name="description"
-            content="Live Bitcoin network readings, mempool heartbeat, and full-chain analytics from an archival Bitcoin Core node."
-        />
+        <Title text=page_title/>
+        <Meta name="description" content=meta_desc/>
         <crate::extras::schema::SocialMeta
-            title="The Bitcoin Observatory | We Hodl BTC"
-            description="Live Bitcoin network readings, mempool heartbeat, and full-chain analytics from an archival node."
-            url="https://www.wehodlbtc.com/observatory"
+            title=social_title
+            description=social_desc
+            url=social_url
+            image=social_img
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory"/>
         <StaticJsonLd doc=static_docs::OBSERVATORY/>

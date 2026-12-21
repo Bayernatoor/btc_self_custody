@@ -1198,14 +1198,48 @@ pub fn HeartbeatPage() -> impl IntoView {
         hb_client,
     };
 
+    let requested_block = leptos_router::hooks::use_query_map()
+        .get_untracked()
+        .get("block")
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&h| h <= i64::MAX as u64);
+
+    let (
+        page_title,
+        meta_desc,
+        social_title,
+        social_desc,
+        social_url,
+        social_img,
+    ) = if let Some(h) = requested_block {
+        let pretty = crate::routes::observatory::helpers::format_number(h);
+        (
+                format!("Block #{pretty} | Heartbeat | We Hodl BTC"),
+                format!("Bitcoin Block #{pretty} metrics: transactions, fees, median fee rate, and block weight verified from an archival node."),
+                format!("Bitcoin Block #{pretty} | We Hodl BTC"),
+                format!("Bitcoin Block #{pretty}: transactions, total fees, median fee rate, and weight utilization from an archival node."),
+                format!("https://www.wehodlbtc.com/observatory/heartbeat?block={h}"),
+                format!("https://www.wehodlbtc.com/api/stats/og/block/{h}.png"),
+            )
+    } else {
+        (
+                "Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC".to_string(),
+                "Live Bitcoin mempool and block EKG from an archival node: fee-banded mempool bricks, 13-filter X-Ray, and landmark blocks.".to_string(),
+                "Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC".to_string(),
+                "Live Bitcoin mempool and block EKG from an archival node: fee-banded mempool bricks, 13-filter X-Ray, and landmark blocks.".to_string(),
+                "https://www.wehodlbtc.com/observatory/heartbeat".to_string(),
+                "https://www.wehodlbtc.com/img/og_heartbeat_v1.png".to_string(),
+            )
+    };
+
     view! {
-        <Title text="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"/>
-        <Meta name="description" content="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."/>
+        <Title text=page_title/>
+        <Meta name="description" content=meta_desc/>
         <crate::extras::schema::SocialMeta
-            title="Heartbeat: Live Bitcoin Mempool & Block EKG | We Hodl BTC"
-            description="Watch Bitcoin live from an archival node: falling mempool bricks sized by vsize and colored by fee band, cardiac block spikes, 13-filter Mempool X-Ray spotlight, live transaction queue position, and historical landmark blocks."
-            url="https://www.wehodlbtc.com/observatory/heartbeat"
-            image="https://www.wehodlbtc.com/img/og_heartbeat_v1.png"
+            title=social_title
+            description=social_desc
+            url=social_url
+            image=social_img
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
 
