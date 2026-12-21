@@ -3,7 +3,7 @@
  "@type": "TechArticle",
  "name": "Post-Quantum Bitcoin, SHRINCS & the Cryptography Upgrade Debate",
  "headline": "Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide",
- "description": "Interactive technical reference on Bitcoin post-quantum security: how BIP-363 SHRINCS hash-based signatures and WOTS+C work, what each Bitcoin address format exposes on chain, SegWit witness-discount block-space math, a side-by-side comparison of Waystone (Delving #3789), Hashcover, BIP-360, and BIP-361, and 23 primary reading links across perspectives.",
+ "description": "Interactive technical reference on Bitcoin post-quantum security: how BIP-363 SHRINCS hash-based signatures and WOTS+C work, what each Bitcoin address format exposes on chain, SegWit witness-discount block-space math, a side-by-side comparison of Waystone (Delving #3789), Hashstone (Delving #3835), and predecessor Hashcover, and 25 primary reading links across perspectives.",
  "url": "https://www.wehodlbtc.com/observatory/learn/post-quantum",
  "author": {
   "@type": "Organization",
@@ -25,6 +25,10 @@
   {
    "@type": "Thing",
    "name": "Waystone (Delving Bitcoin #3789)"
+  },
+  {
+   "@type": "Thing",
+   "name": "Hashstone (Delving Bitcoin #3835)"
   },
   {
    "@type": "Thing",

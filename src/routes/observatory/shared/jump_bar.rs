@@ -155,7 +155,7 @@ const WINGS: &[StaticWing] = &[
         href: "/observatory/learn/post-quantum",
         title: "Post-Quantum & SHRINCS Guide",
         subtitle: "Interactive SHRINCS visual map, WOTS+C, address checker & Dec 2026 proposals",
-        keywords: "learn docs guide post-quantum pq shrincs wots p2mr bip360 bip363 hashcover waystone delving 3789 3338 p521 tripwire",
+        keywords: "learn docs guide post-quantum pq shrincs wots p2mr bip360 bip363 hashstone hashcover waystone delving 3835 3789 3338 p521 tripwire",
     },
     StaticWing {
         href: "/observatory/learn/methodology",

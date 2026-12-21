@@ -408,7 +408,7 @@ pub fn SignalingPage() -> impl IntoView {
 
     let proposal_count = PROPOSALS.len();
     let meta_desc = format!(
-        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361, Waystone #3789, and Hashcover)."
+        "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history (BIP-34 to Taproot and BIP-110), and neutral guides to {proposal_count} active consensus proposals (BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, ANYPREVOUT, Great Script Restoration, BIP-360, BIP-361, Waystone #3789, and Hashstone #3835)."
     );
     let social_desc = format!(
         "Bitcoin Horizon: live BIP-9 version-bit and BIP-54 signaling telemetry, node-verified soft-fork activation history, and neutral guides to {proposal_count} active consensus proposals."
@@ -470,7 +470,7 @@ pub fn SignalingPage() -> impl IntoView {
             </div>
 
             <p class="text-xs text-white/75 leading-relaxed mb-3.5 max-w-4xl">
-                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing opt-in Pay-to-Merkle-Root outputs (BIP-360) with SHA-256 hash-based SHRINCS signatures (BIP-363) and no consensus tripwire, while debating NIST P-521 Schnorr and standalone secp256k1 leaves."
+                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing opt-in Pay-to-Merkle-Root outputs (BIP-360), NIST P-521 Schnorr, and SHA-256 hash-based SHRINCS signatures (BIP-363) with no consensus tripwire, while debating standalone secp256k1 leaves and script-opcode design."
             </p>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -509,37 +509,37 @@ pub fn SignalingPage() -> impl IntoView {
                     </div>
                 </div>
 
-                // Card 2: Hashcover (Minimalist P2MR + SHRINCS)
+                // Card 2: Hashstone (Delving #3835, evolved from Hashcover with P-521)
                 <div class="bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors">
                     <div>
                         <div class="flex items-center justify-between gap-2 mb-1.5">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
-                                "Hashcover"
+                                "Hashstone (#3835)"
                             </span>
-                            <span class="text-[10px] text-safe-text font-medium">"Signet Impl"</span>
+                            <span class="text-[10px] text-safe-text font-medium">"Draft Impls"</span>
                         </div>
                         <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
-                            "Minimalist P2MR + SHRINCS"
+                            "Hashcover + P-521 in Tapscript"
                         </h2>
                         <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
-                            "Opt-in P2MR keeping standalone secp256k1 alongside SHA-256 SHRINCS. Omits NIST P-521 for a smaller soft fork and spend-time optionality."
+                            "Evolved from Hashcover (Dec 19): adds P-521 Schnorr via overloaded CHECKSIG + OP_CHECKSHRINCS* while keeping standalone secp256k1 in P2MR."
                         </p>
                     </div>
                     <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
                         <button
                             type="button"
-                            on:click=move |_| jump_to_proposal("hashcover")
+                            on:click=move |_| jump_to_proposal("hashstone")
                             class="font-semibold text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
                         >
                             "Read full brief \u{2192}"
                         </button>
                         <a
-                            href="https://hashcover.org/"
+                            href="https://hashstone.org/"
                             target="_blank"
                             rel="noopener"
                             class="text-white/70 hover:text-[#f7931a] transition-colors"
                         >
-                            "hashcover.org \u{2197}"
+                            "hashstone.org \u{2197}"
                         </a>
                     </div>
                 </div>

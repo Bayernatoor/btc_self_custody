@@ -11,7 +11,7 @@
 
 /// Date when all editorial BIP-3 and Delving Bitcoin proposal statuses below
 /// were last checked.
-pub const LAST_REVIEWED: &str = "2026-12-18";
+pub const LAST_REVIEWED: &str = "2026-12-21";
 
 /// One consensus proposal entry rendered in Horizon's Proposals Reference.
 #[derive(Clone, Copy, Debug)]
@@ -61,23 +61,23 @@ pub const PROPOSALS: &[ConsensusProposal] = &[
         category: "Post-Quantum Preparedness",
         eli5: "Revised cryptography upgrade proposal published on Dec 17, 2026 by Pieter Wuille and co-authors, evolving the earlier 10-developer Delving #3338 design. Based on community feedback, Waystone drops the mandatory Tripwire and forced SHRINCS backup leaf, consolidating script leaves into a single BIP-342-like P2MR leaf type with CHECKSIGMUX-style key prefixes for P-521 Schnorr, BIP-363 SHRINCS, and explicit hybrids (optionally adding BIP-340 secp256k1, while excluding standalone secp256k1 and ECDSA).",
         enables: "Gives wallets both a compact classical bridge (secp521r1 / P-521 Schnorr: 66-byte pubkeys, 131-byte signatures, adapted BIP-32 HD xpubs) and quantum-resistant SHA-256 signatures (BIP-363 SHRINCS: 548-byte stateful fast path, 5,777-byte stateless fallback) under one unified leaf type. Explicit non-malleable hybrids let SHRINCS cover the P-521 signature and let any of the 3 base choices add secp256k1 for additive security, while making every bc1z... address signal protection beyond standalone 256-bit ECC.",
-        tradeoffs: "Dropping the mandatory Tripwire removed the biggest consensus blocker from #3338 (deferring opt-in disabling such as a separate leaf, Miner Lockdown, or SCRAM to potential future work). Supporters argue P-521 Schnorr avoids a ~20x stateless-SHRINCS migration bottleneck and keeps bc1z... meaningfully beyond standalone secp256k1. Critics divide on two points: Hashcover and standalone-k1 proponents argue banning standalone secp256k1 sacrifices spend-time optionality and keeps users on Taproot longer (noting a wallet could still emulate standalone k1 with a dummy P-521 key), while Tripwire supporters note that without a forced SHRINCS leaf, bc1z... no longer guarantees quantum resistance.",
+        tradeoffs: "Dropping the mandatory Tripwire removed the biggest consensus blocker from #3338 (deferring opt-in disabling such as a separate leaf, Miner Lockdown, or SCRAM to potential future work). After Hashstone also added P-521 on Dec 19, supporters argue Waystone's ban on standalone secp256k1 and 6 explicit prefixed key types keep bc1z... meaningfully above 256-bit ECC and prevent hybrid malleability. Critics argue banning standalone secp256k1 sacrifices spend-time optionality and keeps L2s and wallets on Taproot longer (noting a wallet could still emulate standalone k1 with a dummy P-521 key), while Tripwire supporters note that without a forced SHRINCS leaf, bc1z... no longer guarantees quantum resistance.",
         technical: "Uses BIP-360 P2MR (SegWit v2, bc1z...) with a single BIP-342-like script leaf type (OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_CHECKSIGADD) and adjusted stack size limits only for specific opcodes. Every public key carries a CHECKSIGMUX-style prefix byte selecting from 6 key types: (1) P-521 Schnorr (66 B pk / 131 B sig), (2) BIP-363 SHRINCS (48 B pk / 548 to 4,615 B stateful or 5,777 B stateless), (3) P-521 + SHRINCS hybrid (SHRINCS covers the P-521 sig for non-malleability), plus (4-6) each combined with BIP-340 secp256k1. Excludes standalone secp256k1, ECDSA, and Tripwire. Pre-BIP design; no mainnet signaling.",
         spec_link: ("Waystone (Delving #3789)", "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789"),
         related_link: Some(("Interactive SHRINCS & PQ Guide", "/observatory/learn/post-quantum")),
         has_live_tracker: false,
     },
     ConsensusProposal {
-        slug: "hashcover",
-        bip: "Hashcover",
-        title: "Hashcover (Minimalist P2MR + SHRINCS)",
-        status: "Pre-BIP (Draft Impl)",
+        slug: "hashstone",
+        bip: "Hashstone (#3835)",
+        title: "Hashstone: Hashcover + P-521 (P2MR + 521r + SHRINCS)",
+        status: "Pre-BIP (Draft Impls)",
         category: "Post-Quantum Preparedness",
-        eli5: "A minimalist proposal by James O'Beirne, Brandon Black, Jon Atack, Rijndael, and co-authors adding Pay-to-Merkle-Root outputs and SHRINCS hash-based signatures while keeping standalone secp256k1 directly and omitting NIST P-521.",
-        enables: "Lets users opt into quantum-resistant SHA-256 signatures (SHRINCS) inside P2MR script trees while continuing to spend normally with battle-tested standalone secp256k1 keys, MuSig2, and existing BIP-32 hardware wallets. In a multi-leaf P2MR tree (hidden secp256k1 + hidden SHRINCS), wallets preserve spend-time optionality without adding a new elliptic curve, already running on the SHRINCSnet test signet.",
-        tradeoffs: "Proponents argue keeping standalone secp256k1 inside P2MR lets wallets adopt hash-protected bc1z... outputs immediately without forcing users onto a new NIST curve or new hybrid signing code on day one, while keeping Soft Fork #1 as small as possible. Critics (including Waystone's authors and Greg Maxwell) warn that omitting P-521 starves migration capacity by ~20x if early SHRINCS users rely on stateless signatures, and that allowing standalone secp256k1 leaves in bc1z... weakens on-chain clarity about which funds have moved off 256-bit ECC.",
-        technical: "Combines BIP-360 Pay-to-Merkle-Root (P2MR) with BIP-363 SHRINCS hash-based signature verification (draft OP_CHECKSHRINCS* opcodes in Tapscript 0xc0 with a 6,000-byte element cap; final opcode semantics TBD) alongside standalone secp256k1 Schnorr signatures, relying solely on SHA-256 and secp256k1. SHRINCS uses a 48-byte public key (16 B seed + 16 B stateless root + 16 B stateful root) pairing an unbalanced stateful WOTS+C tree (548-byte first spend, up to 4,615 bytes) with a stateless SLH-DSA fallback (5,777 bytes) for seed-phrase recovery. Draft BIPs and prototype Bitcoin Core (p2mr-checkshrincs), rbitcoin, and libbitcoin branches are active on SHRINCSnet; no mainnet activation bit is assigned.",
-        spec_link: ("Hashcover Spec", "https://hashcover.org/"),
+        eli5: "Published on Dec 19, 2026 by James O'Beirne, Brandon Black, Jon Atack, Francis Pouliot, Ben Carman, Evan Kaloudis, and co-authors, superseding earlier curve-free Hashcover. Adds BIP-360 P2MR, BIP-363 SHRINCS, and Schnorr-based NIST P-521 (521r) directly inside existing Tapscript while preserving standalone secp256k1.",
+        enables: "Gives users and wallets full spend-time optionality inside P2MR (and P2TR Tapscript): spend cheaply with standalone secp256k1 (64 B Schnorr, MuSig2, FROST, existing BIP-32 hardware wallets) today, or transition to P-521 Schnorr (66 B pk / 132 B sig) or quantum-resistant SHRINCS (548 B stateful / 5,777 B stateless) leaves without a mandatory disabling trigger or a new leaf version.",
+        tradeoffs: "Adding P-521 resolved the main throughput objection to earlier Hashcover (~20x smaller than stateless SHRINCS during migration), while keeping standalone secp256k1 lets L2s and fee-sensitive wallets adopt hash-protected bc1z... outputs immediately. Critics (including Waystone contributors Matt Corallo and Pieter Wuille) argue that allowing standalone secp256k1 undermines bc1z... as a clear post-256-bit security floor, that spend-time optionality relies on fragile pubkey secrecy (vulnerable to xpub or cosigner leaks), and that Script-composed hybrids lack Waystone's native non-malleability.",
+        technical: "Combines BIP-360 Pay-to-Merkle-Root (P2MR) with two Tapscript (0xc0) extensions that apply to both P2MR leaves and P2TR script paths: (1) overloading OP_CHECKSIG / CHECKSIGVERIFY / CHECKSIGADD by public-key length so 66-byte keys verify Schnorr-based secp521r1 (132-byte R.x || s signatures via libsecp521r1) while 32-byte keys remain standalone BIP-340 secp256k1; and (2) dedicated OP_CHECKSHRINCS* opcodes for BIP-363 SHRINCS (48 B pubkey, 548–4,615 B stateful, 5,777 B stateless), confining larger stack limits to SHRINCS. Prototype branches in bitcoin-hashcover/bitcoin (p2mr-checkshrincs on SHRINCSnet and p521-tapscript), rbitcoin, and libbitcoin; no mainnet activation bit is assigned.",
+        spec_link: ("Hashstone Spec (hashstone.org)", "https://hashstone.org/"),
         related_link: Some(("Interactive SHRINCS & PQ Guide", "/observatory/learn/post-quantum")),
         has_live_tracker: false,
     },
