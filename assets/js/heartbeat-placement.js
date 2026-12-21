@@ -813,6 +813,7 @@ export function shiftSegmentBlips(seg, deltaX) {
     seg._maxColHeight = 0;
     seg._sortedByX = false;
     seg._colVersion = (seg._colVersion || 0) + 1;
+    var shiftedAbsorbing = null;
     for (var i = 0; i < seg.blips.length; i++) {
         var b = seg.blips[i];
         if (!b || b._removed) continue;
@@ -821,6 +822,8 @@ export function shiftSegmentBlips(seg, deltaX) {
         if (b.absorbTargetX !== undefined) b.absorbTargetX += deltaX;
         if (b.fadeStart > 0) {
             seg._hasAbsorbing = true;
+            if (!shiftedAbsorbing) shiftedAbsorbing = [];
+            shiftedAbsorbing.push(b);
             continue;
         }
         var newGx = (b.gridX !== undefined ? b.gridX : b.x) + gridDelta;
@@ -840,6 +843,7 @@ export function shiftSegmentBlips(seg, deltaX) {
         seg._colHeights[newGx] = b.height;
         if (b.height > seg._maxColHeight) seg._maxColHeight = b.height;
     }
+    seg._absorbingList = shiftedAbsorbing;
 }
 
 // Compress a sealed pre-block flatline from its raw real-time width to
@@ -1143,21 +1147,44 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop, orderSeqO
 }
 
 // Update an existing brick's fee/vsize/notable metadata in place without moving its gridX.
-// Returns true if brickH changed (requiring single-column vertical restack).
-export function updateBlipMetadata(blip, tx) {
+// Returns:
+//   0 = completely unchanged (caller may preserve column LOD cache),
+//   1 = visual/metadata changed without brickH change (invalidate column LOD only),
+//   2 = brickH changed (requiring single-column vertical restack).
+export function updateBlipMetadataDetailed(blip, tx) {
     var feePending = (tx.fee == null || tx.vsize == null || tx.vsize <= 0);
+    var nextFee = tx.fee != null ? tx.fee : null;
+    var effVsize = tx.vsize != null ? tx.vsize : blip.vsize;
+    var nextVsize = effVsize != null ? effVsize : null;
+    var nextFlags = typeof tx.flags === 'number' ? ((blip.flags || 0) | tx.flags) : (blip.flags || 0);
+    var nextFirstSeen = (typeof tx.first_seen === 'number' && tx.first_seen > 0) ? tx.first_seen : blip.firstSeen;
+    var nextValue = tx.value != null ? tx.value : blip.value;
+    var nextOpRet = tx.op_return_text ? tx.op_return_text : blip.opReturnText;
+
+    // Fast path for unchanged blips during in-place resyncs: avoids recomputing
+    // heights/colors and preserves all 14k+ column LOD caches.
+    if (blip.fee === nextFee
+        && blip.vsize === nextVsize
+        && blip.feePending === feePending
+        && (blip.flags || 0) === nextFlags
+        && blip.firstSeen === nextFirstSeen
+        && blip.value === nextValue
+        && blip.opReturnText === nextOpRet
+        && !tx.value_usd && !tx.input_count && !tx.output_count) {
+        return 0;
+    }
+
     var feeRate = feePending ? null : (tx.fee / tx.vsize);
     var flags = notableFlags(tx);
     var isNotable = anyNotable(flags);
     var notableType = notableTypeFromFlags(flags);
     var jitter = txidJitter(blip.txid || tx.txid || '');
     var newW = isNotable ? 4.4 : 4;
-    var effVsize = tx.vsize != null ? tx.vsize : blip.vsize;
     var newH = computeBrickHeight(effVsize, isNotable, jitter);
     var oldH = blip.brickH;
 
-    blip.fee = tx.fee != null ? tx.fee : null;
-    blip.vsize = effVsize != null ? effVsize : null;
+    blip.fee = nextFee;
+    blip.vsize = nextVsize;
     if (tx.value != null) {
         blip.value = tx.value;
     }
@@ -1167,7 +1194,7 @@ export function updateBlipMetadata(blip, tx) {
         blip.firstSeen = tx.first_seen;
     }
     if (typeof tx.flags === 'number') {
-        blip.flags = (blip.flags || 0) | tx.flags;
+        blip.flags = nextFlags;
     }
     blip.color = feeRateColor(feeRate);
     blip.opacity = isNotable ? 1.0 : (feePending ? 0.65 : 0.84);
@@ -1183,7 +1210,12 @@ export function updateBlipMetadata(blip, tx) {
     if (tx.input_count) blip.inputCount = tx.input_count;
     if (tx.output_count) blip.outputCount = tx.output_count;
 
-    return Math.abs(oldH - newH) > 0.001;
+    return Math.abs(oldH - newH) > 0.001 ? 2 : 1;
+}
+
+// Compatibility boolean wrapper returning true iff brickH changed.
+export function updateBlipMetadata(blip, tx) {
+    return updateBlipMetadataDetailed(blip, tx) === 2;
 }
 
 // Build an O(1) txid -> blip index across a reveal (or pending-reveal) object's

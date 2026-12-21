@@ -112,11 +112,15 @@ export function drawShockwave(ctx, cx, cy, t, color) {
 function startRevealHarvest(r, now) {
     if (!r || !r.confirmed || r.harvested) return;
     r.harvested = true;
-    if (r.oldSeg && r.confirmed.length > 0) r.oldSeg._hasAbsorbing = true;
+    if (r.oldSeg && r.confirmed.length > 0) {
+        r.oldSeg._hasAbsorbing = true;
+        if (!r.oldSeg._absorbingList) r.oldSeg._absorbingList = [];
+    }
     for (var i = 0; i < r.confirmed.length; i++) {
         var blp = r.confirmed[i];
         if (!blp || blp._removed || blp.fadeStart !== 0) continue;
         blp.fadeStart = now;
+        if (r.oldSeg && r.oldSeg._absorbingList) r.oldSeg._absorbingList.push(blp);
         if (r.oldSeg && r.oldSeg._colBlips && blp.gridX !== undefined) {
             var hCol = r.oldSeg._colBlips.get(blp.gridX);
             if (hCol) hCol._lod = null;

@@ -13,7 +13,7 @@ import {
     countRemainingMempool, findPendingBlockIndex, withLiveTimeline,
     shiftSegmentAnchors, shiftSegmentBlips, compressSealedFlatline,
     reservePendingBlockSlot, registerBlipInSeg, removeBlipFromArray,
-    restackColumns, reserveBlipOrderSeqRange, buildBlip, updateBlipMetadata,
+    restackColumns, reserveBlipOrderSeqRange, buildBlip, updateBlipMetadata, updateBlipMetadataDetailed,
     rebuildRevealIndex, findInFlightBlip, maybeClearRemovedTxids,
     purgeInFlightTxids
 } from './heartbeat-placement.js';
@@ -370,12 +370,12 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 }
             }
             if (existing) {
-                var hChanged = updateBlipMetadata(existing, itx);
-                if (hChanged) {
+                var changeKind = updateBlipMetadataDetailed(existing, itx);
+                if (changeKind === 2) {
                     var sd = dirtyBySeg.get(existingSeg);
                     if (!sd) { sd = new Set(); dirtyBySeg.set(existingSeg, sd); }
                     sd.add(existing.gridX);
-                } else if (existingSeg && existingSeg._colBlips) {
+                } else if (changeKind === 1 && existingSeg && existingSeg._colBlips) {
                     var lodCol = existingSeg._colBlips.get(existing.gridX);
                     if (lodCol) lodCol._lod = null;
                 }
@@ -1626,6 +1626,8 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                     if (rvBlip && !rvBlip._removed && rvBlip.fadeStart === 0) {
                         if (rv.oldSeg) {
                             rv.oldSeg._hasAbsorbing = true;
+                            if (!rv.oldSeg._absorbingList) rv.oldSeg._absorbingList = [];
+                            rv.oldSeg._absorbingList.push(rvBlip);
                             if (rv.oldSeg._colBlips && rvBlip.gridX !== undefined) {
                                 var rvhCol = rv.oldSeg._colBlips.get(rvBlip.gridX);
                                 if (rvhCol) rvhCol._lod = null;
@@ -1723,6 +1725,8 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                         incSeg._blipsByTxid.delete(ctxid);
                         if (cBlip.fadeStart === 0) {
                             incSeg._hasAbsorbing = true;
+                            if (!incSeg._absorbingList) incSeg._absorbingList = [];
+                            incSeg._absorbingList.push(cBlip);
                             cBlip.fadeStart = absorbNow;
                             cBlip._confirmedHeight = effect.height || 0;
                             cBlip.absorbTargetX = absorbX;

@@ -1907,9 +1907,18 @@ impl HeartbeatMirror {
                 })
             }
             DeltaKind::NextBlockUpdated { projection } => {
-                self.next_block =
-                    Some(NextBlockIndex::new((**projection).clone()));
-                self.block_mask_match_counts.invalidate();
+                if let Some(existing) = self.next_block.as_mut() {
+                    if existing.same_classification_rules(projection) {
+                        existing.refresh_metadata_in_place(projection);
+                    } else {
+                        *existing = NextBlockIndex::new((**projection).clone());
+                        self.block_mask_match_counts.invalidate();
+                    }
+                } else {
+                    self.next_block =
+                        Some(NextBlockIndex::new((**projection).clone()));
+                    self.block_mask_match_counts.invalidate();
+                }
                 Some(ApplyEffect::NextBlockUpdated {
                     projection: projection.clone(),
                 })
@@ -2414,22 +2423,42 @@ impl HeartbeatMirror {
             return None;
         }
         const BLOCK_VBYTES: u64 = 998_000;
-        let tx_fee = u128::from(fee);
-        let tx_vsize = u128::from(vsize);
+        // 8e9 sats * 1e6 vB = 8e15 < u64::MAX (1.84e19), avoiding WASM
+        // software `u128` `__multi3` on >99.999% of transactions.
+        const FAST_U64_FEE_MAX: u64 = 8_000_000_000;
+        const FAST_U64_VSIZE_MAX: u32 = 1_000_000;
+
+        let fast_self = fee <= FAST_U64_FEE_MAX && vsize <= FAST_U64_VSIZE_MAX;
+        let tx_fee_u64 = fee;
+        let tx_vsize_u64 = u64::from(vsize);
+        let tx_fee_u128 = u128::from(fee);
+        let tx_vsize_u128 = u128::from(vsize);
+        // O(1) self-exclude pointer lookup (avoids 60k+ 64-byte string compares).
+        let exclude_ptr: Option<*const MirrorTx> = exclude_txid
+            .and_then(|ex| self.members.get(ex))
+            .map(|m| m as *const MirrorTx);
 
         let mut txs_ahead: u64 = 0;
         let mut vbytes_ahead: u64 = 0;
         let mut unenriched_count: u64 = 0;
 
-        for (id, member) in &self.members {
-            if exclude_txid.is_some_and(|ex| id == ex) {
+        for member in self.members.values() {
+            if exclude_ptr == Some(member as *const MirrorTx) {
                 continue;
             }
             match (member.tx.fee, member.tx.vsize) {
                 (Some(other_fee), Some(other_vsize)) if other_vsize > 0 => {
-                    if u128::from(other_fee) * tx_vsize
-                        > tx_fee * u128::from(other_vsize)
+                    let higher = if fast_self
+                        && other_fee <= FAST_U64_FEE_MAX
+                        && other_vsize <= FAST_U64_VSIZE_MAX
                     {
+                        other_fee * tx_vsize_u64
+                            > tx_fee_u64 * u64::from(other_vsize)
+                    } else {
+                        u128::from(other_fee) * tx_vsize_u128
+                            > tx_fee_u128 * u128::from(other_vsize)
+                    };
+                    if higher {
                         txs_ahead += 1;
                         vbytes_ahead =
                             vbytes_ahead.saturating_add(u64::from(other_vsize));
@@ -6096,5 +6125,160 @@ mod tests {
             live.count_matching_spotlight_with_block_mask(0, 0, 0b1111),
             4
         );
+    }
+
+    #[test]
+    fn wave2_metadata_only_projection_preserves_counts_and_queue_position_u64_u128(
+    ) {
+        use crate::stats::block_projection::{
+            NextBlockProjection, ProjectedBlockSummary,
+        };
+
+        let mut live = HeartbeatMirror::default();
+        let tx_small = CompactTx {
+            txid: hex_id(0x11),
+            first_seen: 1_700_000_000,
+            fee: Some(1_000),
+            vsize: Some(200), // 5.0 sat/vB
+            value: Some(50_000),
+            flags: 0,
+            op_return_text: None,
+            observed_order: 1,
+        };
+        let tx_huge_fee = CompactTx {
+            txid: hex_id(0x22),
+            first_seen: 1_700_000_001,
+            fee: Some(12_000_000_000), // > 8e9 -> forces u128 fallback
+            vsize: Some(1_200_000), // > 1e6 -> forces u128 fallback (10,000 sat/vB)
+            value: Some(50_000),
+            flags: 0,
+            op_return_text: None,
+            observed_order: 2,
+        };
+        let tx_low = CompactTx {
+            txid: hex_id(0x33),
+            first_seen: 1_700_000_002,
+            fee: Some(200),
+            vsize: Some(200), // 1.0 sat/vB
+            value: Some(50_000),
+            flags: 0,
+            op_return_text: None,
+            observed_order: 3,
+        };
+        let mut snap = base_snapshot(
+            1,
+            vec![tx_small.clone(), tx_huge_fee.clone(), tx_low],
+        );
+        snap.next_block = Some(NextBlockProjection {
+            generation: 1,
+            computed_at: 1_700_000_010,
+            package_aware: true,
+            is_full_block: true,
+            cutoff_fee: 400,
+            cutoff_vsize: 100, // 4 sat/vB
+            cutoff_contested: false,
+            contested_through_block: 0,
+            contested_dominant_block: 0,
+            tied_at_cutoff_count: 0,
+            tied_slots_remaining_vb: 0,
+            projected_tx_count: 2,
+            projected_vbytes: 1_200_200,
+            projected_weight: 4_800_800,
+            projected_total_fees: 12_000_001_000,
+            median_fee_rate_x100: 500,
+            cpfp_rescued_count: 0,
+            parent_blocked_count: 0,
+            included_exceptions: Vec::new(),
+            included_tail_exceptions: Vec::new(),
+            excluded_exceptions: Vec::new(),
+            excluded_tail_exceptions: Vec::new(),
+            later_parent_blocked_exceptions: Vec::new(),
+            exceptions_truncated: false,
+            recent_match_bps: Some(9_600),
+            recent_match_blocks: 4,
+            upcoming_blocks: vec![ProjectedBlockSummary {
+                block_offset: 2,
+                is_full_block: false,
+                cutoff_fee: 0,
+                cutoff_vsize: 1,
+                cutoff_contested: false,
+                contested_through_block: 0,
+                contested_dominant_block: 0,
+                tied_at_cutoff_count: 0,
+                tied_slots_remaining_vb: 0,
+                tx_count: 1,
+                vbytes: 200,
+                weight: 800,
+                total_fees: 200,
+                median_fee_rate_x100: 100,
+                cpfp_rescued_count: 0,
+                included_exceptions: Vec::new(),
+                included_tail_exceptions: Vec::new(),
+                excluded_exceptions: Vec::new(),
+            }],
+        });
+        live.install_snapshot(snap).expect("install");
+
+        // Prime block_mask_match_counts cache
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0001),
+            2
+        );
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0010),
+            1
+        );
+        assert!(live.block_mask_match_counts.is_valid());
+
+        // Apply metadata-only NextBlockUpdated -> cache must remain valid and accurate
+        let mut meta_proj =
+            live.next_block.as_ref().unwrap().projection().clone();
+        meta_proj.generation = 2;
+        meta_proj.computed_at += 5;
+        meta_proj.recent_match_bps = Some(9_750);
+        live.apply_delta(delta(
+            2,
+            DeltaKind::NextBlockUpdated {
+                projection: Box::new(meta_proj),
+            },
+        ));
+        assert!(
+            live.block_mask_match_counts.is_valid(),
+            "metadata-only NextBlockUpdated must preserve block_mask_match_counts cache"
+        );
+        assert_eq!(
+            live.next_block.as_ref().unwrap().projection().generation,
+            2
+        );
+        assert_eq!(
+            live.next_block
+                .as_ref()
+                .unwrap()
+                .projection()
+                .recent_match_bps,
+            Some(9_750)
+        );
+        assert_eq!(
+            live.count_matching_spotlight_with_block_mask(0, 0, 0b0001),
+            2
+        );
+
+        // Verify queue_position_for_rate across both u64 fast path and u128 overflow path
+        // plus O(1) pointer self-exclude.
+        let pos_small = live
+            .queue_position_for_rate(1_000, 200, Some(&tx_small.txid))
+            .expect("pos_small");
+        assert_eq!(pos_small.txs_ahead, 1); // only tx_huge_fee (10,000 sat/vB) is ahead
+        assert_eq!(pos_small.vbytes_ahead, 1_200_000);
+
+        let pos_huge = live
+            .queue_position_for_rate(
+                12_000_000_000,
+                1_200_000,
+                Some(&tx_huge_fee.txid),
+            )
+            .expect("pos_huge");
+        assert_eq!(pos_huge.txs_ahead, 0);
+        assert_eq!(pos_huge.vbytes_ahead, 0);
     }
 }

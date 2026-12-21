@@ -29,14 +29,14 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 use js_interop::{
-    destroy_heartbeat, get_heartbeat_vitals, init_heartbeat,
-    push_heartbeat_blocks, render_rhythm_strip, set_heartbeat_landmarks,
-    show_block_detail_js, update_heartbeat_live,
+    destroy_heartbeat, get_heartbeat_vitals, push_heartbeat_blocks,
+    render_rhythm_strip, show_block_detail_js, update_heartbeat_live,
 };
 #[cfg(feature = "hydrate")]
 use js_interop::{
-    get_heartbeat_connection_state, get_heartbeat_latest_block,
-    open_tx_anatomy_when_ready,
+    ensure_heartbeat_module_ready, get_heartbeat_connection_state,
+    get_heartbeat_latest_block, init_heartbeat, open_tx_anatomy_when_ready,
+    set_heartbeat_landmarks,
 };
 use landmarks_modal::{render_landmarks_modal, LandmarksModalProps};
 #[cfg(all(test, not(feature = "hydrate")))]
@@ -46,16 +46,16 @@ use pinned_panel::{
     format_queue_position, pinned_timestamp_display, short_io_label,
 };
 use pinned_panel::{render_pinned_tx_drawer, PinnedDrawerProps};
-#[cfg(feature = "hydrate")]
-use vitals::extract_json_f64;
 use vitals::{
     blocks_to_json, blocks_to_json_with_parent, btc_per_kvb_to_sat_per_vb,
     compute_blood_pressure, compute_network_pulse,
     compute_recent_avg_block_secs, format_arrival_rate, format_mempool_ram,
-    format_mempool_summary, heartbeat_landmarks, landmarks_to_json,
-    parse_vitals_json, record_recent_block_pair, status_for, VitalTile,
-    BRADYCARDIA_THRESHOLD, RETARGET_PERIOD, TACHYCARDIA_THRESHOLD,
+    format_mempool_summary, heartbeat_landmarks, parse_vitals_json,
+    record_recent_block_pair, status_for, VitalTile, BRADYCARDIA_THRESHOLD,
+    RETARGET_PERIOD, TACHYCARDIA_THRESHOLD,
 };
+#[cfg(feature = "hydrate")]
+use vitals::{extract_json_f64, landmarks_to_json};
 #[cfg(test)]
 use vitals::{landmark_matches, MempoolDisplay};
 #[cfg(test)]
@@ -71,7 +71,7 @@ use xray_bar::{
     render_spotlight_hud, SpotlightHudProps,
 };
 
-use crate::stats::block_projection::NextBlockProjection;
+use crate::stats::block_projection::NextBlockHudSummary;
 use crate::stats::heartbeat_client::{
     hb_v2_exit_history_mode, hb_v2_focus_pending_slot,
     hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage,
@@ -103,6 +103,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     // Track last-seen block height to detect new blocks
     let last_height = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let initialized = std::rc::Rc::new(std::cell::Cell::new(false));
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (loading, set_loading) = signal(true);
 
     // On-demand guide & shortcuts overlay opened by the (i) button in the
@@ -199,6 +200,9 @@ pub fn HeartbeatPage() -> impl IntoView {
             set_auto_open_tree_txid.set(None);
         }
     });
+    // Mount liveness guard so async module loads & anatomy modal retries
+    // cancel cleanly if the user navigates away mid-flight.
+    let mount_alive = StoredValue::new(true);
     // Auto-open Transaction Anatomy once a short-prefix TX pinned via
     // `?tx=<prefix>&anatomy=1` resolves to its full 64-hex txid.
     Effect::new(move |_| {
@@ -214,7 +218,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         {
             set_auto_open_anatomy_txid.set(None);
             #[cfg(feature = "hydrate")]
-            open_tx_anatomy_when_ready(p.txid, 0);
+            open_tx_anatomy_when_ready(p.txid, 0, mount_alive);
         }
     });
     // Sync pinned transaction's unconfirmed parent/child lineage onto the canvas
@@ -276,7 +280,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (xray_summary, set_xray_summary) = signal(XRaySummary::default());
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (next_block_proj, set_next_block_proj) =
-        signal(Option::<NextBlockProjection>::None);
+        signal(Option::<NextBlockHudSummary>::None);
     // Mobile HUD tab (0 = Fee Bands, 1 = X-Ray); desktop always shows the slim
     // Fee Bands strip below the canvas and opens the upward tray for X-Ray.
     // Mobile spotlight HUD tab: `2` = Projected Blocks, `0` = Fee Bands, `1` = X-Ray.
@@ -414,6 +418,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     // Reactive signal set once `init_heartbeat` creates the JS canvas state, so
     // SPA navigations where `cached_live` is already populated immediately flush
     // vitals + Heart Rate without waiting for the next 6s live poll.
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (canvas_ready, set_canvas_ready) = signal(false);
 
     // Blocks until next difficulty adjustment
@@ -489,35 +494,39 @@ pub fn HeartbeatPage() -> impl IntoView {
         }
     });
 
-    // Initialize canvas, push initial blocks, and start the v2 mirror client
+    let (hb_module_ready, set_hb_module_ready) = signal(false);
+    #[cfg(feature = "hydrate")]
+    ensure_heartbeat_module_ready(move || {
+        if mount_alive.try_with_value(|a| *a).unwrap_or(false) {
+            let _ = set_hb_module_ready.try_set(true);
+        }
+    });
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (hb_module_ready, set_hb_module_ready);
+
+    // Initialize canvas and start the v2 mirror client immediately once the
+    // route-scoped `/js/heartbeat.js` module is ready — without blocking on
+    // `initial_blocks` (144-block DB fetch), cutting ~300-600ms off cold TTI.
     let init_initialized = initialized.clone();
-    let init_last_height = last_height.clone();
     Effect::new(move || {
-        let initialized = &init_initialized;
-        let last_height = &init_last_height;
-        if initialized.get() {
+        if init_initialized.get() {
             return;
         }
-        if let Some(blocks) = initial_blocks.get() {
-            let blocks = blocks.clone();
+        #[cfg(feature = "hydrate")]
+        if !hb_module_ready.get() {
+            return;
+        }
+        #[cfg(not(feature = "hydrate"))]
+        return;
 
-            // Always init the canvas and connect the v2 stream once the resource
-            // resolves, EVEN IF the DB returned no blocks (empty DB, or a
-            // transient DB pool/query error that unwrap_or_default() collapsed to
-            // []). The live feed, vitals and STALE indicator must work regardless
-            // of DB state, and the historical EKG simply starts empty and fills
-            // from the snapshot + delta stream.
+        #[cfg(feature = "hydrate")]
+        {
             init_heartbeat("heartbeat-canvas");
             set_heartbeat_landmarks(&landmarks_to_json());
-            initialized.set(true);
+            init_initialized.set(true);
             set_canvas_ready.set(true);
-            // Under hydrate, keep the loading overlay up briefly until the
-            // first v2 snapshot frames the mempool (with a 2.5s fallback if the
-            // node is offline) so refresh never flashes zoomed-in spikes and
-            // then snaps out for the brick laydown.
-            #[cfg(not(feature = "hydrate"))]
-            set_loading.set(false);
-            #[cfg(feature = "hydrate")]
+            // Keep the loading overlay up briefly until the first v2 snapshot
+            // frames the mempool (with a 2.5s fallback if the node is offline).
             leptos::prelude::set_timeout(
                 move || {
                     let _ = set_loading.try_set(false);
@@ -525,131 +534,133 @@ pub fn HeartbeatPage() -> impl IntoView {
                 std::time::Duration::from_millis(2500),
             );
 
-            // Seed last height from LiveStats regardless; the replay path below
-            // maxes it with the freshest replayed block when history is present.
-            let live_height = cached_live
-                .get_untracked()
-                .map(|s| s.blockchain.blocks)
-                .unwrap_or(0);
-
-            if blocks.is_empty() {
-                last_height.set(live_height);
-            } else {
-                // If the retarget boundary happens to sit inside the initial 144-block
-                // window, seed period_start_ts immediately (otherwise period_start_res
-                // populates it off the critical path).
-                {
-                    let current_height =
-                        blocks.last().map(|b| b.height).unwrap_or(0);
-                    let period_start_h =
-                        (current_height / RETARGET_PERIOD) * RETARGET_PERIOD;
-                    if let Some(pb) =
-                        blocks.iter().find(|b| b.height == period_start_h)
-                    {
-                        set_period_start_ts
-                            .set(Some((period_start_h, pb.timestamp)));
+            let raw_search = leptos::prelude::window()
+                .location()
+                .search()
+                .unwrap_or_default();
+            let wants_tree = raw_search
+                .trim_start_matches('?')
+                .split('&')
+                .any(|pair| pair == "tree=1" || pair == "tree=true");
+            let wants_anatomy = wants_anatomy_from_search(&raw_search);
+            let initial_search_param = parse_initial_search_param(&raw_search);
+            if let Some(ref param) = initial_search_param {
+                match param {
+                    InitialSearchParam::Tx(q) => {
+                        set_search_query.set(q.clone());
+                        if wants_tree {
+                            set_auto_open_tree_txid.set(Some(q.clone()));
+                        }
+                        if wants_anatomy {
+                            if q.len() == 64 {
+                                open_tx_anatomy_when_ready(
+                                    q.clone(),
+                                    0,
+                                    mount_alive,
+                                );
+                            } else {
+                                set_auto_open_anatomy_txid.set(Some(q.clone()));
+                            }
+                        }
+                    }
+                    InitialSearchParam::Block(q) => {
+                        set_search_query.set(q.clone());
                     }
                 }
-
-                // Seed recent 25 block timestamps for Rust-computed 20-block average cadence
-                let tail_start = blocks.len().saturating_sub(25);
-                let seeded_pairs: Vec<(u64, u64)> = blocks[tail_start..]
-                    .iter()
-                    .map(|b| (b.height, b.timestamp))
-                    .collect();
-                set_recent_block_pairs.set(seeded_pairs);
-
-                // Build the 24h (144-block) payload once with exact parent-derived
-                // intervals and feed both the EKG timeline and Rhythm Strip.
-                let json = if blocks.len() > INITIAL_TIMELINE_BLOCKS as usize {
-                    let start = blocks.len() - INITIAL_TIMELINE_BLOCKS as usize;
-                    blocks_to_json_with_parent(
-                        &blocks[start..],
-                        Some(&blocks[start - 1]),
-                    )
-                } else {
-                    blocks_to_json(&blocks)
-                };
-                push_heartbeat_blocks(&json, true);
-
-                // Store last height: use the latest from LiveStats (not the last replayed block)
-                // to avoid missing blocks that arrived between fetch and now
-                let replay_height =
-                    blocks.last().map(|b| b.height).unwrap_or(0);
-                last_height.set(std::cmp::max(live_height, replay_height));
-
-                render_rhythm_strip("rhythm-strip-canvas", &json);
             }
+            let client = HeartbeatClient::new(HeartbeatClientSignals {
+                set_loading,
+                set_conn_state,
+                set_coverage_note,
+                set_pinned_tx,
+                pinned_tx,
+                set_pinned_queue,
+                set_search_feedback,
+                set_sse_height,
+                sse_height,
+                set_sse_ts,
+                set_pending_block,
+                set_history_mode,
+                set_fee_bands,
+                set_xray_summary,
+                set_next_block: set_next_block_proj,
+                set_spotlight_match_count,
+                set_arrival_rate,
+            });
+            hb_client.set_value(Some(client.clone()));
+            client.start(initial_search_param);
+            let early_bands = spotlight_band_mask.get_untracked();
+            let early_xray = spotlight_xray.get_untracked();
+            let early_blocks = spotlight_block_mask.get_untracked();
+            if early_bands != 0 || early_xray != 0 || early_blocks != 0 {
+                client.set_spotlight(early_bands, early_xray, early_blocks);
+            }
+        }
+    });
 
-            #[cfg(feature = "hydrate")]
+    // Replay the 24h (144-block) SQLite history into the EKG timeline and
+    // Rhythm Strip as soon as both `canvas_ready` and `initial_blocks` resolve
+    // (prepends seamlessly to the left if the live snapshot landed first).
+    let blocks_pushed = StoredValue::new(false);
+    let init_last_height = last_height.clone();
+    Effect::new(move || {
+        if blocks_pushed.get_value() || !canvas_ready.get() {
+            return;
+        }
+        let Some(blocks) = initial_blocks.get() else {
+            return;
+        };
+        blocks_pushed.set_value(true);
+        let blocks = blocks.clone();
+        let live_height = cached_live
+            .get_untracked()
+            .map(|s| s.blockchain.blocks)
+            .unwrap_or(0);
+
+        if blocks.is_empty() {
+            init_last_height.set(live_height);
+        } else {
+            // If the retarget boundary happens to sit inside the initial 144-block
+            // window, seed period_start_ts immediately (otherwise period_start_res
+            // populates it off the critical path).
             {
-                let raw_search = leptos::prelude::window()
-                    .location()
-                    .search()
-                    .unwrap_or_default();
-                let wants_tree = raw_search
-                    .trim_start_matches('?')
-                    .split('&')
-                    .any(|pair| pair == "tree=1" || pair == "tree=true");
-                let wants_anatomy = wants_anatomy_from_search(&raw_search);
-                let initial_search_param =
-                    parse_initial_search_param(&raw_search);
-                if let Some(ref param) = initial_search_param {
-                    match param {
-                        InitialSearchParam::Tx(q) => {
-                            set_search_query.set(q.clone());
-                            if wants_tree {
-                                set_auto_open_tree_txid.set(Some(q.clone()));
-                            }
-                            if wants_anatomy {
-                                if q.len() == 64 {
-                                    // Full txid: open Transaction Anatomy as soon
-                                    // as the modal portal and stats.js are ready,
-                                    // without waiting on Heartbeat SSE.
-                                    open_tx_anatomy_when_ready(q.clone(), 0);
-                                } else {
-                                    // Short prefix: wait for Heartbeat lookup to
-                                    // resolve the full 64-hex txid first.
-                                    set_auto_open_anatomy_txid
-                                        .set(Some(q.clone()));
-                                }
-                            }
-                        }
-                        InitialSearchParam::Block(q) => {
-                            set_search_query.set(q.clone());
-                        }
-                    }
-                }
-                let client = HeartbeatClient::new(HeartbeatClientSignals {
-                    set_loading,
-                    set_conn_state,
-                    set_coverage_note,
-                    set_pinned_tx,
-                    pinned_tx,
-                    set_pinned_queue,
-                    set_search_feedback,
-                    set_sse_height,
-                    sse_height,
-                    set_sse_ts,
-                    set_pending_block,
-                    set_history_mode,
-                    set_fee_bands,
-                    set_xray_summary,
-                    set_next_block: set_next_block_proj,
-                    set_spotlight_match_count,
-                    set_arrival_rate,
-                });
-                hb_client.set_value(Some(client.clone()));
-                client.start(initial_search_param);
-                // Replay any spotlight toggles clicked before `initial_blocks`
-                // resolved so early user input is never lost.
-                let early_bands = spotlight_band_mask.get_untracked();
-                let early_xray = spotlight_xray.get_untracked();
-                let early_blocks = spotlight_block_mask.get_untracked();
-                if early_bands != 0 || early_xray != 0 || early_blocks != 0 {
-                    client.set_spotlight(early_bands, early_xray, early_blocks);
+                let current_height =
+                    blocks.last().map(|b| b.height).unwrap_or(0);
+                let period_start_h =
+                    (current_height / RETARGET_PERIOD) * RETARGET_PERIOD;
+                if let Some(pb) =
+                    blocks.iter().find(|b| b.height == period_start_h)
+                {
+                    set_period_start_ts
+                        .set(Some((period_start_h, pb.timestamp)));
                 }
             }
+
+            // Seed recent 25 block timestamps for Rust-computed 20-block average cadence
+            let tail_start = blocks.len().saturating_sub(25);
+            let seeded_pairs: Vec<(u64, u64)> = blocks[tail_start..]
+                .iter()
+                .map(|b| (b.height, b.timestamp))
+                .collect();
+            set_recent_block_pairs.set(seeded_pairs);
+
+            // Build the 24h (144-block) payload once with exact parent-derived
+            // intervals and feed both the EKG timeline and Rhythm Strip.
+            let json = if blocks.len() > INITIAL_TIMELINE_BLOCKS as usize {
+                let start = blocks.len() - INITIAL_TIMELINE_BLOCKS as usize;
+                blocks_to_json_with_parent(
+                    &blocks[start..],
+                    Some(&blocks[start - 1]),
+                )
+            } else {
+                blocks_to_json(&blocks)
+            };
+            push_heartbeat_blocks(&json, true);
+
+            let replay_height = blocks.last().map(|b| b.height).unwrap_or(0);
+            init_last_height.set(std::cmp::max(live_height, replay_height));
+
+            render_rhythm_strip("rhythm-strip-canvas", &json);
         }
     });
 
@@ -850,6 +861,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     // Cleanup v2 mirror client and canvas animation on navigate away
     on_cleanup(move || {
+        mount_alive.set_value(false);
         let _ = pkg_modal.heartbeat_pin_cb.try_set(None);
         let _ = pkg_modal.pinned_heartbeat_txid.try_set(None);
         #[cfg(feature = "hydrate")]
@@ -859,7 +871,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                 c.destroy();
             }
         }
-        destroy_heartbeat();
+        if canvas_ready.get_untracked() {
+            destroy_heartbeat();
+        }
     });
 
     // Reactive display values
@@ -961,6 +975,9 @@ pub fn HeartbeatPage() -> impl IntoView {
         let handle = leptos::prelude::set_interval_with_handle(
             move || {
                 set_tick.update(|t| *t += 1);
+                if !canvas_ready.get_untracked() {
+                    return;
+                }
                 // Poll the freshest block from the SSE/ZMQ timeline while in live
                 // mode. Monotonic: only advance, never regress, so a lagging source
                 // cannot flicker the header backwards (reorg retraction goes through
@@ -2180,7 +2197,7 @@ pub fn HeartbeatPage() -> impl IntoView {
 /// node's minimum relay fee when the mempool fits in one block and to Bitcoin
 /// Core's `estimatesmartfee(1)` only while the initial template warms up.
 fn format_next_block_footer_fee(
-    proj: Option<&NextBlockProjection>,
+    proj: Option<&NextBlockHudSummary>,
     live: Option<&LiveStats>,
 ) -> (String, &'static str) {
     if let Some(p) = proj {

@@ -146,13 +146,7 @@ export function releaseRenderPools() {
     }
 }
 
-function pickNbTransitionPool(fromTier, toTier, waveIdx, isOlder) {
-    var ft = fromTier < 0 ? 0 : (fromTier > 4 ? 4 : fromTier);
-    var tt = toTier < 0 ? 0 : (toTier > 4 ? 4 : toTier);
-    // Use 3 staggered ember waves on evictions/promotions touching tier 0,
-    // and 1 clean wave for internal depth-tier shifts (`1..4 <-> 1..4`).
-    var w = (ft === 0 || tt === 0) ? (waveIdx % 3) : 0;
-    var slot = (ft * 5 + tt) * 3 + w;
+function getNbTransitionPoolBySlot(slot, isOlder) {
     var table = isOlder ? _nbTransOlder : _nbTransCur;
     var mark = isOlder ? _nbMarkOlder : _nbMarkCur;
     var active = isOlder ? _nbActiveOlder : _nbActiveCur;
@@ -166,6 +160,25 @@ function pickNbTransitionPool(fromTier, toTier, waveIdx, isOlder) {
         active.push(slot);
     }
     return pool;
+}
+
+function nbTransitionSlot(fromTier, toTier, waveIdx) {
+    var ft = fromTier < 0 ? 0 : (fromTier > 4 ? 4 : fromTier);
+    var tt = toTier < 0 ? 0 : (toTier > 4 ? 4 : toTier);
+    // Use 3 staggered ember waves on evictions/promotions touching tier 0,
+    // and 1 clean wave for internal depth-tier shifts (`1..4 <-> 1..4`).
+    var w = (ft === 0 || tt === 0) ? (waveIdx % 3) : 0;
+    return (ft * 5 + tt) * 3 + w;
+}
+
+function pickNbTransitionPool(fromTier, toTier, waveIdx, isOlder) {
+    return getNbTransitionPoolBySlot(nbTransitionSlot(fromTier, toTier, waveIdx), isOlder);
+}
+
+function resolveTransitionPoolKey(poolKey) {
+    if (poolKey < 100) return poolForSpotlightTier(poolKey);
+    if (poolKey < 200) return getNbTransitionPoolBySlot(poolKey - 100, false);
+    return getNbTransitionPoolBySlot(poolKey - 200, true);
 }
 
 function flushNbTransitionPoolList(ctx, active, table, nbTrans, rf, dimAlpha, highAlpha, isOlder) {
@@ -550,14 +563,101 @@ function drawShatterParticlesBatched(ctx, absorbing, count, viewOffset, baseline
     }
 }
 
-// LOD engages only as a mega-congestion safety valve when bricks are sub-pixel
-// (5 * zoom < 1.2) AND the segment exceeds the device threshold. With the zero-GC
-// Float32Array pooled brick batcher (~14 draw calls total), desktop stays smooth
-// with individual falling bricks through ~120k txs (no jarring mid-reveal switch
-// to columns during busy 70k-100k mempools), while narrow mobile viewports switch
-// earlier at 45k to protect tile-GPU frame time.
-export var LOD_MIN_BLIPS_DESKTOP = 120000;
-export var LOD_MIN_BLIPS_MOBILE = 45000;
+// LOD engages as a sub-pixel safety valve when 5px columns drop below 1.2 CSS px
+// (`zoom < 0.24x`) AND the segment exceeds the device threshold (`30k` desktop /
+// `20k` mobile), keeping crisp individual bricks at `0.27x+` while holding 60 FPS
+// across busy 60k-150k mempools when fully zoomed out.
+/**
+ * Per-column cached transition runs for 1.27s Next-Block spotlight fades so
+ * LOD mode avoids rescanning every brick + calling `blipSpotlightTier` 2-3x
+ * per brick on every frame during a fade transition.
+ *
+ * Each run stores `[y0, y1, poolKey, color]` where `poolKey` is a pure integer:
+ * `0..=4` (static tier pool), `100 + slot` (current transition pool), or
+ * `200 + slot` (older transition pool). Resolving via `resolveTransitionPoolKey`
+ * activates `_nbMark*` / `_nbActive*` on every frame and avoids retaining pool
+ * object references across `releaseRenderPools()`.
+ */
+function getColumnBlockTransitionCache(col, summary, vgx, spotBandMask, spotXray, spotBlockMask, nextBlockProj, nbTrans, multiBlock) {
+    var curEpoch = nextBlockProj ? nextBlockProj.epoch : 0;
+    var prevEpoch = nbTrans && nbTrans.prev ? nbTrans.prev.epoch : 0;
+    var olderEpoch = nbTrans && nbTrans.olderPrev ? nbTrans.olderPrev.epoch : 0;
+    var cached = col._transCache;
+    if (cached
+        && cached.summary === summary
+        && cached.curEpoch === curEpoch
+        && cached.prevEpoch === prevEpoch
+        && cached.olderEpoch === olderEpoch
+        && cached.bandMask === spotBandMask
+        && cached.xrayMask === spotXray
+        && cached.blockMask === spotBlockMask) {
+        return cached;
+    }
+    var runs = [];
+    var anyMatch = false;
+    var runY0 = 0, runY1 = 0, runPoolKey = -1, runColor = null;
+    for (var tbi = 0; tbi < col.length; tbi++) {
+        var tb = col[tbi];
+        if (!tb || tb._removed || tb.fadeStart > 0) continue;
+        var tCur = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nextBlockProj);
+        var tPrev = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nbTrans.prev);
+        var tPoolKey = -1;
+        var tWave = nextBlockEmberWave(Math.round(vgx * 0.2) * 31 + Math.round(tb.stackY || 0));
+        if (tPrev !== tCur) {
+            tPoolKey = 100 + nbTransitionSlot(tPrev, tCur, tWave);
+        } else if (nbTrans.olderPrev) {
+            var tOlder = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nbTrans.olderPrev);
+            if (tOlder !== tCur) {
+                tPoolKey = 200 + nbTransitionSlot(tOlder, tCur, tWave);
+            }
+        }
+        var tFeeCol = tb.feePending ? PENDING_FEE_COLOR : (tb.color || PENDING_FEE_COLOR);
+        var tSy = tb.stackY || 0;
+        var tBh = Math.max(1.0, tb.brickH || tb.height || 4);
+        var y0 = tSy;
+        var y1 = tSy + tBh;
+        var dstPoolKey;
+        var tColor;
+        if (tPoolKey < 0 && tCur <= 0) {
+            dstPoolKey = 0;
+            tColor = tFeeCol;
+        } else {
+            if (tCur > 0) anyMatch = true;
+            dstPoolKey = tPoolKey >= 0 ? tPoolKey : tCur;
+            tColor = resolveSpotlightBrickColor(tb, tFeeCol, multiBlock, spotBlockMask, tCur, nextBlockProj, nbTrans);
+        }
+        if (runPoolKey === dstPoolKey && runColor === tColor && Math.abs(y0 - runY1) <= 1.25) {
+            if (y1 > runY1) runY1 = y1;
+        } else {
+            if (runPoolKey >= 0) {
+                runs.push(runY0, runY1, runPoolKey, runColor);
+            }
+            runY0 = y0;
+            runY1 = y1;
+            runPoolKey = dstPoolKey;
+            runColor = tColor;
+        }
+    }
+    if (runPoolKey >= 0) {
+        runs.push(runY0, runY1, runPoolKey, runColor);
+    }
+    var entry = {
+        summary: summary,
+        curEpoch: curEpoch,
+        prevEpoch: prevEpoch,
+        olderEpoch: olderEpoch,
+        bandMask: spotBandMask,
+        xrayMask: spotXray,
+        blockMask: spotBlockMask,
+        anyMatch: anyMatch,
+        runs: runs
+    };
+    col._transCache = entry;
+    return entry;
+}
+
+export var LOD_MIN_BLIPS_DESKTOP = 30000;
+export var LOD_MIN_BLIPS_MOBILE = 20000;
 
 // Smooth brick-separation & luminance-compensation constants across zoom.
 // Below 1.8 physical px per 5px virtual column (<= 0.36x on 1x, <= 0.18x on 2x,
@@ -819,34 +919,15 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                                 }
                             }
                         } else {
-                            var anyMatchCol = false;
-                            for (var tbi = 0; tbi < col.length; tbi++) {
-                                var tb = col[tbi];
-                                if (!tb || tb._removed || tb.fadeStart > 0) continue;
-                                var tCur = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nextBlockProj);
-                                var tPrev = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nbTrans.prev);
-                                var tPool = null;
-                                var tWave = nextBlockEmberWave(Math.round(vgx * 0.2) * 31 + Math.round(tb.stackY || 0));
-                                if (tPrev !== tCur) {
-                                    tPool = pickNbTransitionPool(tPrev, tCur, tWave, false);
-                                } else if (nbTrans.olderPrev) {
-                                    var tOlder = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nbTrans.olderPrev);
-                                    if (tOlder !== tCur) {
-                                        tPool = pickNbTransitionPool(tOlder, tCur, tWave, true);
-                                    }
-                                }
-                                var tFeeCol = tb.feePending ? PENDING_FEE_COLOR : (tb.color || PENDING_FEE_COLOR);
-                                var tSy = tb.stackY || 0;
-                                var tBh = Math.max(1.0, tb.brickH || tb.height || 4);
-                                if (tPool === null && tCur <= 0) {
-                                    pushColorRect(_poolDimmed, tFeeCol, cx - colW * 0.5, baseline - tSy - tBh, colW, tBh);
-                                    continue;
-                                }
-                                if (tCur > 0) anyMatchCol = true;
-                                var tColor = resolveSpotlightBrickColor(tb, tFeeCol, multiBlockLod, spotBlockMask, tCur, nextBlockProj, nbTrans);
-                                pushColorRect(tPool || poolForSpotlightTier(tCur), tColor, cx - colW * 0.5, baseline - tSy - tBh, colW, tBh);
+                            var tCache = getColumnBlockTransitionCache(col, summary, vgx, spotBandMask, spotXray, spotBlockMask, nextBlockProj, nbTrans, multiBlockLod);
+                            var tRuns = tCache.runs;
+                            for (var tri = 0; tri < tRuns.length; tri += 4) {
+                                var ty0 = tRuns[tri];
+                                var ty1 = tRuns[tri + 1];
+                                var trh = Math.max(1.0, ty1 - ty0);
+                                pushColorRect(resolveTransitionPoolKey(tRuns[tri + 2]), tRuns[tri + 3], cx - colW * 0.5, baseline - ty1, colW, trh);
                             }
-                            if (anyMatchCol) {
+                            if (tCache.anyMatch) {
                                 pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h, colW, Math.max(2.0, summary.h));
                             }
                         }
@@ -1016,10 +1097,11 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     }
 
     // Still draw absorbing shatter particles smoothly during zoomed-out reveals
-    if (seg._hasAbsorbing && seg.blips) {
+    if (seg._hasAbsorbing && (seg._absorbingList || seg.blips)) {
+        var absSrc = seg._absorbingList || seg.blips;
         var absCount = 0;
-        for (var abi = 0; abi < seg.blips.length; abi++) {
-            var ab = seg.blips[abi];
+        for (var abi = 0; abi < absSrc.length; abi++) {
+            var ab = absSrc[abi];
             if (ab && !ab._removed && ab.fadeStart > 0 && ab.x >= viewLeft && ab.x <= viewRight) {
                 _poolAbsorbing[absCount++] = ab;
             }
@@ -1150,7 +1232,16 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
     var firstVisGx = Math.floor((Math.max(viewLeft, seg.x_start) - 5) / 5) * 5;
     var lastVisGx = Math.ceil((Math.min(viewRight, segEndB, revealEnd) + 5) / 5) * 5;
     var visColCount = Math.floor((lastVisGx - firstVisGx) / 5) + 1;
-    var useColIter = !seg._hasAbsorbing && seg._colBlips && seg._colBlips.size > 0 && visColCount > 0 && visColCount * 8 < blips.length;
+    var useColIter = (!seg._hasAbsorbing || !!seg._absorbingList) && seg._colBlips && seg._colBlips.size > 0 && visColCount > 0 && visColCount * 8 < blips.length;
+    if (useColIter && seg._hasAbsorbing && seg._absorbingList) {
+        var al = seg._absorbingList;
+        for (var ali = 0; ali < al.length; ali++) {
+            var alb = al[ali];
+            if (alb && !alb._removed && alb.fadeStart > 0 && alb.x >= viewLeft && alb.x <= viewRight && alb.x <= revealEnd) {
+                _poolAbsorbing[absCount++] = alb;
+            }
+        }
+    }
 
     // Outer/inner iteration unified without allocating a per-frame processBlip closure.
     var outerGx = firstVisGx;

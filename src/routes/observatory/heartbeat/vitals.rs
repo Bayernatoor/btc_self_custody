@@ -302,6 +302,7 @@ pub(super) fn heartbeat_landmarks() -> Vec<HeartbeatLandmark> {
     out
 }
 
+#[cfg(feature = "hydrate")]
 pub(super) fn landmarks_to_json() -> String {
     let mut map = serde_json::Map::new();
     for item in heartbeat_landmarks() {

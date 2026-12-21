@@ -122,6 +122,7 @@ export function drawFrame(frameTime) {
         now = Date.now() / 1000;  // recovery reset lastFrameTime to ~now
     }
 
+    var drawStartMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     var ctx = /** @type {CanvasRenderingContext2D} */ (_hb.ctx);
     var w = _hb.width;
     var h = _hb.height;
@@ -159,6 +160,7 @@ export function drawFrame(frameTime) {
             var blipsA = aseg.blips;
             if (!blipsA || blipsA.length === 0) {
                 aseg._hasAbsorbing = false;
+                aseg._absorbingList = null;
                 absorbSet.delete(aseg);
                 return;
             }
@@ -174,6 +176,8 @@ export function drawFrame(frameTime) {
             if (anyExp) {
                 aseg._sortedByX = false;
                 var keptA = [];
+                /** @type {Blip[] | null} */
+                var keptAbsA = aseg._absorbingList ? [] : null;
                 for (var ak = 0; ak < blipsA.length; ak++) {
                     var kb = blipsA[ak];
                     if (kb && kb.fadeStart > 0 && (now - kb.fadeStart) >= 6.5) {
@@ -182,11 +186,14 @@ export function drawFrame(frameTime) {
                         continue;
                     }
                     keptA.push(kb);
+                    if (keptAbsA && kb && kb.fadeStart > 0) keptAbsA.push(kb);
                 }
                 aseg.blips = keptA;
+                if (keptAbsA) aseg._absorbingList = keptAbsA.length > 0 ? keptAbsA : null;
             }
             if (!anyStill) {
                 aseg._hasAbsorbing = false;
+                aseg._absorbingList = null;
                 absorbSet.delete(aseg);
             }
         });
@@ -622,6 +629,9 @@ export function drawFrame(frameTime) {
     if (_hb._sseDisconnected) {
         drawDisconnectedOverlay(ctx, w, h, now);
     }
+
+    var drawEndMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    _hb._lastDrawMs = Math.max(0, drawEndMs - drawStartMs);
 
     _hb.rafId = requestAnimationFrame(drawFrame);
 }
@@ -1597,6 +1607,8 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             if (hasExpiredAbsorbing) {
                 seg._sortedByX = false;
                 var keptAfterAbs = [];
+                /** @type {Blip[] | null} */
+                var keptAbsS = seg._absorbingList ? [] : null;
                 for (var abKeep = 0; abKeep < seg.blips.length; abKeep++) {
                     var abk = seg.blips[abKeep];
                     if (abk && abk.fadeStart > 0 && (nowSec - abk.fadeStart) >= 6.5) {
@@ -1605,11 +1617,14 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         continue;
                     }
                     keptAfterAbs.push(abk);
+                    if (keptAbsS && abk && abk.fadeStart > 0) keptAbsS.push(abk);
                 }
                 seg.blips = keptAfterAbs;
+                if (keptAbsS) seg._absorbingList = keptAbsS.length > 0 ? keptAbsS : null;
             }
             if (!stillAbsorbing) {
                 seg._hasAbsorbing = false;
+                seg._absorbingList = null;
                 if (_hb._absorbingSegs) _hb._absorbingSegs.delete(seg);
             }
         }
@@ -1657,6 +1672,8 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             }
             if (hasFaded) {
                 var keptLive = [];
+                /** @type {Blip[] | null} */
+                var keptAbsLive = seg._absorbingList ? [] : null;
                 var dirtyFadeCols = seg._colBlips ? new Set() : null;
                 for (var fl = 0; fl < seg.blips.length; fl++) {
                     var lb = seg.blips[fl];
@@ -1668,8 +1685,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     }
                     lb._segIdx = keptLive.length;
                     keptLive.push(lb);
+                    if (keptAbsLive && lb.fadeStart > 0) keptAbsLive.push(lb);
                 }
                 seg.blips = keptLive;
+                if (keptAbsLive) seg._absorbingList = keptAbsLive.length > 0 ? keptAbsLive : null;
                 if (dirtyFadeCols && dirtyFadeCols.size > 0) {
                     dirtyFadeCols.forEach(function(fgx) {
                         var fcol = seg._colBlips.get(fgx);
@@ -1686,6 +1705,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             }
             if (!anyStillAbsorbing) {
                 seg._hasAbsorbing = false;
+                seg._absorbingList = null;
             }
         }
     }

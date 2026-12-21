@@ -1028,10 +1028,6 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         recent_match_blocks: 5,
         upcoming_blocks: vec![],
     };
-    assert_eq!(
-        super::format_next_block_chip_metrics(Some(&quiet)),
-        "All 1.4k"
-    );
     let full = crate::stats::block_projection::NextBlockProjection {
         is_full_block: true,
         cutoff_fee: 480,
@@ -1048,21 +1044,28 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         parent_blocked_count: 5,
         ..quiet.clone()
     };
-    assert_eq!(
-        super::format_next_block_chip_metrics(Some(&full)),
-        "2.8k \u{00b7} ~2.4"
-    );
     let full_uncontested =
         crate::stats::block_projection::NextBlockProjection {
             cutoff_contested: false,
             tied_at_cutoff_count: 0,
             ..full.clone()
         };
+    let quiet_hud = quiet.to_hud_summary();
+    let full_hud = full.to_hud_summary();
+    let full_uncontested_hud = full_uncontested.to_hud_summary();
     assert_eq!(
-        super::format_next_block_chip_metrics(Some(&full_uncontested)),
+        super::format_next_block_chip_metrics(Some(&quiet_hud)),
+        "All 1.4k"
+    );
+    assert_eq!(
+        super::format_next_block_chip_metrics(Some(&full_hud)),
+        "2.8k \u{00b7} ~2.4"
+    );
+    assert_eq!(
+        super::format_next_block_chip_metrics(Some(&full_uncontested_hud)),
         "2.8k \u{00b7} \u{2265}2.4"
     );
-    let tip = super::format_next_block_tooltip(Some(&full), true, true);
+    let tip = super::format_next_block_tooltip(Some(&full_hud), true, true);
     assert!(tip.contains("Projected Next Block"));
     assert!(tip.contains("3.992 MWU"));
     assert!(tip.contains("12 CPFP rescued \u{00b7} 5 parent-blocked"));
@@ -1075,17 +1078,19 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
     // Footer fee aligns with live Block 1 projection cutoff (matching the chip)
     // and falls back cleanly when non-full or warming up.
     let (f_cont, tip_cont) =
-        super::format_next_block_footer_fee(Some(&full), None);
+        super::format_next_block_footer_fee(Some(&full_hud), None);
     assert_eq!(f_cont, "~2.4 sat/vB");
     assert!(tip_cont.contains("3.992 MWU"));
     let (f_uncont, _) =
-        super::format_next_block_footer_fee(Some(&full_uncontested), None);
+        super::format_next_block_footer_fee(Some(&full_uncontested_hud), None);
     assert_eq!(f_uncont, "\u{2265}2.4 sat/vB");
     let live_sample = sample_live_stats(100, 50_000, true, false, 600e18);
     let mut live_low_min = live_sample.clone();
     live_low_min.mempool.mempoolminfee = 0.000001; // 0.10 sat/vB
-    let (f_nonfull, tip_nonfull) =
-        super::format_next_block_footer_fee(Some(&quiet), Some(&live_low_min));
+    let (f_nonfull, tip_nonfull) = super::format_next_block_footer_fee(
+        Some(&quiet_hud),
+        Some(&live_low_min),
+    );
     assert_eq!(f_nonfull, "\u{2265}0.10 sat/vB");
     assert!(tip_nonfull.contains("minimum relay fee"));
     let (f_warm, tip_warm) =
@@ -1199,29 +1204,45 @@ fn multi_block_ui_labels_tooltips_and_queue_tiers_format_cleanly() {
     proj.cutoff_contested = false;
     proj.upcoming_blocks = vec![b2.clone(), b3.clone(), b4_single.clone()];
 
-    assert_eq!(super::available_block_mask(&proj), 0b1111);
-    assert!(!super::any_selected_block_contested(Some(&proj), 0b0001));
-    assert!(super::any_selected_block_contested(Some(&proj), 0b0010));
+    let proj_hud = proj.to_hud_summary();
+    assert_eq!(super::available_block_mask(&proj_hud), 0b1111);
+    assert!(!super::any_selected_block_contested(
+        Some(&proj_hud),
+        0b0001
+    ));
+    assert!(super::any_selected_block_contested(Some(&proj_hud), 0b0010));
     // b2's contested floor spills into b3 (through_block = 3), so selecting +3
     // alone includes contested-floor txs and must report contested = true; +4
     // is outside the span and remains false.
-    assert!(super::any_selected_block_contested(Some(&proj), 0b0100));
-    assert!(!super::any_selected_block_contested(Some(&proj), 0b1000));
+    assert!(super::any_selected_block_contested(Some(&proj_hud), 0b0100));
+    assert!(!super::any_selected_block_contested(
+        Some(&proj_hud),
+        0b1000
+    ));
 
-    let tip1_hint = super::format_next_block_tooltip(Some(&proj), false, true);
+    let tip1_hint =
+        super::format_next_block_tooltip(Some(&proj_hud), false, true);
     assert!(tip1_hint.contains("Combine 2+ blocks"));
     let tip1_nohint =
-        super::format_next_block_tooltip(Some(&proj), true, false);
+        super::format_next_block_tooltip(Some(&proj_hud), true, false);
     assert!(!tip1_nohint.contains("Combine 2+ blocks"));
 
-    let tip2 = super::format_upcoming_block_tooltip(&b2, false, true);
+    let tip2 = super::format_upcoming_block_tooltip(
+        &proj_hud.upcoming_blocks[0],
+        false,
+        true,
+    );
     assert!(tip2.contains("2nd Upcoming Block (~20m"));
     assert!(tip2.contains("9 CPFP rescued into 2nd block"));
     assert!(tip2.contains("Fee floor tie: 150 txs"));
     assert!(tip2.contains("Combine 2+ blocks"));
     assert!(!tip2.contains('\u{2014}'));
 
-    let tip4 = super::format_upcoming_block_tooltip(&b4_single, true, false);
+    let tip4 = super::format_upcoming_block_tooltip(
+        &proj_hud.upcoming_blocks[2],
+        true,
+        false,
+    );
     assert!(tip4.contains("4th Upcoming Block (~40m"));
     assert!(tip4.contains("Remaining 1 mempool tx clears here"));
     assert!(tip4.contains("Active"));

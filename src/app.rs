@@ -114,18 +114,28 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 // Collapsible sections within step content
                 <script defer src="/js/sections.js"></script>
 
-                // Block Heartbeat EKG animation
-                <script type="module" src="/js/heartbeat.js"></script>
-                // Kick off the pre-compressed Heartbeat snapshot fetch immediately on
-                // /observatory/heartbeat so it downloads in parallel with the WASM bundle
-                // instead of waiting for hydration + initial block fetch.
+                // Route-scoped Block Heartbeat loader (avoids downloading 18 ES modules / ~755 KB
+                // on non-Heartbeat routes) + parallel snapshot prefetch on direct Heartbeat visits.
                 <script>"
+                    window.__hbEnsureLoaded = function() {
+                        if (typeof window.initHeartbeat === 'function') return Promise.resolve();
+                        if (!window.__hbModulePromise) {
+                            window.__hbModulePromise = import('/js/heartbeat.js').catch(function(err) {
+                                window.__hbModulePromise = null;
+                                throw err;
+                            });
+                        }
+                        return window.__hbModulePromise;
+                    };
                     if (location.pathname === '/observatory/heartbeat' || location.pathname === '/observatory/heartbeat/') {
-                        var __hbP = fetch('/api/stats/heartbeat/snapshot');
+                        window.__hbEnsureLoaded().catch(function() {});
+                        var __hbCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+                        var __hbP = fetch('/api/stats/heartbeat/snapshot', __hbCtrl ? { signal: __hbCtrl.signal } : undefined);
                         __hbP.catch(function() {});
                         window.__hbEarlySnapshot = {
                             ts: Date.now(),
-                            promise: __hbP
+                            promise: __hbP,
+                            abort: __hbCtrl ? function() { __hbCtrl.abort(); } : null
                         };
                     }
                 "</script>

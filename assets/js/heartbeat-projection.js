@@ -1202,9 +1202,13 @@ export function formatNextBlockTooltipLine(blip, proj) {
     if (c.block >= 2 && (c.state === 'in' || c.state === 'cpfp')) {
         var etaMins = c.block * 10;
         var color = c.block === 2 ? '#38bdf8' : (c.block === 3 ? '#a3e635' : '#b4a0ff');
+        var b1Blocked = c.state === 'in' && blip.txid && proj.excluded && proj.excluded.size > 0
+            && proj.excluded.has(getBlipNbKey(blip));
         var text = c.state === 'cpfp'
             ? ('In ~' + c.block + ' blocks (~' + etaMins + 'm) \u00b7 Pulled in via CPFP')
-            : ('In ~' + c.block + ' blocks (~' + etaMins + 'm)');
+            : (b1Blocked
+                ? ('In ~' + c.block + ' blocks (~' + etaMins + 'm) \u00b7 Blocked from +1 by parent')
+                : ('In ~' + c.block + ' blocks (~' + etaMins + 'm)'));
         return {
             text: text,
             color: color

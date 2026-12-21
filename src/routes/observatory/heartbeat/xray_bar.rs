@@ -4,8 +4,8 @@
 use leptos::prelude::*;
 
 use crate::stats::block_projection::{
-    contested_through_block, BlockProjectionTier, NextBlockProjection,
-    ProjectedBlockSummary, BLOCK_SPOTLIGHT_ALL_MASK,
+    BlockProjectionTier, NextBlockHudSummary, UpcomingBlockHudSummary,
+    BLOCK_SPOTLIGHT_ALL_MASK,
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::HeartbeatClient;
@@ -28,7 +28,7 @@ use crate::stats::heartbeat_sync::{
 pub(super) struct SpotlightHudProps {
     pub fee_bands: ReadSignal<FeeBandSummary>,
     pub xray_summary: ReadSignal<XRaySummary>,
-    pub next_block_proj: ReadSignal<Option<NextBlockProjection>>,
+    pub next_block_proj: ReadSignal<Option<NextBlockHudSummary>>,
     pub spotlight_tab: ReadSignal<u8>,
     pub set_spotlight_tab: WriteSignal<u8>,
     pub spotlight_drawer_open: ReadSignal<bool>,
@@ -58,7 +58,7 @@ pub(super) const PROJECTED_BLOCK_ACCENTS: [&str; 4] = [
 ];
 
 /// Bitmask of projected blocks currently present in `proj` (`bit k-1` = Block `+k`).
-pub(super) fn available_block_mask(proj: &NextBlockProjection) -> u8 {
+pub(super) fn available_block_mask(proj: &NextBlockHudSummary) -> u8 {
     let mut mask = 1u8;
     for b in &proj.upcoming_blocks {
         if (2..=4).contains(&b.block_offset) {
@@ -71,7 +71,7 @@ pub(super) fn available_block_mask(proj: &NextBlockProjection) -> u8 {
 /// True when any selected block in `block_mask` has a contested fee floor or
 /// receives spillover from an earlier block's contested fee floor span.
 pub(super) fn any_selected_block_contested(
-    proj: Option<&NextBlockProjection>,
+    proj: Option<&NextBlockHudSummary>,
     block_mask: u8,
 ) -> bool {
     let Some(p) = proj else {
@@ -82,8 +82,7 @@ pub(super) fn any_selected_block_contested(
         return false;
     }
     if p.cutoff_contested {
-        let through =
-            contested_through_block(p, 1, p.cutoff_fee, p.cutoff_vsize);
+        let through = p.contested_through_block.max(1);
         let span_mask = BlockProjectionTier::ContestedFloor {
             block: 1,
             through_block: through,
@@ -97,12 +96,7 @@ pub(super) fn any_selected_block_contested(
         if !(2..=4).contains(&b.block_offset) || !b.cutoff_contested {
             return false;
         }
-        let through = contested_through_block(
-            p,
-            b.block_offset,
-            b.cutoff_fee,
-            b.cutoff_vsize,
-        );
+        let through = b.contested_through_block.max(b.block_offset);
         let span_mask = BlockProjectionTier::ContestedFloor {
             block: b.block_offset,
             through_block: through,
@@ -451,10 +445,10 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
     FEE_BAND_META
         .iter()
         .enumerate()
+        .skip(1) // Band 0 ("Pending") stays in the data model for unenriched bricks but is omitted from the UI strip
         .map(|(idx, &(band_label, band_color))| {
             let bit = 1u16 << idx;
             let width_cls = match idx {
-                0 => "min-w-[6.75rem]",
                 1 => "min-w-[12rem]",
                 2..=4 => "min-w-[11rem]",
                 5..=6 => "min-w-[10rem]",
@@ -590,19 +584,26 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                             }
                         }
                     >
+                        <Show when=move || spotlight_drawer_open.get()>
                         // HUD Header: sleek single-row 3-tab switch on mobile (Blocks | Fees | X-Ray + collapse);
                         // desktop X-Ray heading + coverage note + stepper + collapse.
-                        <div class="flex items-center justify-between gap-2 min-w-0">
-                            <div class="flex items-center gap-2 min-w-0">
+                        <div class="flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+                            <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-x-auto [scrollbar-width:none]">
                                 // Mobile-only 3-tab switch keeps the header to one clean line on 360px+ phones
-                                <div class="inline-flex md:hidden items-center rounded-lg bg-white/[0.06] border border-white/20 p-0.5 text-xs shrink-0">
+                                <div
+                                    role="tablist"
+                                    aria-label="Spotlight filter sections"
+                                    class="inline-flex md:hidden items-center rounded-lg bg-white/[0.06] border border-white/20 p-0.5 text-xs shrink-0"
+                                >
                                     <button
                                         type="button"
+                                        role="tab"
+                                        aria-selected=move || if spotlight_tab.get() == 2 { "true" } else { "false" }
                                         class=move || {
                                             if spotlight_tab.get() == 2 {
-                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#f7931a]/25 text-white font-semibold cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded-md bg-[#f7931a]/25 text-white font-semibold cursor-pointer transition-colors"
                                             } else {
-                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
                                             }
                                         }
                                         on:click=move |_| set_spotlight_tab.set(2)
@@ -623,11 +624,13 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                     </button>
                                     <button
                                         type="button"
+                                        role="tab"
+                                        aria-selected=move || if spotlight_tab.get() == 0 { "true" } else { "false" }
                                         class=move || {
                                             if spotlight_tab.get() == 0 {
-                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/16 text-white font-semibold cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded-md bg-white/16 text-white font-semibold cursor-pointer transition-colors"
                                             } else {
-                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
                                             }
                                         }
                                         on:click=move |_| set_spotlight_tab.set(0)
@@ -648,11 +651,13 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                     </button>
                                     <button
                                         type="button"
+                                        role="tab"
+                                        aria-selected=move || if spotlight_tab.get() == 1 { "true" } else { "false" }
                                         class=move || {
                                             if spotlight_tab.get() == 1 {
-                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-info-tint/30 text-white font-semibold cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded-md bg-info-tint/30 text-white font-semibold cursor-pointer transition-colors"
                                             } else {
-                                                "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
+                                                "inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
                                             }
                                         }
                                         on:click=move |_| set_spotlight_tab.set(1)
@@ -802,13 +807,17 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                             style=format!("background-color:{pill_color}")
                                         ></span>
                                         <span class="font-semibold text-white">{meta.label}</span>
-                                        {move || {
-                                            let xr = xray_summary.get();
-                                            let txt = format_xray_chip_metrics(idx, xr);
-                                            (!txt.is_empty()).then(|| view! {
-                                                <span class="font-mono text-xs text-white/90 tabular-nums">{txt}</span>
-                                            })
-                                        }}
+                                        <span
+                                            class=move || {
+                                                if format_xray_chip_metrics(idx, xray_summary.get()).is_empty() {
+                                                    "hidden"
+                                                } else {
+                                                    "font-mono text-xs text-white/90 tabular-nums"
+                                                }
+                                            }
+                                        >
+                                            {move || format_xray_chip_metrics(idx, xray_summary.get())}
+                                        </span>
                                     </button>
                                 }
                             }).collect_view()}
@@ -998,6 +1007,7 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                 }
                             }).collect_view()}
                         </div>
+                        </Show>
                     </div>
     }
 }
@@ -1463,7 +1473,7 @@ pub(super) fn format_projection_rate(rate: f64) -> String {
 
 /// Compact inline metrics for the pinned `Next Block` toggle chip.
 pub(super) fn format_next_block_chip_metrics(
-    proj: Option<&NextBlockProjection>,
+    proj: Option<&NextBlockHudSummary>,
 ) -> String {
     let Some(p) = proj else {
         return "Warming...".to_string();
@@ -1486,7 +1496,7 @@ pub(super) fn format_next_block_chip_metrics(
 
 /// Compact cutoff label shown beside `+2/+3/+4` on the mobile Blocks tab.
 pub(super) fn format_upcoming_block_chip_rate(
-    summary: &ProjectedBlockSummary,
+    summary: &UpcomingBlockHudSummary,
 ) -> String {
     if !summary.is_full_block {
         "All".to_string()
@@ -1509,7 +1519,7 @@ pub(super) fn format_upcoming_block_chip_rate(
 /// (`.btc-tip-body` bright summary -> `.btc-tip-note` scannable details ->
 /// `.btc-tip-meta` monospace action footer).
 pub(super) fn format_next_block_tooltip(
-    proj: Option<&NextBlockProjection>,
+    proj: Option<&NextBlockHudSummary>,
     is_active: bool,
     show_multi_block_hint: bool,
 ) -> String {
@@ -1600,7 +1610,7 @@ pub(super) fn format_next_block_tooltip(
 /// Rich 3-block plain-English tooltip for an upcoming projected block chip
 /// (`+2`, `+3`, or `+4`), matching `#btc-tooltip`'s styling.
 pub(super) fn format_upcoming_block_tooltip(
-    summary: &ProjectedBlockSummary,
+    summary: &UpcomingBlockHudSummary,
     is_active: bool,
     show_multi_block_hint: bool,
 ) -> String {

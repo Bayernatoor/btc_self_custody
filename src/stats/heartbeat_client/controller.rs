@@ -22,7 +22,9 @@ use super::{
     InitialSearchParam, PendingBlockBanner, PinnedTxStatus, PinnedTxView,
     RawTxDetailResponse,
 };
-use crate::stats::block_projection::NextBlockProjection;
+use crate::stats::block_projection::{
+    NextBlockHudSummary, NextBlockProjection,
+};
 use crate::stats::heartbeat_sync::{
     ApplyEffect, ApplyOutcome, FeeBandSummary, HeartbeatDelta, HeartbeatMirror,
     HeartbeatSnapshot, QueuePosition, XRaySummary,
@@ -45,7 +47,7 @@ pub struct HeartbeatClientSignals {
     pub set_history_mode: WriteSignal<Option<HistoryModeInfo>>,
     pub set_fee_bands: WriteSignal<FeeBandSummary>,
     pub set_xray_summary: WriteSignal<XRaySummary>,
-    pub set_next_block: WriteSignal<Option<NextBlockProjection>>,
+    pub set_next_block: WriteSignal<Option<NextBlockHudSummary>>,
     pub set_spotlight_match_count: WriteSignal<Option<u64>>,
     pub set_arrival_rate: WriteSignal<Option<f64>>,
 }
@@ -890,7 +892,10 @@ impl HeartbeatClient {
             st.last_fee_bands = fee_bands;
             st.last_xray_summary = xray_summary;
             st.last_bands_refresh_ms = now_ms;
-            let next_block = st.mirror.next_block_projection().cloned();
+            let next_block = st
+                .mirror
+                .next_block_projection()
+                .map(NextBlockProjection::to_hud_summary);
             let spotlight_match = if st.spotlight_band_mask != 0
                 || st.spotlight_xray != 0
                 || st.spotlight_block_mask != 0
@@ -964,6 +969,11 @@ impl HeartbeatClient {
             self.advance_header_block(height, ts);
         }
 
+        // Open EventSource immediately once (epoch, seq) are committed to the
+        // mirror so the SSE HTTP handshake overlaps with the synchronous canvas
+        // snapshot install (JS callbacks cannot run until install returns).
+        self.open_event_source(&epoch, seq, mount_gen, cycle_gen);
+
         if let Some(raw_js) = raw_snapshot_js {
             js_bridge::hb_v2_install_snapshot_js(&raw_js, is_resync);
         } else if let Some(json) = snapshot_json.as_deref() {
@@ -981,8 +991,6 @@ impl HeartbeatClient {
                 }
             }
         }
-
-        self.open_event_source(&epoch, seq, mount_gen, cycle_gen);
     }
 
     fn open_event_source(
@@ -1135,7 +1143,7 @@ impl HeartbeatClient {
             queue_update: Option<Option<QueuePosition>>,
             fee_bands_update: Option<FeeBandSummary>,
             xray_update: Option<XRaySummary>,
-            next_block_update: Option<NextBlockProjection>,
+            next_block_update: Option<NextBlockHudSummary>,
             spotlight_match_update: Option<Option<u64>>,
         }
 
@@ -1226,7 +1234,7 @@ impl HeartbeatClient {
                     };
                     let next_block_update = match &eff {
                         ApplyEffect::NextBlockUpdated { projection } => {
-                            Some((**projection).clone())
+                            Some(projection.to_hud_summary())
                         }
                         _ => None,
                     };
@@ -1748,6 +1756,18 @@ pub fn prefetch_heartbeat_snapshot() {
     let Some(win) = web_sys::window() else {
         return;
     };
+    // Kick off route-scoped `/js/heartbeat.js` module load in parallel with
+    // snapshot prefetch during SPA navigations onto `/observatory/heartbeat`.
+    if let Ok(ensure_fn) =
+        js_sys::Reflect::get(&win, &JsValue::from_str("__hbEnsureLoaded"))
+    {
+        if let Ok(f) = ensure_fn.dyn_into::<js_sys::Function>() {
+            if let Ok(p) = f.call0(&win) {
+                let noop = Closure::once_into_js(|_: JsValue| {});
+                let _ = p.unchecked_ref::<JsPromise>().catch_js(&noop);
+            }
+        }
+    }
     let key = JsValue::from_str("__hbEarlySnapshot");
     if let Ok(existing) = js_sys::Reflect::get(&win, &key) {
         if !existing.is_undefined() && !existing.is_null() {
@@ -1758,9 +1778,29 @@ pub fn prefetch_heartbeat_snapshot() {
             if (js_sys::Date::now() - ts) < 15_000.0 {
                 return;
             }
+            if let Ok(abort_fn) =
+                js_sys::Reflect::get(&existing, &JsValue::from_str("abort"))
+            {
+                if let Ok(f) = abort_fn.dyn_into::<js_sys::Function>() {
+                    let _ = f.call0(&existing);
+                }
+            }
         }
     }
-    let promise = win.fetch_with_str("/api/stats/heartbeat/snapshot");
+    let (promise, abort_ctrl) = match AbortController::new() {
+        Ok(ctrl) => {
+            let init = RequestInit::new();
+            init.set_signal(Some(&ctrl.signal()));
+            (
+                win.fetch_with_str_and_init(
+                    "/api/stats/heartbeat/snapshot",
+                    &init,
+                ),
+                Some(ctrl),
+            )
+        }
+        Err(_) => (win.fetch_with_str("/api/stats/heartbeat/snapshot"), None),
+    };
     // Attach a side-branch no-op catch handler so offline/unconsumed
     // prefetch rejections never emit `unhandledrejection`, while preserving
     // the original `promise` for `attach_response_promise` to observe errors.
@@ -1773,6 +1813,13 @@ pub fn prefetch_heartbeat_snapshot() {
         &JsValue::from_f64(js_sys::Date::now()),
     );
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("promise"), &promise);
+    if let Some(ctrl) = abort_ctrl {
+        let abort_cb = Closure::once_into_js(move || {
+            ctrl.abort();
+        });
+        let _ =
+            js_sys::Reflect::set(&obj, &JsValue::from_str("abort"), &abort_cb);
+    }
     let _ = js_sys::Reflect::set(&win, &key, &obj);
 }
 
@@ -1789,6 +1836,13 @@ fn take_early_snapshot_promise() -> Option<js_sys::Promise> {
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
     if (js_sys::Date::now() - ts) > 15_000.0 {
+        if let Ok(abort_fn) =
+            js_sys::Reflect::get(&existing, &JsValue::from_str("abort"))
+        {
+            if let Ok(f) = abort_fn.dyn_into::<js_sys::Function>() {
+                let _ = f.call0(&existing);
+            }
+        }
         return None;
     }
     js_sys::Reflect::get(&existing, &JsValue::from_str("promise"))

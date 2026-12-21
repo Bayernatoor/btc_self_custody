@@ -51,9 +51,14 @@ window.initHeartbeat = function(canvasId) {
     var rect = (container || canvas).getBoundingClientRect();
     // Preserve native 3x pixel sharpness on compact mobile screens (e.g. 390px
     // phones stay <= 1,170px wide at 3x), while capping wide desktop canvases at 2x
-    // to keep GPU fill-rate fast on 4K displays.
+    // and bounding total GPU backing-store pixels (<= 8 MP desktop / 4 MP mobile).
     var maxDpr = rect.width <= 640 ? 3 : 2;
+    var maxBackingPx = rect.width <= 640 ? 4000000 : 8000000;
     var dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    var cssArea = Math.max(1, rect.width * rect.height);
+    if (cssArea * dpr * dpr > maxBackingPx) {
+        dpr = Math.max(1, Math.sqrt(maxBackingPx / cssArea));
+    }
 
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
@@ -276,7 +281,12 @@ window.initHeartbeat = function(canvasId) {
             var r = (container || canvas).getBoundingClientRect();
             if (r.width <= 0 || r.height <= 0) return;
             var maxCurDpr = r.width <= 640 ? 3 : 2;
+            var maxCurPx = r.width <= 640 ? 4000000 : 8000000;
             var curDpr = Math.min(window.devicePixelRatio || 1, maxCurDpr);
+            var curArea = Math.max(1, r.width * r.height);
+            if (curArea * curDpr * curDpr > maxCurPx) {
+                curDpr = Math.max(1, Math.sqrt(maxCurPx / curArea));
+            }
             var prevW = s.width;
             canvas.width = Math.max(1, Math.round(r.width * curDpr));
             canvas.height = Math.max(1, Math.round(r.height * curDpr));
@@ -449,6 +459,8 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
                 continue;
             }
             closingSeg._hasAbsorbing = true;
+            if (!closingSeg._absorbingList) closingSeg._absorbingList = [];
+            closingSeg._absorbingList.push(blp);
             if (!_hb._absorbingSegs) _hb._absorbingSegs = new Set();
             _hb._absorbingSegs.add(closingSeg);
             blp.fadeStart = absorbNow;
@@ -600,6 +612,17 @@ window.pushHeartbeatBlocks = function(json, replay) {
     try {
         var blocks = JSON.parse(json);
         if (!Array.isArray(blocks)) return;
+        // When the live snapshot arrived before the 144-block SQLite history
+        // fetch, prepend the older blocks seamlessly leftward without disturbing
+        // the live flatline, bricks, virtualX, or camera viewOffset.
+        if (isReplay && _hb.timeline && _hb.timeline.length > 0) {
+            var curBounds = getTimelineBlockBounds(_hb.timeline);
+            var minH = curBounds.minIdx >= 0 ? curBounds.minH : Infinity;
+            if (blocks.some(function(blk) { return blk && typeof blk.height === 'number' && blk.height < minH; })) {
+                prependHistoricalBlocks(_hb, blocks);
+            }
+            return;
+        }
         for (var i = 0; i < blocks.length; i++) {
             var b = blocks[i];
 
@@ -746,6 +769,8 @@ window.pushHeartbeatBlocks = function(json, replay) {
                                 if (_hb._pinnedBlip === rblp) _hb._pinnedBlip = null;
                             } else {
                                 rfSeg._hasAbsorbing = true;
+                                if (!rfSeg._absorbingList) rfSeg._absorbingList = [];
+                                rfSeg._absorbingList.push(rblp);
                                 rblp.fadeStart = postAbsorbNow;
                                 rblp._confirmedHeight = b.height;
                                 rblp.absorbTargetX = absorbX;
@@ -1259,7 +1284,9 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
         ensureSegMaps(curSeg);
         var isDrainAll = drainAll === true;
         var chunkStartMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        var budgetMs = (s.width && s.width < 640) ? 5 : 10;
+        var baseBudget = (s.width && s.width < 640) ? 5 : 10;
+        var lastDrawMs = (typeof s._lastDrawMs === 'number' && isFinite(s._lastDrawMs)) ? s._lastDrawMs : 0;
+        var budgetMs = Math.max(2, Math.min(baseBudget, 14 - lastDrawMs));
         var end = isDrainAll ? plannedCarry.length : Math.min(i + CARRY_CHUNK, plannedCarry.length);
         var span = Math.max(1, usableSpan);
         var startGridX = Math.ceil(curSeg.x_start / 5) * 5;

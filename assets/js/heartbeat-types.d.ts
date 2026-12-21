@@ -93,9 +93,22 @@ interface ColumnSpotlightCache {
     runs: any[];
 }
 
+interface ColumnTransitionCache {
+    summary: ColumnLodSummary;
+    curEpoch: number;
+    prevEpoch: number;
+    olderEpoch: number;
+    bandMask: number;
+    xrayMask: number;
+    blockMask: number;
+    anyMatch: boolean;
+    runs: any[];
+}
+
 type ColumnBlipList = Blip[] & {
     _lod?: ColumnLodSummary | null;
     _spotCache?: ColumnSpotlightCache | null;
+    _transCache?: ColumnTransitionCache | null;
 };
 
 interface FlatlineSegment {
@@ -112,6 +125,7 @@ interface FlatlineSegment {
     _sortedByX?: boolean;
     _compressed?: boolean;
     _hasAbsorbing?: boolean;
+    _absorbingList?: Blip[] | null;
     _maxColHeight?: number;
     _nextCullAt?: number;
     _pendingForHash?: string | null;
@@ -413,6 +427,7 @@ interface HeartbeatState {
     rafId: number | null;
     lastFrameTime: number;
     _lastRawFrameDt?: number;
+    _lastDrawMs?: number;
     _loadFadeStart: number;
     _smoothedLiveRate?: number;
     _liveHeadFrac?: number | null;
@@ -566,6 +581,9 @@ interface Window {
     webkitAudioContext?: typeof AudioContext;
 
     // Core canvas lifecycle & bridges
+    __hbEnsureLoaded?: () => Promise<any>;
+    __hbModulePromise?: Promise<any> | null;
+    __hbEarlySnapshot?: { promise: Promise<string | null>; ts: number; abort?: () => void } | null;
     initHeartbeat?: (canvasId: string) => void;
     destroyHeartbeat?: () => void;
     pushHeartbeatBlocks?: (blocksJson: string, isReplay?: boolean) => void;

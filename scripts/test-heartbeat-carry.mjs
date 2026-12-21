@@ -105,6 +105,7 @@ const blips = await import(modUrl('heartbeat-blips.js'));
 const interaction = await import(modUrl('heartbeat-interaction.js'));
 const sse = await import(modUrl('heartbeat-sse.js'));
 const placement = await import(modUrl('heartbeat-placement.js'));
+const lod = await import(modUrl('heartbeat-lod.js'));
 const render = await import(modUrl('heartbeat-render.js'));
 const vitals = await import(modUrl('heartbeat-vitals.js'));
 const hbMain = await import(modUrl('heartbeat.js'));
@@ -2841,8 +2842,9 @@ runScenario('29. Post-block reveal return prevents 1-3 column skyscraper + 120k 
     assert(maxPostColH <= 160,
         `29a: post-block columns must stay bounded (<=160px), got skyscraper=${maxPostColH}px across ${liveSeg._colBlips.size} cols`);
 
-    // 29b. Desktop stays on individual falling bricks at 75k txs (no mid-reveal LOD switch),
-    // while mobile (<640px) engages LOD above 45k, and LOD entering columns drop from above.
+    // 29b. Desktop stays on individual falling bricks at 25k txs (< 30k threshold)
+    // and engages far-zoom LOD above 30k, while mobile (<640px) engages LOD at 25k
+    // (> 20k threshold), and LOD entering columns drop from above.
     const sLod = resetState({ virtualX: 500, width: 1440, height: 600, zoom: 0.05, viewOffset: 0 });
     const lodSeg = sLod.timeline[0];
     lodSeg.x_start = 0;
@@ -2851,7 +2853,7 @@ runScenario('29. Post-block reveal return prevents 1-3 column skyscraper + 120k 
         100, 100, 0, nowSec - 0.15, true,
     );
     sse.registerBlipInSeg(lodSeg, sampleB);
-    lodSeg._loadFillCount = 75000;
+    lodSeg._loadFillCount = 25000;
 
     const makeRectSpy = () => {
         const rects = [];
@@ -2872,18 +2874,27 @@ runScenario('29. Post-block reveal return prevents 1-3 column skyscraper + 120k 
         };
     };
 
-    // Desktop (1440px) at 75k: uses individual brick batcher (NOT col._lod)
+    // Desktop (1440px) at 25k (< 30k): uses individual brick batcher (NOT col._lod)
     const desktopSpy = makeRectSpy();
     render.drawFlatlineSegment(desktopSpy, lodSeg, 500, -5000, 5000, 300, '#00e676', true, nowSec, 60, false);
     assert(!lodSeg._colBlips.get(100)._lod,
-        '29b: desktop (1440px) at 75k must stay on individual bricks (col._lod not built)');
+        '29b: desktop (1440px) at 25k must stay on individual bricks (col._lod not built)');
 
-    // Mobile (390px) at 75k: engages LOD safety valve (>45k)
+    // Mobile (390px) at 25k (> 20k): engages LOD safety valve
     sLod.width = 390;
     const mobileSpy = makeRectSpy();
     render.drawFlatlineSegment(mobileSpy, lodSeg, 500, -5000, 5000, 300, '#00e676', true, nowSec, 60, false);
     assert(!!lodSeg._colBlips.get(100)._lod,
-        '29b: mobile (390px) at 75k must engage LOD safety valve');
+        '29b: mobile (390px) at 25k must engage LOD safety valve');
+
+    // Desktop (1440px) at 35k (> 30k) at sub-pixel zoom (0.05x): engages LOD safety valve
+    lodSeg._colBlips.get(100)._lod = null;
+    sLod.width = 1440;
+    lodSeg._loadFillCount = 35000;
+    const desktopLodSpy = makeRectSpy();
+    render.drawFlatlineSegment(desktopLodSpy, lodSeg, 500, -5000, 5000, 300, '#00e676', true, nowSec, 60, false);
+    assert(!!lodSeg._colBlips.get(100)._lod,
+        '29b: desktop (1440px) at 35k sub-pixel zoom must engage LOD safety valve');
 
     // Entering LOD column drops DOWN from above (y_entering < y_settled), never grows up from baseline
     const enterSpy = makeRectSpy();
@@ -6629,6 +6640,182 @@ runScenario('51. Pinned brick retains multi-block hue at batched & close zoom; L
 
     s._pinnedTxid = null; s._pinnedBlip = null;
     window.hbV2SetSpotlightFilter(0, 0, 0);
+});
+
+// ── Scenario 52: Wave 2 perf & UX parity (LOD thresholds, prepend replay, metadata-unchanged cache, transition cache, B1-blocked tooltip, _absorbingList) ──
+runScenario('52. Wave 2: LOD thresholds, post-snapshot block replay prepend, metadata cache preservation, LOD transition cache, B1-blocked tooltip, _absorbingList', () => {
+    const t0 = 1797880000;
+
+    // 52a: Realigned far-zoom LOD thresholds (30k desktop / 20k mobile)
+    assert(lod.LOD_MIN_BLIPS_DESKTOP === 30000,
+        `52a: expected LOD_MIN_BLIPS_DESKTOP=30000, got ${lod.LOD_MIN_BLIPS_DESKTOP}`);
+    assert(lod.LOD_MIN_BLIPS_MOBILE === 20000,
+        `52a: expected LOD_MIN_BLIPS_MOBILE=20000, got ${lod.LOD_MIN_BLIPS_MOBILE}`);
+
+    // 52b: pushHeartbeatBlocks(json, true) prepends cleanly when snapshot already populated timeline
+    {
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600, autoFollow: true, _revealEnabled: false });
+        const snapTx = txid(52001);
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: [[snapTx, t0 - 10, 400, 200, 50000, 0, '', 1]],
+            recent_blocks: [{
+                height: 981100, hash: 'aa'.repeat(32), timestamp: t0 - 60,
+                tx_count: 1500, total_fees: 2000000, size: 1000000, weight: 3800000,
+            }],
+            pending_blocks: [], recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        const liveSegBefore = s.timeline[s.timeline.length - 1];
+        assert(liveSegBefore.type === 'flatline' && liveSegBefore._blipsByTxid.has(snapTx),
+            '52b: snapshot must populate live flatline before replay blocks arrive');
+        const replayBlocks = [
+            { height: 981098, hash: 'a8'.repeat(32), timestamp: t0 - 1260, tx_count: 1200, total_fees: 1000000, size: 900000, weight: 3500000 },
+            { height: 981099, hash: 'a9'.repeat(32), timestamp: t0 - 660, tx_count: 1300, total_fees: 1100000, size: 950000, weight: 3600000 },
+            { height: 981100, hash: 'aa'.repeat(32), timestamp: t0 - 60, tx_count: 1500, total_fees: 2000000, size: 1000000, weight: 3800000 },
+        ];
+        window.pushHeartbeatBlocks(JSON.stringify(replayBlocks), true);
+        const heights = s.timeline.filter((seg) => seg.type === 'block').map((seg) => seg.height);
+        assert(heights.includes(981098) && heights.includes(981099) && heights.includes(981100),
+            `52b: replay prepend must keep 981098..981100, got ${JSON.stringify(heights)}`);
+        assert(heights.filter((h) => h === 981100).length === 1,
+            `52b: replay prepend must deduplicate existing #981100, got ${JSON.stringify(heights)}`);
+        const liveSegAfter = s.timeline[s.timeline.length - 1];
+        assert(liveSegAfter.type === 'flatline' && liveSegAfter._blipsByTxid.has(snapTx),
+            '52b: replay prepend must preserve existing live flatline brick');
+    }
+
+    // 52c: updateBlipMetadataDetailed preserves col._lod on unchanged resyncs
+    {
+        const s = resetState({ zoom: 1.0, width: 1200, height: 600, autoFollow: false });
+        const seg = s.timeline[0];
+        const id1 = txid(52101);
+        const b1 = sse.buildBlip({ txid: id1, fee: 400, vsize: 200, value: 50000, first_seen: t0 - 20, flags: 0 }, 50, 50, 0, t0 - 20, false);
+        sse.registerBlipInSeg(seg, b1);
+        const col = seg._colBlips.get(50);
+        col._lod = { h: b1.brickH, runs: [] }; // sentinel summary
+
+        const same = placement.updateBlipMetadataDetailed(b1, { fee: 400, vsize: 200, value: 50000, flags: 0 });
+        assert(same === 0, `52c: identical tx metadata must return 0, got ${same}`);
+
+        // In-place resync with identical tx must preserve col._lod sentinel
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: [[id1, t0 - 20, 400, 200, 50000, 0, '', 0]],
+            recent_blocks: [], pending_blocks: [], recent_confirmations: [],
+            coverage: { status: 'complete' },
+        }), true);
+        assert(col._lod && col._lod.h === b1.brickH,
+            '52c: in-place resync with unchanged tx must NOT invalidate col._lod');
+
+        const feeChanged = placement.updateBlipMetadataDetailed(b1, { fee: 2000, vsize: 200, value: 50000, flags: 0 });
+        assert(feeChanged === 1, `52c: fee-only change must return 1, got ${feeChanged}`);
+
+        const sizeChanged = placement.updateBlipMetadataDetailed(b1, { fee: 2000, vsize: 4000, value: 50000, flags: 0 });
+        assert(sizeChanged === 2, `52c: vsize change altering brickH must return 2, got ${sizeChanged}`);
+    }
+
+    // 52d: LOD transition cache (`col._transCache`) reuses runs across frames AND frame 2 still flushes transition pools
+    {
+        const s = resetState({ zoom: 0.1, width: 1200, height: 600, viewOffset: 0, virtualX: 300 });
+        const seg = s.timeline[0];
+        const idPromo = txid(52201);
+        const bPromo = sse.buildBlip({ txid: idPromo, fee: 800, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 100, 100, 0, t0 - 20, false);
+        sse.registerBlipInSeg(seg, bPromo);
+
+        // Epoch 1: cutoff = 10 sat/vB -> bPromo (8 sat/vB) is NOT in +1
+        projection.installNextBlockProjection(s, {
+            generation: 1, computed_at: t0, package_aware: true, is_full_block: true,
+            cutoff_fee: 1000, cutoff_vsize: 100, cutoff_contested: false,
+            projected_tx_count: 10, projected_vbytes: 2000, projected_weight: 8000, projected_total_fees: 20000,
+            included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [], excluded_tail_exceptions: [],
+            upcoming_blocks: [],
+        }, { animate: false, nowSec: t0 });
+        // Activate Next-Block spotlight BEFORE Epoch 2 arrives so the 1.27s fade transition is recorded
+        window.hbV2SetSpotlightFilter(0, 0, 0b0001);
+        // Epoch 2: cutoff drops to 5 sat/vB -> bPromo promotes into +1 with animated 1.27s transition
+        projection.installNextBlockProjection(s, {
+            generation: 2, computed_at: t0 + 1, package_aware: true, is_full_block: true,
+            cutoff_fee: 500, cutoff_vsize: 100, cutoff_contested: false,
+            projected_tx_count: 10, projected_vbytes: 2000, projected_weight: 8000, projected_total_fees: 10000,
+            included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [], excluded_tail_exceptions: [],
+            upcoming_blocks: [],
+        }, { animate: true, nowSec: t0 + 1 });
+
+        const makeCtx = () => {
+            const fills = [];
+            let fs = '';
+            let rects = [];
+            const ctx = {
+                get fillStyle() { return fs; }, set fillStyle(v) { fs = String(v); },
+                strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '',
+                beginPath() { rects = []; },
+                rect(x, y, w, h) { rects.push({ x, y, w, h }); },
+                fill() { fills.push({ style: fs, rects: rects.slice() }); },
+                fillRect(x, y, w, h) { fills.push({ style: fs, rects: [{ x, y, w, h }] }); },
+                stroke() {}, strokeRect() {}, save() {}, restore() {},
+            };
+            return { ctx, fills };
+        };
+
+        const f1 = makeCtx();
+        render.drawFlatlineBlipsLOD(f1.ctx, seg, 0, 300, 300, 0.1, t0 + 1.4);
+        const col = seg._colBlips.get(100);
+        const firstCache = col._transCache;
+        assert(firstCache && firstCache.runs.length >= 4, '52d: frame 1 must populate col._transCache');
+        assert(f1.fills.length > 0, '52d: frame 1 must draw transitioning column');
+
+        const f2 = makeCtx();
+        render.drawFlatlineBlipsLOD(f2.ctx, seg, 0, 300, 300, 0.1, t0 + 1.6);
+        assert(col._transCache === firstCache, '52d: frame 2 must reuse cached col._transCache object');
+        assert(f2.fills.length > 0, '52d: frame 2 cache hit must still activate and flush transition pools!');
+        window.hbV2SetSpotlightFilter(0, 0, 0);
+    }
+
+    // 52e: Tooltip shows Block-1 parent-blocked context when tx clears in Block +2
+    {
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600 });
+        const idBlocked = txid(52301);
+        const bBlocked = sse.buildBlip({ txid: idBlocked, fee: 1500, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 50, 50, 0, t0 - 20, false);
+        projection.installNextBlockProjection(s, {
+            generation: 1, computed_at: t0, package_aware: true, is_full_block: true,
+            cutoff_fee: 1000, cutoff_vsize: 100, cutoff_contested: false,
+            projected_tx_count: 10, projected_vbytes: 2000, projected_weight: 8000, projected_total_fees: 20000,
+            included_exceptions: [], included_tail_exceptions: [],
+            excluded_exceptions: [idBlocked.slice(-16)],
+            excluded_tail_exceptions: [],
+            upcoming_blocks: [
+                { block_offset: 2, is_full_block: true, cutoff_fee: 500, cutoff_vsize: 100, cutoff_contested: false, tx_count: 10, vbytes: 2000, weight: 8000, total_fees: 10000, median_fee_rate_x100: 600, cpfp_rescued_count: 0, included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [] },
+            ],
+        }, { animate: false, nowSec: t0 });
+        const line = projection.formatNextBlockTooltipLine(bBlocked, projection.getNextBlockProjection(s));
+        assert(line && line.text.includes('In ~2 blocks') && line.text.includes('Blocked from +1 by parent'),
+            `52e: expected Block +2 parent-blocked tooltip, got ${JSON.stringify(line)}`);
+    }
+
+    // 52f: _absorbingList keeps batched column iteration active while still drawing absorbing particles
+    {
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600, viewOffset: 0, virtualX: 300 });
+        const seg = s.timeline[0];
+        const bSteady = sse.buildBlip({ txid: txid(52401), fee: 500, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 80, 80, 0, t0 - 20, false);
+        const bAbs = sse.buildBlip({ txid: txid(52402), fee: 500, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 120, 120, 0, t0 - 20, false);
+        bAbs.fadeStart = t0;
+        bAbs.absorbOriginX = 120;
+        bAbs.absorbTargetX = 200;
+        bAbs.particles = [{ offsetX: 0, offsetY: 5, speed: 1, arcHeight: 10, delay: 0, size: 2 }];
+        sse.registerBlipInSeg(seg, bSteady);
+        sse.registerBlipInSeg(seg, bAbs);
+        seg._hasAbsorbing = true;
+        seg._absorbingList = [bAbs];
+
+        let fillCount = 0;
+        const ctx = {
+            fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '',
+            beginPath() {}, moveTo() {}, lineTo() {}, rect() {}, fill() { fillCount++; }, fillRect() { fillCount++; },
+            stroke() {}, strokeRect() {}, save() {}, restore() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+        };
+        render.drawFlatlineSegment(ctx, seg, 300, 0, 300, 300, '#2dd4bf', true, t0 + 0.5, 60, true);
+        assert(fillCount >= 2, `52f: expected both steady brick and absorbing particle fills, got ${fillCount}`);
+    }
 });
 
 if (failures.length > 0) {

@@ -94,11 +94,13 @@ pub(super) fn render_pinned_tx_drawer(
         set_search_feedback,
     );
 
+    let pinned_open = Memo::new(move |_| pinned_tx.with(|opt| opt.is_some()));
+
     view! {
                     // Floating bottom-docked Pinned Transaction Detail Drawer (visible in fullscreen too).
                     // Anchored with dedicated bottom clearance (`bottom-10 sm:bottom-12`) so users can still
                     // grab and swipe/scroll along the bottom edge of the timeline canvas unobstructed.
-                    <Show when=move || pinned_tx.get().is_some()>
+                    <Show when=move || pinned_open.get()>
                         {
                             move || {
                                 let Some(tx) = pinned_tx.get() else {
