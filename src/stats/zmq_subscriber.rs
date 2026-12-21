@@ -1084,34 +1084,41 @@ async fn finalize_rawtx(
     });
 
     // Only touch SQLite for tip height / rolling 144-block fee baseline when
-    // the tx actually needs it (avoids DB reads on 99.9% of ZMQ txs).
-    // Track `known_tip: Option<u64>` separately from the Taproot-era fallback
-    // so prevout origin-height subtraction never uses a stale hardcoded height.
+    // the tx actually needs it, and reuse the per-tip `fee_baseline_cache`
+    // (`OnNewBlock` invalidated) so `>= 50 sat/vB` fee spikes never run a
+    // SQLite rolling-median query on every arriving transaction.
     let (baseline_sat_vb, known_tip) =
         if is_fee_candidate || needs_prevout_lookup {
-            let db = state.db.clone();
-            tokio::task::spawn_blocking(move || {
-                let Ok(conn) = db.get() else {
-                    return (5.0, None);
-                };
-                let tip = db::max_height(&conn).ok().flatten();
-                let med = if is_fee_candidate {
+            if let Some(cached) = state.fee_baseline_cache.get(&()) {
+                cached
+            } else {
+                let db = state.db.clone();
+                let computed = tokio::task::spawn_blocking(move || {
+                    let Ok(conn) = db.get() else {
+                        return None;
+                    };
+                    let tip = db::max_height(&conn).ok().flatten();
                     let h = tip
                         .unwrap_or(TAPROOT_ACTIVATION_HEIGHT + 200_000)
                         .saturating_add(1);
-                    db::query_rolling_median_fee_rate(
+                    let med = db::query_rolling_median_fee_rate(
                         &conn,
                         h,
                         super::notable_ingest::FEE_BASELINE_WINDOW_BLOCKS,
                     )
-                    .unwrap_or(5.0)
+                    .unwrap_or(5.0);
+                    Some((med, tip))
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(pair) = computed {
+                    state.fee_baseline_cache.insert((), pair);
+                    pair
                 } else {
-                    5.0
-                };
-                (med, tip)
-            })
-            .await
-            .unwrap_or((5.0, None))
+                    (5.0, None)
+                }
+            }
         } else {
             (5.0, None)
         };

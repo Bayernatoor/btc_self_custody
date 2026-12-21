@@ -812,6 +812,7 @@ export function shiftSegmentBlips(seg, deltaX) {
     seg._blipsByTxid = new Map();
     seg._maxColHeight = 0;
     seg._sortedByX = false;
+    seg._colVersion = (seg._colVersion || 0) + 1;
     for (var i = 0; i < seg.blips.length; i++) {
         var b = seg.blips[i];
         if (!b || b._removed) continue;
@@ -982,6 +983,7 @@ export function registerBlipInSeg(seg, blip) {
     }
     col.push(blip);
     col._lod = null;
+    seg._colVersion = (seg._colVersion || 0) + 1;
     var colH = (blip.stackY || 0) + (blip.brickH || 0);
     seg._colHeights[gx] = colH;
     if (colH > (seg._maxColHeight || 0)) {
@@ -1014,6 +1016,7 @@ export function removeBlipFromArray(seg, blip) {
         }
     }
     blip._segIdx = -1;
+    seg._colVersion = (seg._colVersion || 0) + 1;
 }
 
 // Recompute vertical stackY and height ONLY for affected gridX columns, preserving
@@ -1061,6 +1064,7 @@ export function restackColumns(liveSeg, dirtyGridXs) {
         }
         liveSeg._maxColHeight = nextMax;
     }
+    liveSeg._colVersion = (liveSeg._colVersion || 0) + 1;
 }
 
 // Monotonic per-tab counter stamping brick arrival order so post-block carries
@@ -1120,7 +1124,21 @@ export function buildBlip(tx, x, gridX, stackY, dropTimestamp, isDrop, orderSeqO
         valueUsd: tx.value_usd || 0,
         opReturnText: tx.op_return_text || '',
         inputCount: tx.input_count || 0,
-        outputCount: tx.output_count || 0
+        outputCount: tx.output_count || 0,
+        _nbKey: '',
+        _nbKeyTxid: '',
+        _nbH1: -2,
+        _nbH2: -2,
+        _projTxid: '',
+        _projFee: null,
+        _projVsize: null,
+        _projPend: false,
+        _projEpoch: 0,
+        _projPack: 0,
+        _projPrevEpoch: 0,
+        _projPrevPack: 0,
+        _projOlderEpoch: 0,
+        _projOlderPack: 0
     };
 }
 
@@ -1215,15 +1233,14 @@ export function findInFlightBlip(_hb, txid) {
     return null;
 }
 
-// Clear the removal tombstone set once no chunked fill, carry, reveal, or hidden
-// buffer can still resurrect a removed txid. Live _pendingAdds and _txBatchQueue
-// are purged synchronously on every removal, so they must not pin _removedTxids
-// forever under sustained >8 tx/s traffic.
+// Clear the removal tombstone set once no chunked fill, carry, reveal, or staged
+// snapshot can still resurrect a removed txid. Live _pendingAdds, _txBatchQueue,
+// and _hiddenTxMap are purged synchronously on every removal, so they must not
+// pin _removedTxids overnight while the tab is hidden (~30-50 MB/night).
 export function maybeClearRemovedTxids(_hb, minSize) {
     if (!_hb || !_hb._removedTxids || _hb._removedTxids.size === 0) return;
     if (minSize && _hb._removedTxids.size <= minSize) return;
-    if (_hb._historyRaf || _hb._carryRaf || _hb._reveal || _hb._pendingReveal) return;
-    if (_hb._hiddenTxMap && _hb._hiddenTxMap.size > 0) return;
+    if (_hb._historyRaf || _hb._carryRaf || _hb._reveal || _hb._pendingReveal || _hb._pendingSnapshot) return;
     _hb._removedTxids.clear();
 }
 

@@ -1598,18 +1598,48 @@ impl BitcoinRpc {
     /// Not invalidated (and why):
     /// - `smart_fee`: smoothed across many blocks, one-block staleness invisible.
     /// - `network_hashps`: long moving average, same reasoning.
-    /// - `mempool_info`: drops confirmed txs naturally; TTL short enough that
-    ///   one block of staleness isn't worth the invalidation bookkeeping.
     /// - `block_data_cache`: keyed by hash, not height. Historical block data
     ///   for hashes that still exist is still valid. Reorged hashes are
     ///   explicitly invalidated via `invalidate_block_caches` when the reorg
     ///   detector catches them in `ingest::verify_recent_blocks`.
+    ///
+    /// Also invalidates `mempool_info_cache` so the Heartbeat HUD and
+    /// Temperature tile reflect the post-block mempool drop immediately once
+    /// the next poll lands instead of lagging up to `MEMPOOL_INFO_TTL` (13s).
     pub fn invalidate_tip_caches(&self, new_tip_height: u64) {
         self.blockchain_info_cache.invalidate();
+        self.mempool_info_cache.invalidate();
         let low = new_tip_height.saturating_sub(REORG_DETECTION_DEPTH);
         for h in low..=new_tip_height {
             self.block_hash_cache.remove(&h);
         }
+    }
+
+    /// Proactively warm already-populated `getblockchaininfo` and
+    /// `getmempoolinfo` slots after [`Self::invalidate_tip_caches`] so the
+    /// immediate post-block `/api/stats/live` poll receives fresh post-block
+    /// counts instead of an SWR-stale pre-block reading. Skips cold slots so
+    /// tests and idle nodes issue zero extra RPCs.
+    pub fn warm_tip_caches_async(&self) {
+        let warm_chain =
+            self.blockchain_info_cache.stats().age_seconds.is_some();
+        let warm_mempool =
+            self.mempool_info_cache.stats().age_seconds.is_some();
+        if !warm_chain && !warm_mempool {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let rpc = self.clone();
+        handle.spawn(async move {
+            if warm_chain {
+                let _ = rpc.get_blockchain_info().await;
+            }
+            if warm_mempool {
+                let _ = rpc.get_mempool_info().await;
+            }
+        });
     }
 
     /// Drop cached entries for a block that's been reorged away. Called from

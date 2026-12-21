@@ -8,7 +8,7 @@ use wasm_bindgen::prelude::*;
 
 use super::js_interop::show_block_detail_js;
 use crate::routes::observatory::package_inspector::ObservatoryPackageModal;
-use crate::stats::block_projection::NextBlockStatus;
+use crate::stats::block_projection::{BlockProjectionTier, NextBlockStatus};
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::HeartbeatClient;
 use crate::stats::heartbeat_client::{
@@ -39,7 +39,7 @@ pub(super) struct PinnedDrawerProps {
     pub spotlight_drawer_open: ReadSignal<bool>,
     pub spotlight_band_mask: ReadSignal<u16>,
     pub spotlight_xray: ReadSignal<u32>,
-    pub spotlight_next_block: ReadSignal<bool>,
+    pub spotlight_block_mask: ReadSignal<u8>,
     pub io_expanded: ReadSignal<bool>,
     pub set_io_expanded: WriteSignal<bool>,
     pub tx_panel_collapsed: ReadSignal<bool>,
@@ -71,7 +71,7 @@ pub(super) fn render_pinned_tx_drawer(
         spotlight_drawer_open,
         spotlight_band_mask,
         spotlight_xray,
-        spotlight_next_block,
+        spotlight_block_mask,
         io_expanded,
         set_io_expanded,
         tx_panel_collapsed,
@@ -244,7 +244,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 "mb-2.5 sm:mb-3"
                                             } else if spotlight_band_mask.get() != 0
                                                 || spotlight_xray.get() != 0
-                                                || spotlight_next_block.get()
+                                                || spotlight_block_mask.get() != 0
                                             {
                                                 "mb-2 md:mb-12"
                                             } else {
@@ -391,7 +391,10 @@ pub(super) fn render_pinned_tx_drawer(
                                                     Some(tpl) => {
                                                         let short = format!(
                                                             "#{}",
-                                                            &tpl.template_hash[..8.min(tpl.template_hash.len())]
+                                                            tpl.template_hash
+                                                                .chars()
+                                                                .take(8)
+                                                                .collect::<String>()
                                                         );
                                                         let href = format!(
                                                             "/observatory/lookout?template={}",
@@ -649,7 +652,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                             <div
                                                                 class="border-l-2 pl-2.5 py-0.5"
                                                                 style=move || format!("border-left-color: {}", q_view.get().2)
-                                                                data-tip="Estimated from my own node's live package-aware Block 1 template (3.992 MWU) and observed mempool queue.\nMiner policy or late higher-fee arrivals can still shift ordering."
+                                                                data-tip="Estimated from my own node's live package-aware 4-block template (3.992 MWU/block) and observed mempool queue.\nMiner policy or late higher-fee arrivals can still shift ordering."
                                                             >
                                                                 <div class="flex items-baseline justify-between gap-2">
                                                                     <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider shrink-0">"Queue (est.)"</span>
@@ -829,8 +832,8 @@ pub(super) fn render_pinned_tx_drawer(
 
                                                 // Column 3: Contextual Details (Package / RBF / OP_RETURN / Quick Flow Preview)
                                                 <div class="hb-pinned-col px-4 py-3.5 space-y-2.5 min-w-0">
-                                                    // 3a. Mempool Package & Lineage
-                                                    {deep_for_col3.as_ref().and_then(|d| d.lineage.clone()).map(|lin| {
+                                                    // 3a. Mempool Package & Lineage (unconfirmed only)
+                                                    {is_unconfirmed.then(|| deep_for_col3.as_ref().and_then(|d| d.lineage.clone())).flatten().map(|lin| {
                                                         let parents_list = lin.parents.clone();
                                                         let children_list = lin.children.clone();
                                                         let cpfp_boosted = lin.cpfp_boosted;
@@ -1543,6 +1546,159 @@ pub(super) fn format_queue_position(
             text
         }
     };
+
+    if let Some(tier) = q.projected_block {
+        match tier {
+            BlockProjectionTier::InBlock {
+                block: 1,
+                via_cpfp: true,
+            } => {
+                return (
+                    "Next Block (via CPFP)".to_string(),
+                    append_unenriched(
+                        "Pulled into projected Block 1 by a higher-fee child"
+                            .to_string(),
+                    ),
+                    "#9fd0b6",
+                );
+            }
+            BlockProjectionTier::InBlock {
+                block: 1,
+                via_cpfp: false,
+            } => {
+                let d = if q.txs_ahead == 0 || q.vbytes_ahead == 0 {
+                    "Top of mempool \u{00b7} inside projected Block 1"
+                        .to_string()
+                } else {
+                    format!("{base_detail} \u{00b7} inside projected Block 1")
+                };
+                return (
+                    "Likely Next Block".to_string(),
+                    append_unenriched(d),
+                    "#9fd0b6",
+                );
+            }
+            BlockProjectionTier::InBlock { block, via_cpfp } => {
+                let eta_mins = u32::from(block) * 10;
+                let ord = match block {
+                    2 => "2nd",
+                    3 => "3rd",
+                    _ => "4th",
+                };
+                let color = match block {
+                    2 => "#38bdf8",
+                    3 => "#a3e635",
+                    _ => "#9b82f3",
+                };
+                if via_cpfp {
+                    return (
+                        format!("In ~{block} blocks (via CPFP)"),
+                        append_unenriched(format!(
+                            "Pulled into the {ord} upcoming block (~{eta_mins}m) by a higher-fee child"
+                        )),
+                        color,
+                    );
+                }
+                if matches!(
+                    q.next_block_status,
+                    Some(NextBlockStatus::LaterBlock {
+                        blocked_by_parent: true
+                    })
+                ) {
+                    return (
+                        format!("In ~{block} blocks (~{eta_mins}m)"),
+                        append_unenriched(format!(
+                            "Held out of next block by a lower-fee parent \u{00b7} {ord} upcoming block"
+                        )),
+                        color,
+                    );
+                }
+                return (
+                    format!("In ~{block} blocks (~{eta_mins}m)"),
+                    append_unenriched(format!(
+                        "{base_detail} \u{00b7} {ord} upcoming block"
+                    )),
+                    color,
+                );
+            }
+            BlockProjectionTier::ContestedFloor {
+                block,
+                through_block,
+            } => {
+                let ord = match block {
+                    1 => "next-block",
+                    2 => "2nd-block",
+                    3 => "3rd-block",
+                    _ => "4th-block",
+                };
+                let (primary, detail) = if block == 1 && through_block <= 1 {
+                    (
+                        "Contested (Next Block)".to_string(),
+                        "Tied at the next-block fee floor \u{00b7} competes for remaining space"
+                            .to_string(),
+                    )
+                } else if through_block > block {
+                    (
+                        format!("Contested (~{block}\u{2013}{through_block} blocks)"),
+                        format!(
+                            "Tied at the {ord} fee floor \u{00b7} spans blocks {block} to {through_block}"
+                        ),
+                    )
+                } else {
+                    (
+                        format!("Contested (~{block} blocks)"),
+                        format!(
+                            "Tied at the {ord} fee floor \u{00b7} competes for remaining space"
+                        ),
+                    )
+                };
+                return (primary, append_unenriched(detail), "#e5b83b");
+            }
+            BlockProjectionTier::Later {
+                blocked_by_parent: true,
+            } => {
+                return (
+                    "Waiting on lower-fee parent".to_string(),
+                    append_unenriched(
+                        "Solo fee rate beats cutoff, but an unconfirmed ancestor holds it back"
+                            .to_string(),
+                    ),
+                    "#f7931a",
+                );
+            }
+            BlockProjectionTier::Later {
+                blocked_by_parent: false,
+            } => {
+                let horizon = q.projected_horizon.max(1);
+                let min_blocks = u64::from(horizon).saturating_add(1);
+                let blocks = q.est_blocks.max(min_blocks);
+                let primary = format!(
+                    "~{} blocks",
+                    crate::routes::observatory::helpers::format_number(blocks)
+                );
+                let color = if blocks <= 6 {
+                    "#a0c4de"
+                } else if blocks <= 24 {
+                    "#f7931a"
+                } else {
+                    "#cbd5e1"
+                };
+                let horizon_note = if horizon <= 1 {
+                    "outside projected next block".to_string()
+                } else {
+                    format!("beyond next {horizon} blocks")
+                };
+                return (
+                    primary,
+                    append_unenriched(format!(
+                        "{base_detail} \u{00b7} {horizon_note}"
+                    )),
+                    color,
+                );
+            }
+            BlockProjectionTier::Pending => {}
+        }
+    }
 
     if let Some(status) = q.next_block_status {
         match status {

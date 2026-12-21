@@ -219,6 +219,7 @@ fn update_pinned_from_mirror_tracks_full_tx_lifecycle_in_place() {
             unenriched_count: 0,
             next_block_status: None,
             projected_block: None,
+            projected_horizon: 0,
         })
     );
 
@@ -1009,4 +1010,80 @@ fn apply_deep_details_clears_transient_deep_error() {
     assert!(!pv.deep_loading);
     assert_eq!(pv.deep_error, None);
     assert!(pv.deep.is_some());
+}
+
+#[test]
+fn apply_deep_details_handles_removed_to_confirmed_and_ignores_stale_unconfirmed_race(
+) {
+    use crate::stats::lineage::{PackageShape, TxLineage};
+
+    // 1. A tx marked Removed that actually confirmed upgrades cleanly to
+    //    Confirmed and clears any mempool lineage.
+    let mut removed_pv = PinnedTxView {
+        txid: "bb".repeat(32),
+        status: PinnedTxStatus::Removed,
+        fee: Some(1200),
+        vsize: Some(200),
+        value: Some(100_000),
+        first_seen: 1_700_000_000,
+        flags: TxFlags::NONE,
+        op_return_text: None,
+        on_canvas: false,
+        deep: None,
+        deep_loading: true,
+        deep_error: None,
+    };
+    let confirmed_raw = RawTxDetailResponse {
+        confirmed: Some(true),
+        confirmations: Some(1),
+        block_hash: Some("cc".repeat(32)),
+        block_height: Some(981_100),
+        inputs: Some(1),
+        outputs: Some(2),
+        lineage: Some(TxLineage {
+            parents: vec!["dd".repeat(32)],
+            ancestor_count: 2,
+            descendant_count: 1,
+            ancestor_vsize: 400,
+            ancestor_fee_sats: 2400,
+            effective_fee_rate: 6.0,
+            shape: PackageShape::ParentChildPair,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    apply_deep_details(&mut removed_pv, &confirmed_raw);
+    assert_eq!(
+        removed_pv.status,
+        PinnedTxStatus::Confirmed {
+            block_hash: "cc".repeat(32),
+            block_height: 981_100,
+        }
+    );
+    assert!(
+        removed_pv.deep.as_ref().unwrap().lineage.is_none(),
+        "confirmed tx must clear mempool lineage"
+    );
+
+    // 2. A stale in-flight unconfirmed/RBF response arriving AFTER confirmation
+    //    must never overwrite Confirmed status, confirmations, or inject lineage.
+    let stale_unconfirmed = RawTxDetailResponse {
+        confirmed: Some(false),
+        confirmations: Some(0),
+        replaced: Some(true),
+        inputs: Some(1),
+        outputs: Some(2),
+        lineage: confirmed_raw.lineage.clone(),
+        ..Default::default()
+    };
+    apply_deep_details(&mut removed_pv, &stale_unconfirmed);
+    assert_eq!(
+        removed_pv.status,
+        PinnedTxStatus::Confirmed {
+            block_hash: "cc".repeat(32),
+            block_height: 981_100,
+        }
+    );
+    assert_eq!(removed_pv.deep.as_ref().unwrap().confirmations, Some(1));
+    assert!(removed_pv.deep.as_ref().unwrap().lineage.is_none());
 }

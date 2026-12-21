@@ -701,6 +701,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 0,
         next_block_status: None,
         projected_block: None,
+        projected_horizon: 0,
     });
     assert_eq!(p, "~Next block");
     assert_eq!(d, "Top of mempool \u{00b7} no higher-fee txs ahead");
@@ -713,6 +714,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 2,
         next_block_status: None,
         projected_block: None,
+        projected_horizon: 0,
     });
     assert_eq!(p, "~Next block");
     assert_eq!(d, "<0.01 vMB of higher-fee txs ahead (1 tx)");
@@ -725,6 +727,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 250,
         next_block_status: None,
         projected_block: None,
+        projected_horizon: 0,
     });
     assert_eq!(
         d_many_un,
@@ -738,6 +741,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 0,
         next_block_status: None,
         projected_block: None,
+        projected_horizon: 0,
     });
     assert_eq!(p, "~4 blocks");
     assert_eq!(d, "3.42 vMB of higher-fee txs ahead (4,200 txs)");
@@ -750,6 +754,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 0,
         next_block_status: None,
         projected_block: None,
+        projected_horizon: 0,
     });
     assert_eq!(p, "~15 blocks");
     assert_eq!(d, "14.80 vMB of higher-fee txs ahead (22,000 txs)");
@@ -768,6 +773,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 0,
         next_block_status: None,
         projected_block: None,
+        projected_horizon: 0,
     });
     assert_eq!(c, "#cbd5e1");
 
@@ -783,6 +789,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
                 via_cpfp: true,
             }),
             projected_block: None,
+            projected_horizon: 1,
         });
     assert_eq!(p_cpfp, "Next Block (via CPFP)");
     assert!(d_cpfp.contains("higher-fee child"));
@@ -797,6 +804,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
             blocked_by_parent: true,
         }),
         projected_block: None,
+        projected_horizon: 1,
     });
     assert_eq!(p_blk, "Waiting on lower-fee parent");
     assert_eq!(c_blk, "#f7931a");
@@ -808,6 +816,7 @@ fn format_queue_position_formats_top_next_multi_block_and_unenriched() {
         unenriched_count: 0,
         next_block_status: Some(NextBlockStatus::ContestedAtFloor),
         projected_block: None,
+        projected_horizon: 1,
     });
     assert_eq!(p_tie, "Contested (Next Block)");
     assert_eq!(c_tie, "#e5b83b");
@@ -906,20 +915,20 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         super::format_active_spotlight_label(
             1 << 1,
             (1 << 5) | (1 << 4),
-            false,
+            0,
             Some(142),
         ),
         "Spotlight: < 1 + P2A + v3 / TRUC (142 txs)"
     );
     assert_eq!(
-        super::format_active_spotlight_label(0, 1 << 3, true, Some(94),),
+        super::format_active_spotlight_label(0, 1 << 3, 0b0001, Some(94)),
         "Spotlight: Next Block + Taproot (94 txs)"
     );
     assert_eq!(
         super::format_active_spotlight_label(
             (1 << 2) | (1 << 3),
             0,
-            false,
+            0,
             Some(88),
         ),
         "Spotlight: 1\u{2013}2, 2\u{2013}5 (88 txs)"
@@ -928,7 +937,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         super::format_active_spotlight_label(
             (1 << 1) | (1 << 2) | (1 << 3),
             1 << 3,
-            false,
+            0,
             Some(19),
         ),
         "Spotlight: 3 fee bands + Taproot (19 txs)"
@@ -939,7 +948,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             (1 << 5)
                 | crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_PKG_BIT_1P1C,
-            false,
+            0,
             Some(4),
         ),
         "Spotlight: v3 / TRUC + Packages: 1P1C (4 txs)"
@@ -949,7 +958,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             0,
             crate::stats::heartbeat_sync::XRAY_PKG_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_PKG_BIT_CPFP,
-            false,
+            0,
             Some(85),
         ),
         "Spotlight: Packages: CPFP (85 txs)"
@@ -959,7 +968,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             0,
             crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ,
-            false,
+            0,
             Some(3),
         ),
         "Spotlight: Notables: PQ Script (3 txs)"
@@ -970,7 +979,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
             crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_ALL
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
-            false,
+            0,
             Some(5),
         ),
         "Spotlight: 1\u{2013}2 + Notables: PQ Script, Tapscript VM (5 txs)"
@@ -982,7 +991,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_PQ
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_WHALE
                 | crate::stats::heartbeat_sync::XRAY_NOTABLE_BIT_DORMANT,
-            false,
+            0,
             Some(9),
         ),
         "Spotlight: Notables (3 types) (9 txs)"
@@ -998,6 +1007,8 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         cutoff_fee: 0,
         cutoff_vsize: 1,
         cutoff_contested: false,
+        contested_through_block: 0,
+        contested_dominant_block: 0,
         tied_at_cutoff_count: 0,
         tied_slots_remaining_vb: 0,
         projected_tx_count: 1_420,
@@ -1011,6 +1022,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         included_tail_exceptions: vec![],
         excluded_exceptions: vec![],
         excluded_tail_exceptions: vec![],
+        later_parent_blocked_exceptions: vec![],
         exceptions_truncated: false,
         recent_match_bps: Some(9820),
         recent_match_blocks: 5,
@@ -1034,7 +1046,7 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         median_fee_rate_x100: 410,
         cpfp_rescued_count: 12,
         parent_blocked_count: 5,
-        ..quiet
+        ..quiet.clone()
     };
     assert_eq!(
         super::format_next_block_chip_metrics(Some(&full)),
@@ -1050,11 +1062,272 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
         super::format_next_block_chip_metrics(Some(&full_uncontested)),
         "2.8k \u{00b7} \u{2265}2.4"
     );
-    let tip = super::format_next_block_tooltip(Some(&full), true);
+    let tip = super::format_next_block_tooltip(Some(&full), true, true);
     assert!(tip.contains("Projected Next Block"));
     assert!(tip.contains("3.992 MWU"));
     assert!(tip.contains("12 CPFP rescued \u{00b7} 5 parent-blocked"));
     assert!(tip.contains("Fee floor tie: 340 txs"));
     assert!(tip.contains("Recent accuracy: 98.2% (last 5 blocks)"));
+    // No upcoming blocks populated on `full`, so multi-block hint stays hidden.
+    assert!(!tip.contains("Combine 2+ blocks"));
     assert!(!tip.contains('\u{2014}'));
+
+    // Footer fee aligns with live Block 1 projection cutoff (matching the chip)
+    // and falls back cleanly when non-full or warming up.
+    let (f_cont, tip_cont) =
+        super::format_next_block_footer_fee(Some(&full), None);
+    assert_eq!(f_cont, "~2.4 sat/vB");
+    assert!(tip_cont.contains("3.992 MWU"));
+    let (f_uncont, _) =
+        super::format_next_block_footer_fee(Some(&full_uncontested), None);
+    assert_eq!(f_uncont, "\u{2265}2.4 sat/vB");
+    let live_sample = sample_live_stats(100, 50_000, true, false, 600e18);
+    let mut live_low_min = live_sample.clone();
+    live_low_min.mempool.mempoolminfee = 0.000001; // 0.10 sat/vB
+    let (f_nonfull, tip_nonfull) =
+        super::format_next_block_footer_fee(Some(&quiet), Some(&live_low_min));
+    assert_eq!(f_nonfull, "\u{2265}0.10 sat/vB");
+    assert!(tip_nonfull.contains("minimum relay fee"));
+    let (f_warm, tip_warm) =
+        super::format_next_block_footer_fee(None, Some(&live_sample));
+    assert_eq!(f_warm, "2.0 sat/vB");
+    assert!(tip_warm.contains("estimatesmartfee"));
+    let (f_none, _) = super::format_next_block_footer_fee(None, None);
+    assert_eq!(f_none, "-- sat/vB");
+}
+
+#[test]
+fn multi_block_ui_labels_tooltips_and_queue_tiers_format_cleanly() {
+    use crate::stats::block_projection::{
+        BlockProjectionTier, NextBlockProjection, ProjectedBlockSummary,
+    };
+    use crate::stats::heartbeat_sync::QueuePosition;
+
+    // Block mask labels
+    assert_eq!(super::format_block_mask_label(0), None);
+    assert_eq!(
+        super::format_block_mask_label(0b0001).as_deref(),
+        Some("Next Block")
+    );
+    assert_eq!(
+        super::format_block_mask_label(0b0010).as_deref(),
+        Some("Block +2")
+    );
+    assert_eq!(
+        super::format_block_mask_label(0b0011).as_deref(),
+        Some("Blocks +1\u{2013}+2")
+    );
+    assert_eq!(
+        super::format_block_mask_label(0b1111).as_deref(),
+        Some("Blocks +1\u{2013}+4")
+    );
+    assert_eq!(
+        super::format_block_mask_label(0b0101).as_deref(),
+        Some("Blocks +1, +3")
+    );
+    assert_eq!(
+        super::format_block_mask_label(0b1011).as_deref(),
+        Some("Blocks +1, +2, +4")
+    );
+    assert_eq!(
+        super::format_active_spotlight_label(0, 1 << 3, 0b0011, Some(180)),
+        "Spotlight: Blocks +1\u{2013}+2 + Taproot (180 txs)"
+    );
+
+    let b2 = ProjectedBlockSummary {
+        block_offset: 2,
+        is_full_block: true,
+        cutoff_fee: 420,
+        cutoff_vsize: 200, // 2.1 sat/vB
+        cutoff_contested: true,
+        contested_through_block: 3,
+        contested_dominant_block: 0,
+        tied_at_cutoff_count: 150,
+        tied_slots_remaining_vb: 48_000,
+        tx_count: 2_600,
+        vbytes: 995_000,
+        weight: 3_980_000,
+        total_fees: 3_100_000,
+        median_fee_rate_x100: 250,
+        cpfp_rescued_count: 9,
+        included_exceptions: vec![],
+        included_tail_exceptions: vec![],
+        excluded_exceptions: vec![],
+    };
+    let b3 = ProjectedBlockSummary {
+        block_offset: 3,
+        is_full_block: true,
+        cutoff_fee: 200,
+        cutoff_vsize: 200, // 1.0 sat/vB
+        cutoff_contested: false,
+        contested_through_block: 0,
+        contested_dominant_block: 0,
+        tied_at_cutoff_count: 0,
+        tied_slots_remaining_vb: 0,
+        tx_count: 840,
+        vbytes: 310_000,
+        weight: 1_240_000,
+        total_fees: 450_000,
+        median_fee_rate_x100: 110,
+        cpfp_rescued_count: 0,
+        included_exceptions: vec![],
+        included_tail_exceptions: vec![],
+        excluded_exceptions: vec![],
+    };
+    let b4_single = ProjectedBlockSummary {
+        block_offset: 4,
+        is_full_block: false,
+        cutoff_fee: 0,
+        cutoff_vsize: 1,
+        cutoff_contested: false,
+        contested_through_block: 0,
+        contested_dominant_block: 0,
+        tied_at_cutoff_count: 0,
+        tied_slots_remaining_vb: 0,
+        tx_count: 1,
+        vbytes: 200,
+        weight: 800,
+        total_fees: 200,
+        median_fee_rate_x100: 100,
+        cpfp_rescued_count: 0,
+        included_exceptions: vec![],
+        included_tail_exceptions: vec![],
+        excluded_exceptions: vec![],
+    };
+    let mut proj = NextBlockProjection::empty(1, 1_700_000_000, true);
+    proj.is_full_block = true;
+    proj.cutoff_contested = false;
+    proj.upcoming_blocks = vec![b2.clone(), b3.clone(), b4_single.clone()];
+
+    assert_eq!(super::available_block_mask(&proj), 0b1111);
+    assert!(!super::any_selected_block_contested(Some(&proj), 0b0001));
+    assert!(super::any_selected_block_contested(Some(&proj), 0b0010));
+    // b2's contested floor spills into b3 (through_block = 3), so selecting +3
+    // alone includes contested-floor txs and must report contested = true; +4
+    // is outside the span and remains false.
+    assert!(super::any_selected_block_contested(Some(&proj), 0b0100));
+    assert!(!super::any_selected_block_contested(Some(&proj), 0b1000));
+
+    let tip1_hint = super::format_next_block_tooltip(Some(&proj), false, true);
+    assert!(tip1_hint.contains("Combine 2+ blocks"));
+    let tip1_nohint =
+        super::format_next_block_tooltip(Some(&proj), true, false);
+    assert!(!tip1_nohint.contains("Combine 2+ blocks"));
+
+    let tip2 = super::format_upcoming_block_tooltip(&b2, false, true);
+    assert!(tip2.contains("2nd Upcoming Block (~20m"));
+    assert!(tip2.contains("9 CPFP rescued into 2nd block"));
+    assert!(tip2.contains("Fee floor tie: 150 txs"));
+    assert!(tip2.contains("Combine 2+ blocks"));
+    assert!(!tip2.contains('\u{2014}'));
+
+    let tip4 = super::format_upcoming_block_tooltip(&b4_single, true, false);
+    assert!(tip4.contains("4th Upcoming Block (~40m"));
+    assert!(tip4.contains("Remaining 1 mempool tx clears here"));
+    assert!(tip4.contains("Active"));
+    assert!(!tip4.contains("Combine 2+ blocks"));
+    assert!(!tip4.contains('\u{2014}'));
+
+    // Multi-block QueuePosition formatting
+    let (p2, d2, c2) = super::format_queue_position(QueuePosition {
+        txs_ahead: 3_100,
+        vbytes_ahead: 1_250_000,
+        est_blocks: 2,
+        unenriched_count: 0,
+        next_block_status: None,
+        projected_block: Some(BlockProjectionTier::InBlock {
+            block: 2,
+            via_cpfp: false,
+        }),
+        projected_horizon: 4,
+    });
+    assert_eq!(p2, "In ~2 blocks (~20m)");
+    assert!(d2.contains("2nd upcoming block"));
+    assert_eq!(c2, "#38bdf8");
+
+    // Parent-blocked in Block 1 that clears in Block 2 surfaces parent-blocked reason
+    let (p2_pb, d2_pb, _) = super::format_queue_position(QueuePosition {
+        txs_ahead: 0,
+        vbytes_ahead: 0,
+        est_blocks: 1,
+        unenriched_count: 0,
+        next_block_status: Some(
+            crate::stats::block_projection::NextBlockStatus::LaterBlock {
+                blocked_by_parent: true,
+            },
+        ),
+        projected_block: Some(BlockProjectionTier::InBlock {
+            block: 2,
+            via_cpfp: false,
+        }),
+        projected_horizon: 4,
+    });
+    assert_eq!(p2_pb, "In ~2 blocks (~20m)");
+    assert!(d2_pb.contains("Held out of next block by a lower-fee parent"));
+    assert!(!d2_pb.contains("Top of mempool"));
+
+    let (p3_cpfp, d3_cpfp, c3_cpfp) =
+        super::format_queue_position(QueuePosition {
+            txs_ahead: 9_000,
+            vbytes_ahead: 3_500_000,
+            est_blocks: 4,
+            unenriched_count: 0,
+            next_block_status: None,
+            projected_block: Some(BlockProjectionTier::InBlock {
+                block: 3,
+                via_cpfp: true,
+            }),
+            projected_horizon: 4,
+        });
+    assert_eq!(p3_cpfp, "In ~3 blocks (via CPFP)");
+    assert!(d3_cpfp.contains("Pulled into the 3rd upcoming block"));
+    assert_eq!(c3_cpfp, "#a3e635");
+
+    let (p_span, d_span, c_span) =
+        super::format_queue_position(QueuePosition {
+            txs_ahead: 2_000,
+            vbytes_ahead: 950_000,
+            est_blocks: 1,
+            unenriched_count: 0,
+            next_block_status: None,
+            projected_block: Some(BlockProjectionTier::ContestedFloor {
+                block: 1,
+                through_block: 3,
+            }),
+            projected_horizon: 4,
+        });
+    assert_eq!(p_span, "Contested (~1\u{2013}3 blocks)");
+    assert!(d_span.contains("spans blocks 1 to 3"));
+    assert_eq!(c_span, "#e5b83b");
+
+    // Later tier clamps primary blocks above projected_horizon so it never
+    // contradicts "beyond next 4 blocks" with "~4 blocks".
+    let (p_later, d_later, _) = super::format_queue_position(QueuePosition {
+        txs_ahead: 5_100,
+        vbytes_ahead: 3_800_000,
+        est_blocks: 4,
+        unenriched_count: 0,
+        next_block_status: None,
+        projected_block: Some(BlockProjectionTier::Later {
+            blocked_by_parent: false,
+        }),
+        projected_horizon: 4,
+    });
+    assert_eq!(p_later, "~5 blocks");
+    assert!(d_later.contains("beyond next 4 blocks"));
+
+    let (p_later_h1, d_later_h1, _) =
+        super::format_queue_position(QueuePosition {
+            txs_ahead: 800,
+            vbytes_ahead: 400_000,
+            est_blocks: 1,
+            unenriched_count: 0,
+            next_block_status: None,
+            projected_block: Some(BlockProjectionTier::Later {
+                blocked_by_parent: false,
+            }),
+            projected_horizon: 1,
+        });
+    assert_eq!(p_later_h1, "~2 blocks");
+    assert!(d_later_h1.contains("outside projected next block"));
 }

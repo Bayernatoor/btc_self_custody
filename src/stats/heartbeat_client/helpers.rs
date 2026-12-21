@@ -327,11 +327,72 @@ pub fn apply_deep_details(
     let is_confirmed =
         raw.confirmed.unwrap_or(false) || raw.confirmations.unwrap_or(0) > 0;
     let is_replaced = !is_confirmed && raw.replaced.unwrap_or(false);
+    let already_confirmed =
+        matches!(pinned.status, PinnedTxStatus::Confirmed { .. });
 
-    // When a pinned unconfirmed tx transitions live to Replaced, the server's
-    // minimal replaced fallback omits script/IO fields that Core already dropped.
-    // Preserve previously fetched immutable details while clearing mempool lineage.
-    if is_replaced {
+    // Upgrade `Unconfirmed`/`Removed` -> `Confirmed` when the server reports
+    // confirmation (e.g. a tx evicted from partial coverage that actually mined).
+    if is_confirmed
+        && matches!(
+            pinned.status,
+            PinnedTxStatus::Unconfirmed | PinnedTxStatus::Removed
+        )
+    {
+        pinned.status = PinnedTxStatus::Confirmed {
+            block_hash: raw.block_hash.clone().unwrap_or_default(),
+            block_height: raw.block_height.unwrap_or(0),
+        };
+        pinned.on_canvas = false;
+    }
+
+    // Ignore stale unconfirmed/RBF responses racing behind a live confirmation:
+    // keep immutable size/IO fields if missing, but never overwrite Confirmed
+    // status or inject stale mempool lineage / `confirmations: Some(0)`.
+    if already_confirmed && !is_confirmed {
+        if let Some(existing) = pinned.deep.as_mut() {
+            if existing.inputs.is_none() {
+                existing.inputs = raw.inputs;
+            }
+            if existing.outputs.is_none() {
+                existing.outputs = raw.outputs;
+            }
+            if existing.size.is_none() {
+                existing.size = raw.size;
+            }
+            if existing.weight.is_none() {
+                existing.weight = raw.weight;
+            }
+            if existing.input_items.is_empty() && !raw.input_items.is_empty() {
+                existing.input_items = raw.input_items.clone();
+            }
+            if existing.output_items.is_empty() && !raw.output_items.is_empty()
+            {
+                existing.output_items = raw.output_items.clone();
+            }
+            if existing.features.is_empty() && !raw.features.is_empty() {
+                existing.features = raw.features.clone();
+            }
+            existing.lineage = None;
+        } else {
+            pinned.deep = Some(TxDeepDetails {
+                inputs: raw.inputs,
+                outputs: raw.outputs,
+                size: raw.size,
+                weight: raw.weight,
+                confirmations: None,
+                block_time: raw.block_time,
+                input_items: raw.input_items.clone(),
+                output_items: raw.output_items.clone(),
+                features: raw.features.clone(),
+                lineage: None,
+                rbf: raw.rbf.clone(),
+                script_template: raw.script_template.clone(),
+            });
+        }
+    } else if is_replaced {
+        // When a pinned unconfirmed tx transitions live to Replaced, the server's
+        // minimal replaced fallback omits script/IO fields that Core already dropped.
+        // Preserve previously fetched immutable details while clearing mempool lineage.
         if let Some(existing) = pinned.deep.as_mut() {
             if raw.inputs.is_some() {
                 existing.inputs = raw.inputs;
@@ -376,17 +437,22 @@ pub fn apply_deep_details(
                 script_template: raw.script_template.clone(),
             });
         }
-        if let Some(rbf) = raw.rbf.as_ref() {
-            pinned.status = PinnedTxStatus::Replaced {
-                replaced_by: rbf
-                    .replaced_by
-                    .clone()
-                    .unwrap_or_else(|| rbf.final_txid.clone()),
-                final_txid: rbf.final_txid.clone(),
-                final_status: rbf.final_status.clone(),
-                final_block_height: rbf.final_block_height,
-                replaced_at: rbf.replaced_at,
-            };
+        if matches!(
+            pinned.status,
+            PinnedTxStatus::Unconfirmed | PinnedTxStatus::Removed
+        ) {
+            if let Some(rbf) = raw.rbf.as_ref() {
+                pinned.status = PinnedTxStatus::Replaced {
+                    replaced_by: rbf
+                        .replaced_by
+                        .clone()
+                        .unwrap_or_else(|| rbf.final_txid.clone()),
+                    final_txid: rbf.final_txid.clone(),
+                    final_status: rbf.final_status.clone(),
+                    final_block_height: rbf.final_block_height,
+                    replaced_at: rbf.replaced_at,
+                };
+            }
         }
     } else {
         pinned.deep = Some(TxDeepDetails {
@@ -399,7 +465,11 @@ pub fn apply_deep_details(
             input_items: raw.input_items.clone(),
             output_items: raw.output_items.clone(),
             features: raw.features.clone(),
-            lineage: raw.lineage.clone(),
+            lineage: if is_confirmed {
+                None
+            } else {
+                raw.lineage.clone()
+            },
             rbf: raw.rbf.clone(),
             script_template: raw.script_template.clone(),
         });

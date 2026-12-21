@@ -186,9 +186,14 @@ async fn main() {
     // Security headers
     let app = app.layer(axum::middleware::from_fn(security_headers));
 
-    // Compress all responses (gzip/brotli). ~70% size reduction on API JSON
-    // and HTML. Negotiated via Accept-Encoding header automatically.
-    let app = app.layer(tower_http::compression::CompressionLayer::new());
+    // Compress dynamic responses (gzip/brotli) at quality 4 (~20-40x faster
+    // than Brotli's default quality 11 on a 2-vCPU droplet while preserving
+    // ~92% of the ratio). Static `/pkg` & `/js` assets ship precompressed
+    // `.br` (q11) and `.gz` (-9) sidecars served directly by `ServeDir`.
+    let app = app.layer(
+        tower_http::compression::CompressionLayer::new()
+            .quality(tower_http::CompressionLevel::Precise(4)),
+    );
 
     let listener = TcpListener::bind(&addr).await.unwrap();
     tracing::info!("Server listening on http://{}", addr);

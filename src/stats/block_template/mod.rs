@@ -47,9 +47,11 @@ pub const MAX_CONSECUTIVE_TAIL_SKIPS: usize = 50;
 /// parity.
 pub const MAX_PROJECTION_EXCEPTIONS: usize = 16_384;
 
-/// Safety cap per exception list on each upcoming block (`Block +2..=+4`) so
-/// multi-block SSE snapshots stay compact even during heavy CPFP waves.
-pub const MAX_UPCOMING_PROJECTION_EXCEPTIONS: usize = 4_096;
+/// Safety cap per exception list on each upcoming block (`Block +2..=+4`) and
+/// `later_parent_blocked_exceptions`. Matches [`MAX_PROJECTION_EXCEPTIONS`]
+/// (`16,384`) because real mainnet CPFP peel-chain waves routinely place
+/// 7,000-8,000 rescued transactions into a single 3.992 MWU upcoming block.
+pub const MAX_UPCOMING_PROJECTION_EXCEPTIONS: usize = 16_384;
 
 /// Maximum number of recently mined blocks retained by [`BlockMatchTracker`].
 pub const MAX_MATCH_HISTORY: usize = 12;

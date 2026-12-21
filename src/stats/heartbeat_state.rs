@@ -124,9 +124,9 @@ pub enum StoreEvent {
 
 /// Immutable serialized snapshot payload shared across concurrent visitors.
 ///
-/// Carries both raw UTF-8 JSON and a pre-compressed `gzip` copy built once on
-/// `spawn_blocking` so concurrent visitors and thundering-herd resyncs skip
-/// per-request Tower compression CPU completely.
+/// Carries raw UTF-8 JSON plus pre-compressed `brotli` (q4) and `gzip` (q6)
+/// copies built once on `spawn_blocking` so concurrent visitors and
+/// thundering-herd resyncs skip per-request Tower compression CPU completely.
 #[derive(Clone, Debug)]
 pub struct SerializedSnapshot {
     pub snapshot_id: String,
@@ -134,6 +134,7 @@ pub struct SerializedSnapshot {
     pub seq: u64,
     pub json: Bytes,
     pub gzip: Bytes,
+    pub brotli: Bytes,
     pub built_at: Instant,
 }
 
@@ -494,16 +495,57 @@ impl HeartbeatStore {
         // a 50k-tx sort while same-second peel chains keep ZMQ admission order.
         snapshot.transactions =
             HeartbeatMirror::sort_ranked_transactions(ranked_txs);
-        let json_vec = serde_json::to_vec(&snapshot)
+        // Trim older already-revealed blocks from the HTTP wire payload while
+        // keeping the latest confirmed block (plus any matching pending blocks)
+        // intact for resync harvest & regtest checks. The server mirror keeps
+        // the full 10k confirmation ring for `/api/stats/heartbeat/tx/{txid}`.
+        if snapshot.recent_confirmations.len() > 1 {
+            let max_height = snapshot
+                .recent_confirmations
+                .iter()
+                .map(|c| c.height)
+                .max()
+                .unwrap_or(0);
+            let pending_hashes: HashSet<&str> = snapshot
+                .pending_blocks
+                .iter()
+                .map(|b| b.hash.as_str())
+                .collect();
+            snapshot.recent_confirmations.retain(|c| {
+                c.height == max_height
+                    || pending_hashes.contains(c.hash.as_str())
+            });
+        }
+        let mut json_vec = serde_json::to_vec(&snapshot)
             .expect("HeartbeatSnapshot serialization is infallible");
+        json_vec.shrink_to_fit();
         let mut gz = flate2::write::GzEncoder::new(
             Vec::with_capacity(json_vec.len() / 3),
-            flate2::Compression::fast(),
+            flate2::Compression::new(6),
         );
         let gzip = if gz.write_all(&json_vec).is_ok() {
-            gz.finish().map(Bytes::from).unwrap_or_default()
+            gz.finish()
+                .map(|mut v| {
+                    v.shrink_to_fit();
+                    Bytes::from(v)
+                })
+                .unwrap_or_default()
         } else {
             Bytes::new()
+        };
+        let brotli = {
+            let mut br_out = Vec::with_capacity(json_vec.len() / 4);
+            let ok = {
+                let mut br =
+                    brotli::CompressorWriter::new(&mut br_out, 4096, 4, 22);
+                br.write_all(&json_vec).is_ok()
+            };
+            if ok {
+                br_out.shrink_to_fit();
+                Bytes::from(br_out)
+            } else {
+                Bytes::new()
+            }
         };
         Arc::new(SerializedSnapshot {
             snapshot_id: snapshot.snapshot_id,
@@ -511,6 +553,7 @@ impl HeartbeatStore {
             seq: snapshot.seq,
             json: Bytes::from(json_vec),
             gzip,
+            brotli,
             built_at: Instant::now(),
         })
     }
@@ -1253,6 +1296,10 @@ impl HeartbeatStore {
             snapshot.transactions = HeartbeatMirror::sort_ranked_transactions(
                 tx_by_id.into_values().collect(),
             );
+            // Never carry stale pre-checkpoint cutoffs/exception keys across a
+            // reset epoch: the projection worker is woken immediately below and
+            // broadcasts a fresh `NextBlockUpdated` against the new membership.
+            snapshot.next_block = None;
 
             inner
                 .mirror
@@ -1785,12 +1832,7 @@ impl HeartbeatStore {
             }
             let deferred_due = inner.projection_deferred_flush
                 && inner.mirror.next_block_projection().is_some_and(|prev| {
-                    let prev_exc = prev
-                        .included_exceptions
-                        .len()
-                        .saturating_add(prev.included_tail_exceptions.len())
-                        .saturating_add(prev.excluded_exceptions.len())
-                        .saturating_add(prev.excluded_tail_exceptions.len());
+                    let prev_exc = prev.total_exception_count();
                     let coalesce_secs = if prev_exc > 1_000 { 20 } else { 15 };
                     now_unix_secs()
                         >= prev.computed_at.saturating_add(coalesce_secs)
@@ -1847,8 +1889,8 @@ impl HeartbeatStore {
             });
         if !should_emit {
             inner.projection_deferred_flush = prev_proj.is_some_and(|prev| {
-                built.projection.exceptions_differ(prev)
-                    || !built.projection.same_cutoff_ratio(prev)
+                built.projection.all_exceptions_differ(prev)
+                    || built.projection.any_cutoff_differs(prev)
             });
             return false;
         }
@@ -2022,14 +2064,30 @@ fn estimate_delta_bytes(delta: &HeartbeatDelta) -> usize {
         }
         DeltaKind::MetricsUpdated { .. } => 0,
         DeltaKind::NextBlockUpdated { projection } => {
-            let list_bytes = |v: &[String]| -> usize {
-                v.iter().map(|s| s.capacity().max(s.len()) + 24).sum()
+            let list_bytes = |v: &Vec<String>| -> usize {
+                v.capacity() * std::mem::size_of::<String>()
+                    + v.iter().map(|s| s.capacity().max(s.len())).sum::<usize>()
             };
+            let upcoming_bytes: usize = projection.upcoming_blocks.capacity()
+                * std::mem::size_of::<
+                    super::block_projection::ProjectedBlockSummary,
+                >()
+                + projection
+                    .upcoming_blocks
+                    .iter()
+                    .map(|b| {
+                        list_bytes(&b.included_exceptions)
+                            + list_bytes(&b.included_tail_exceptions)
+                            + list_bytes(&b.excluded_exceptions)
+                    })
+                    .sum::<usize>();
             std::mem::size_of::<super::block_projection::NextBlockProjection>()
                 + list_bytes(&projection.included_exceptions)
                 + list_bytes(&projection.included_tail_exceptions)
                 + list_bytes(&projection.excluded_exceptions)
                 + list_bytes(&projection.excluded_tail_exceptions)
+                + list_bytes(&projection.later_parent_blocked_exceptions)
+                + upcoming_bytes
         }
     };
     base + payload

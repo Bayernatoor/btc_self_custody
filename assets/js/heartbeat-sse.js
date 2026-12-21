@@ -940,6 +940,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             curSeg._blipsByTxid = stSeg._blipsByTxid;
             curSeg._colHeights = stSeg._colHeights;
             curSeg._colBlips = stSeg._colBlips;
+            curSeg._colVersion = (curSeg._colVersion || 0) + 1;
             curSeg._maxColHeight = stSeg._maxColHeight;
             curSeg._hasAbsorbing = false;
             curSeg._sortedByX = false;
@@ -1297,6 +1298,13 @@ export function hbV2ApplyEffect(effectJson) {
         return;
     }
     if (!effect || !effect.type) return;
+    if (_hb._viewMode === 'history' && _hb._liveBackup
+        && (effect.type === 'block_observed'
+            || effect.type === 'block_details'
+            || effect.type === 'block_inclusion'
+            || effect.type === 'block_disconnected')) {
+        _hb._liveBackup.needsMirrorResync = true;
+    }
 
     return withLiveTimeline(_hb, function() {
         return _hbV2ApplyEffectInner(_hb, effect);

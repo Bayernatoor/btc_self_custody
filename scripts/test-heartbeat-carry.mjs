@@ -104,6 +104,7 @@ const timeline = await import(modUrl('heartbeat-timeline.js'));
 const blips = await import(modUrl('heartbeat-blips.js'));
 const interaction = await import(modUrl('heartbeat-interaction.js'));
 const sse = await import(modUrl('heartbeat-sse.js'));
+const placement = await import(modUrl('heartbeat-placement.js'));
 const render = await import(modUrl('heartbeat-render.js'));
 const vitals = await import(modUrl('heartbeat-vitals.js'));
 const hbMain = await import(modUrl('heartbeat.js'));
@@ -1523,13 +1524,19 @@ runScenario('16. History exit pre-block txs (P3), LIVE 12k-seg cap (P4), and rhy
     const maxH = Math.max(0, ...Object.values(liveSeg._colHeights || {}));
     assert(maxH <= 165, `P3: skyscraper on Return to LIVE: maxH=${Math.round(maxH)}px`);
 
-    // 16b (P4): LIVE-mode 30 leftward pages respect the 12,000-segment cap cleanly
+    // 16b (P4): LIVE-mode 30 leftward pages seamlessly promote to History Mode at the
+    // 12,000-segment cap so scrolling continues past 6,000 blocks toward Genesis without
+    // hitting a dead end, while keeping timeline length bounded and live backup intact.
     resetState({ virtualX: 300, zoom: 1, autoFollow: false, _revealEnabled: false });
     window.pushHeartbeatBlocks(JSON.stringify([{
         hash: 'aa'.repeat(32), height: 960000, timestamp: nowSec - 600,
         tx_count: 1000, total_fees: 2000000, size: 1e6, weight: 3e6, inter_block_seconds: 600,
     }]), true);
     s = state.getState();
+    const liveTailSegBefore = s.timeline[s.timeline.length - 1];
+    let lastHistMeta = null;
+    const prevHistCb = window.__hbHistoryModeChange;
+    window.__hbHistoryModeChange = (j) => { lastHistMeta = j ? JSON.parse(j) : null; };
     let top = 960000;
     for (let page = 0; page < 30; page++) {
         const blocks = [];
@@ -1546,8 +1553,22 @@ runScenario('16. History exit pre-block txs (P3), LIVE 12k-seg cap (P4), and rhy
         s.viewOffset = vl;
         hbMain.trimFarHistoricalSegments(s, vl, vl + 1200);
     }
-    assert(s.timeline.length <= 12000, `P4: LIVE timeline exceeded 12,000 cap (${s.timeline.length})`);
-    assert(s._histMinReached === true, 'P4: _histMinReached must be set when LIVE hits the 12,000-segment cap');
+    window.__hbHistoryModeChange = prevHistCb;
+    assert(s.timeline.length <= 12000, `P4: timeline exceeded 12,000 cap (${s.timeline.length})`);
+    assert(s._viewMode === 'history', `P4: deep LIVE leftward scroll must promote to history mode, got ${s._viewMode}`);
+    assert(s._histMinReached === false, 'P4: _histMinReached must stay false above genesis after promotion');
+    assert(s._histMaxReached === false, 'P4: _histMaxReached must clear once trimRight trims the far right');
+    assert(s._liveBackup && s._liveBackup.timeline.length <= 305,
+        `P4: parked _liveBackup must stay compact, got ${s._liveBackup && s._liveBackup.timeline.length}`);
+    assert(s._liveBackup.timeline[s._liveBackup.timeline.length - 1] === liveTailSegBefore,
+        'P4: parked _liveBackup must retain the exact live flatline segment reference');
+    const p4Bounds = hbMain.getTimelineBlockBounds(s.timeline);
+    assert(p4Bounds.minH === 945000, `P4: expected continuous scroll to #945000, got #${p4Bounds.minH}`);
+    assert(lastHistMeta && lastHistMeta.from_height === 945000 && lastHistMeta.to_height === p4Bounds.maxH,
+        `P4: historyMeta range mismatch: ${JSON.stringify(lastHistMeta)}`);
+    assert(window.hbV2ExitHistoryMode() === true, 'P4: Return to LIVE must succeed after scroll promotion');
+    assert(s._viewMode === 'live' && s.timeline[s.timeline.length - 1] === liveTailSegBefore,
+        'P4: Return to LIVE must restore live timeline cleanly');
 
     // 16c: Rhythm strip preserves selected block height when sliding window shifts
     const makeDom = (tag) => {
@@ -5094,7 +5115,7 @@ runScenario('41. Next-Block Projection exact integer parity, AND spotlight compo
     render.drawFlatlineBlipsLOD(spyCtx, seg, 0, 800, 300, 0.2, nowSec);
     assert(colFloor._lod && colFloor._lod.maxFeeRate === 2.5, 'col._lod caches immutable maxFeeRate');
     assert(fills.some((f) => f.style.includes('1.00)')), 'LOD Next Block draws bright LikelyIn tier');
-    assert(fills.some((f) => f.style.includes('0.54)')), 'LOD Next Block draws medium ContestedAtFloor tier');
+    assert(fills.some((f) => f.style.includes('0.58)')), 'LOD Next Block draws medium ContestedAtFloor tier');
     assert(fills.some((f) => f.style.includes('0.10)')), 'LOD Next Block draws dimmed LaterBlock tier');
     assert(strokes.some((st) => st.style.includes('247, 147, 26')), 'sparse Next Block spotlight draws amber beacon halos');
 
@@ -5673,6 +5694,941 @@ runScenario('45. Adversarial v1 hardening: refCol pixel-lock, exact set diff, ol
         '45e: blip._nbKey must be cached after classification');
     render.releaseRenderPools();
     render.drawFlatlineSegment(mockCtx, longSeg, 500050, 499900, 500400, 300, '#2dd4bf', true, t0, 60, true);
+});
+
+runScenario('46. Multi-block (+1..+4) projection parity, stepped depth tiers, stepping, tooltips & LOD/batched/zoom render', () => {
+    const s = resetState();
+    const t0 = 1_700_020_000;
+    const id1 = '000000000000000000000000000000000000000000000000000000000000a001';
+    const id2 = '000000000000000000000000000000000000000000000000000000000000a002';
+    const id2Cpfp = '000000000000000000000000000000000000000000000000000000000000a02c';
+    const id3 = '000000000000000000000000000000000000000000000000000000000000a003';
+    const id4 = '000000000000000000000000000000000000000000000000000000000000a004';
+    const id5 = '000000000000000000000000000000000000000000000000000000000000a005';
+    const idFloor = '000000000000000000000000000000000000000000000000000000000000a0ff';
+
+    const rawMulti = {
+        generation: 10,
+        computed_at: t0,
+        package_aware: true,
+        is_full_block: true,
+        cutoff_fee: 1000,
+        cutoff_vsize: 100, // 10 sat/vB
+        cutoff_contested: false,
+        tied_at_cutoff_count: 0,
+        tied_slots_remaining_vb: 0,
+        projected_tx_count: 1,
+        projected_vbytes: 100,
+        projected_weight: 400,
+        projected_total_fees: 2000,
+        included_exceptions: [],
+        included_tail_exceptions: [],
+        excluded_exceptions: [],
+        excluded_tail_exceptions: [],
+        upcoming_blocks: [
+            {
+                block_offset: 2,
+                is_full_block: true,
+                cutoff_fee: 500,
+                cutoff_vsize: 100, // 5 sat/vB
+                cutoff_contested: false,
+                tied_at_cutoff_count: 0,
+                tied_slots_remaining_vb: 0,
+                tx_count: 2,
+                vbytes: 200,
+                weight: 800,
+                total_fees: 700,
+                cpfp_rescued_count: 1,
+                included_exceptions: [projection.exceptionKey(id2Cpfp)],
+                included_tail_exceptions: [],
+                excluded_exceptions: []
+            },
+            {
+                block_offset: 3,
+                is_full_block: true,
+                cutoff_fee: 200,
+                cutoff_vsize: 100, // 2 sat/vB
+                cutoff_contested: false,
+                tied_at_cutoff_count: 0,
+                tied_slots_remaining_vb: 0,
+                tx_count: 1,
+                vbytes: 100,
+                weight: 400,
+                total_fees: 300,
+                cpfp_rescued_count: 0,
+                included_exceptions: [],
+                included_tail_exceptions: [],
+                excluded_exceptions: []
+            },
+            {
+                block_offset: 4,
+                is_full_block: true,
+                cutoff_fee: 100,
+                cutoff_vsize: 100, // 1 sat/vB
+                cutoff_contested: false,
+                tied_at_cutoff_count: 0,
+                tied_slots_remaining_vb: 0,
+                tx_count: 1,
+                vbytes: 100,
+                weight: 400,
+                total_fees: 150,
+                cpfp_rescued_count: 0,
+                included_exceptions: [],
+                included_tail_exceptions: [],
+                excluded_exceptions: []
+            }
+        ]
+    };
+
+    const proj = projection.installNextBlockProjection(s, rawMulti, { animate: false, nowSec: t0 });
+    assert(proj && proj.upcoming.length === 3, '46a: compiled projection retains 3 upcoming blocks');
+
+    const b1 = { txid: id1, fee: 2000, vsize: 100, feeRate: 20, feePending: false, flags: 0, x: 10, gridX: 10, stackY: 0, brickH: 4, brickW: 4, height: 4, opacity: 1, timestamp: t0 - 10, isDrop: false, color: 'rgba(247, 147, 26, ' };
+    const b2 = { txid: id2, fee: 600, vsize: 100, feeRate: 6, feePending: false, flags: 0, x: 15, gridX: 15, stackY: 0, brickH: 4, brickW: 4, height: 4, opacity: 1, timestamp: t0 - 10, isDrop: false, color: 'rgba(229, 184, 59, ' };
+    const b2c = { txid: id2Cpfp, fee: 50, vsize: 100, feeRate: 0.5, feePending: false, flags: 0, x: 20, gridX: 20, stackY: 0, brickH: 4, brickW: 4, height: 4, opacity: 1, timestamp: t0 - 10, isDrop: false, color: 'rgba(40, 100, 168, ' };
+    const b3 = { txid: id3, fee: 300, vsize: 100, feeRate: 3, feePending: false, flags: 0, x: 25, gridX: 25, stackY: 0, brickH: 4, brickW: 4, height: 4, opacity: 1, timestamp: t0 - 10, isDrop: false, color: 'rgba(52, 179, 122, ' };
+    const b4 = { txid: id4, fee: 150, vsize: 100, feeRate: 1.5, feePending: false, flags: 0, x: 30, gridX: 30, stackY: 0, brickH: 4, brickW: 4, height: 4, opacity: 1, timestamp: t0 - 10, isDrop: false, color: 'rgba(59, 150, 200, ' };
+    const b5 = { txid: id5, fee: 50, vsize: 100, feeRate: 0.5, feePending: false, flags: 0, x: 35, gridX: 35, stackY: 0, brickH: 4, brickW: 4, height: 4, opacity: 1, timestamp: t0 - 10, isDrop: false, color: 'rgba(40, 100, 168, ' };
+
+    // 46a: Exact multi-block classification parity (including CPFP rescue into Block +2)
+    const c1 = projection.classifyBlipBlock(b1, proj, {});
+    const c2 = projection.classifyBlipBlock(b2, proj, {});
+    const c2c = projection.classifyBlipBlock(b2c, proj, {});
+    const c3 = projection.classifyBlipBlock(b3, proj, {});
+    const c4 = projection.classifyBlipBlock(b4, proj, {});
+    const c5 = projection.classifyBlipBlock(b5, proj, {});
+    assert(c1.block === 1 && c1.state === 'in', `46a: b1 -> +1 in, got ${JSON.stringify(c1)}`);
+    assert(c2.block === 2 && c2.state === 'in', `46a: b2 -> +2 in, got ${JSON.stringify(c2)}`);
+    assert(c2c.block === 2 && c2c.state === 'cpfp', `46a: b2c -> +2 cpfp, got ${JSON.stringify(c2c)}`);
+    assert(c3.block === 3 && c3.state === 'in', `46a: b3 -> +3 in, got ${JSON.stringify(c3)}`);
+    assert(c4.block === 4 && c4.state === 'in', `46a: b4 -> +4 in, got ${JSON.stringify(c4)}`);
+    assert(c5.block === 0 && c5.state === 'later', `46a: b5 -> later, got ${JSON.stringify(c5)}`);
+
+    // 46b: Single-block selection renders matching block at full brightness (tier 4);
+    //      multi-block selection renders stepped depth hierarchy (4, 3, 2, 1, 0).
+    assert(projection.blipBlockSpotlightTier(b2, proj, 0b0010) === 4, '46b: single +2 solid -> tier 4 (full brightness)');
+    assert(projection.blipBlockSpotlightTier(b1, proj, 0b0010) === 0, '46b: +1 dimmed when only +2 selected');
+    assert(projection.blipBlockSpotlightTier(b4, proj, 0b1000) === 4, '46b: single +4 solid -> tier 4 (full brightness)');
+    assert(projection.blipBlockSpotlightTier(b1, proj, 0b1111) === 4, '46b: multi +1..+4 -> b1 tier 4');
+    assert(projection.blipBlockSpotlightTier(b2, proj, 0b1111) === 3, '46b: multi +1..+4 -> b2 tier 3');
+    assert(projection.blipBlockSpotlightTier(b2c, proj, 0b1111) === 3, '46b: multi +1..+4 -> b2c CPFP tier 3');
+    assert(projection.blipBlockSpotlightTier(b3, proj, 0b1111) === 2, '46b: multi +1..+4 -> b3 tier 2');
+    assert(projection.blipBlockSpotlightTier(b4, proj, 0b1111) === 1, '46b: multi +1..+4 -> b4 tier 1');
+    assert(projection.blipBlockSpotlightTier(b5, proj, 0b1111) === 0, '46b: multi +1..+4 -> b5 tier 0');
+
+    // 46c: Multi-block tooltip lines (plain-English copy, zero emdashes)
+    const tip2 = projection.formatNextBlockTooltipLine(b2, proj);
+    const tip2c = projection.formatNextBlockTooltipLine(b2c, proj);
+    const tip5 = projection.formatNextBlockTooltipLine(b5, proj);
+    assert(tip2 && tip2.text.includes('In ~2 blocks (~20m)') && !tip2.text.includes('\u2014'), `46c: tip2=${tip2 && tip2.text}`);
+    assert(tip2c && tip2c.text.includes('In ~2 blocks (~20m)') && tip2c.text.includes('CPFP'), `46c: tip2c=${tip2c && tip2c.text}`);
+    assert(tip5 && tip5.text.includes('In 5+ blocks'), `46c: tip5=${tip5 && tip5.text}`);
+
+    // 46d: Contested flat floor spanning Blocks +1..+3 matches +1, +2, and +3
+    const rawContested = {
+        ...rawMulti,
+        generation: 11,
+        cutoff_fee: 200,
+        cutoff_vsize: 100,
+        cutoff_contested: true,
+        upcoming_blocks: [
+            { ...rawMulti.upcoming_blocks[0], cutoff_fee: 200, cutoff_vsize: 100, cutoff_contested: true },
+            { ...rawMulti.upcoming_blocks[1], cutoff_fee: 100, cutoff_vsize: 100, cutoff_contested: false },
+            { ...rawMulti.upcoming_blocks[2], is_full_block: false, cutoff_fee: 0, cutoff_vsize: 1, cutoff_contested: false }
+        ]
+    };
+    const projCont = projection.buildNextBlockIndex(rawContested);
+    const bFloor = { txid: idFloor, fee: 200, vsize: 100, feeRate: 2, feePending: false };
+    const cf = projection.classifyBlipBlock(bFloor, projCont, {});
+    assert(cf.state === 'contested' && cf.block === 1 && cf.throughBlock === 3,
+        `46d: flat floor must span 1..=3, got ${JSON.stringify(cf)}`);
+    assert(projection.blipMatchesBlockMask(bFloor, projCont, 0b0001), '46d: contested 1..=3 matches +1');
+    assert(projection.blipMatchesBlockMask(bFloor, projCont, 0b0010), '46d: contested 1..=3 matches +2');
+    assert(projection.blipMatchesBlockMask(bFloor, projCont, 0b0100), '46d: contested 1..=3 matches +3');
+    assert(!projection.blipMatchesBlockMask(bFloor, projCont, 0b1000), '46d: contested 1..=3 does not match +4');
+    const tipCont = projection.formatNextBlockTooltipLine(bFloor, projCont);
+    assert(tipCont && tipCont.text.includes('In ~1\u20133 blocks') && !tipCont.text.includes('\u2014'),
+        `46d: contested span tooltip=${tipCont && tipCont.text}`);
+
+    // 46e: hbV2SetSpotlightFilter with 4-bit mask + hbV2StepSpotlight across +2|+3 only
+    const seg = { type: 'flatline', x_start: 0, x_end: null, blips: [b1, b2, b2c, b3, b4, b5], _colBlips: new Map() };
+    for (const bx of seg.blips) seg._colBlips.set(bx.gridX, [bx]);
+    s.timeline = [seg];
+    s.virtualX = 100;
+    projection.installNextBlockProjection(s, rawMulti, { animate: false, nowSec: t0 });
+    window.hbV2SetSpotlightFilter(0, 0, 0b0110); // +2 and +3 only
+    assert(s._spotlightBlockMask === 0b0110 && s._spotlightNextBlock === false,
+        '46e: hbV2SetSpotlightFilter(0, 0, 0b0110) sets _spotlightBlockMask=6, _spotlightNextBlock=false');
+    const step1 = JSON.parse(sse.hbV2StepSpotlight(1));
+    const step2 = JSON.parse(sse.hbV2StepSpotlight(1));
+    const step3 = JSON.parse(sse.hbV2StepSpotlight(1));
+    assert(step1.total === 3 && step1.txid === id2, `46e: step1 expected b2 (1/3), got ${JSON.stringify(step1)}`);
+    assert(step2.txid === id2Cpfp && step2.index === 2, `46e: step2 expected b2c (2/3), got ${JSON.stringify(step2)}`);
+    assert(step3.txid === id3 && step3.index === 3, `46e: step3 expected b3 (3/3), got ${JSON.stringify(step3)}`);
+
+    // 46f: Option #1 color mode & relative brightness across LOD, Batched, and Zoom > 4
+    //      Single-block (+4) preserves fee-rate colors at 1.00; multi-block (+3|+4 or +1..+4)
+    //      recolors bricks cleanly by matched block accent with relative brightness and ZERO
+    //      top-edge pancake stripes at zoom > 4.
+    const makeCaptureCtx = () => {
+        const drawn = [];
+        let fillStyle = '';
+        let strokeStyle = '';
+        let curRects = [];
+        let pMinX = Infinity, pMinY = Infinity, pMaxX = -Infinity, pMaxY = -Infinity;
+        const trackPt = (x, y) => {
+            if (x < pMinX) pMinX = x;
+            if (y < pMinY) pMinY = y;
+            if (x > pMaxX) pMaxX = x;
+            if (y > pMaxY) pMaxY = y;
+        };
+        const parseRgba = (s) => {
+            const m = /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/.exec(String(s));
+            return m ? { rgb: `${m[1]},${m[2]},${m[3]}`, alpha: parseFloat(m[4]) } : null;
+        };
+        const record = (x, y, w, h) => {
+            const parsed = parseRgba(fillStyle);
+            drawn.push({ style: fillStyle, rgb: parsed ? parsed.rgb : '', alpha: parsed ? parsed.alpha : NaN, x, y, w, h });
+        };
+        const ctx = {
+            get fillStyle() { return fillStyle; }, set fillStyle(v) { fillStyle = String(v); },
+            get strokeStyle() { return strokeStyle; }, set strokeStyle(v) { strokeStyle = String(v); },
+            lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '', font: '', textBaseline: 'alphabetic',
+            beginPath() { curRects = []; pMinX = Infinity; pMinY = Infinity; pMaxX = -Infinity; pMaxY = -Infinity; },
+            rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            moveTo(x, y) { trackPt(x, y); },
+            lineTo(x, y) { trackPt(x, y); },
+            quadraticCurveTo(_cx, _cy, x, y) { trackPt(x, y); },
+            arcTo(_x1, _y1, x2, y2) { trackPt(x2, y2); },
+            roundRect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            fill() {
+                if (curRects.length > 0) {
+                    for (const r of curRects) record(r.x, r.y, r.w, r.h);
+                } else if (isFinite(pMinX) && isFinite(pMaxX)) {
+                    record(pMinX, pMinY, pMaxX - pMinX, pMaxY - pMinY);
+                }
+                curRects = [];
+            },
+            stroke() { curRects = []; },
+            fillRect(x, y, w, h) { record(x, y, w, h); },
+            strokeRect() {}, closePath() {},
+            save() {}, restore() {}, fillText() {}, setLineDash() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+        };
+        const hasFill = (rgb, alpha) => drawn.some((d) => d.rgb === rgb && Math.abs(d.alpha - alpha) < 1e-2);
+        return { ctx, drawn, hasFill };
+    };
+
+    s.width = 1280; s.height = 600; s.viewOffset = 0; s.dpr = 1;
+    s._pinnedTxid = null; s._pinnedBlip = null;
+    // Reset to settled rawMulti with no active fade
+    projection.installNextBlockProjection(s, rawMulti, { animate: false, nowSec: t0 + 10 });
+
+    // Single-block (+4): preserves b4 fee color rgba(59, 150, 200, 1.00) at all zoom levels
+    window.hbV2SetSpotlightFilter(0, 0, 0b1000);
+    for (const z of [0.2, 1.0, 6.0]) {
+        const cap = makeCaptureCtx();
+        s.zoom = z;
+        if (z < 0.5) render.drawFlatlineBlipsLOD(cap.ctx, seg, -50, 200, 300, z, t0 + 10);
+        else render.drawFlatlineSegment(cap.ctx, seg, 100, -50, 200, 300, '#2dd4bf', true, t0 + 10, 60, true);
+        assert(cap.hasFill('59,150,200', 1.0),
+            `46f: single +4 at zoom=${z} must keep fee-rate color at 1.00, got ${JSON.stringify(cap.drawn.map((d) => d.style))}`);
+    }
+
+    // Multi-block (+3 + +4): relative brightness -> +3 lime at 1.00, +4 violet at 0.84, ZERO horizontal stripes at zoom=6
+    window.hbV2SetSpotlightFilter(0, 0, 0b1100);
+    for (const z of [0.2, 1.0, 6.0]) {
+        const cap = makeCaptureCtx();
+        s.zoom = z;
+        if (z < 0.5) render.drawFlatlineBlipsLOD(cap.ctx, seg, -50, 200, 300, z, t0 + 10);
+        else render.drawFlatlineSegment(cap.ctx, seg, 100, -50, 200, 300, '#2dd4bf', true, t0 + 10, 60, true);
+        assert(cap.hasFill('163,230,53', 1.0),
+            `46f: +3|+4 at zoom=${z} must draw +3 in lime at 1.00, got ${JSON.stringify(cap.drawn.map((d) => d.style))}`);
+        assert(cap.hasFill('155,130,243', 0.84),
+            `46f: +3|+4 at zoom=${z} must draw +4 in violet at 0.84, got ${JSON.stringify(cap.drawn.map((d) => d.style))}`);
+        if (z === 6.0) {
+            const stripes = cap.drawn.filter((d) => d.h > 0 && d.h <= 2.5);
+            assert(stripes.length === 0,
+                `46f: zoom=6 must NOT draw 2px top-edge horizontal stripes, got ${JSON.stringify(stripes)}`);
+        }
+    }
+
+    // All 4 blocks (+1..+4): stepped block hues +1 orange 1.00, +2 sky cyan 0.84, +3 lime 0.70, +4 violet 0.58
+    window.hbV2SetSpotlightFilter(0, 0, 0b1111);
+    for (const z of [0.2, 1.0, 6.0]) {
+        const cap = makeCaptureCtx();
+        s.zoom = z;
+        if (z < 0.5) render.drawFlatlineBlipsLOD(cap.ctx, seg, -50, 200, 300, z, t0 + 10);
+        else render.drawFlatlineSegment(cap.ctx, seg, 100, -50, 200, 300, '#2dd4bf', true, t0 + 10, 60, true);
+        assert(cap.hasFill('247,147,26', 1.0), `46f: +1..+4 z=${z} +1 orange 1.00`);
+        assert(cap.hasFill('56,189,248', 0.84), `46f: +1..+4 z=${z} +2 sky cyan 0.84`);
+        assert(cap.hasFill('163,230,53', 0.70), `46f: +1..+4 z=${z} +3 lime 0.70`);
+        assert(cap.hasFill('155,130,243', 0.58), `46f: +1..+4 z=${z} +4 violet 0.58`);
+    }
+
+    // Also smoke-render an active projection transition across all 3 zoom levels
+    projection.installNextBlockProjection(s, rawContested, { nowSec: t0 + 11 });
+    for (const z of [0.2, 1.0, 6.0]) {
+        const cap = makeCaptureCtx();
+        s.zoom = z;
+        if (z < 0.5) render.drawFlatlineBlipsLOD(cap.ctx, seg, -50, 200, 300, z, t0 + 11.2);
+        else render.drawFlatlineSegment(cap.ctx, seg, 100, -50, 200, 300, '#2dd4bf', true, t0 + 11.2, 60, true);
+        assert(cap.drawn.length > 0, `46f: transition draw at z=${z} must render rects`);
+    }
+    window.hbV2SetSpotlightFilter(0, 0, 0);
+});
+
+runScenario('47. Adversarial PR D hardening: 5-tier fade monotonicity, _excColsBySeg invalidation, mixed-block LOD cache, tooltips & guards', () => {
+    const t0 = 1_700_030_000;
+    const s = resetState({ virtualX: 400, width: 1200, height: 600, zoom: 1.0, viewOffset: 0 });
+    const seg = s.timeline[0];
+    seg.x_start = 0;
+
+    const parseAlpha = (style) => {
+        const m = /,\s*([0-9.]+)\)$/.exec(String(style));
+        return m ? parseFloat(m[1]) : NaN;
+    };
+    const makeSpy = () => {
+        const drawn = [];
+        let fillStyle = '';
+        let curRects = [];
+        const ctx = {
+            get fillStyle() { return fillStyle; }, set fillStyle(v) { fillStyle = String(v); },
+            strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '', font: '', textBaseline: 'alphabetic',
+            beginPath() { curRects = []; },
+            rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            fill() {
+                for (const r of curRects) drawn.push({ style: fillStyle, alpha: parseAlpha(fillStyle), x: r.x, y: r.y, w: r.w, h: r.h });
+                curRects = [];
+            },
+            stroke() { curRects = []; },
+            fillRect(x, y, w, h) { drawn.push({ style: fillStyle, alpha: parseAlpha(fillStyle), x, y, w, h }); },
+            strokeRect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arcTo() {}, closePath() {},
+            save() {}, restore() {}, fillText() {}, setLineDash() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+        };
+        return { ctx, drawn };
+    };
+
+    const mkMulti = (gen, c1, c2, c3, c4, opts = {}) => ({
+        generation: gen,
+        computed_at: t0 + gen,
+        package_aware: true,
+        is_full_block: true,
+        cutoff_fee: c1 * 100,
+        cutoff_vsize: 100,
+        cutoff_contested: !!opts.b1Contested,
+        contested_through_block: opts.b1Through || 0,
+        tied_at_cutoff_count: 0,
+        tied_slots_remaining_vb: 0,
+        projected_tx_count: 10,
+        projected_vbytes: 1000,
+        projected_weight: 4000,
+        projected_total_fees: 10000,
+        included_exceptions: opts.b1Inc || [],
+        included_tail_exceptions: [],
+        excluded_exceptions: opts.b1Exc || [],
+        excluded_tail_exceptions: [],
+        later_parent_blocked_exceptions: opts.laterBlocked || [],
+        upcoming_blocks: [
+            { block_offset: 2, is_full_block: true, cutoff_fee: c2 * 100, cutoff_vsize: 100, cutoff_contested: false, contested_through_block: 0, tied_at_cutoff_count: 0, tied_slots_remaining_vb: 0, tx_count: 10, vbytes: 1000, weight: 4000, total_fees: 5000, cpfp_rescued_count: 0, included_exceptions: opts.b2Inc || [], included_tail_exceptions: [], excluded_exceptions: [] },
+            { block_offset: 3, is_full_block: true, cutoff_fee: c3 * 100, cutoff_vsize: 100, cutoff_contested: false, contested_through_block: 0, tied_at_cutoff_count: 0, tied_slots_remaining_vb: 0, tx_count: 10, vbytes: 1000, weight: 4000, total_fees: 3000, cpfp_rescued_count: 0, included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [] },
+            { block_offset: 4, is_full_block: opts.b4Full !== false, cutoff_fee: c4 * 100, cutoff_vsize: 100, cutoff_contested: false, contested_through_block: 0, tied_at_cutoff_count: 0, tied_slots_remaining_vb: 0, tx_count: 10, vbytes: 1000, weight: 4000, total_fees: 1000, cpfp_rescued_count: 0, included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: opts.b4Exc || [] },
+        ],
+    });
+
+    // 47a: Exact 5-tier transition monotonicity (zero upward flash on +4->5+, zero overshoot on +1->+2 and +2->+3)
+    const idDrop = txid(47001); // 1.5 sat/vB: +4 -> 5+ (tier 1 -> 0)
+    const idShift12 = txid(47002); // 12 sat/vB: +1 -> +2 (tier 4 -> 3)
+    const idShift23 = txid(47003); // 5.5 sat/vB: +2 -> +3 (tier 3 -> 2)
+    const bDrop = sse.buildBlip({ txid: idDrop, fee: 150, vsize: 100, value: 10000, first_seen: t0 - 30, flags: 0 }, 20, 20, 0, t0 - 30, false);
+    const bShift12 = sse.buildBlip({ txid: idShift12, fee: 1200, vsize: 100, value: 10000, first_seen: t0 - 25, flags: 0 }, 40, 40, 0, t0 - 25, false);
+    const bShift23 = sse.buildBlip({ txid: idShift23, fee: 550, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 60, 60, 0, t0 - 20, false);
+    for (const bx of [bDrop, bShift12, bShift23]) sse.registerBlipInSeg(seg, bx);
+
+    window.hbV2SetSpotlightFilter(0, 0, 0b1111);
+
+    for (const mode of ['batched', 'lod']) {
+        projection.installNextBlockProjection(s, mkMulti(1, 10, 5, 2, 1), { animate: false, nowSec: t0 });
+        projection.installNextBlockProjection(s, mkMulti(2, 15, 6, 3, 2), { animate: true, nowSec: t0 + 1 });
+        let prevDropAlpha = 1.0;
+        let sawMid23 = false;
+        for (const dt of [0.05, 0.20, 0.45, 0.70, 0.95, 1.35]) {
+            const spy = makeSpy();
+            const z = mode === 'lod' ? 0.2 : 1.0;
+            s.zoom = z;
+            if (mode === 'lod') render.drawFlatlineBlipsLOD(spy.ctx, seg, 0, 200, 300, z, t0 + 1 + dt);
+            else render.drawFlatlineSegment(spy.ctx, seg, 400, 0, 200, 300, '#2dd4bf', true, t0 + 1 + dt, 60, true);
+
+            // Match rects by column screen X (gridX * zoom): 20*z, 40*z, 60*z
+            const nearX = (gx) => spy.drawn.find((d) => Math.abs(d.x - gx * z) <= Math.max(2, 4 * z));
+            const rDrop = nearX(20);
+            const r12 = nearX(40);
+            const r23 = nearX(60);
+            assert(rDrop && r12 && r23, `47a(${mode}, dt=${dt}): expected all 3 rects`);
+            assert(rDrop.alpha <= 0.58 + 1e-3 && rDrop.alpha <= prevDropAlpha + 1e-3,
+                `47a(${mode}, dt=${dt}): +4->5+ flashed upward! prev=${prevDropAlpha} cur=${rDrop.alpha}`);
+            prevDropAlpha = rDrop.alpha;
+            assert(r12.alpha >= 0.84 - 1e-3 && r12.alpha <= 1.00 + 1e-3,
+                `47a(${mode}, dt=${dt}): +1->+2 overshot [0.84, 1.00]: got ${r12.alpha}`);
+            assert(r23.alpha >= 0.70 - 1e-3 && r23.alpha <= 0.84 + 1e-3,
+                `47a(${mode}, dt=${dt}): +2->+3 overshot [0.70, 0.84]: got ${r23.alpha}`);
+            if (dt === 0.45 && r23.alpha > 0.71 && r23.alpha < 0.83) sawMid23 = true;
+        }
+        assert(prevDropAlpha <= 0.11, `47a(${mode}): +4->5+ must settle at 0.10, got ${prevDropAlpha}`);
+        assert(sawMid23, `47a(${mode}): +2->+3 must smoothly interpolate inside (0.70, 0.84) at dt=0.45`);
+    }
+
+    // 47b: _excColsBySeg invalidation on shiftSegmentBlips AND equal-length RBF replace
+    const idExc1 = txid(47010);
+    const idExc2 = txid(47011);
+    const bExc1 = sse.buildBlip({ txid: idExc1, fee: 50, vsize: 100, value: 10000, first_seen: t0 - 15, flags: 0 }, 80, 80, 0, t0 - 15, false);
+    sse.registerBlipInSeg(seg, bExc1);
+    projection.installNextBlockProjection(s, mkMulti(3, 10, 5, 2, 1, { b2Inc: [projection.exceptionKey(idExc1), projection.exceptionKey(idExc2)] }), { animate: false, nowSec: t0 + 10 });
+    window.hbV2SetSpotlightFilter(0, 0, 0b0010); // +2 only
+
+    // First draw populates _excColsBySeg at gridX=80
+    const spyPreShift = makeSpy();
+    s.zoom = 0.2;
+    render.drawFlatlineBlipsLOD(spyPreShift.ctx, seg, 0, 300, 300, 0.2, t0 + 10);
+    assert(spyPreShift.drawn.some((d) => Math.abs(d.x - 80 * 0.2) <= 2 && Math.abs(d.alpha - 1.0) < 1e-3),
+        '47b: bExc1 should highlight at gridX=80 before shift');
+
+    const vBefore = seg._colVersion || 0;
+    placement.shiftSegmentBlips(seg, 100);
+    assert((seg._colVersion || 0) > vBefore, '47b: shiftSegmentBlips must bump seg._colVersion');
+    const spyPostShift = makeSpy();
+    render.drawFlatlineBlipsLOD(spyPostShift.ctx, seg, 0, 400, 300, 0.2, t0 + 10);
+    assert(spyPostShift.drawn.some((d) => Math.abs(d.x - 180 * 0.2) <= 2 && Math.abs(d.alpha - 1.0) < 1e-3),
+        '47b: bExc1 must highlight at shifted gridX=180 after shiftSegmentBlips');
+
+    // Equal-length RBF replace: remove bExc1 (now at 180) and add bExc2 at 240
+    const lenBefore = seg.blips.length;
+    const vPreRbf = seg._colVersion || 0;
+    placement.removeBlipFromArray(seg, bExc1);
+    const bExc2 = sse.buildBlip({ txid: idExc2, fee: 50, vsize: 100, value: 10000, first_seen: t0 - 5, flags: 0 }, 240, 240, 0, t0 - 5, false);
+    sse.registerBlipInSeg(seg, bExc2);
+    assert(seg.blips.length === lenBefore && (seg._colVersion || 0) > vPreRbf,
+        '47b: equal-length RBF remove+register must bump seg._colVersion');
+    const spyPostRbf = makeSpy();
+    render.drawFlatlineBlipsLOD(spyPostRbf.ctx, seg, 0, 400, 300, 0.2, t0 + 10);
+    assert(spyPostRbf.drawn.some((d) => Math.abs(d.x - 240 * 0.2) <= 2 && Math.abs(d.alpha - 1.0) < 1e-3),
+        '47b: equal-length RBF replacement must invalidate _excColsBySeg and highlight new column 240');
+
+    // 47c: Mixed-block LOD column parity + col._spotCache reuse + 2-slot classifyBlipBlock cache
+    const idMixHi = txid(47020);
+    const idMixLo = txid(47021);
+    const bMixHi = sse.buildBlip({ txid: idMixHi, fee: 2000, vsize: 100, value: 10000, first_seen: t0 - 10, flags: 0 }, 300, 300, 0, t0 - 10, false);
+    const bMixLo = sse.buildBlip({ txid: idMixLo, fee: 50, vsize: 100, value: 10000, first_seen: t0 - 10, flags: 0 }, 300, 300, 6, t0 - 10, false);
+    sse.registerBlipInSeg(seg, bMixHi);
+    sse.registerBlipInSeg(seg, bMixLo);
+    window.hbV2SetSpotlightFilter(0, 0, 0b0001); // Next Block only
+    const spyMix = makeSpy();
+    render.drawFlatlineBlipsLOD(spyMix.ctx, seg, 250, 350, 300, 0.2, t0 + 10);
+    const colMix = seg._colBlips.get(300);
+    const mixRects = spyMix.drawn.filter((d) => Math.abs(d.x - 300 * 0.2) <= 2);
+    assert(mixRects.some((d) => Math.abs(d.alpha - 1.0) < 1e-3) && mixRects.some((d) => Math.abs(d.alpha - 0.10) < 1e-3),
+        `47c: mixed +1/5+ column must draw BOTH 1.00 and 0.10 rects without flattening 5+, got ${JSON.stringify(mixRects)}`);
+    const cachedSpot = colMix._spotCache;
+    assert(cachedSpot && cachedSpot.runs.length >= 8, '47c: col._spotCache must cache per-column spotlight runs');
+    render.drawFlatlineBlipsLOD(makeSpy().ctx, seg, 250, 350, 300, 0.2, t0 + 10);
+    assert(colMix._spotCache === cachedSpot, '47c: repeated LOD frame must reuse col._spotCache by reference');
+    window.hbV2SetSpotlightFilter(0, 0, 0b0011);
+    render.drawFlatlineBlipsLOD(makeSpy().ctx, seg, 250, 350, 300, 0.2, t0 + 10);
+    assert(colMix._spotCache !== cachedSpot, '47c: changing blockMask must rebuild col._spotCache');
+
+    // 2-slot classifyBlipBlock cache hit + fee-mutation invalidation
+    const projA = projection.buildNextBlockIndex(mkMulti(10, 10, 5, 2, 1));
+    const projB = projection.buildNextBlockIndex(mkMulti(11, 25, 15, 5, 2));
+    const probe = { txid: txid(47030), fee: 2000, vsize: 100, feePending: false };
+    assert(projection.classifyBlipBlock(probe, projA, {}).block === 1, '47c: probe in projA -> +1');
+    assert(projection.classifyBlipBlock(probe, projB, {}).block === 2, '47c: probe in projB -> +2');
+    assert(probe._projEpoch === projB.epoch && probe._projPrevEpoch === projA.epoch, '47c: 2-slot epoch cache retains both active projections without pinning object refs');
+    probe.fee = 3000; // now 30 sat/vB -> +1 in projB
+    assert(projection.classifyBlipBlock(probe, projB, {}).block === 1, '47c: mutating blip.fee invalidates 2-slot cache');
+
+    // 47d: Tooltips, later_parent_blocked_exceptions, lastUp.excluded, explicit contested_through_block,
+    //      minCutoffRateForBlockMask spillover, hostile inputs, sameProjectionCutoffAndSets, and Band mask preservation
+    const idLpbHi = txid(47040);
+    const idLpbLo = txid(47041);
+    const idB4Exc = txid(47042);
+    const projRich = projection.buildNextBlockIndex(mkMulti(20, 10, 5, 2, 1, {
+        b1Contested: true,
+        b1Through: 3,
+        laterBlocked: [projection.exceptionKey(idLpbHi), projection.exceptionKey(idLpbLo)],
+        b4Exc: [projection.exceptionKey(idB4Exc)],
+    }));
+    const bLpbHi = { txid: idLpbHi, fee: 2000, vsize: 100, feePending: false };
+    const bLpbLo = { txid: idLpbLo, fee: 400, vsize: 100, feePending: false };
+    const bB4Exc = { txid: idB4Exc, fee: 150, vsize: 100, feePending: false };
+    assert(projection.classifyBlipNextBlock(bLpbHi, projRich) === 'later_blocked', '47d: high-fee later_parent_blocked -> B1 later_blocked');
+    assert(projection.classifyBlipNextBlock(bLpbLo, projRich) === 'later', '47d: below-B1 later_parent_blocked -> B1 later');
+    assert(projection.classifyBlipBlock(bLpbLo, projRich, {}).state === 'later_blocked', '47d: below-B1 later_parent_blocked -> multi-block later_blocked');
+    const tipLpb = projection.formatNextBlockTooltipLine(bLpbLo, projRich);
+    assert(tipLpb && tipLpb.text.includes('In 5+ blocks') && tipLpb.text.includes('Blocked by lower-fee parent'),
+        `47d: later_blocked tooltip=${tipLpb && tipLpb.text}`);
+    const tipB4Exc = projection.formatNextBlockTooltipLine(bB4Exc, projRich);
+    assert(tipB4Exc && tipB4Exc.text.includes('In 5+ blocks') && tipB4Exc.text.includes('too large') && !tipB4Exc.text.includes('<'),
+        `47d: lastUp.excluded high-fee tx must explain size tail-skip without claiming < cutoff, got ${tipB4Exc && tipB4Exc.text}`);
+
+    // Explicit contested_through_block=3 + minCutoffRateForBlockMask spillover into +3
+    const bCont = { txid: txid(47043), fee: 1000, vsize: 100, feePending: false };
+    const cCont = projection.classifyBlipBlock(bCont, projRich, {});
+    assert(cCont.state === 'contested' && cCont.block === 1 && cCont.throughBlock === 3,
+        `47d: explicit contested_through_block=3 respected, got ${JSON.stringify(cCont)}`);
+    const projSpill = projection.buildNextBlockIndex(mkMulti(21, 2, 40, 2, 1, { b1Contested: true, b1Through: 3 }));
+    const minRateB2 = projection.minCutoffRateForBlockMask(projSpill, 0b0010);
+    assert(Math.abs(minRateB2 - 2.0) < 1e-6,
+        `47d: minCutoffRateForBlockMask(+2) must respect Block 1 contested spillover at 2 sat/vB, got ${minRateB2}`);
+
+    // Hostile inputs: NaN/out-of-range block_offset, NaN compareFeeRateExact, negative blockMask
+    const hostile = mkMulti(22, 10, 5, 2, 1);
+    hostile.upcoming_blocks.push({ ...hostile.upcoming_blocks[0], block_offset: NaN });
+    hostile.upcoming_blocks.push({ ...hostile.upcoming_blocks[0], block_offset: 99 });
+    hostile.upcoming_blocks.reverse();
+    const normHostile = projection.buildNextBlockIndex(hostile);
+    assert(normHostile.upcoming.map((u) => u.blockOffset).join(',') === '2,3,4',
+        `47d: buildNextBlockIndex must strip NaN/out-of-range and sort, got ${normHostile.upcoming.map((u) => u.blockOffset)}`);
+    assert(projection.compareFeeRateExact(NaN, 100, normHostile) === -1, '47d: compareFeeRateExact(NaN) must return -1 without throwing');
+    assert(projection.compareFeeRateExact(100, 0, normHostile) === -1, '47d: compareFeeRateExact(vsize=0) must return -1 without throwing');
+    assert(projection.normalizeBlockMask(-1) === 0, '47d: negative blockMask must normalize to 0');
+
+    // installNextBlockProjection refreshes in place on identical cutoffs/sets, and replaces on
+    // laterParentBlocked, contestedThroughBlock, or upcoming includedCpfp changes.
+    window.hbV2SetSpotlightFilter(0, 0, 0b1111);
+    const instA = projection.installNextBlockProjection(s, mkMulti(30, 10, 5, 2, 1), { animate: false, nowSec: t0 + 30 });
+    const instSame = projection.installNextBlockProjection(s, mkMulti(31, 10, 5, 2, 1), { animate: true, nowSec: t0 + 31 });
+    assert(instSame === instA && instSame.generation === 31, '47d: identical cutoffs/sets must refresh in place');
+    const instDiffLpb = projection.installNextBlockProjection(s, mkMulti(32, 10, 5, 2, 1, { laterBlocked: ['0000000000000001'] }), { animate: true, nowSec: t0 + 32 });
+    assert(instDiffLpb !== instA, '47d: laterParentBlocked diff must replace projection');
+    const instDiffSpan = projection.installNextBlockProjection(s, mkMulti(33, 10, 5, 2, 1, { laterBlocked: ['0000000000000001'], b1Contested: true, b1Through: 3 }), { animate: true, nowSec: t0 + 33 });
+    assert(instDiffSpan !== instDiffLpb, '47d: contestedThroughBlock diff must replace projection');
+    const instDiffUp = projection.installNextBlockProjection(s, mkMulti(34, 10, 5, 2, 1, { laterBlocked: ['0000000000000001'], b1Contested: true, b1Through: 3, b2Inc: ['0000000000000002'] }), { animate: true, nowSec: t0 + 34 });
+    assert(instDiffUp !== instDiffSpan, '47d: upcoming includedCpfp diff must replace projection');
+
+    // hbV2SetSpotlightBand must preserve active _spotlightBlockMask (0b0110)
+    window.hbV2SetSpotlightFilter(0, 0, 0b0110);
+    window.hbV2SetSpotlightBand(2);
+    assert(s._spotlightBlockMask === 0b0110 && s._spotlightBandMask === (1 << 2),
+        `47d: hbV2SetSpotlightBand must preserve _spotlightBlockMask=6, got mask=${s._spotlightBlockMask} bandMask=${s._spotlightBandMask}`);
+
+    // Detailed zoom (> 4x) with multi-block + X-Ray AND filter during active nbTrans must NOT
+    // flash a dimmed non-matching brick into projected-block orange/gold.
+    const segZ = { type: 'flatline', x_start: 0, x_end: null, blips: [], _colBlips: new Map() };
+    const bNoTaproot = sse.buildBlip({ txid: txid(47099), fee: 5000, vsize: 100, value: 10000, first_seen: t0 - 10, flags: 0 }, 50, 50, 0, t0 - 10, false);
+    bNoTaproot.color = 'rgba(52, 179, 122, ';
+    sse.registerBlipInSeg(segZ, bNoTaproot);
+    s.timeline = [segZ];
+    s.zoom = 6.0; s.viewOffset = 0;
+    window.hbV2SetSpotlightFilter(0, 1 << 3, 0b0011); // Taproot X-Ray + Blocks +1 & +2
+    projection.installNextBlockProjection(s, mkMulti(40, 10, 5, 2, 1), { animate: false, nowSec: t0 + 40 });
+    projection.installNextBlockProjection(s, mkMulti(41, 12, 6, 3, 2), { animate: true, nowSec: t0 + 41 });
+    const zFills = [];
+    let zStyle = '';
+    const zCtx = {
+        get fillStyle() { return zStyle; }, set fillStyle(v) { zStyle = String(v); },
+        strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '', font: '', textBaseline: 'alphabetic',
+        beginPath() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arcTo() {}, roundRect() {},
+        fill() { zFills.push(zStyle); }, stroke() {}, fillRect() { zFills.push(zStyle); }, strokeRect() {}, closePath() {},
+        save() {}, restore() {}, fillText() {}, setLineDash() {}, createLinearGradient() { return { addColorStop() {} }; },
+    };
+    render.drawFlatlineSegment(zCtx, segZ, 200, 0, 200, 300, '#2dd4bf', true, t0 + 41.2, 60, true);
+    assert(!zFills.some((st) => st.includes('247, 147, 26') || st.includes('56, 189, 248')),
+        `47d: dimmed non-Taproot brick at zoom=6 during nbTrans must NOT flash block orange/cyan, got ${JSON.stringify(zFills)}`);
+    assert(zFills.some((st) => st.includes('52, 179, 122')),
+        `47d: dimmed non-Taproot brick at zoom=6 must stay its dimmed fee color, got ${JSON.stringify(zFills)}`);
+    window.hbV2SetSpotlightFilter(0, 0, 0);
+});
+
+// ── Scenario 48: Reveal/dense halo suppression, Bloom+SMI 3-slot cache, & block-mask toggle transition reset ──
+runScenario('48. Spotlight halos suppress during reveal/carry & dense blocks; 64K Bloom + 3-slot cache parity', () => {
+    const t0 = 1797860000;
+    const s = resetState({ zoom: 1.0, width: 1200, height: 600, viewOffset: 0, virtualX: 300 });
+    const raw = {
+        generation: 1,
+        computed_at: t0,
+        package_aware: true,
+        is_full_block: true,
+        cutoff_fee: 1000,
+        cutoff_vsize: 100, // 10 sat/vB
+        cutoff_contested: false,
+        projected_tx_count: 5400,
+        projected_vbytes: 998000,
+        projected_weight: 3992000,
+        projected_total_fees: 2000000,
+        included_exceptions: [txid(48001).slice(-16)],
+        included_tail_exceptions: [],
+        excluded_exceptions: [txid(48002).slice(-16)],
+        excluded_tail_exceptions: [],
+        later_parent_blocked_exceptions: [txid(48003).slice(-16)],
+        upcoming_blocks: [{
+            block_offset: 2,
+            is_full_block: true,
+            cutoff_fee: 500,
+            cutoff_vsize: 100, // 5 sat/vB
+            cutoff_contested: false,
+            tx_count: 4200,
+            vbytes: 998000,
+            weight: 3992000,
+            total_fees: 1000000,
+            included_exceptions: [txid(48004).slice(-16)],
+            included_tail_exceptions: [],
+            excluded_exceptions: [],
+        }],
+    };
+    const p1 = projection.installNextBlockProjection(s, raw, { animate: false, nowSec: t0 });
+    assert(p1.excBloomValid === true && p1.excBloom instanceof Uint32Array,
+        '48: 16-hex mainnet exception keys must enable 64K-bit Bloom filter');
+
+    // Bloom + 3-slot SMI cache parity across all exception classes & plain bricks
+    const bCpfp1 = sse.buildBlip({ txid: txid(48001), fee: 100, vsize: 100, value: 10000, first_seen: t0 }, 10, 10, 0, t0, false);
+    const bExc1 = sse.buildBlip({ txid: txid(48002), fee: 2000, vsize: 100, value: 10000, first_seen: t0 }, 15, 15, 0, t0, false);
+    const bLpb = sse.buildBlip({ txid: txid(48003), fee: 2000, vsize: 100, value: 10000, first_seen: t0 }, 20, 20, 0, t0, false);
+    const bCpfp2 = sse.buildBlip({ txid: txid(48004), fee: 100, vsize: 100, value: 10000, first_seen: t0 }, 25, 25, 0, t0, false);
+    const bPlain1 = sse.buildBlip({ txid: txid(48010), fee: 1500, vsize: 100, value: 10000, first_seen: t0 }, 30, 30, 0, t0, false);
+    const bPlain2 = sse.buildBlip({ txid: txid(48011), fee: 700, vsize: 100, value: 10000, first_seen: t0 }, 35, 35, 0, t0, false);
+    const bPlainLater = sse.buildBlip({ txid: txid(48012), fee: 100, vsize: 100, value: 10000, first_seen: t0 }, 40, 40, 0, t0, false);
+
+    assert(projection.classifyBlipBlock(bCpfp1, p1).state === 'cpfp' && projection.classifyBlipBlock(bCpfp1, p1).block === 1, '48: B1 CPFP via Bloom');
+    assert(projection.classifyBlipBlock(bExc1, p1).block === 2 && projection.classifyBlipBlock(bExc1, p1).state === 'in', '48: B1 excluded falls into B2');
+    assert(projection.classifyBlipBlock(bLpb, p1).state === 'later_blocked', '48: laterParentBlocked via Bloom');
+    assert(projection.classifyBlipBlock(bCpfp2, p1).block === 2 && projection.classifyBlipBlock(bCpfp2, p1).state === 'cpfp', '48: B2 CPFP via Bloom');
+    assert(projection.classifyBlipBlock(bPlain1, p1).block === 1 && projection.classifyBlipBlock(bPlain1, p1).state === 'in', '48: B1 plain fast-path');
+    assert(projection.classifyBlipBlock(bPlain2, p1).block === 2 && projection.classifyBlipBlock(bPlain2, p1).state === 'in', '48: B2 plain fast-path');
+    assert(projection.classifyBlipBlock(bPlainLater, p1).state === 'later', '48: Later plain fast-path');
+
+    // Dense projected block (> 40 txs) & active reveal/carry MUST suppress sparse orange halos
+    const seg = { type: 'flatline', x_start: 0, x_end: null, blips: [], _colBlips: new Map() };
+    bPlain1.color = 'rgba(40, 100, 168, ';
+    sse.registerBlipInSeg(seg, bPlain1);
+    s.timeline = [seg];
+    window.hbV2SetSpotlightFilter(0, 0, 0b0001); // Solo Next Block (5,400 projected txs, 1 brick on canvas)
+    const strokes = [];
+    let curStroke = '';
+    const haloCtx = {
+        fillStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '', font: '', textBaseline: 'alphabetic',
+        get strokeStyle() { return curStroke; }, set strokeStyle(v) { curStroke = String(v); },
+        beginPath() {}, rect() {}, moveTo() {}, lineTo() {}, fill() {}, fillRect() {}, strokeRect() {}, closePath() {},
+        stroke() { strokes.push(curStroke); },
+        save() {}, restore() {}, fillText() {}, setLineDash() {}, createLinearGradient() { return { addColorStop() {} }; },
+    };
+    render.drawFlatlineSegment(haloCtx, seg, 300, 0, 300, 300, '#34b37a', true, t0 + 1, 60, true);
+    assert(!strokes.some((st) => st.includes('247, 147, 26')),
+        `48: dense Next Block spotlight (5,400 txs) with 1 visible brick must NOT flash orange sparse halos, got ${JSON.stringify(strokes)}`);
+
+    // Even a sparse X-Ray filter must suppress halos while a block reveal is active
+    window.hbV2SetSpotlightFilter(1 << 1, 0, 0);
+    s._reveal = { phase: 'unfurl' };
+    strokes.length = 0;
+    render.drawFlatlineSegment(haloCtx, seg, 300, 0, 300, 300, '#34b37a', true, t0 + 1, 60, true);
+    assert(strokes.length === 0 || !strokes.some((st) => st.includes('0.88)')),
+        `48: active reveal unfurl must suppress sparse spotlight halos, got ${JSON.stringify(strokes)}`);
+    s._reveal = null;
+
+    // Toggling +2 clears any active _nextBlockTransitions so user toggles take effect crisply
+    window.hbV2SetSpotlightFilter(0, 0, 0b0011);
+    projection.installNextBlockProjection(s, { ...raw, generation: 2, cutoff_fee: 1100 }, { animate: true, nowSec: t0 + 5 });
+    assert(Array.isArray(s._nextBlockTransitions) && s._nextBlockTransitions.length === 1, '48: expected active transition after tick');
+    window.hbV2SetSpotlightFilter(0, 0, 0b0001); // toggle +2 off
+    assert(s._nextBlockTransitions === null, '48: toggling +2 off must clear _nextBlockTransitions');
+    window.hbV2SetSpotlightFilter(0, 0, 0);
+});
+
+// ── Scenario 49: Multi-block contested_dominant_block visual assignment ──
+runScenario('49. Contested multi-block floor uses contested_dominant_block when selected and falls back cleanly', () => {
+    const t0 = 1797861000;
+    const rawDom = {
+        generation: 1,
+        computed_at: t0,
+        package_aware: true,
+        is_full_block: true,
+        cutoff_fee: 100,
+        cutoff_vsize: 100, // 1.0 sat/vB
+        cutoff_contested: false,
+        projected_tx_count: 3000,
+        projected_vbytes: 998000,
+        projected_weight: 3992000,
+        projected_total_fees: 2000000,
+        upcoming_blocks: [
+            {
+                block_offset: 2,
+                is_full_block: true,
+                cutoff_fee: 50,
+                cutoff_vsize: 100, // 0.50 sat/vB
+                cutoff_contested: false,
+                tx_count: 4000,
+                vbytes: 998000,
+                weight: 3992000,
+                total_fees: 900000,
+            },
+            {
+                block_offset: 3,
+                is_full_block: true,
+                cutoff_fee: 20,
+                cutoff_vsize: 125, // exact 0.16 sat/vB
+                cutoff_contested: true,
+                contested_through_block: 4,
+                contested_dominant_block: 4,
+                tied_at_cutoff_count: 5000,
+                tied_slots_remaining_vb: 60625,
+                tx_count: 2610,
+                vbytes: 998000,
+                weight: 3992000,
+                total_fees: 200000,
+            },
+            {
+                block_offset: 4,
+                is_full_block: true,
+                cutoff_fee: 17,
+                cutoff_vsize: 110,
+                cutoff_contested: false,
+                tx_count: 4631,
+                vbytes: 998000,
+                weight: 3992000,
+                total_fees: 160000,
+            },
+        ],
+    };
+    const pDom = projection.buildNextBlockIndex(rawDom);
+    const bWall = { txid: txid(49001), fee: 20, vsize: 125, feePending: false };
+    const cls = projection.classifyBlipBlock(bWall, pDom, {});
+    assert(cls.state === 'contested' && cls.block === 3 && cls.throughBlock === 4,
+        `49: expected contested 3..4, got ${JSON.stringify(cls)}`);
+    // With all blocks (+1..+4) active, dominant block 4 wins so +4 isn't hidden under +3
+    assert(projection.blipMatchedBlockOffset(bWall, pDom, 0b1111) === 4,
+        `49: mask 0b1111 must map contested 3..4 floor to dominant block 4, got ${projection.blipMatchedBlockOffset(bWall, pDom, 0b1111)}`);
+    assert(projection.blipMatchedBlockOffset(bWall, pDom, 0b1100) === 4,
+        `49: mask +3,+4 must map to dominant block 4`);
+    // With only +3 active, +3 still matches honestly
+    assert(projection.blipMatchedBlockOffset(bWall, pDom, 0b0100) === 3,
+        `49: solo +3 mask must still match block 3`);
+    assert(projection.blipBlockSpotlightTier(bWall, pDom, 0b0100) === 1,
+        `49: solo +3 contested tier must stay 1 (0.58)`);
+    // With only +4 active, +4 matches
+    assert(projection.blipMatchedBlockOffset(bWall, pDom, 0b1000) === 4,
+        `49: solo +4 mask must match block 4`);
+    // Legacy payload without contested_dominant_block falls back to earliest selected (3)
+    const rawLegacy = JSON.parse(JSON.stringify(rawDom));
+    delete rawLegacy.upcoming_blocks[1].contested_dominant_block;
+    const pLeg = projection.buildNextBlockIndex(rawLegacy);
+    assert(projection.blipMatchedBlockOffset(bWall, pLeg, 0b1111) === 3,
+        `49: legacy payload without contested_dominant_block must fall back to earliest block 3`);
+});
+
+// ── Scenario 50: Wave 1 hardening (3 overnight leak fixes, per-column LOD exc cache, History exit gate, PARTIAL staleness) ──
+runScenario('50. Wave 1 hardening: overnight leaks, integer proj epochs, per-col LOD exc cache, history exit & PARTIAL stale', () => {
+    const t0 = 1797862000;
+    const s = resetState({ zoom: 0.1, width: 1200, height: 600, viewOffset: 0, virtualX: 400 });
+
+    // 50a: _removedTxids clears even while _hiddenTxMap has buffered arrivals (no overnight 30-50 MB leak)
+    s._removedTxids = new Set([txid(50001), txid(50002)]);
+    s._hiddenTxMap = new Map([[txid(50003), { txid: txid(50003), first_seen: t0 }]]);
+    sse.maybeClearRemovedTxids(s);
+    assert(s._removedTxids.size === 0, '50a: maybeClearRemovedTxids must clear even when _hiddenTxMap is non-empty');
+    // Still protected while _pendingSnapshot is in flight
+    s._removedTxids.add(txid(50004));
+    s._pendingSnapshot = { stagingSeg: {} };
+    sse.maybeClearRemovedTxids(s);
+    assert(s._removedTxids.size === 1, '50a: maybeClearRemovedTxids must NOT clear while _pendingSnapshot is in flight');
+    s._pendingSnapshot = null;
+
+    // 50b: Off-screen sealed absorbing segment is swept by drawFrame 1 Hz timer (no 100-180 MB/night leak)
+    const expiredSeg = {
+        type: 'flatline',
+        x_start: -50000,
+        x_end: -49000,
+        _hasAbsorbing: true,
+        blips: [{
+            txid: txid(50005),
+            x: -49500,
+            fadeStart: (Date.now() / 1000) - 20,
+            particles: [{ offsetX: 1, offsetY: 1 }],
+            _removed: false,
+        }],
+    };
+    s._absorbingSegs = new Set([expiredSeg]);
+    s._lastAbsorbSweepSec = 0;
+    s.viewOffset = 0;
+    const noopCtx = {
+        fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '',
+        font: '', textBaseline: 'alphabetic', textAlign: 'left',
+        beginPath() {}, rect() {}, arc() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arcTo() {}, roundRect() {},
+        fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, clearRect() {}, closePath() {},
+        save() {}, restore() {}, translate() {}, scale() {}, setTransform() {}, fillText() {},
+        measureText() { return { width: 10 }; }, setLineDash() {},
+        createLinearGradient() { return { addColorStop() {} }; },
+        createRadialGradient() { return { addColorStop() {} }; },
+    };
+    s.ctx = noopCtx;
+    s.lastFrameTime = (Date.now() / 1000) - 0.016;
+    render.drawFrame(16);
+    assert(expiredSeg._hasAbsorbing === false && expiredSeg.blips.length === 0 && s._absorbingSegs.size === 0,
+        '50b: drawFrame 1Hz sweep must free expired absorbing blips on off-screen sealed segments');
+
+    // 50c: Integer projection epochs (no raw/object pin) + _nbTransFrame cleared when transitions expire
+    const p1 = projection.installNextBlockProjection(s, {
+        generation: 1, computed_at: t0, package_aware: true, is_full_block: true,
+        cutoff_fee: 1000, cutoff_vsize: 100, cutoff_contested: false,
+        projected_tx_count: 10, projected_vbytes: 2000, projected_weight: 8000, projected_total_fees: 20000,
+        included_exceptions: [txid(50010).slice(-16).toUpperCase()],
+        upcoming_blocks: [],
+    }, { animate: false, nowSec: t0 });
+    assert(typeof p1.epoch === 'number' && p1.epoch > 0 && !('raw' in p1),
+        '50c: compiled projection index must use integer epoch and drop raw JSON reference');
+    // Case-insensitive hex key parity with Rust u64 parser
+    const bCase = sse.buildBlip({ txid: txid(50010).toLowerCase(), fee: 100, vsize: 100, value: 10000, first_seen: t0 }, 10, 10, 0, t0, false);
+    assert(projection.classifyBlipBlock(bCase, p1, {}).state === 'cpfp',
+        '50c: uppercase exception key must match lowercase txid (case-insensitive Rust parity)');
+    assert(bCase._projEpoch === p1.epoch && !('_projRef' in bCase),
+        '50c: blip must cache integer _projEpoch, never object _projRef');
+    // Transition expiry nulls _nbTransFrame.prev / olderPrev
+    window.hbV2SetSpotlightFilter(0, 0, 0b0001);
+    projection.installNextBlockProjection(s, {
+        generation: 2, computed_at: t0 + 5, package_aware: true, is_full_block: true,
+        cutoff_fee: 1200, cutoff_vsize: 100, cutoff_contested: false,
+        projected_tx_count: 10, projected_vbytes: 2000, projected_weight: 8000, projected_total_fees: 24000,
+        included_exceptions: [], upcoming_blocks: [],
+    }, { animate: true, nowSec: t0 + 5 });
+    const activeTr = projection.getActiveNextBlockTransition(s, t0 + 5.2);
+    assert(activeTr && activeTr.prev === p1, '50c: transition active mid-fade');
+    const expiredTr = projection.getActiveNextBlockTransition(s, t0 + 10);
+    assert(expiredTr === null && s._nbTransFrame && s._nbTransFrame.prev === null && s._nbTransFrame.olderPrev === null,
+        '50c: expired transition must null _nbTransFrame.prev and olderPrev');
+    window.hbV2SetSpotlightFilter(0, 0, 0);
+
+    // 50d: History Mode exit skips __hbResyncCanvasFromMirror when no block arrived, runs it when a block arrived
+    let mirrorResyncCalls = 0;
+    const prevResyncCb = window.__hbResyncCanvasFromMirror;
+    window.__hbResyncCanvasFromMirror = () => { mirrorResyncCalls++; };
+    const histPayload = JSON.stringify({
+        blocks: [{ height: 100, hash: txid(50100), timestamp: t0 - 600, tx_count: 5, total_fees: 1000, size: 1000, weight: 4000 }],
+        focus_height: 100,
+    });
+    assert(window.hbV2EnterHistoryMode(histPayload) === true, '50d: enter history mode');
+    window.hbV2ExitHistoryMode();
+    assert(mirrorResyncCalls === 0, `50d: clean history peek with no mined block must skip mirror resync, got ${mirrorResyncCalls}`);
+    assert(window.hbV2EnterHistoryMode(histPayload) === true, '50d: re-enter history mode');
+    window.hbV2ApplyEffect(JSON.stringify({ type: 'block_observed', hash: txid(50101), observed_at: t0 }));
+    window.hbV2ExitHistoryMode();
+    assert(mirrorResyncCalls === 1, `50d: history peek during a mined block must trigger mirror resync, got ${mirrorResyncCalls}`);
+    window.__hbResyncCanvasFromMirror = prevResyncCb;
+
+    // 50e: PARTIAL connection state promotes to 'stale' after SSE silence
+    s._v2ConnState = 'partial';
+    s._lastSseEventTs = (Date.now() / 1000) - 180;
+    assert(window.getHeartbeatConnectionState() === 'stale',
+        `50e: silent partial SSE socket must promote to stale, got ${window.getHeartbeatConnectionState()}`);
+});
+
+// ── Scenario 51: Pinned brick keeps projected-block hue under multi-block spotlight & LOD pin box honors stackY ──
+runScenario('51. Pinned brick retains multi-block hue at batched & close zoom; LOD pin box honors stackY + segment ownership', () => {
+    const t0 = 1797870000;
+    const s = resetState({ zoom: 2.5, width: 1200, height: 600, viewOffset: 0, virtualX: 300 });
+    const idB3 = txid(51001);
+    const idB5 = txid(51002);
+    const seg = { type: 'flatline', x_start: 0, x_end: null, blips: [], _colBlips: new Map(), _blipsByTxid: new Map() };
+    const b3 = sse.buildBlip({ txid: idB3, fee: 300, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 100, 100, 42, t0 - 20, false);
+    b3.color = 'rgba(74, 158, 218, '; // fee-band teal-blue (distinct from +3 electric lime)
+    b3.brickH = 8;
+    const b5 = sse.buildBlip({ txid: idB5, fee: 50, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 140, 140, 18, t0 - 20, false);
+    b5.color = 'rgba(42, 93, 143, ';
+    b5.brickH = 8;
+    sse.registerBlipInSeg(seg, b3);
+    sse.registerBlipInSeg(seg, b5);
+    s.timeline = [seg];
+
+    // Cutoffs: +1 >= 10, +2 >= 5, +3 >= 2, +4 >= 1 -> b3 (3 sat/vB) is +3 (electric lime 163, 230, 53); b5 (0.5) is 5+
+    projection.installNextBlockProjection(s, {
+        generation: 1, computed_at: t0, package_aware: true, is_full_block: true,
+        cutoff_fee: 1000, cutoff_vsize: 100, cutoff_contested: false,
+        projected_tx_count: 10, projected_vbytes: 2000, projected_weight: 8000, projected_total_fees: 20000,
+        included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [], excluded_tail_exceptions: [],
+        upcoming_blocks: [
+            { block_offset: 2, is_full_block: true, cutoff_fee: 500, cutoff_vsize: 100, cutoff_contested: false, tx_count: 10, vbytes: 2000, weight: 8000, total_fees: 10000, median_fee_rate_x100: 600, cpfp_rescued_count: 0, included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [] },
+            { block_offset: 3, is_full_block: true, cutoff_fee: 200, cutoff_vsize: 100, cutoff_contested: false, tx_count: 10, vbytes: 2000, weight: 8000, total_fees: 4000, median_fee_rate_x100: 300, cpfp_rescued_count: 0, included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [] },
+            { block_offset: 4, is_full_block: true, cutoff_fee: 100, cutoff_vsize: 100, cutoff_contested: false, tx_count: 10, vbytes: 2000, weight: 8000, total_fees: 2000, median_fee_rate_x100: 150, cpfp_rescued_count: 0, included_exceptions: [], included_tail_exceptions: [], excluded_exceptions: [] },
+        ],
+    }, { animate: false, nowSec: t0 });
+    window.hbV2SetSpotlightFilter(0, 0, 0b1111); // +1..+4 multi-block
+
+    const makeCapture = () => {
+        const fills = [];
+        const strokes = [];
+        let fs = '';
+        let ss = '';
+        let pendingRects = [];
+        const ctx = {
+            get fillStyle() { return fs; }, set fillStyle(v) { fs = String(v); },
+            get strokeStyle() { return ss; }, set strokeStyle(v) { ss = String(v); },
+            lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '', font: '', textBaseline: 'alphabetic',
+            beginPath() { pendingRects = []; },
+            rect(x, y, w, h) { pendingRects.push({ x, y, w, h }); },
+            roundRect(x, y, w, h) { pendingRects.push({ x, y, w, h }); },
+            moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arcTo() {}, closePath() {},
+            fill() { fills.push({ style: fs, rects: pendingRects.slice() }); },
+            fillRect(x, y, w, h) { fills.push({ style: fs, rects: [{ x, y, w, h }] }); },
+            stroke() {},
+            strokeRect(x, y, w, h) { strokes.push({ style: ss, x, y, w, h }); },
+            save() {}, restore() {}, fillText() {}, setLineDash() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+        };
+        return { ctx, fills, strokes };
+    };
+
+    // 51a: Batched mode (zoom=2.5) — pinned +3 brick paints electric lime (163, 230, 53), NOT fee-band blue (74, 158, 218)
+    s._pinnedTxid = idB3;
+    s._pinnedBlip = b3;
+    s._pinnedLineage = null;
+    s.zoom = 2.5;
+    const capBatch = makeCapture();
+    render.drawFlatlineSegment(capBatch.ctx, seg, 300, 0, 300, 300, '#2dd4bf', true, t0 + 5, 60, true);
+    assert(capBatch.fills.some((f) => f.style.includes('163, 230, 53')),
+        `51a: batched pinned +3 brick must render in electric lime, got ${JSON.stringify(capBatch.fills.map((f) => f.style))}`);
+    assert(!capBatch.fills.some((f) => f.style.includes('74, 158, 218')),
+        `51a: batched pinned +3 brick must NOT revert to fee-band teal-blue, got ${JSON.stringify(capBatch.fills.map((f) => f.style))}`);
+
+    // 51b: Close-zoom path (zoom=6.0) — pinned +3 brick paints electric lime
+    s.zoom = 6.0;
+    const capZoom = makeCapture();
+    render.drawFlatlineSegment(capZoom.ctx, seg, 300, 0, 300, 300, '#2dd4bf', true, t0 + 5, 60, true);
+    assert(capZoom.fills.some((f) => f.style.includes('163, 230, 53')),
+        `51b: close-zoom pinned +3 brick must render in electric lime, got ${JSON.stringify(capZoom.fills.map((f) => f.style))}`);
+    assert(!capZoom.fills.some((f) => f.style.includes('74, 158, 218')),
+        `51b: close-zoom pinned +3 brick must NOT revert to fee-band teal-blue`);
+
+    // 51c: Pinned brick outside +1..+4 (b5) keeps its own fee-band color at full brightness
+    s._pinnedTxid = idB5;
+    s._pinnedBlip = b5;
+    s.zoom = 2.5;
+    const capOut = makeCapture();
+    render.drawFlatlineSegment(capOut.ctx, seg, 300, 0, 300, 300, '#2dd4bf', true, t0 + 5, 60, true);
+    assert(capOut.fills.some((f) => f.style.includes('42, 93, 143') && f.style.includes('1.00')),
+        `51c: pinned 5+ brick outside +1..+4 must keep bright fee-band color, got ${JSON.stringify(capOut.fills.map((f) => f.style))}`);
+
+    // 51d: LOD pinned-brick white outline (zoom=0.1) honors stackY=42 and horizontal centering,
+    //      and does not double-draw on another flatline segment that does not own the blip.
+    s._pinnedTxid = idB3;
+    s._pinnedBlip = b3;
+    s.zoom = 0.1;
+    const capLod = makeCapture();
+    render.drawFlatlineBlipsLOD(capLod.ctx, seg, 0, 300, 300, 0.1, t0 + 5);
+    const whiteBoxes = capLod.strokes.filter((st) => st.style === '#ffffff');
+    assert(whiteBoxes.length === 1, `51d: expected 1 white LOD pin box, got ${whiteBoxes.length}`);
+    // baseline=300, stackY=42, ph=8 -> y = 300 - 42 - 8 - 2 = 248 (NOT floor 290!)
+    assert(Math.abs(whiteBoxes[0].y - 248) < 0.5,
+        `51d: LOD pin box must honor stackY (expected y=248), got y=${whiteBoxes[0].y}`);
+    // pvx=100, zoom=0.1 -> px=10, pw=max(colW, 4)=4 -> x = 10 - 2 - 2 = 6
+    assert(Math.abs(whiteBoxes[0].x - 6) < 0.5,
+        `51d: LOD pin box must center horizontally (expected x=6), got x=${whiteBoxes[0].x}`);
+
+    const otherSeg = { type: 'flatline', x_start: 0, x_end: 50, blips: [], _colBlips: new Map(), _blipsByTxid: new Map() };
+    const capOther = makeCapture();
+    render.drawFlatlineBlipsLOD(capOther.ctx, otherSeg, 0, 300, 300, 0.1, t0 + 5);
+    assert(capOther.strokes.filter((st) => st.style === '#ffffff').length === 0,
+        '51d: LOD pin box must not double-draw on an unrelated segment');
+
+    s._pinnedTxid = null; s._pinnedBlip = null;
+    window.hbV2SetSpotlightFilter(0, 0, 0);
 });
 
 if (failures.length > 0) {

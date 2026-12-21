@@ -350,6 +350,7 @@ impl BlockJobs {
             }
             let hash = &job.hash;
             state.rpc.invalidate_tip_caches(info.height);
+            state.rpc.warm_tip_caches_async();
             state.block_ingest_notify.notify_one();
             state
                 .tx_detail_cache

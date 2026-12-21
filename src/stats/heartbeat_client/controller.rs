@@ -58,15 +58,31 @@ fn client_now_unix_secs() -> u64 {
 
 /// Monotonic client clock in milliseconds (`performance.now()` with wall-clock fallback)
 /// for throttle intervals and rolling arrival-rate windows so NTP/VM steps cannot stall them.
+/// Caches `(performance, performance.now)` in a thread-local to avoid 2× JS string allocs
+/// and Reflect lookups on every SSE delta.
 pub(super) fn client_now_ms() -> f64 {
-    let perf_now = web_sys::window().and_then(|w| {
-        let perf =
-            js_sys::Reflect::get(&w, &JsValue::from_str("performance")).ok()?;
-        let now_fn = js_sys::Reflect::get(&perf, &JsValue::from_str("now"))
-            .ok()?
-            .dyn_into::<js_sys::Function>()
-            .ok()?;
-        now_fn.call0(&perf).ok()?.as_f64().filter(|v| v.is_finite())
+    thread_local! {
+        static PERF_CLOCK: RefCell<Option<(JsValue, js_sys::Function)>> =
+            const { RefCell::new(None) };
+    }
+    let perf_now = PERF_CLOCK.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        if borrow.is_none() {
+            *borrow = web_sys::window().and_then(|w| {
+                let perf =
+                    js_sys::Reflect::get(&w, &JsValue::from_str("performance"))
+                        .ok()?;
+                let now_fn =
+                    js_sys::Reflect::get(&perf, &JsValue::from_str("now"))
+                        .ok()?
+                        .dyn_into::<js_sys::Function>()
+                        .ok()?;
+                Some((perf, now_fn))
+            });
+        }
+        borrow.as_ref().and_then(|(perf, now_fn)| {
+            now_fn.call0(perf).ok()?.as_f64().filter(|v| v.is_finite())
+        })
     });
     perf_now.unwrap_or_else(js_sys::Date::now)
 }
@@ -116,10 +132,10 @@ pub(super) struct ClientState {
     last_fee_bands: FeeBandSummary,
     last_xray_summary: XRaySummary,
     /// Active canvas spotlight filter (multi-select fee-band OR bitmask +
-    /// multi-select X-Ray bitmask + Next Block template toggle).
+    /// multi-select X-Ray bitmask + 4-bit projected-block bitmask).
     pub(super) spotlight_band_mask: u16,
     pub(super) spotlight_xray: u32,
-    pub(super) spotlight_next_block: bool,
+    pub(super) spotlight_block_mask: u8,
     pub(super) last_spotlight_match: Option<u64>,
     /// Rolling 60s arrival rate tracker fed by live `MembershipAdd` deltas.
     pub(super) arrival_tracker: ArrivalRateTracker,
@@ -720,7 +736,7 @@ impl HeartbeatClient {
 
         let ok_client = self.downgrade();
         let err_client = self.downgrade();
-        let on_ok = move |status: u16, body: String| {
+        let on_ok = move |status: u16, raw_js: JsValue| {
             let Some(ok_client) = upgrade_client(&ok_client) else {
                 return;
             };
@@ -736,16 +752,22 @@ impl HeartbeatClient {
                 ok_client.schedule_retry(mount_gen, cycle_gen);
                 return;
             }
-            let Ok(snapshot) = serde_json::from_str::<HeartbeatSnapshot>(&body)
-            else {
+            let snapshot_parsed = {
+                let body = raw_js.as_string().unwrap_or_default();
+                serde_json::from_str::<HeartbeatSnapshot>(&body)
+            };
+            let Ok(snapshot) = snapshot_parsed else {
                 let _ = ok_client.inner.signals.set_loading.try_set(false);
                 ok_client.set_conn_state("disconnected");
                 ok_client.schedule_retry(mount_gen, cycle_gen);
                 return;
             };
+            // `body` is already dropped above before `install_snapshot` grows
+            // `self.members`, and `raw_js` passes straight back to JS with zero
+            // WASM->JS UTF-8->UTF-16 string copy.
             ok_client.install_snapshot_and_open_stream(
                 snapshot,
-                Some(body),
+                Some(raw_js),
                 is_resync,
                 mount_gen,
                 cycle_gen,
@@ -768,12 +790,12 @@ impl HeartbeatClient {
 
         if !is_resync {
             if let Some(early_promise) = take_early_snapshot_promise() {
-                attach_response_promise(early_promise, on_ok, on_err);
+                attach_response_promise_js(early_promise, on_ok, on_err);
                 return;
             }
         }
 
-        fetch_text_with_abort(
+        fetch_text_js_with_abort(
             "/api/stats/heartbeat/snapshot",
             &fetch_controller,
             on_ok,
@@ -784,7 +806,7 @@ impl HeartbeatClient {
     fn install_snapshot_and_open_stream(
         &self,
         snapshot: HeartbeatSnapshot,
-        raw_snapshot_json: Option<String>,
+        raw_snapshot_js: Option<JsValue>,
         is_resync: bool,
         mount_gen: u64,
         cycle_gen: u64,
@@ -817,10 +839,13 @@ impl HeartbeatClient {
                 return;
             };
             let epoch = epoch.to_string();
-            // Reuse the server's pre-sorted snapshot JSON directly when available,
-            // avoiding a ~10 MB re-serialization + 50k-item sort inside WASM on mobile.
-            let snapshot_json = raw_snapshot_json
-                .unwrap_or_else(|| build_canvas_snapshot_json(&st.mirror));
+            // Reuse the browser's original `resp.text()` JsValue directly when
+            // available (zero WASM->JS copy + zero 10 MB re-serialization).
+            let snapshot_json = if raw_snapshot_js.is_some() {
+                None
+            } else {
+                Some(build_canvas_snapshot_json(&st.mirror))
+            };
             let coverage_note =
                 st.mirror.coverage().reason().map(str::to_string);
             let newest_block = st
@@ -868,12 +893,12 @@ impl HeartbeatClient {
             let next_block = st.mirror.next_block_projection().cloned();
             let spotlight_match = if st.spotlight_band_mask != 0
                 || st.spotlight_xray != 0
-                || st.spotlight_next_block
+                || st.spotlight_block_mask != 0
             {
-                Some(st.mirror.count_matching_spotlight_with_next_block(
+                Some(st.mirror.count_matching_spotlight_with_block_mask(
                     st.spotlight_band_mask,
                     st.spotlight_xray,
-                    st.spotlight_next_block,
+                    st.spotlight_block_mask,
                 ))
             } else {
                 None
@@ -939,7 +964,11 @@ impl HeartbeatClient {
             self.advance_header_block(height, ts);
         }
 
-        hb_v2_install_snapshot(&snapshot_json, is_resync);
+        if let Some(raw_js) = raw_snapshot_js {
+            js_bridge::hb_v2_install_snapshot_js(&raw_js, is_resync);
+        } else if let Some(json) = snapshot_json.as_deref() {
+            hb_v2_install_snapshot(json, is_resync);
+        }
         let _ = self.inner.signals.set_loading.try_set(false);
 
         if let Some(param) = initial_search {
@@ -987,11 +1016,10 @@ impl HeartbeatClient {
             }
             let (cs, note) = {
                 let mut st = open_client.inner.state.borrow_mut();
-                // Keep retry_count until an actual healthy delta arrives so a
-                // slow client stuck in an open -> resync_required loop still
-                // backs off exponentially instead of spinning infinitely.
+                // Keep retry_count and resume_attempted until an actual healthy
+                // delta arrives so a proxy dropping right after HTTP 200 headers
+                // still backs off and falls back to full snapshot resync.
                 st.connected = true;
-                st.resume_attempted = false;
                 // Reset the rolling arrival-rate window on every SSE open/resume
                 // so buffered replay deltas never produce an artificial tx/s spike.
                 st.arrival_tracker.reset(client_now_ms());
@@ -1227,8 +1255,10 @@ impl HeartbeatClient {
                         }
                         _ => {}
                     }
-                    // Healthy delta applied: reset backoff retry counter.
+                    // Healthy delta applied: reset backoff retry counter and
+                    // mark the resumed SSE stream as verified live.
                     st.retry_count = 0;
+                    st.resume_attempted = false;
                     let now_ms = client_now_ms();
                     // Only count genuine live arrivals (first_seen > 0) so
                     // checkpoint backfills (first_seen == 0) never spike tx/s.
@@ -1259,14 +1289,14 @@ impl HeartbeatClient {
                             };
                             let next_match = if st.spotlight_band_mask != 0
                                 || st.spotlight_xray != 0
-                                || st.spotlight_next_block
+                                || st.spotlight_block_mask != 0
                             {
                                 Some(
                                     st.mirror
-                                        .count_matching_spotlight_with_next_block(
+                                        .count_matching_spotlight_with_block_mask(
                                             st.spotlight_band_mask,
                                             st.spotlight_xray,
-                                            st.spotlight_next_block,
+                                            st.spotlight_block_mask,
                                         ),
                                 )
                             } else {
@@ -1280,14 +1310,14 @@ impl HeartbeatClient {
                             };
                             (fb, xr, sm)
                         } else if is_next_block_updated
-                            && st.spotlight_next_block
+                            && st.spotlight_block_mask != 0
                         {
                             let next_match = Some(
                                 st.mirror
-                                    .count_matching_spotlight_with_next_block(
+                                    .count_matching_spotlight_with_block_mask(
                                         st.spotlight_band_mask,
                                         st.spotlight_xray,
-                                        true,
+                                        st.spotlight_block_mask,
                                     ),
                             );
                             let sm = if next_match != st.last_spotlight_match {
@@ -1327,7 +1357,7 @@ impl HeartbeatClient {
                                 || (now_ms - st.last_queue_refresh_ms)
                                     >= 2_500.0;
                             // On `NextBlockUpdated`, membership and fees did not
-                            // change: refresh only `next_block_status` in O(1)
+                            // change: refresh only projection tiers in O(1)
                             // instead of running an O(N) mempool queue scan.
                             if !delta_affects_pinned
                                 && is_next_block_updated
@@ -1352,6 +1382,18 @@ impl HeartbeatClient {
                                                 Some(fee),
                                                 Some(vsize),
                                             );
+                                        prev_q.projected_block =
+                                            st.mirror.classify_block_for(
+                                                &existing.txid,
+                                                Some(fee),
+                                                Some(vsize),
+                                            );
+                                        prev_q.projected_horizon = st
+                                            .mirror
+                                            .next_block_projection()
+                                            .map_or(0, |p| {
+                                                p.projected_horizon()
+                                            });
                                         let next_q = Some(prev_q);
                                         let qu =
                                             if next_q != st.last_pinned_queue {
@@ -1505,7 +1547,29 @@ impl HeartbeatClient {
                     self.set_conn_state(cs);
                     let _ = self.inner.signals.set_coverage_note.try_set(note);
                 }
-                if let Some(pv) = updated_pinned {
+                if let Some(mut pv) = updated_pinned {
+                    let was_confirmed = self
+                        .inner
+                        .signals
+                        .pinned_tx
+                        .try_get_untracked()
+                        .flatten()
+                        .is_some_and(|p| {
+                            matches!(p.status, PinnedTxStatus::Confirmed { .. })
+                        });
+                    let just_confirmed = !was_confirmed
+                        && matches!(
+                            pv.status,
+                            PinnedTxStatus::Confirmed { .. }
+                        );
+                    if just_confirmed {
+                        // Invalidate any in-flight pre-block deep fetch so stale
+                        // unconfirmed lineage cannot race onto the confirmed tx.
+                        let _ = self.begin_lookup_generation();
+                        if let Some(d) = pv.deep.as_mut() {
+                            d.lineage = None;
+                        }
+                    }
                     let check_rbf_txid =
                         matches!(pv.status, PinnedTxStatus::Removed)
                             .then(|| pv.txid.clone());
@@ -1632,6 +1696,8 @@ pub(super) fn upgrade_client(
 }
 
 type FetchCallbacks = (Box<dyn FnOnce(u16, String)>, Box<dyn FnOnce(String)>);
+type FetchJsCallbacks =
+    (Box<dyn FnOnce(u16, JsValue)>, Box<dyn FnOnce(String)>);
 
 fn teardown_event_source(
     es: Option<EventSource>,
@@ -1729,6 +1795,74 @@ fn take_early_snapshot_promise() -> Option<js_sys::Promise> {
         .ok()?
         .dyn_into::<js_sys::Promise>()
         .ok()
+}
+
+fn fetch_text_js_with_abort(
+    url: &str,
+    controller: &AbortController,
+    on_ok: impl FnOnce(u16, JsValue) + 'static,
+    on_err: impl FnOnce(String) + 'static,
+) {
+    let Some(win) = web_sys::window() else {
+        on_err("window unavailable".to_string());
+        return;
+    };
+    let init = RequestInit::new();
+    init.set_signal(Some(&controller.signal()));
+    let promise = win.fetch_with_str_and_init(url, &init);
+    attach_response_promise_js(promise, on_ok, on_err);
+}
+
+fn attach_response_promise_js(
+    promise: js_sys::Promise,
+    on_ok: impl FnOnce(u16, JsValue) + 'static,
+    on_err: impl FnOnce(String) + 'static,
+) {
+    let callbacks: Rc<RefCell<Option<FetchJsCallbacks>>> =
+        Rc::new(RefCell::new(Some((Box::new(on_ok), Box::new(on_err)))));
+    let cbs_resp = Rc::clone(&callbacks);
+    let cbs_fetch_err = Rc::clone(&callbacks);
+
+    let on_resp = Closure::once_into_js(move |val: JsValue| {
+        let Ok(resp) = val.dyn_into::<Response>() else {
+            if let Some((_, on_err)) = cbs_resp.borrow_mut().take() {
+                on_err("invalid fetch response".to_string());
+            }
+            return;
+        };
+        let status = resp.status();
+        match resp.text() {
+            Ok(text_promise) => {
+                let cbs_text_ok = Rc::clone(&cbs_resp);
+                let cbs_text_err = Rc::clone(&cbs_resp);
+                let on_text_ok = Closure::once_into_js(move |txt: JsValue| {
+                    if let Some((on_ok, _)) = cbs_text_ok.borrow_mut().take() {
+                        on_ok(status, txt);
+                    }
+                });
+                let on_text_err = Closure::once_into_js(move |e: JsValue| {
+                    if let Some((_, on_err)) = cbs_text_err.borrow_mut().take()
+                    {
+                        on_err(format!("{e:?}"));
+                    }
+                });
+                let _ = promise_then2(&text_promise, &on_text_ok, &on_text_err);
+            }
+            Err(e) => {
+                if let Some((_, on_err)) = cbs_resp.borrow_mut().take() {
+                    on_err(format!("{e:?}"));
+                }
+            }
+        }
+    });
+
+    let on_fetch_err = Closure::once_into_js(move |e: JsValue| {
+        if let Some((_, on_err)) = cbs_fetch_err.borrow_mut().take() {
+            on_err(format!("{e:?}"));
+        }
+    });
+
+    let _ = promise_then2(&promise, &on_resp, &on_fetch_err);
 }
 
 pub(super) fn fetch_text_with_abort(

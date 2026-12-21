@@ -5,7 +5,7 @@
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
 import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, crispPixelPitchForZoom } from './heartbeat-timeline.js';
 import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY } from './heartbeat-interaction.js';
-import { installNextBlockProjection } from './heartbeat-projection.js';
+import { installNextBlockProjection, normalizeBlockMask, activeSpotlightBlockMask } from './heartbeat-projection.js';
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
@@ -169,6 +169,8 @@ window.initHeartbeat = function(canvasId) {
         _pendingAdds: new Map(),
         _txBatchQueue: new Map(),
         _removedTxids: new Set(),
+        _absorbingSegs: new Set(),
+        _lastAbsorbSweepSec: 0,
         _exactConfirmedByHash: new Map(),
         _deferredDetails: new Map(),
         _hiddenPendingBlocks: new Map(),
@@ -400,6 +402,14 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
         else if (zoom < 1.0 || activeCount > 500) maxPartsPerBlip = 2;
         else maxPartsPerBlip = 3 + Math.floor(Math.random() * 3);
 
+        var isDocHidden = typeof document !== 'undefined' && document.hidden;
+        var segViewLeft = _hb.viewOffset || 0;
+        var segViewRight = segViewLeft + ((_hb.width || 800) / Math.max(0.01, zoom));
+        var segEndVis = closingSeg.x_end !== null ? closingSeg.x_end : _hb.virtualX;
+        var closingSegVisible = !isDocHidden
+            && segEndVis >= (segViewLeft - 200)
+            && (closingSeg.x_start || 0) <= (segViewRight + 200);
+
         var kept = [];
         for (var bi = 0; bi < closingSeg.blips.length; bi++) {
             var blp = closingSeg.blips[bi];
@@ -432,7 +442,15 @@ function harvestFlatlineBricks(_hb, closingSeg, b, absorbX, isReplay, harvestLiv
                 kept.push(blp);
                 continue;
             }
+            // Skip allocating shatter particles when the sealed segment is off-screen
+            // or the tab is hidden (prevents ~100-180 MB/night off-screen retention).
+            if (!closingSegVisible) {
+                blp._removed = true;
+                continue;
+            }
             closingSeg._hasAbsorbing = true;
+            if (!_hb._absorbingSegs) _hb._absorbingSegs = new Set();
+            _hb._absorbingSegs.add(closingSeg);
             blp.fadeStart = absorbNow;
             blp._confirmedHeight = b.height;
             blp.absorbTargetX = absorbX;
@@ -1201,6 +1219,9 @@ function placeCarriedLeftovers(leftovers, staggerSecs) {
     if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
     _hb._pendingCarry = null;
     _hb._pendingCarryByTxid = null;
+    // Clear any stale pre-block projection fade transitions when re-laying leftovers
+    // onto the fresh post-block flatline so carried bricks settle in their true color.
+    _hb._nextBlockTransitions = null;
     var CARRY_CHUNK = 4000;
     seg._carryEndX = carryEndX;
     seg._snapshotTailX = undefined;
@@ -1490,6 +1511,7 @@ window.destroyHeartbeat = function() {
     if (_hb._carryRaf) { cancelAnimationFrame(_hb._carryRaf); _hb._carryRaf = null; }
     _hb._pendingCarry = null;
     _hb._pendingCarryByTxid = null;
+    _hb._nextBlockTransitions = null;
     if (_hb._hiddenPendingBlocks) _hb._hiddenPendingBlocks.clear();
     if (_hb._sse) {
         try { _hb._sse.close(); } catch(e) {}
@@ -1986,9 +2008,100 @@ export function trimFarHistoricalSegments(_hb, viewLeft, viewRight) {
     }
 }
 
+// Pick the confirmed block segment closest to the viewport center so
+// scroll-promoted History Mode banners always target a block on screen.
+function findViewportCenterBlock(_hb) {
+    var tl = _hb && _hb.timeline;
+    if (!tl || tl.length === 0) return null;
+    var viewMid = (_hb.viewOffset || 0) + ((_hb.width || 800) * 0.5) / Math.max(_hb.zoom || 1, 0.01);
+    var lo = 0, hi = tl.length - 1;
+    while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        var segEnd = tl[mid].x_end !== null ? tl[mid].x_end : _hb.virtualX;
+        if (segEnd < viewMid) lo = mid + 1;
+        else hi = mid;
+    }
+    var best = null;
+    var bestDist = Infinity;
+    for (var k = Math.max(0, lo - 6); k <= Math.min(tl.length - 1, lo + 6); k++) {
+        var s = tl[k];
+        if (!s || s.type !== 'block') continue;
+        var cx = (s.x_start + s.x_end) * 0.5;
+        var d = Math.abs(cx - viewMid);
+        if (d < bestDist) {
+            bestDist = d;
+            best = s;
+        }
+    }
+    return best;
+}
+
+// Seamlessly transition from LIVE into sliding-window History Mode in place when
+// the viewer scrolls past the 12,000-segment (~6,000-block) LIVE window. Keeps
+// exact virtual coordinates, zoom, and viewOffset (zero camera jump), parks a
+// compact live tail backup so SSE updates stay live, and lets trimRight keep
+// memory bounded all the way back to Genesis #0.
+function promoteLiveToHistoryInPlace(_hb, bounds) {
+    if (!_hb || _hb._viewMode === 'history' || _hb._reveal) return false;
+    if (!bounds || bounds.maxIdx < 0) return false;
+    var tl = _hb.timeline;
+    if (!tl || tl.length === 0) return false;
+
+    // Keep a compact tail (~150 recent blocks + active live/pending flatlines) in
+    // _liveBackup so Return to LIVE stays instant without retaining 12k segments.
+    var liveSliceStart = Math.max(0, tl.length - 304);
+    if (liveSliceStart > 0 && tl[liveSliceStart] && tl[liveSliceStart].type === 'block'
+        && tl[liveSliceStart - 1] && tl[liveSliceStart - 1].type === 'flatline') {
+        liveSliceStart -= 1;
+    }
+    var liveTail = tl.slice(liveSliceStart);
+    _hb._liveBackup = {
+        timeline: liveTail,
+        virtualX: _hb.virtualX,
+        viewOffset: _hb.viewOffset,
+        zoom: _hb.zoom || 1.6,
+        autoFollow: false,
+        paused: _hb.paused,
+        viewOffsetY: _hb.viewOffsetY || 0,
+        enteredAt: Date.now() / 1000,
+        needsMirrorResync: false
+    };
+
+    // Strip the open live flatline / pending slots from the far-right end so the
+    // History Mode timeline ends cleanly on a confirmed block segment.
+    _hb.timeline = tl.slice(0, bounds.maxIdx + 1);
+    var lastBlk = _hb.timeline[_hb.timeline.length - 1];
+    if (lastBlk && lastBlk.x_end !== null) {
+        _hb.virtualX = lastBlk.x_end;
+    }
+
+    var tipH = Math.max(_hb._histTipHeight || 0, bounds.maxH || 0);
+    _hb._histTipHeight = tipH;
+    _hb._histMinReached = bounds.minH <= 0;
+    _hb._histMaxReached = tipH > 0 && bounds.maxH >= tipH;
+    _hb._viewMode = 'history';
+    _hb.autoFollow = false;
+    _hb.hoveredPendingBlock = null;
+    _hb.hoveredBlip = null;
+    _hb._announcement = null;
+
+    var centerBlk = findViewportCenterBlock(_hb);
+    _hb._historyMeta = {
+        target_height: centerBlk ? centerBlk.height : bounds.minH,
+        target_hash: centerBlk ? (centerBlk.hash || null) : null,
+        tip_height: tipH > 0 ? tipH : null,
+        from_height: bounds.minH,
+        to_height: bounds.maxH,
+        scroll_promoted: true
+    };
+    return true;
+}
+
 // Prepend older historical blocks leftward (into negative virtual X as needed)
 // without mutating any existing segment, blip, virtualX, or camera viewOffset.
-// Works in both 'live' and 'history' modes.
+// Works in both 'live' and 'history' modes; in 'live' mode, crossing the
+// MAX_TIMELINE_SEGS (~6,000-block) cap promotes seamlessly into History Mode so
+// leftward scrolling continues smoothly all the way back to Genesis #0.
 export function prependHistoricalBlocks(_hb, blocks) {
     if (!_hb || !_hb.timeline || _hb.timeline.length === 0) return 0;
     if (!Array.isArray(blocks) || blocks.length === 0) {
@@ -2015,20 +2128,23 @@ export function prependHistoricalBlocks(_hb, blocks) {
         return 0;
     }
 
-    // In LIVE mode, cap leftward prepends at MAX_TIMELINE_SEGS cleanly instead of
-    // growing unbounded or dropping freshly fetched blocks in a refetch loop.
     var firstSeg = _hb.timeline[0];
     var cappedLive = false;
+    var promotedToHistory = false;
     if (_hb._viewMode !== 'history') {
         var extraLeadFlat = (firstSeg.type === 'block' && firstSeg.height > 0) ? 1 : 0;
         var headroom = Math.floor((MAX_TIMELINE_SEGS - _hb.timeline.length - extraLeadFlat) / 2);
-        if (headroom <= 0) {
-            _hb._histMinReached = true;
-            return 0;
-        }
-        if (filtered.length > headroom) {
-            filtered = filtered.slice(-headroom);
-            cappedLive = true;
+        if (headroom < filtered.length) {
+            if (promoteLiveToHistoryInPlace(_hb, bounds)) {
+                promotedToHistory = true;
+            } else {
+                if (headroom <= 0) {
+                    _hb._histMinReached = true;
+                    return 0;
+                }
+                filtered = filtered.slice(-headroom);
+                cappedLive = true;
+            }
         }
     }
 
@@ -2089,17 +2205,29 @@ export function prependHistoricalBlocks(_hb, blocks) {
         _hb._histMinReached = true;
     }
 
-    if (_hb._viewMode === 'history' && _hb._historyMeta) {
-        _hb._historyMeta.from_height = filtered[0].height;
-        if (typeof window.__hbHistoryModeChange === 'function') {
-            window.__hbHistoryModeChange(JSON.stringify(_hb._historyMeta));
-        }
-    }
-
     if (_hb.timeline.length > MAX_TIMELINE_SEGS) {
         var vLeft = _hb.viewOffset || 0;
         var vRight = vLeft + (_hb.width || 1200) / Math.max(_hb.zoom || 1, 0.01);
         trimFarHistoricalSegments(_hb, vLeft, vRight);
+    }
+
+    if (_hb._viewMode === 'history' && _hb._historyMeta) {
+        var postBounds = getTimelineBlockBounds(_hb.timeline);
+        if (postBounds.minIdx >= 0) _hb._historyMeta.from_height = postBounds.minH;
+        if (postBounds.maxIdx >= 0) _hb._historyMeta.to_height = postBounds.maxH;
+        if (_hb._historyMeta.scroll_promoted) {
+            var cBlk = findViewportCenterBlock(_hb);
+            if (cBlk) {
+                _hb._historyMeta.target_height = cBlk.height;
+                _hb._historyMeta.target_hash = cBlk.hash || null;
+            }
+        }
+        if (typeof window.__hbHistoryModeChange === 'function') {
+            window.__hbHistoryModeChange(JSON.stringify(_hb._historyMeta));
+        }
+    }
+    if (promotedToHistory && _hb._syncControls) {
+        _hb._syncControls();
     }
 
     return filtered.length;
@@ -2166,17 +2294,26 @@ export function appendHistoricalBlocks(_hb, blocks) {
         _hb._histMaxReached = true;
     }
 
-    if (_hb._historyMeta) {
-        _hb._historyMeta.to_height = lastH;
-        if (typeof window.__hbHistoryModeChange === 'function') {
-            window.__hbHistoryModeChange(JSON.stringify(_hb._historyMeta));
-        }
-    }
-
     if (_hb.timeline.length > MAX_TIMELINE_SEGS) {
         var vLeft = _hb.viewOffset || 0;
         var vRight = vLeft + (_hb.width || 1200) / Math.max(_hb.zoom || 1, 0.01);
         trimFarHistoricalSegments(_hb, vLeft, vRight);
+    }
+
+    if (_hb._historyMeta) {
+        var postAppendBounds = getTimelineBlockBounds(_hb.timeline);
+        if (postAppendBounds.minIdx >= 0) _hb._historyMeta.from_height = postAppendBounds.minH;
+        if (postAppendBounds.maxIdx >= 0) _hb._historyMeta.to_height = postAppendBounds.maxH;
+        if (_hb._historyMeta.scroll_promoted) {
+            var cBlkR = findViewportCenterBlock(_hb);
+            if (cBlkR) {
+                _hb._historyMeta.target_height = cBlkR.height;
+                _hb._historyMeta.target_hash = cBlkR.hash || null;
+            }
+        }
+        if (typeof window.__hbHistoryModeChange === 'function') {
+            window.__hbHistoryModeChange(JSON.stringify(_hb._historyMeta));
+        }
     }
 
     return filtered.length;
@@ -2493,7 +2630,10 @@ window.hbV2ExitHistoryMode = function() {
     if (typeof window.__hbHistoryModeChange === 'function') {
         window.__hbHistoryModeChange('');
     }
-    if (typeof window.__hbResyncCanvasFromMirror === 'function') {
+    // Only force a full WASM->JS mirror resync when a block or reorg arrived
+    // while browsing history; routine landmark peeks already applied live tx
+    // updates cleanly onto `_liveBackup` and drained `_hiddenTxMap` above.
+    if (backup && backup.needsMirrorResync && typeof window.__hbResyncCanvasFromMirror === 'function') {
         window.__hbResyncCanvasFromMirror();
     }
     if (_hb._syncControls) _hb._syncControls();
@@ -2529,14 +2669,17 @@ window.hbV2SetPinnedTx = function(txidOrNull) {
 window.hbV2SetPinnedLineage = function(jsonOrNull) {
     return hbV2SetPinnedLineage(jsonOrNull);
 };
-window.hbV2SetSpotlightFilter = function(bandMask, xrayMask, nextBlockOnly) {
+window.hbV2SetSpotlightFilter = function(bandMask, xrayMask, blockMaskOrBool) {
     var _hb = getState();
     if (!_hb) return;
     _hb._spotlightBandMask = (typeof bandMask === 'number' && bandMask > 0) ? (bandMask & 0x1ff) : 0;
     _hb._spotlightBand = -1;
     _hb._spotlightXray = (typeof xrayMask === 'number' && xrayMask > 0) ? (xrayMask >>> 0) : 0;
-    _hb._spotlightNextBlock = !!nextBlockOnly;
-    if (!nextBlockOnly) _hb._nextBlockTransitions = null;
+    var bm = normalizeBlockMask(blockMaskOrBool);
+    var prevBm = activeSpotlightBlockMask(_hb);
+    _hb._spotlightBlockMask = bm;
+    _hb._spotlightNextBlock = (bm & 1) !== 0;
+    if (bm === 0 || bm !== prevBm) _hb._nextBlockTransitions = null;
     _hb._spotlightCursorTxid = null;
 };
 window.hbV2SetNextBlockProjection = function(jsonOrNull) {
@@ -2559,10 +2702,11 @@ window.hbV2StepSpotlight = function(dir) {
 window.hbV2SetSpotlightBand = function(band) {
     var _hb = getState();
     var mask = (typeof band === 'number' && band >= 0 && band <= 8) ? (1 << band) : 0;
-    /** @type {(bandMask: number, xrayMask?: number, nextBlockOnly?: boolean) => void} */ (window.hbV2SetSpotlightFilter)(
+    var curBlocks = activeSpotlightBlockMask(_hb);
+    /** @type {(bandMask: number, xrayMask?: number, blockMaskOrBool?: number | boolean) => void} */ (window.hbV2SetSpotlightFilter)(
         mask,
         _hb ? (_hb._spotlightXray || 0) : 0,
-        _hb ? !!_hb._spotlightNextBlock : false
+        curBlocks
     );
 };
 window.hbV2FocusBlockHeight = function(height) {
@@ -2598,13 +2742,14 @@ window.getHeartbeatLatestBlock = function() {
     return '{"height":0,"timestamp":0}';
 };
 // Connection state owned by the Rust/WASM v2 client via hbV2SetConnectionState.
-// Promotes 'live' to 'stale' after HEARTBEAT_STALL_SECS of SSE silence.
+// Promotes 'live' or 'partial' to 'stale' after HEARTBEAT_STALL_SECS of SSE silence.
 window.getHeartbeatConnectionState = function() {
     var _hb = getState();
     if (!_hb) return 'live';
     var conn = _hb._v2ConnState || 'live';
-    if (conn === 'live' && /** @type {number} */ (_hb._lastSseEventTs) > 0 &&
-        (Date.now() / 1000 - /** @type {number} */ (_hb._lastSseEventTs)) > HEARTBEAT_STALL_SECS) {
+    if ((conn === 'live' || conn === 'partial')
+        && /** @type {number} */ (_hb._lastSseEventTs) > 0
+        && (Date.now() / 1000 - /** @type {number} */ (_hb._lastSseEventTs)) > HEARTBEAT_STALL_SECS) {
         return 'stale';
     }
     return conn;

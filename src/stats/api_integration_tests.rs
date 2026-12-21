@@ -241,6 +241,13 @@ impl TestApp {
             &[CacheTag::OnNewBlock],
             Some(2),
         );
+        let fee_baseline_cache = cb
+            .cache_with_capacity::<(), (f64, Option<u64>)>(
+                "fee_baseline",
+                Duration::from_secs(300),
+                &[CacheTag::OnNewBlock],
+                Some(2),
+            );
         let state = Arc::new(StatsState {
             db: pool,
             rpc,
@@ -273,6 +280,7 @@ impl TestApp {
             empty_blocks_monthly_cache,
             empty_blocks_by_pool_cache,
             quantum_safe_count_cache,
+            fee_baseline_cache,
             cumulative_size_cache,
             heartbeat_tx,
             heartbeat_store,
@@ -908,6 +916,52 @@ async fn heartbeat_snapshot_returns_200_with_epoch_and_seq_headers() {
     assert_eq!(snap.coverage, Coverage::Complete);
     assert_eq!(snap.transactions.len(), 1);
     assert_eq!(snap.transactions[0].txid, tx1);
+
+    // Pre-compressed Brotli negotiation (`Accept-Encoding: gzip, deflate, br`)
+    let br_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::ACCEPT_ENCODING, "gzip, deflate, br")
+        .body(Body::empty())
+        .expect("build br request");
+    let br_resp = app.send(br_req).await;
+    assert_eq!(br_resp.status(), StatusCode::OK);
+    assert_eq!(
+        br_resp
+            .headers()
+            .get(axum::http::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("br"),
+        "snapshot must serve pre-compressed brotli when br is accepted"
+    );
+    let br_bytes = axum::body::to_bytes(br_resp.into_body(), usize::MAX)
+        .await
+        .expect("read br body");
+    let mut decompressed = Vec::new();
+    std::io::copy(
+        &mut brotli::Decompressor::new(br_bytes.as_ref(), 4096),
+        &mut decompressed,
+    )
+    .expect("valid brotli payload");
+    let br_snap: HeartbeatSnapshot =
+        serde_json::from_slice(&decompressed).expect("valid snapshot from br");
+    assert_eq!(br_snap.transactions.len(), 1);
+    assert_eq!(br_snap.transactions[0].txid, tx1);
+
+    // Gzip fallback when client only accepts gzip
+    let gz_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::ACCEPT_ENCODING, "gzip")
+        .body(Body::empty())
+        .expect("build gz request");
+    let gz_resp = app.send(gz_req).await;
+    assert_eq!(gz_resp.status(), StatusCode::OK);
+    assert_eq!(
+        gz_resp
+            .headers()
+            .get(axum::http::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
 }
 
 #[tokio::test]

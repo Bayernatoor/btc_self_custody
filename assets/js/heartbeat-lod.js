@@ -9,9 +9,11 @@ import {
     XRAY_NOTABLE_SUB_BITS
 } from './heartbeat-timeline.js';
 import {
-    getNextBlockProjection, classifyBlipNextBlock, getBlipNbKey,
-    getActiveNextBlockTransition, evalNextBlockFadeAlpha,
-    nextBlockEmberWave, NEXT_BLOCK_ACCENT_RGB
+    getNextBlockProjection, getBlipNbKey, mayHitProjectionException,
+    getActiveNextBlockTransition, spotlightTierToAlpha,
+    nextBlockEmberWave, activeSpotlightBlockMask, normalizeBlockMask,
+    blipBlockSpotlightTier, blipMatchedBlockOffset, blockOffsetColorPrefix,
+    blockMaskAccent, minCutoffRateForBlockMask, PROJECTED_BLOCK_DEPTH_ALPHA
 } from './heartbeat-projection.js';
 import { OVERPAY_STRIPE_FILL } from './heartbeat-tooltips.js';
 
@@ -81,86 +83,63 @@ function flushColorPool(ctx, pool, alphaStr) {
 // Reusable per-frame pools (never called recursively, reset at entry via len = 0).
 var _poolDimmed = createColorPool();
 var _poolLow = createColorPool();
+var _poolBlock4 = createColorPool();
 var _poolMid = createColorPool();
+var _poolBlock2 = createColorPool();
 var _poolSettled = createColorPool();
 var _poolNotable = createColorPool();
 var _poolOverpayTicks = createRectBucket();
 var _poolPkg1p1cRings = createRectBucket();
 export var _poolSpotHalos = createRectBucket();
 
-// Reusable zero-GC pools for smooth Next-Block spotlight transitions (only
-// reset and flushed during the ~1.27s window after a projection update).
-var _poolNbOut20_0 = createColorPool();
-var _poolNbOut20_1 = createColorPool();
-var _poolNbOut20_2 = createColorPool();
-var _poolNbOut10_0 = createColorPool();
-var _poolNbOut10_1 = createColorPool();
-var _poolNbMid21 = createColorPool();
-var _poolNbIn02_0 = createColorPool();
-var _poolNbIn02_1 = createColorPool();
-var _poolNbIn01 = createColorPool();
-var _poolNbIn12 = createColorPool();
-// Exact-tier older carryout pools preserve (fromTier, toTier) alpha bounds and
-// 3-wave phase so back-to-back ticks never flash or jump mid-fade bricks.
-var _poolNbOlderOut20_0 = createColorPool();
-var _poolNbOlderOut20_1 = createColorPool();
-var _poolNbOlderOut20_2 = createColorPool();
-var _poolNbOlderOut10 = createColorPool();
-var _poolNbOlderMid21 = createColorPool();
-var _poolNbOlderIn02 = createColorPool();
-var _poolNbOlderIn01 = createColorPool();
-var _poolNbOlderIn12 = createColorPool();
+// Zero-GC sparse 5x5 transition pool tables (75 slots = 5 fromTiers * 5 toTiers
+// * 3 staggered ember waves, lazily populated on first use and reset/flushed
+// ONLY across active slots). Eliminates 3-tier collapse snaps and flashes for
+// all 20 non-trivial multi-block tier transitions (`0..=4`).
+var NB_TRANS_SLOTS = 75;
+var _nbTransCur = new Array(NB_TRANS_SLOTS);
+var _nbTransOlder = new Array(NB_TRANS_SLOTS);
+var _nbMarkCur = new Uint8Array(NB_TRANS_SLOTS);
+var _nbMarkOlder = new Uint8Array(NB_TRANS_SLOTS);
+/** @type {number[]} */
+var _nbActiveCur = [];
+/** @type {number[]} */
+var _nbActiveOlder = [];
 
 function resetNbTransitionPools(hasOlder) {
-    resetColorPool(_poolNbOut20_0);
-    resetColorPool(_poolNbOut20_1);
-    resetColorPool(_poolNbOut20_2);
-    resetColorPool(_poolNbOut10_0);
-    resetColorPool(_poolNbOut10_1);
-    resetColorPool(_poolNbMid21);
-    resetColorPool(_poolNbIn02_0);
-    resetColorPool(_poolNbIn02_1);
-    resetColorPool(_poolNbIn01);
-    resetColorPool(_poolNbIn12);
-    if (hasOlder) {
-        resetColorPool(_poolNbOlderOut20_0);
-        resetColorPool(_poolNbOlderOut20_1);
-        resetColorPool(_poolNbOlderOut20_2);
-        resetColorPool(_poolNbOlderOut10);
-        resetColorPool(_poolNbOlderMid21);
-        resetColorPool(_poolNbOlderIn02);
-        resetColorPool(_poolNbOlderIn01);
-        resetColorPool(_poolNbOlderIn12);
+    for (var ci = 0; ci < _nbActiveCur.length; ci++) {
+        var cs = _nbActiveCur[ci];
+        resetColorPool(_nbTransCur[cs]);
+        _nbMarkCur[cs] = 0;
+    }
+    _nbActiveCur.length = 0;
+    if (hasOlder || _nbActiveOlder.length > 0) {
+        for (var oi = 0; oi < _nbActiveOlder.length; oi++) {
+            var os = _nbActiveOlder[oi];
+            resetColorPool(_nbTransOlder[os]);
+            _nbMarkOlder[os] = 0;
+        }
+        _nbActiveOlder.length = 0;
     }
 }
 
 export function releaseRenderPools() {
     _poolDimmed = createColorPool();
     _poolLow = createColorPool();
+    _poolBlock4 = createColorPool();
     _poolMid = createColorPool();
+    _poolBlock2 = createColorPool();
     _poolSettled = createColorPool();
     _poolNotable = createColorPool();
     _poolOverpayTicks = createRectBucket();
     _poolPkg1p1cRings = createRectBucket();
     _poolSpotHalos = createRectBucket();
-    _poolNbOut20_0 = createColorPool();
-    _poolNbOut20_1 = createColorPool();
-    _poolNbOut20_2 = createColorPool();
-    _poolNbOut10_0 = createColorPool();
-    _poolNbOut10_1 = createColorPool();
-    _poolNbMid21 = createColorPool();
-    _poolNbIn02_0 = createColorPool();
-    _poolNbIn02_1 = createColorPool();
-    _poolNbIn01 = createColorPool();
-    _poolNbIn12 = createColorPool();
-    _poolNbOlderOut20_0 = createColorPool();
-    _poolNbOlderOut20_1 = createColorPool();
-    _poolNbOlderOut20_2 = createColorPool();
-    _poolNbOlderOut10 = createColorPool();
-    _poolNbOlderMid21 = createColorPool();
-    _poolNbOlderIn02 = createColorPool();
-    _poolNbOlderIn01 = createColorPool();
-    _poolNbOlderIn12 = createColorPool();
+    _nbTransCur = new Array(NB_TRANS_SLOTS);
+    _nbTransOlder = new Array(NB_TRANS_SLOTS);
+    _nbMarkCur.fill(0);
+    _nbMarkOlder.fill(0);
+    _nbActiveCur.length = 0;
+    _nbActiveOlder.length = 0;
     _poolAbsorbing.length = 0;
     for (var pi = 0; pi < _particlePools.length; pi++) {
         _particlePools[pi] = createColorPool();
@@ -168,99 +147,243 @@ export function releaseRenderPools() {
 }
 
 function pickNbTransitionPool(fromTier, toTier, waveIdx, isOlder) {
-    if (isOlder) {
-        if (fromTier === 2 && toTier === 0) {
-            return waveIdx === 0 ? _poolNbOlderOut20_0 : (waveIdx === 1 ? _poolNbOlderOut20_1 : _poolNbOlderOut20_2);
-        }
-        if (fromTier === 1 && toTier === 0) return _poolNbOlderOut10;
-        if (fromTier === 2 && toTier === 1) return _poolNbOlderMid21;
-        if (fromTier === 0 && toTier === 2) return _poolNbOlderIn02;
-        if (fromTier === 0 && toTier === 1) return _poolNbOlderIn01;
-        return _poolNbOlderIn12;
+    var ft = fromTier < 0 ? 0 : (fromTier > 4 ? 4 : fromTier);
+    var tt = toTier < 0 ? 0 : (toTier > 4 ? 4 : toTier);
+    // Use 3 staggered ember waves on evictions/promotions touching tier 0,
+    // and 1 clean wave for internal depth-tier shifts (`1..4 <-> 1..4`).
+    var w = (ft === 0 || tt === 0) ? (waveIdx % 3) : 0;
+    var slot = (ft * 5 + tt) * 3 + w;
+    var table = isOlder ? _nbTransOlder : _nbTransCur;
+    var mark = isOlder ? _nbMarkOlder : _nbMarkCur;
+    var active = isOlder ? _nbActiveOlder : _nbActiveCur;
+    var pool = table[slot];
+    if (!pool) {
+        pool = createColorPool();
+        table[slot] = pool;
     }
-    if (fromTier === 2 && toTier === 0) {
-        return waveIdx === 0 ? _poolNbOut20_0 : (waveIdx === 1 ? _poolNbOut20_1 : _poolNbOut20_2);
+    if (mark[slot] === 0) {
+        mark[slot] = 1;
+        active.push(slot);
     }
-    if (fromTier === 1 && toTier === 0) {
-        return waveIdx === 0 ? _poolNbOut10_0 : _poolNbOut10_1;
-    }
-    if (fromTier === 2 && toTier === 1) return _poolNbMid21;
-    if (fromTier === 0 && toTier === 2) {
-        return waveIdx === 0 ? _poolNbIn02_0 : _poolNbIn02_1;
-    }
-    if (fromTier === 0 && toTier === 1) return _poolNbIn01;
-    return _poolNbIn12;
+    return pool;
 }
 
-function flushNbTransitionPools(ctx, nbTrans, rf, dimAlpha, midAlpha, highAlpha) {
+function flushNbTransitionPoolList(ctx, active, table, nbTrans, rf, dimAlpha, highAlpha, isOlder) {
+    for (var i = 0; i < active.length; i++) {
+        var slot = active[i];
+        var pool = table[slot];
+        if (!pool) continue;
+        var fromTier = (slot / 15) | 0;
+        var rem = slot - fromTier * 15;
+        var toTier = (rem / 3) | 0;
+        var w = rem - toTier * 3;
+        var ease = isOlder
+            ? (w === 0 ? nbTrans.olderW0 : (w === 1 ? nbTrans.olderW1 : nbTrans.olderW2))
+            : (w === 0 ? nbTrans.w0 : (w === 1 ? nbTrans.w1 : nbTrans.w2));
+        var fromA = spotlightTierToAlpha(fromTier, dimAlpha, highAlpha);
+        var toA = spotlightTierToAlpha(toTier, dimAlpha, highAlpha);
+        var alpha = fromA + (toA - fromA) * ease;
+        flushColorPool(ctx, pool, (alpha * rf).toFixed(3));
+    }
+}
+
+function flushNbTransitionPools(ctx, nbTrans, rf, dimAlpha, highAlpha) {
     if (!nbTrans) return;
-    if (nbTrans.olderPrev) {
-        flushColorPool(ctx, _poolNbOlderOut20_0, (evalNextBlockFadeAlpha(2, 0, nbTrans.olderW0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderOut20_1, (evalNextBlockFadeAlpha(2, 0, nbTrans.olderW1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderOut20_2, (evalNextBlockFadeAlpha(2, 0, nbTrans.olderW2, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderOut10, (evalNextBlockFadeAlpha(1, 0, nbTrans.olderW1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderMid21, (evalNextBlockFadeAlpha(2, 1, nbTrans.olderW1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderIn01, (evalNextBlockFadeAlpha(0, 1, nbTrans.olderW0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderIn02, (evalNextBlockFadeAlpha(0, 2, nbTrans.olderW1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-        flushColorPool(ctx, _poolNbOlderIn12, (evalNextBlockFadeAlpha(1, 2, nbTrans.olderW0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
+    if (nbTrans.olderPrev && _nbActiveOlder.length > 0) {
+        flushNbTransitionPoolList(ctx, _nbActiveOlder, _nbTransOlder, nbTrans, rf, dimAlpha, highAlpha, true);
     }
-    flushColorPool(ctx, _poolNbOut20_0, (evalNextBlockFadeAlpha(2, 0, nbTrans.w0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbOut20_1, (evalNextBlockFadeAlpha(2, 0, nbTrans.w1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbOut20_2, (evalNextBlockFadeAlpha(2, 0, nbTrans.w2, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbOut10_0, (evalNextBlockFadeAlpha(1, 0, nbTrans.w0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbOut10_1, (evalNextBlockFadeAlpha(1, 0, nbTrans.w1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbMid21, (evalNextBlockFadeAlpha(2, 1, nbTrans.w1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbIn01, (evalNextBlockFadeAlpha(0, 1, nbTrans.w0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbIn02_0, (evalNextBlockFadeAlpha(0, 2, nbTrans.w0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbIn02_1, (evalNextBlockFadeAlpha(0, 2, nbTrans.w1, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
-    flushColorPool(ctx, _poolNbIn12, (evalNextBlockFadeAlpha(1, 2, nbTrans.w0, dimAlpha, midAlpha, highAlpha) * rf).toFixed(3));
+    if (_nbActiveCur.length > 0) {
+        flushNbTransitionPoolList(ctx, _nbActiveCur, _nbTransCur, nbTrans, rf, dimAlpha, highAlpha, false);
+    }
 }
 
-// Single-pass spotlight tier classifier: evaluates Fee Band + X-Ray + Next Block
-// calling `classifyBlipNextBlock` at most once per brick (`0` = dimmed,
-// `1` = contested cutoff floor, `2` = solid match).
-export function blipSpotlightTier(blip, spotBandMask, spotXray, spotNextBlock, proj) {
-    if (!blipMatchesSpotlight(blip, spotBandMask, spotXray, false, null)) return 0;
-    if (!spotNextBlock) return 2;
-    var st = classifyBlipNextBlock(blip, proj);
-    if (st === 'likely_in' || st === 'likely_in_cpfp') return 2;
-    if (st === 'contested_floor') return 1;
-    return 0;
+function poolForSpotlightTier(tier) {
+    if (tier >= 4) return _poolNotable;
+    if (tier === 3) return _poolBlock2;
+    if (tier === 2) return _poolMid;
+    if (tier === 1) return _poolBlock4;
+    return _poolDimmed;
 }
 
-// Cache the small Set of `gridX` columns containing CPFP or tail-included
-// exceptions for `(seg, proj)` once per projection tick so LOD can O(1)-skip
-// all below-cutoff columns that hold zero included exceptions.
-function getProjExcColsForSeg(seg, proj) {
-    if (!seg || !proj || (proj.included.size === 0 && proj.includedTail.size === 0)) {
-        return null;
+// Single-pass spotlight tier classifier: evaluates Fee Band + X-Ray + multi-block
+// projection mask (`0..=15` or legacy boolean) returning a 5-level depth tier
+// (`0` = dimmed, `1` = 0.58, `2` = 0.70, `3` = 0.84, `4` = 1.00).
+export function blipSpotlightTier(blip, spotBandMask, spotXray, spotBlockMask, proj) {
+    if (!blipMatchesSpotlight(blip, spotBandMask, spotXray, 0, null)) return 0;
+    var bm = normalizeBlockMask(spotBlockMask);
+    if (bm === 0) return 4;
+    return blipBlockSpotlightTier(blip, proj, bm);
+}
+
+// Resolve fill color prefix for a spotlighted brick: in multi-block mode (2+
+// projected blocks selected together), color matched bricks by their projected
+// block hue (+1 orange, +2 gold, +3 teal, +4 violet); otherwise keep fee color.
+function resolveSpotlightBrickColor(blip, baseColor, multiBlock, spotBlockMask, curTier, curProj, nbTrans) {
+    if (!multiBlock || !curProj) return baseColor;
+    var blkOff = curTier > 0 ? blipMatchedBlockOffset(blip, curProj, spotBlockMask) : 0;
+    if (blkOff === 0 && nbTrans) {
+        blkOff = blipMatchedBlockOffset(blip, nbTrans.prev, spotBlockMask);
+        if (blkOff === 0 && nbTrans.olderPrev) {
+            blkOff = blipMatchedBlockOffset(blip, nbTrans.olderPrev, spotBlockMask);
+        }
     }
-    if (!proj._excColsBySeg) proj._excColsBySeg = new WeakMap();
-    var blips = seg.blips || [];
-    var curLen = blips.length;
-    var cached = proj._excColsBySeg.get(seg);
-    if (cached && cached.blipLen === curLen) {
-        return cached.cols;
+    return blockOffsetColorPrefix(blkOff) || baseColor;
+}
+
+// Lazily check whether `col` contains any CPFP or tail-included exception for
+// `proj`, cached in a 3-slot integer-epoch ring directly on `summary` (`col._lod`).
+// Because `col._lod` is nulled ONLY on the single column a live tx mutates,
+// live arrivals never rescan the full 60k-150k blip segment (eliminating the
+// 10-45 ms/frame O(N) LOD rescan) and storing `proj.epoch` never pins old
+// projection objects in memory.
+function columnHasProjException(col, summary, proj) {
+    if (!col || !summary || !proj || !proj.hasAnyExceptions) return false;
+    var hasInc = proj.included.size > 0;
+    var hasTail = proj.includedTail.size > 0;
+    var upcoming = proj.upcoming || [];
+    var hasAny = hasInc || hasTail;
+    if (!hasAny) {
+        for (var u0 = 0; u0 < upcoming.length; u0++) {
+            if (upcoming[u0].included.size > 0 || upcoming[u0].includedTail.size > 0) {
+                hasAny = true;
+                break;
+            }
+        }
     }
-    var cols = new Set();
+    if (!hasAny) return false;
+
+    var ep = proj.epoch || 0;
+    if (ep > 0) {
+        if (summary._excE0 === ep) return summary._excH0;
+        if (summary._excE1 === ep) return summary._excH1;
+        if (summary._excE2 === ep) return summary._excH2;
+    }
+
+    var hit = false;
     var inc = proj.included;
     var incTail = proj.includedTail;
-    var hasInc = inc.size > 0;
-    var hasTail = incTail.size > 0;
-    for (var i = 0; i < curLen; i++) {
-        var b = blips[i];
+    for (var i = 0; i < col.length; i++) {
+        var b = col[i];
         if (!b || b._removed || b.fadeStart > 0 || !b.txid) continue;
+        if (!mayHitProjectionException(b, b.txid, proj)) continue;
         var k = getBlipNbKey(b);
         if ((hasInc && inc.has(k)) || (hasTail && incTail.has(k))) {
-            var gx = b.gridX !== undefined ? b.gridX : Math.floor((b.x || 0) / 5) * 5;
-            cols.add(gx);
+            hit = true;
+            break;
+        }
+        if (upcoming.length > 0) {
+            for (var ui = 0; ui < upcoming.length; ui++) {
+                var u = upcoming[ui];
+                if ((u.included.size > 0 && u.included.has(k))
+                    || (u.includedTail.size > 0 && u.includedTail.has(k))) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) break;
         }
     }
-    proj._excColsBySeg.set(seg, { blipLen: curLen, cols: cols });
-    return cols;
+
+    if (ep > 0) {
+        summary._excE2 = summary._excE1;
+        summary._excH2 = summary._excH1;
+        summary._excE1 = summary._excE0;
+        summary._excH1 = summary._excH0;
+        summary._excE0 = ep;
+        summary._excH0 = hit;
+    }
+    return hit;
 }
 
-function evalColumnSpotlightTier(col, vgx, summary, spotBandMask, spotXray, spotNextBlock, proj, excCols) {
+var EMPTY_SPOT_RUNS = [];
+
+// Build and cache exact per-column spotlight runs `[y0, y1, tier, colorKey, ...]`
+// for projected-block spotlights in LOD mode. Keyed on `summary` object identity
+// (automatically invalidated whenever `col._lod` rebuilds) + integer `proj.epoch`
+// + masks, giving 100% mixed-block LOD parity, O(1) pan/zoom cost, and zero
+// projection object retention across ticks.
+function getColumnBlockSpotlightCache(col, summary, spotBandMask, spotXray, spotBlockMask, proj, minCutoffRate) {
+    var projEpoch = proj ? (proj.epoch || 0) : 0;
+    var cached = col._spotCache;
+    if (cached
+        && cached.summary === summary
+        && cached.projEpoch === projEpoch
+        && cached.bandMask === spotBandMask
+        && cached.xrayMask === spotXray
+        && cached.blockMask === spotBlockMask) {
+        return cached;
+    }
+    var bandOk = spotBandMask === 0 || ((summary.bandsMask & spotBandMask) !== 0);
+    var andXray = spotXray & ~XRAY_NOTABLE_SUB_BITS;
+    var orNotable = spotXray & XRAY_NOTABLE_SUB_BITS;
+    var xrayOk = spotXray === 0
+        || (((summary.xrayMask & andXray) === andXray)
+            && (orNotable === 0 || (summary.xrayMask & orNotable) !== 0));
+    var nbQuickOk = proj !== null
+        && summary.maxFeeRate >= 0
+        && (minCutoffRate <= 0
+            || summary.maxFeeRate * (1 + 1e-12) + 1e-9 >= minCutoffRate
+            || columnHasProjException(col, summary, proj));
+    if (!bandOk || !xrayOk || !nbQuickOk) {
+        var emptyEntry = {
+            summary: summary,
+            projEpoch: projEpoch,
+            bandMask: spotBandMask,
+            xrayMask: spotXray,
+            blockMask: spotBlockMask,
+            maxTier: 0,
+            runs: EMPTY_SPOT_RUNS
+        };
+        col._spotCache = emptyEntry;
+        return emptyEntry;
+    }
+    var multiBlock = (spotBlockMask & (spotBlockMask - 1)) !== 0;
+    var runs = [];
+    var maxTier = 0;
+    var runY0 = 0, runY1 = 0, runTier = 0;
+    var runColor = null;
+    for (var si = 0; si < col.length; si++) {
+        var sb = col[si];
+        if (!sb || sb._removed || sb.fadeStart > 0) continue;
+        var t = blipSpotlightTier(sb, spotBandMask, spotXray, spotBlockMask, proj);
+        if (t > maxTier) maxTier = t;
+        var sy = sb.stackY || 0;
+        var bh = sb.brickH || sb.height || 4;
+        var y0 = sy;
+        var y1 = sy + bh;
+        var feeCol = sb.feePending ? PENDING_FEE_COLOR : (sb.color || PENDING_FEE_COLOR);
+        var ck = (multiBlock && t > 0)
+            ? (blockOffsetColorPrefix(blipMatchedBlockOffset(sb, proj, spotBlockMask)) || feeCol)
+            : feeCol;
+        if (runColor !== null && runTier === t && runColor === ck && Math.abs(y0 - runY1) <= 1.25) {
+            if (y1 > runY1) runY1 = y1;
+        } else {
+            if (runColor !== null) {
+                runs.push(runY0, runY1, runTier, runColor);
+            }
+            runY0 = y0;
+            runY1 = y1;
+            runTier = t;
+            runColor = ck;
+        }
+    }
+    if (runColor !== null) {
+        runs.push(runY0, runY1, runTier, runColor);
+    }
+    var entry = {
+        summary: summary,
+        projEpoch: projEpoch,
+        bandMask: spotBandMask,
+        xrayMask: spotXray,
+        blockMask: spotBlockMask,
+        maxTier: maxTier,
+        runs: maxTier > 0 ? runs : EMPTY_SPOT_RUNS
+    };
+    col._spotCache = entry;
+    return entry;
+}
+
+function evalColumnSpotlightTier(col, summary, spotBandMask, spotXray, spotBlockMask, proj, minCutoffRate) {
     var bandOk = spotBandMask === 0 || ((summary.bandsMask & spotBandMask) !== 0);
     if (!bandOk) return 0;
     var andXray = spotXray & ~XRAY_NOTABLE_SUB_BITS;
@@ -269,43 +392,75 @@ function evalColumnSpotlightTier(col, vgx, summary, spotBandMask, spotXray, spot
         || (((summary.xrayMask & andXray) === andXray)
             && (orNotable === 0 || (summary.xrayMask & orNotable) !== 0));
     if (!xrayOk) return 0;
-    var nbQuickOk = !spotNextBlock || (
+    var nbQuickOk = spotBlockMask === 0 || (
         proj !== null
         && summary.maxFeeRate >= 0
-        && (!proj.isFullBlock
-            || summary.maxFeeRate * (1 + 1e-12) + 1e-9 >= proj.cutoffRate
-            || (excCols !== null && excCols.has(vgx)))
+        && (minCutoffRate <= 0
+            || summary.maxFeeRate * (1 + 1e-12) + 1e-9 >= minCutoffRate
+            || columnHasProjException(col, summary, proj))
     );
     if (!nbQuickOk) return 0;
     var multiAndXray = (andXray & (andXray - 1)) !== 0;
     var combinedNotable = orNotable !== 0 && (andXray & ~(1 << 10)) !== 0;
-    if (!spotNextBlock && (spotBandMask === 0 || spotXray === 0) && !multiAndXray && !combinedNotable) {
-        return 2;
+    if (spotBlockMask === 0 && (spotBandMask === 0 || spotXray === 0) && !multiAndXray && !combinedNotable) {
+        return 4;
     }
     var tier = 0;
     for (var si = 0; si < col.length; si++) {
         var sb = col[si];
         if (!sb || sb._removed || sb.fadeStart > 0) continue;
-        var t = blipSpotlightTier(sb, spotBandMask, spotXray, spotNextBlock, proj);
-        if (t === 2) return 2;
+        var t = blipSpotlightTier(sb, spotBandMask, spotXray, spotBlockMask, proj);
+        if (t === 4) return 4;
         if (t > tier) tier = t;
     }
     return tier;
+}
+
+// True when sparse-needle beacon halos should be suppressed:
+//  - During active block reveals, carry relays, or snapshot drop-ins (where the
+//    first 1..40 bricks to cross `nowSec >= blip.timestamp` would briefly flash
+//    bright orange halos before brick #41 turns them off).
+//  - For dense solo projected-block spotlights (> 40 projected txs across the
+//    selected blocks), so zooming tightly onto 20 bricks of a 5,400-tx block
+//    never triggers false "sparse needle" halos.
+export function shouldSuppressSpotlightHalos(_hb, spotBandMask, spotXray, spotBlockMask, nextBlockProj) {
+    if (_hb && (_hb._reveal || _hb._pendingCarry || _hb._pendingSnapshot)) {
+        return true;
+    }
+    var bm = normalizeBlockMask(spotBlockMask);
+    if (bm !== 0 && spotBandMask === 0 && spotXray === 0 && nextBlockProj) {
+        var totalProjTxs = 0;
+        if ((bm & 1) !== 0) {
+            totalProjTxs += nextBlockProj.projectedTxCount || 0;
+        }
+        var upcoming = nextBlockProj.upcoming;
+        if (upcoming && upcoming.length > 0) {
+            for (var i = 0; i < upcoming.length; i++) {
+                var u = upcoming[i];
+                if (u.blockOffset >= 2 && u.blockOffset <= 4 && ((bm & (1 << (u.blockOffset - 1))) !== 0)) {
+                    totalProjTxs += u.txCount || 0;
+                }
+            }
+        }
+        if (totalProjTxs > 40) return true;
+    }
+    return false;
 }
 
 // Draw delicate two-pass beacon halos ONLY around truly sparse spotlight matches
 // (<= maxCount, e.g. CoinJoin (2), 50+ sat/vB (5), v3/TRUC (16)) so rare needles
 // pop on a 67k-tx canvas without turning denser 200+ brick spotlights into a pile
 // of overlapping boxes at low zoom.
-export function flushSpotlightHalos(ctx, pool, spotBandMask, spotXray, spotNextBlock, rf, maxCount) {
+export function flushSpotlightHalos(ctx, pool, spotBandMask, spotXray, spotBlockMask, rf, maxCount) {
     var len = pool.len;
     if (len <= 0 || (len >> 2) > maxCount) return;
     var buf = pool.buf;
+    var bm = normalizeBlockMask(spotBlockMask);
     var rgb = spotXray !== 0
         ? xraySpotlightAccent(spotXray)
         : (spotBandMask !== 0
             ? feeBandMaskAccent(spotBandMask)
-            : (spotNextBlock ? NEXT_BLOCK_ACCENT_RGB : [248, 250, 252]));
+            : (bm !== 0 ? blockMaskAccent(bm) : [248, 250, 252]));
     var r = rgb[0], g = rgb[1], b = rgb[2];
     var minBox = 5;
 
@@ -508,7 +663,13 @@ function getColumnLodSummary(col) {
         notableRuns: notableRuns,
         bandsMask: bandsMask,
         xrayMask: xrayMask,
-        maxFeeRate: maxFeeRate
+        maxFeeRate: maxFeeRate,
+        _excE0: 0,
+        _excH0: false,
+        _excE1: 0,
+        _excH1: false,
+        _excE2: 0,
+        _excH2: false
     };
     col._lod = summary;
     return summary;
@@ -527,10 +688,10 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     var colW = Math.max(1.0, 5 * zoom + 0.35);
     var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotNextBlock = !!_hb._spotlightNextBlock;
-    var nextBlockProj = spotNextBlock ? getNextBlockProjection(_hb) : null;
-    var nbTrans = (spotNextBlock && nextBlockProj) ? getActiveNextBlockTransition(_hb, nowSec) : null;
-    var spotActive = spotBandMask !== 0 || spotXray !== 0 || spotNextBlock;
+    var spotBlockMask = activeSpotlightBlockMask(_hb);
+    var nextBlockProj = spotBlockMask !== 0 ? getNextBlockProjection(_hb) : null;
+    var nbTrans = (spotBlockMask !== 0 && nextBlockProj) ? getActiveNextBlockTransition(_hb, nowSec) : null;
+    var spotActive = spotBandMask !== 0 || spotXray !== 0 || spotBlockMask !== 0;
     var linObjLod = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamilyLod = linObjLod ? linObjLod.family : null;
     var dimModeLod = spotActive || !!linFamilyLod;
@@ -538,15 +699,18 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
 
     resetColorPool(_poolDimmed);
     resetColorPool(_poolLow);
+    resetColorPool(_poolBlock4);
     resetColorPool(_poolMid);
+    resetColorPool(_poolBlock2);
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
     if (nbTrans && !linFamilyLod) resetNbTransitionPools(!!nbTrans.olderPrev);
     _poolSpotHalos.len = 0;
-    var curExcCols = (spotNextBlock && !linFamilyLod) ? getProjExcColsForSeg(seg, nextBlockProj) : null;
-    var prevExcCols = (nbTrans && !linFamilyLod) ? getProjExcColsForSeg(seg, nbTrans.prev) : null;
-    var olderExcCols = (nbTrans && nbTrans.olderPrev && !linFamilyLod) ? getProjExcColsForSeg(seg, nbTrans.olderPrev) : null;
+    var curMinCutoff = (spotBlockMask !== 0 && nextBlockProj) ? minCutoffRateForBlockMask(nextBlockProj, spotBlockMask) : Infinity;
+    var prevMinCutoff = (nbTrans && nbTrans.prev) ? minCutoffRateForBlockMask(nbTrans.prev, spotBlockMask) : Infinity;
+    var olderMinCutoff = (nbTrans && nbTrans.olderPrev) ? minCutoffRateForBlockMask(nbTrans.olderPrev, spotBlockMask) : Infinity;
 
+    var multiBlockLod = (spotBlockMask & (spotBlockMask - 1)) !== 0;
     var baseDropLod = Math.min(145, Math.max(105, baseline * 0.36));
 
     if (rf > 0) {
@@ -577,20 +741,29 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var cx = (vgx - viewOffset) * zoom;
                 var pxInt = Math.floor(cx);
 
-                // Determine spotlight match in O(1) via column bitmasks (falling back to
-                // exact per-blip check when multiple AND axes, Next Block, or fee-band + X-Ray combine).
-                // `colSpotTier`: 0 = dimmed, 1 = contested floor (medium), 2 = solid match (bright).
+                // Determine spotlight match:
+                //  - When `spotBlockMask !== 0 && !linFamilyLod && !isEntering`, use
+                //    exact per-column cached spotlight runs (or exact per-blip
+                //    5-tier transitions while `nbTrans` is active) so mixed-block
+                //    columns never flatten `5+` strata to `1.00` AND 0.08x pan/zoom
+                //    runs in O(1) per column with zero rAF frame drops.
+                //  - Otherwise evaluate via O(1) column bitmasks.
                 var colSpotTier = 0;
                 var colTransPool = null;
-                if (!linFamilyLod && spotActive) {
-                    colSpotTier = evalColumnSpotlightTier(col, vgx, summary, spotBandMask, spotXray, spotNextBlock, nextBlockProj, curExcCols);
-                    if (nbTrans) {
+                var colSpotCache = null;
+                var usePerBrickBlockLod = !linFamilyLod && spotBlockMask !== 0 && !isEntering;
+                if (usePerBrickBlockLod && !nbTrans) {
+                    colSpotCache = getColumnBlockSpotlightCache(col, summary, spotBandMask, spotXray, spotBlockMask, nextBlockProj, curMinCutoff);
+                    colSpotTier = colSpotCache.maxTier;
+                } else if (!linFamilyLod && spotActive) {
+                    colSpotTier = evalColumnSpotlightTier(col, summary, spotBandMask, spotXray, spotBlockMask, nextBlockProj, curMinCutoff);
+                    if (nbTrans && !usePerBrickBlockLod) {
                         var colWave = nextBlockEmberWave(vgx);
-                        var prevColTier = evalColumnSpotlightTier(col, vgx, summary, spotBandMask, spotXray, true, nbTrans.prev, prevExcCols);
+                        var prevColTier = evalColumnSpotlightTier(col, summary, spotBandMask, spotXray, spotBlockMask, nbTrans.prev, prevMinCutoff);
                         if (prevColTier !== colSpotTier) {
                             colTransPool = pickNbTransitionPool(prevColTier, colSpotTier, colWave, false);
                         } else if (nbTrans.olderPrev) {
-                            var olderColTier = evalColumnSpotlightTier(col, vgx, summary, spotBandMask, spotXray, true, nbTrans.olderPrev, olderExcCols);
+                            var olderColTier = evalColumnSpotlightTier(col, summary, spotBandMask, spotXray, spotBlockMask, nbTrans.olderPrev, olderMinCutoff);
                             if (olderColTier !== colSpotTier) {
                                 colTransPool = pickNbTransitionPool(olderColTier, colSpotTier, colWave, true);
                             }
@@ -598,7 +771,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     }
                 }
                 var colSpotMatch = colSpotTier > 0;
-                var colTransitioning = colTransPool !== null;
+                var colTransitioning = colTransPool !== null || (usePerBrickBlockLod && !!nbTrans);
 
                 var hasNotable = summary.notableRuns.length > 0;
                 var effH = summary.h;
@@ -617,23 +790,79 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 }
 
                 var runs = summary.runs;
-                var colHash = ((vgx * 2654435761) >>> 0);
+                var colHash = (Math.imul(vgx | 0, 0x9E3779B1) >>> 0);
                 var colJitter = (colHash % 100) * 0.0018;
                 var heightVar = 0.72 + ((colHash >>> 8) % 100) * 0.0056;
                 var invSummaryH = 1 / Math.max(1, summary.h);
 
                 if (!isEntering) {
-                    var targetPool = dimModeLod
-                        ? (colTransPool || (colSpotTier === 2 ? _poolNotable : (colSpotTier === 1 ? _poolMid : _poolDimmed)))
-                        : _poolSettled;
-                    for (var ri = 0; ri < runs.length; ri += 3) {
-                        var y0 = runs[ri];
-                        var y1 = runs[ri + 1];
-                        var rh = Math.max(1.0, y1 - y0);
-                        pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1, colW, rh);
-                    }
-                    if (spotActive && colSpotMatch) {
-                        pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h, colW, Math.max(2.0, summary.h));
+                    if (usePerBrickBlockLod) {
+                        // Draw each brick once into its exact depth-tier (or dimmed) pool
+                        // so semi-transparent `+2/+3/+4` hues never double-blend over a
+                        // dimmed blue underlay.
+                        if (!nbTrans) {
+                            if (colSpotCache && colSpotCache.maxTier > 0 && colSpotCache.runs.length > 0) {
+                                var sRuns = colSpotCache.runs;
+                                for (var sri = 0; sri < sRuns.length; sri += 4) {
+                                    var sy0 = sRuns[sri];
+                                    var sy1 = sRuns[sri + 1];
+                                    var srh = Math.max(1.0, sy1 - sy0);
+                                    pushColorRect(poolForSpotlightTier(sRuns[sri + 2]), sRuns[sri + 3], cx - colW * 0.5, baseline - sy1, colW, srh);
+                                }
+                                pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h, colW, Math.max(2.0, summary.h));
+                            } else {
+                                for (var dri = 0; dri < runs.length; dri += 3) {
+                                    var dy0 = runs[dri];
+                                    var dy1 = runs[dri + 1];
+                                    var drh = Math.max(1.0, dy1 - dy0);
+                                    pushColorRect(_poolDimmed, runs[dri + 2], cx - colW * 0.5, baseline - dy1, colW, drh);
+                                }
+                            }
+                        } else {
+                            var anyMatchCol = false;
+                            for (var tbi = 0; tbi < col.length; tbi++) {
+                                var tb = col[tbi];
+                                if (!tb || tb._removed || tb.fadeStart > 0) continue;
+                                var tCur = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nextBlockProj);
+                                var tPrev = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nbTrans.prev);
+                                var tPool = null;
+                                var tWave = nextBlockEmberWave(Math.round(vgx * 0.2) * 31 + Math.round(tb.stackY || 0));
+                                if (tPrev !== tCur) {
+                                    tPool = pickNbTransitionPool(tPrev, tCur, tWave, false);
+                                } else if (nbTrans.olderPrev) {
+                                    var tOlder = blipSpotlightTier(tb, spotBandMask, spotXray, spotBlockMask, nbTrans.olderPrev);
+                                    if (tOlder !== tCur) {
+                                        tPool = pickNbTransitionPool(tOlder, tCur, tWave, true);
+                                    }
+                                }
+                                var tFeeCol = tb.feePending ? PENDING_FEE_COLOR : (tb.color || PENDING_FEE_COLOR);
+                                var tSy = tb.stackY || 0;
+                                var tBh = Math.max(1.0, tb.brickH || tb.height || 4);
+                                if (tPool === null && tCur <= 0) {
+                                    pushColorRect(_poolDimmed, tFeeCol, cx - colW * 0.5, baseline - tSy - tBh, colW, tBh);
+                                    continue;
+                                }
+                                if (tCur > 0) anyMatchCol = true;
+                                var tColor = resolveSpotlightBrickColor(tb, tFeeCol, multiBlockLod, spotBlockMask, tCur, nextBlockProj, nbTrans);
+                                pushColorRect(tPool || poolForSpotlightTier(tCur), tColor, cx - colW * 0.5, baseline - tSy - tBh, colW, tBh);
+                            }
+                            if (anyMatchCol) {
+                                pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h, colW, Math.max(2.0, summary.h));
+                            }
+                        }
+                    } else {
+                        var targetPool = dimModeLod
+                            ? (colTransPool || poolForSpotlightTier(colSpotTier))
+                            : _poolSettled;
+                        for (var ri = 0; ri < runs.length; ri += 3) {
+                            var y0 = runs[ri];
+                            var y1 = runs[ri + 1];
+                            var rh = Math.max(1.0, y1 - y0);
+                            pushColorRect(targetPool, runs[ri + 2], cx - colW * 0.5, baseline - y1, colW, rh);
+                        }
+                        if (spotActive && colSpotMatch) {
+                            pushRect(_poolSpotHalos, cx - colW * 0.5, baseline - summary.h, colW, Math.max(2.0, summary.h));
+                        }
                     }
                     if (!dimModeLod && hasNotable) {
                         var nRuns = summary.notableRuns;
@@ -666,7 +895,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                                 : 0;
                             runDropY = (rEase + rBounce) * dropHeightCol;
                             if (dimModeLod) {
-                                runPool = colTransPool || (colSpotTier === 2 ? _poolNotable : (colSpotTier === 1 ? _poolMid : _poolDimmed));
+                                runPool = colTransPool || poolForSpotlightTier(colSpotTier);
                             } else if (rFade < 0.16) {
                                 runPool = _poolLow;
                             } else if (rFade < 0.38) {
@@ -676,7 +905,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                             }
                         } else {
                             runPool = dimModeLod
-                                ? (colTransPool || (colSpotTier === 2 ? _poolNotable : (colSpotTier === 1 ? _poolMid : _poolDimmed)))
+                                ? (colTransPool || poolForSpotlightTier(colSpotTier))
                                 : _poolSettled;
                         }
                         if (runDropY > maxVisDropY) maxVisDropY = runDropY;
@@ -741,22 +970,25 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                 var bPool = _poolSettled;
                 if (dimModeLod) {
                     var bCurTier = (linFamilyLod && b.txid && linFamilyLod.has(b.txid))
-                        ? 2
-                        : (!linFamilyLod && spotActive ? blipSpotlightTier(b, spotBandMask, spotXray, spotNextBlock, nextBlockProj) : 0);
+                        ? 4
+                        : (!linFamilyLod && spotActive ? blipSpotlightTier(b, spotBandMask, spotXray, spotBlockMask, nextBlockProj) : 0);
                     var bTransPool = null;
                     if (!linFamilyLod && nbTrans) {
                         var bWave = nextBlockEmberWave(Math.round(vx * 0.2));
-                        var bPrevTier = blipSpotlightTier(b, spotBandMask, spotXray, true, nbTrans.prev);
+                        var bPrevTier = blipSpotlightTier(b, spotBandMask, spotXray, spotBlockMask, nbTrans.prev);
                         if (bPrevTier !== bCurTier) {
                             bTransPool = pickNbTransitionPool(bPrevTier, bCurTier, bWave, false);
                         } else if (nbTrans.olderPrev) {
-                            var bOlderTier = blipSpotlightTier(b, spotBandMask, spotXray, true, nbTrans.olderPrev);
+                            var bOlderTier = blipSpotlightTier(b, spotBandMask, spotXray, spotBlockMask, nbTrans.olderPrev);
                             if (bOlderTier !== bCurTier) {
                                 bTransPool = pickNbTransitionPool(bOlderTier, bCurTier, bWave, true);
                             }
                         }
                     }
-                    bPool = bTransPool || (bCurTier === 2 ? _poolNotable : (bCurTier === 1 ? _poolMid : _poolDimmed));
+                    if (!linFamilyLod && multiBlockLod && (bCurTier > 0 || bTransPool !== null)) {
+                        bColor = resolveSpotlightBrickColor(b, bColor, true, spotBlockMask, bCurTier, nextBlockProj, nbTrans);
+                    }
+                    bPool = bTransPool || poolForSpotlightTier(bCurTier);
                 } else if (b.notableType) {
                     bPool = _poolNotable;
                 }
@@ -767,17 +999,19 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         if (dimModeLod) {
             flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
             if (nbTrans && !linFamilyLod) {
-                flushNbTransitionPools(ctx, nbTrans, rf, 0.10, 0.54, 1.00);
+                flushNbTransitionPools(ctx, nbTrans, rf, 0.10, 1.00);
             }
-            flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
+            flushColorPool(ctx, _poolBlock4, (PROJECTED_BLOCK_DEPTH_ALPHA[3] * rf).toFixed(2));
+            flushColorPool(ctx, _poolMid, (PROJECTED_BLOCK_DEPTH_ALPHA[2] * rf).toFixed(2));
+            flushColorPool(ctx, _poolBlock2, (PROJECTED_BLOCK_DEPTH_ALPHA[1] * rf).toFixed(2));
         } else {
             flushColorPool(ctx, _poolLow, (0.20 * rf).toFixed(2));
             flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
             flushColorPool(ctx, _poolSettled, (SEAMLESS_SETTLED_ALPHA * rf).toFixed(2));
         }
         flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
-        if (spotActive && !linFamilyLod) {
-            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotNextBlock, rf, 40);
+        if (spotActive && !linFamilyLod && !shouldSuppressSpotlightHalos(_hb, spotBandMask, spotXray, spotBlockMask, nextBlockProj)) {
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotBlockMask, rf, 40);
         }
     }
 
@@ -797,16 +1031,19 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
     }
 
     // Keep the pinned brick visibly marked even when LOD is active.
-    if (_hb._pinnedTxid && _hb._pinnedBlip && !_hb._pinnedBlip._removed && _hb._pinnedBlip.fadeStart === 0) {
+    if (_hb._pinnedTxid && _hb._pinnedBlip && !_hb._pinnedBlip._removed && _hb._pinnedBlip.fadeStart === 0
+        && (!seg._blipsByTxid || seg._blipsByTxid.has(_hb._pinnedTxid))) {
         var pb = _hb._pinnedBlip;
         var pvx = pb.gridX !== undefined ? pb.gridX : pb.x;
-        if (pvx >= viewLeft && pvx <= viewRight) {
+        if (pvx >= viewLeft && pvx <= viewRight && pvx <= revealEnd) {
             var px = (pvx - viewOffset) * zoom;
-            var ph = Math.max(6, pb.height || pb.brickH || 8);
+            var pw = Math.max(colW, 4);
+            var psy = pb.stackY || 0;
+            var ph = Math.max(4, pb.brickH || pb.height || 6);
             ctx.save();
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 2;
-            ctx.strokeRect(px - 2, baseline - ph - 2, Math.max(colW, 4) + 4, ph + 4);
+            ctx.strokeRect(px - pw * 0.5 - 2, baseline - psy - ph - 2, pw + 4, ph + 4);
             ctx.restore();
         }
     }
@@ -825,17 +1062,20 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
     var pinnedRx = 0, pinnedRy = 0, pinnedRw = 0, pinnedRh = 0;
     var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotNextBlock = !!_hb._spotlightNextBlock;
-    var nextBlockProj = spotNextBlock ? getNextBlockProjection(_hb) : null;
-    var nbTrans = (spotNextBlock && nextBlockProj) ? getActiveNextBlockTransition(_hb, nowSec) : null;
-    var spotActive = spotBandMask !== 0 || spotXray !== 0 || spotNextBlock;
+    var spotBlockMask = activeSpotlightBlockMask(_hb);
+    var multiBlockBatch = (spotBlockMask & (spotBlockMask - 1)) !== 0;
+    var nextBlockProj = spotBlockMask !== 0 ? getNextBlockProjection(_hb) : null;
+    var nbTrans = (spotBlockMask !== 0 && nextBlockProj) ? getActiveNextBlockTransition(_hb, nowSec) : null;
+    var spotActive = spotBandMask !== 0 || spotXray !== 0 || spotBlockMask !== 0;
     var linObj = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === pinnedTxid) ? _hb._pinnedLineage : null;
     var linFamily = linObj ? linObj.family : null;
     var revealEnd = typeof seg._revealLineEnd === 'number' ? seg._revealLineEnd : Infinity;
 
     resetColorPool(_poolDimmed);
     resetColorPool(_poolLow);
+    resetColorPool(_poolBlock4);
     resetColorPool(_poolMid);
+    resetColorPool(_poolBlock2);
     resetColorPool(_poolSettled);
     resetColorPool(_poolNotable);
     if (nbTrans && !linFamily) resetNbTransitionPools(!!nbTrans.olderPrev);
@@ -1004,9 +1244,15 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
             rx = bx - rw * 0.5;
             ry = baseline - sy - bh - (rh - bh) * 0.5 - dropOffset;
         } else {
-            var gaps = computeBrickGaps(bw, bh, sepT);
-            var targetW = bw - gaps.h * 2 > 0.5 ? bw - gaps.h * 2 : 0.5;
-            var targetH = bh - gaps.v * 2 > 0.5 ? bh - gaps.v * 2 : 0.5;
+            // Inlined scalar gap calculation (zero per-brick `{h, v}` allocation).
+            var hGapB = (bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0) * sepT;
+            var rawVGapB = Math.min(Math.max(bh * 0.095, 0.34), 0.95);
+            if (bh < 2.6) {
+                rawVGapB *= bh > 1.5 ? (bh - 1.5) / 1.1 : 0;
+            }
+            var vGapB = rawVGapB * sepT;
+            var targetW = bw - hGapB * 2 > 0.5 ? bw - hGapB * 2 : 0.5;
+            var targetH = bh - vGapB * 2 > 0.5 ? bh - vGapB * 2 : 0.5;
             if (sepT >= 1) {
                 rw = targetW;
                 rh = targetH;
@@ -1021,37 +1267,38 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
 
         var isPinnedHere = !!(pinnedTxid && blip.txid === pinnedTxid);
         var inLineageFamily = !!(linFamily && blip.txid && linFamily.has(blip.txid));
-        var spotTierHere = spotActive ? blipSpotlightTier(blip, spotBandMask, spotXray, spotNextBlock, nextBlockProj) : 0;
+        var spotTierHere = spotActive ? blipSpotlightTier(blip, spotBandMask, spotXray, spotBlockMask, nextBlockProj) : 0;
         var spotMatchHere = spotTierHere > 0;
-        var contestedFloorHere = spotTierHere === 1;
         var dimmedBySpot = (!!linFamily && !inLineageFamily)
             || (spotActive && !isPinnedHere && !inLineageFamily && !spotMatchHere);
 
+        var curTierHere = dimmedBySpot ? 0 : spotTierHere;
         var nbPoolHere = null;
         if (nbTrans && !linFamily && !isPinnedHere) {
-            var curTierHere = dimmedBySpot ? 0 : spotTierHere;
-            var prevTierHere = blipSpotlightTier(blip, spotBandMask, spotXray, true, nbTrans.prev);
+            var prevTierHere = blipSpotlightTier(blip, spotBandMask, spotXray, spotBlockMask, nbTrans.prev);
             var brickWave = nextBlockEmberWave(Math.round(bxVirt * 0.2) * 31 + Math.round(sy));
             if (prevTierHere !== curTierHere) {
                 nbPoolHere = pickNbTransitionPool(prevTierHere, curTierHere, brickWave, false);
             } else if (nbTrans.olderPrev) {
-                var olderTierHere = blipSpotlightTier(blip, spotBandMask, spotXray, true, nbTrans.olderPrev);
+                var olderTierHere = blipSpotlightTier(blip, spotBandMask, spotXray, spotBlockMask, nbTrans.olderPrev);
                 if (olderTierHere !== curTierHere) {
                     nbPoolHere = pickNbTransitionPool(olderTierHere, curTierHere, brickWave, true);
                 }
             }
         }
 
+        var drawColorHere = (!linFamily && multiBlockBatch && (spotMatchHere || nbPoolHere !== null))
+            ? resolveSpotlightBrickColor(blip, baseColor, true, spotBlockMask, curTierHere, nextBlockProj, nbTrans)
+            : baseColor;
+
         if (nbPoolHere) {
-            pushColorRect(nbPoolHere, baseColor, rx, ry, rw, rh);
+            pushColorRect(nbPoolHere, drawColorHere, rx, ry, rw, rh);
         } else if (dimmedBySpot) {
             pushColorRect(_poolDimmed, baseColor, rx, ry, rw, rh);
-        } else if (contestedFloorHere && !isPinnedHere && !inLineageFamily) {
-            pushColorRect(_poolMid, baseColor, rx, ry, rw, rh);
-        } else if (isNotable) {
-            pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
-        } else if (spotMatchHere) {
-            pushColorRect(_poolNotable, baseColor, rx, ry, rw, rh);
+        } else if (spotMatchHere && !isPinnedHere && !inLineageFamily) {
+            pushColorRect(poolForSpotlightTier(spotTierHere), drawColorHere, rx, ry, rw, rh);
+        } else if (isNotable || isPinnedHere || inLineageFamily) {
+            pushColorRect(_poolNotable, isPinnedHere ? drawColorHere : baseColor, rx, ry, rw, rh);
         } else if (enterTier === 1) {
             pushColorRect(_poolLow, baseColor, rx, ry, rw, rh);
         } else if (enterTier === 2) {
@@ -1092,12 +1339,14 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
 
     // 0b. Smooth Next-Block spotlight transition pools (evicted / promoted bricks)
     if (nbTrans && !linFamily) {
-        flushNbTransitionPools(ctx, nbTrans, rf, 0.10, 0.54, 1.00);
+        flushNbTransitionPools(ctx, nbTrans, rf, 0.10, 1.00);
     }
 
-    // 1. Batched normal bricks (2-stage soft entry fade + luminance-balanced settled path)
+    // 1. Batched normal bricks + multi-block stepped depth layers (0.58 / 0.70 / 0.84)
     flushColorPool(ctx, _poolLow, (0.20 * rf).toFixed(2));
-    flushColorPool(ctx, _poolMid, (0.54 * rf).toFixed(2));
+    flushColorPool(ctx, _poolBlock4, (PROJECTED_BLOCK_DEPTH_ALPHA[3] * rf).toFixed(2));
+    flushColorPool(ctx, _poolMid, (PROJECTED_BLOCK_DEPTH_ALPHA[2] * rf).toFixed(2));
+    flushColorPool(ctx, _poolBlock2, (PROJECTED_BLOCK_DEPTH_ALPHA[1] * rf).toFixed(2));
     flushColorPool(ctx, _poolSettled, (settledAlpha * rf).toFixed(2));
 
     // 2. Batched notable & spotlight-matched fills (clean fee-truthful bricks at <= 4x;
@@ -1122,8 +1371,8 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
     }
 
     // 2b. Delicate two-pass spotlight halos only for truly sparse matches (<= 40)
-    if (spotActive && !linFamily) {
-        flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotNextBlock, rf, 40);
+    if (spotActive && !linFamily && !shouldSuppressSpotlightHalos(_hb, spotBandMask, spotXray, spotBlockMask, nextBlockProj)) {
+        flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotBlockMask, rf, 40);
     }
 
     // 3. Batched steel accent rings for provable 0-fee 1P1C package rescues

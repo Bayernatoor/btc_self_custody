@@ -57,6 +57,18 @@ interface Blip {
     _pendingInclusionHash?: string | null;
     _nbKey?: string;
     _nbKeyTxid?: string;
+    _nbH1?: number;
+    _nbH2?: number;
+    _projTxid?: string;
+    _projFee?: number | null;
+    _projVsize?: number | null;
+    _projPend?: boolean;
+    _projEpoch?: number;
+    _projPack?: number;
+    _projPrevEpoch?: number;
+    _projPrevPack?: number;
+    _projOlderEpoch?: number;
+    _projOlderPack?: number;
 }
 
 interface ColumnLodSummary {
@@ -71,8 +83,19 @@ interface ColumnLodSummary {
     [key: string]: any;
 }
 
+interface ColumnSpotlightCache {
+    summary: ColumnLodSummary;
+    projEpoch: number;
+    bandMask: number;
+    xrayMask: number;
+    blockMask: number;
+    maxTier: number;
+    runs: any[];
+}
+
 type ColumnBlipList = Blip[] & {
     _lod?: ColumnLodSummary | null;
+    _spotCache?: ColumnSpotlightCache | null;
 };
 
 interface FlatlineSegment {
@@ -85,6 +108,7 @@ interface FlatlineSegment {
     _blipsByTxid: Map<string, Blip>;
     _colHeights: Record<string, number>;
     _colBlips: Map<number, ColumnBlipList>;
+    _colVersion?: number;
     _sortedByX?: boolean;
     _compressed?: boolean;
     _hasAbsorbing?: boolean;
@@ -162,22 +186,74 @@ interface NextBlockProjectionRaw {
     cutoff_fee?: number;
     cutoff_vsize?: number;
     cutoff_contested?: boolean;
+    contested_through_block?: number;
+    contested_dominant_block?: number;
     tied_at_cutoff_count?: number;
     tied_slots_remaining_vb?: number;
     projected_tx_count?: number;
     projected_vbytes?: number;
     projected_weight?: number;
     projected_total_fees?: number;
+    median_fee_rate_x100?: number;
     cpfp_rescued_count?: number;
     parent_blocked_count?: number;
     included_exceptions?: string[];
     included_tail_exceptions?: string[];
     excluded_exceptions?: string[];
     excluded_tail_exceptions?: string[];
+    later_parent_blocked_exceptions?: string[];
+    exceptions_truncated?: boolean;
+    recent_match_bps?: number | null;
+    recent_match_blocks?: number;
+    upcoming_blocks?: ProjectedBlockSummaryRaw[];
+}
+
+interface ProjectedBlockSummaryRaw {
+    block_offset: number;
+    is_full_block?: boolean;
+    cutoff_fee?: number;
+    cutoff_vsize?: number;
+    cutoff_contested?: boolean;
+    contested_through_block?: number;
+    contested_dominant_block?: number;
+    tied_at_cutoff_count?: number;
+    tied_slots_remaining_vb?: number;
+    tx_count?: number;
+    vbytes?: number;
+    weight?: number;
+    total_fees?: number;
+    median_fee_rate_x100?: number;
+    cpfp_rescued_count?: number;
+    included_exceptions?: string[];
+    included_tail_exceptions?: string[];
+    excluded_exceptions?: string[];
+}
+
+interface UpcomingBlockIndex {
+    blockOffset: number;
+    isFullBlock: boolean;
+    cutoffFee: number;
+    cutoffVsize: number;
+    cutoffFeeBig: bigint;
+    cutoffVsizeBig: bigint;
+    cutoffRate: number;
+    cutoffContested: boolean;
+    contestedThroughBlock: number;
+    contestedDominantBlock: number;
+    tiedAtCutoffCount: number;
+    tiedSlotsRemainingVb: number;
+    txCount: number;
+    vbytes: number;
+    weight: number;
+    totalFees: number;
+    cpfpRescuedCount: number;
+    included: Set<string>;
+    includedTail: Set<string>;
+    excluded: Set<string>;
 }
 
 interface NextBlockProjectionIndex {
-    raw: NextBlockProjectionRaw;
+    epoch: number;
     generation: number;
     computedAt: number;
     packageAware: boolean;
@@ -188,6 +264,8 @@ interface NextBlockProjectionIndex {
     cutoffVsizeBig: bigint;
     cutoffRate: number;
     cutoffContested: boolean;
+    contestedThroughBlock: number;
+    contestedDominantBlock: number;
     tiedAtCutoffCount: number;
     tiedSlotsRemainingVb: number;
     projectedTxCount: number;
@@ -200,6 +278,25 @@ interface NextBlockProjectionIndex {
     includedTail: Set<string>;
     excluded: Set<string>;
     excludedTail: Set<string>;
+    laterParentBlocked: Set<string>;
+    upcoming: UpcomingBlockIndex[];
+    hasAnyExceptions: boolean;
+    excBloom: Uint32Array | null;
+    excBloomValid: boolean;
+}
+
+type BlockClassificationState =
+    | 'in'
+    | 'cpfp'
+    | 'contested'
+    | 'later_blocked'
+    | 'later'
+    | 'pending';
+
+interface BlockClassification {
+    block: number;
+    throughBlock: number;
+    state: BlockClassificationState;
 }
 
 interface NextBlockTransitionEntry {
@@ -398,6 +495,7 @@ interface HeartbeatState {
     _spotlightBandMask?: number;
     _spotlightXray?: number;
     _spotlightNextBlock?: boolean;
+    _spotlightBlockMask?: number;
     _spotlightCursorTxid?: string | null;
     _nextBlockProjection?: NextBlockProjectionIndex | null;
     _nextBlockTransitions?: NextBlockTransitionEntry[] | null;
@@ -412,6 +510,8 @@ interface HeartbeatState {
     _pendingAdds: Map<string, any>;
     _txBatchQueue: Map<string, any>;
     _removedTxids: Set<string>;
+    _absorbingSegs?: Set<FlatlineSegment>;
+    _lastAbsorbSweepSec?: number;
     _exactConfirmedByHash: Map<string, any>;
     _deferredDetails: Map<string, any>;
     _hiddenPendingBlocks: Map<string, any>;
@@ -491,7 +591,7 @@ interface Window {
     hbV2SetConnectionState?: (state: string) => void;
     hbV2SetNextBlockProjection?: (json: string | null) => void;
     hbV2SetSpotlightBand?: (band: number | null) => void;
-    hbV2SetSpotlightFilter?: (bandMask: number, xrayMask?: number, nextBlockOnly?: boolean) => void;
+    hbV2SetSpotlightFilter?: (bandMask: number, xrayMask?: number, blockMaskOrBool?: number | boolean) => void;
     hbV2StepSpotlight?: (dir: number) => any;
     hbV2SetPinnedTx?: (txid: string | null) => void;
     hbV2SetPinnedLineage?: (json: string | null) => void;

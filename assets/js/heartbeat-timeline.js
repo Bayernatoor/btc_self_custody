@@ -2,7 +2,7 @@
 // and timeline segment construction for the Block Heartbeat engine.
 
 import { getState, COLORS, GRID_COLOR, POINT_WIDTH, MAX_FLATLINE_WIDTH } from './heartbeat-state.js';
-import { blipMatchesNextBlock } from './heartbeat-projection.js';
+import { blipMatchesBlockMask } from './heartbeat-projection.js';
 
 // ── Exact inter-block interval helper ──────────────────────
 // Preserves 0s and negative MTP header deltas; returns null when unknown/missing.
@@ -385,11 +385,12 @@ export function activeSpotlightBandMask(_hb) {
 }
 
 // Composable canvas spotlight predicate: optional Fee Band bitmask (OR union)
-// AND optional X-Ray mask (AND intersection) AND optional Next Block projection.
-export function blipMatchesSpotlight(blip, spotBandMask, spotXray, spotNextBlock, nextBlockProj) {
+// AND optional X-Ray mask (AND intersection) AND optional projected-block mask
+// (`0..=15`, also accepting legacy boolean `true -> 1, false -> 0`).
+export function blipMatchesSpotlight(blip, spotBandMask, spotXray, spotBlockMask, nextBlockProj) {
     if (spotBandMask > 0 && ((spotBandMask & (1 << feeBandIndex(blip.feeRate, blip.feePending))) === 0)) return false;
     if (spotXray && !txMatchesXRayMask(blip.flags, spotXray)) return false;
-    if (spotNextBlock && !blipMatchesNextBlock(blip, nextBlockProj)) return false;
+    if (spotBlockMask && !blipMatchesBlockMask(blip, nextBlockProj, spotBlockMask)) return false;
     return true;
 }
 

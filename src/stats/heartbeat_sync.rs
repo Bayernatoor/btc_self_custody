@@ -865,8 +865,9 @@ pub struct QueuePosition {
     pub txs_ahead: u64,
     /// Total virtual bytes of those higher-fee transactions.
     pub vbytes_ahead: u64,
-    /// Estimated confirmation target in blocks (`>= 1`, 1,000,000 vB/block),
-    /// counting `(vbytes_ahead + tx_vsize)` so boundary overflows round up honestly.
+    /// Estimated confirmation target in blocks (`>= 1`, 998,000 vB/block
+    /// matching Core's 3.992 MWU tx weight budget), counting
+    /// `(vbytes_ahead + tx_vsize)` so boundary overflows round up honestly.
     pub est_blocks: u64,
     /// Unconfirmed transactions currently missing fee/vsize (excluded from the
     /// higher-fee count so callers can surface the caveat transparently).
@@ -877,6 +878,9 @@ pub struct QueuePosition {
     /// Multi-block package-aware projection tier (`+1..=+4`, contested floor
     /// span, or `Later`), if a [`NextBlockProjection`] is installed.
     pub projected_block: Option<BlockProjectionTier>,
+    /// Deepest projected block offset currently computed (`0` if no projection,
+    /// otherwise `1..=4`) so `Later` copy stays truthful about the horizon.
+    pub projected_horizon: u8,
 }
 
 /// Number of fixed fee-rate bands rendered on the Heartbeat canvas & legend:
@@ -1502,7 +1506,11 @@ impl HeartbeatMirror {
             .all(|w| w[0].first_seen <= w[1].first_seen);
         let mut max_order = 0u64;
         let mut max_rank = 0u64;
-        let mut members = HashMap::with_capacity(snapshot.transactions.len());
+        // All fallible validation has succeeded above: reuse `self.members` in
+        // place instead of allocating a second simultaneous 120k-entry HashMap
+        // (halves WASM linear-memory peak during resyncs).
+        self.members.clear();
+        self.members.reserve(snapshot.transactions.len());
         let mut stats = MirrorStats::default();
         for mut tx in snapshot.transactions {
             let order = tx.observed_order;
@@ -1515,7 +1523,7 @@ impl HeartbeatMirror {
                 0
             };
             stats.add_tx(&tx);
-            if let Some(prev) = members.insert(
+            if let Some(prev) = self.members.insert(
                 tx.txid.clone(),
                 MirrorTx {
                     tx,
@@ -1567,13 +1575,22 @@ impl HeartbeatMirror {
         self.seq = snapshot.seq;
         self.clock = max_order;
         self.order_seq = max_rank;
-        self.members = members;
         self.stats = stats;
         self.block_observed_order = block_observed_order;
         self.pending_blocks = pending_blocks;
         self.recent_blocks = recent_blocks;
         self.confirmed.clear();
         self.confirmed_order.clear();
+        let conf_cap: usize = snapshot
+            .recent_confirmations
+            .iter()
+            .map(|b| b.txids.len())
+            .sum::<usize>()
+            .min(MAX_CONFIRMED_HISTORY);
+        if conf_cap > 0 {
+            self.confirmed.reserve(conf_cap);
+            self.confirmed_order.reserve(conf_cap);
+        }
         self.confirmed_counter = 0;
         for block in snapshot.recent_confirmations {
             for txid in block.txids {
@@ -2396,7 +2413,7 @@ impl HeartbeatMirror {
         if vsize == 0 {
             return None;
         }
-        const BLOCK_VBYTES: u64 = 1_000_000;
+        const BLOCK_VBYTES: u64 = 998_000;
         let tx_fee = u128::from(fee);
         let tx_vsize = u128::from(vsize);
 
@@ -2436,6 +2453,10 @@ impl HeartbeatMirror {
             Some(fee),
             Some(vsize),
         );
+        let projected_horizon = self
+            .next_block
+            .as_ref()
+            .map_or(0, |idx| idx.projection().projected_horizon());
 
         Some(QueuePosition {
             txs_ahead,
@@ -2444,6 +2465,7 @@ impl HeartbeatMirror {
             unenriched_count,
             next_block_status,
             projected_block,
+            projected_horizon,
         })
     }
 
@@ -4616,11 +4638,12 @@ mod tests {
                 unenriched_count: 1,
                 next_block_status: None,
                 projected_block: None,
+                projected_horizon: 0,
             })
         );
 
         // Mid tier (5 sat/vB): only tx_high (400k vB) is strictly ahead;
-        // tie tx_mid_a is NOT counted ahead. 400_000 + 200 <= 1_000_000 -> 1 block.
+        // tie tx_mid_a is NOT counted ahead. 400_000 + 200 <= 998_000 -> 1 block.
         assert_eq!(
             mirror.queue_position(&tx_mid_b),
             Some(QueuePosition {
@@ -4630,11 +4653,12 @@ mod tests {
                 unenriched_count: 1,
                 next_block_status: None,
                 projected_block: None,
+                projected_horizon: 0,
             })
         );
 
         // Low tier (1 sat/vB): high (400k) + mid_a (600k) + mid_b (200) = 1_000_200 vB ahead
-        // + 200 vB self = 1_000_400 vB -> crosses 1 vMB boundary into ~2 blocks.
+        // + 200 vB self = 1_000_400 vB -> crosses block boundary into ~2 blocks.
         assert_eq!(
             mirror.queue_position(&tx_low),
             Some(QueuePosition {
@@ -4644,6 +4668,7 @@ mod tests {
                 unenriched_count: 1,
                 next_block_status: None,
                 projected_block: None,
+                projected_horizon: 0,
             })
         );
 
@@ -4657,6 +4682,7 @@ mod tests {
                 unenriched_count: 1,
                 next_block_status: None,
                 projected_block: None,
+                projected_horizon: 0,
             })
         );
 
@@ -5751,6 +5777,8 @@ mod tests {
             cutoff_fee: 500,
             cutoff_vsize: 200,
             cutoff_contested: true,
+            contested_through_block: 0,
+            contested_dominant_block: 0,
             tied_at_cutoff_count: 10,
             tied_slots_remaining_vb: 500,
             projected_tx_count: 3,
@@ -5764,6 +5792,7 @@ mod tests {
             included_tail_exceptions: Vec::new(),
             excluded_exceptions: vec![hex_id(3)],
             excluded_tail_exceptions: Vec::new(),
+            later_parent_blocked_exceptions: Vec::new(),
             exceptions_truncated: false,
             recent_match_bps: Some(9810),
             recent_match_blocks: 4,
@@ -5867,6 +5896,8 @@ mod tests {
             cutoff_fee: 1_000,
             cutoff_vsize: 200, // 5 sat/vB contested -> spans into Block +2!
             cutoff_contested: true,
+            contested_through_block: 0,
+            contested_dominant_block: 0,
             tied_at_cutoff_count: 2,
             tied_slots_remaining_vb: 200,
             projected_tx_count: 2,
@@ -5880,6 +5911,7 @@ mod tests {
             included_tail_exceptions: Vec::new(),
             excluded_exceptions: Vec::new(),
             excluded_tail_exceptions: Vec::new(),
+            later_parent_blocked_exceptions: Vec::new(),
             exceptions_truncated: false,
             recent_match_bps: None,
             recent_match_blocks: 0,
@@ -5890,6 +5922,8 @@ mod tests {
                     cutoff_fee: 600,
                     cutoff_vsize: 200, // 3 sat/vB uncontested
                     cutoff_contested: false,
+                    contested_through_block: 0,
+                    contested_dominant_block: 0,
                     tied_at_cutoff_count: 0,
                     tied_slots_remaining_vb: 0,
                     tx_count: 2,
@@ -5908,6 +5942,8 @@ mod tests {
                     cutoff_fee: 400,
                     cutoff_vsize: 200, // 2 sat/vB uncontested
                     cutoff_contested: false,
+                    contested_through_block: 0,
+                    contested_dominant_block: 0,
                     tied_at_cutoff_count: 0,
                     tied_slots_remaining_vb: 0,
                     tx_count: 1,
@@ -5926,6 +5962,8 @@ mod tests {
                     cutoff_fee: 200,
                     cutoff_vsize: 200, // 1 sat/vB uncontested
                     cutoff_contested: false,
+                    contested_through_block: 0,
+                    contested_dominant_block: 0,
                     tied_at_cutoff_count: 0,
                     tied_slots_remaining_vb: 0,
                     tx_count: 1,

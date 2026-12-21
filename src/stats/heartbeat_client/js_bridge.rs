@@ -16,6 +16,12 @@ mod imp {
             is_resync: bool,
         ) -> Result<(), JsValue>;
 
+        #[wasm_bindgen(js_name = hbV2InstallSnapshot, catch)]
+        fn js_hb_v2_install_snapshot_js(
+            json: &JsValue,
+            is_resync: bool,
+        ) -> Result<(), JsValue>;
+
         #[wasm_bindgen(js_name = hbV2ApplyEffect, catch)]
         fn js_hb_v2_apply_effect(json: &str) -> Result<(), JsValue>;
 
@@ -34,7 +40,7 @@ mod imp {
         fn js_hb_v2_set_spotlight_filter(
             band_mask: u32,
             xray_mask: u32,
-            next_block_only: bool,
+            block_mask: u32,
         ) -> Result<(), JsValue>;
 
         #[wasm_bindgen(js_name = hbV2StepSpotlight, catch)]
@@ -78,6 +84,10 @@ mod imp {
         let _ = js_hb_v2_install_snapshot(json, is_resync);
     }
 
+    pub fn hb_v2_install_snapshot_js(json: &JsValue, is_resync: bool) {
+        let _ = js_hb_v2_install_snapshot_js(json, is_resync);
+    }
+
     pub fn hb_v2_apply_effect(json: &str) {
         let _ = js_hb_v2_apply_effect(json);
     }
@@ -97,12 +107,12 @@ mod imp {
     pub fn hb_v2_set_spotlight_filter(
         band_mask: u16,
         xray_mask: u32,
-        next_block_only: bool,
+        block_mask: u8,
     ) {
         let _ = js_hb_v2_set_spotlight_filter(
             u32::from(band_mask),
             xray_mask,
-            next_block_only,
+            u32::from(block_mask),
         );
     }
 
@@ -163,7 +173,7 @@ mod imp {
     pub fn hb_v2_set_spotlight_filter(
         _band_mask: u16,
         _xray_mask: u32,
-        _next_block_only: bool,
+        _block_mask: u8,
     ) {
     }
     pub fn hb_v2_step_spotlight(_dir: i32) -> Option<(String, usize, usize)> {
@@ -194,4 +204,6 @@ pub use imp::{
 };
 
 #[cfg(feature = "hydrate")]
-pub(super) use imp::refresh_rhythm_strip_from_canvas;
+pub(super) use imp::{
+    hb_v2_install_snapshot_js, refresh_rhythm_strip_from_canvas,
+};

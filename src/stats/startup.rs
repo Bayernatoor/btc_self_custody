@@ -270,6 +270,12 @@ pub async fn init() -> Option<(
             Duration::from_secs(1800),
             &[CacheTag::OnNewBlock],
         );
+    let fee_baseline_cache = cb.cache_with_capacity::<(), (f64, Option<u64>)>(
+        "fee_baseline",
+        Duration::from_secs(300),
+        &[CacheTag::OnNewBlock],
+        Some(2),
+    );
     let quantum_safe_count_cache = cb.cache_with_capacity::<(), u64>(
         "quantum_safe_count",
         Duration::from_secs(300),
@@ -323,6 +329,7 @@ pub async fn init() -> Option<(
         empty_blocks_monthly_cache,
         empty_blocks_by_pool_cache,
         quantum_safe_count_cache,
+        fee_baseline_cache,
         cumulative_size_cache,
         time_histogram_cache,
         fullness_histogram_cache,

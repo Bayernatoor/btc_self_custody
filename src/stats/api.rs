@@ -202,6 +202,10 @@ pub struct StatsState {
         Arc<Cache<(u64, u64), Vec<super::types::HistogramBucket>>>,
     /// Observed post-quantum spend count cache (5m TTL + OnNewBlock).
     pub quantum_safe_count_cache: Arc<Cache<(), u64>>,
+    /// Cached `(rolling_median_fee_rate, tip_height)` for ZMQ fee-outlier and
+    /// prevout classification (5m TTL + OnNewBlock). Prevents per-tx SQLite
+    /// rolling-median queries during `>= 50 sat/vB` fee spikes.
+    pub fee_baseline_cache: Arc<Cache<(), (f64, Option<u64>)>>,
     /// Cumulative chain size cache keyed by `(is_timestamp, cutoff)` (1h TTL +
     /// OnNewBlock, pre-warmed for whole-chain total & 1Y cutoff so every chart
     /// route avoids two uncached 980k-row scans on initial load).
@@ -3352,7 +3356,7 @@ fn parse_heartbeat_v2_cursor(
     }
 }
 
-fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+fn accepts_encoding(headers: &axum::http::HeaderMap, target: &str) -> bool {
     for val in headers.get_all(header::ACCEPT_ENCODING) {
         let Ok(raw) = val.to_str() else {
             continue;
@@ -3360,9 +3364,13 @@ fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
         for item in raw.split(',') {
             let mut parts = item.split(';');
             let coding = parts.next().unwrap_or("").trim();
-            if !(coding.eq_ignore_ascii_case("gzip")
-                || coding.eq_ignore_ascii_case("x-gzip"))
-            {
+            let matches = if target.eq_ignore_ascii_case("gzip") {
+                coding.eq_ignore_ascii_case("gzip")
+                    || coding.eq_ignore_ascii_case("x-gzip")
+            } else {
+                coding.eq_ignore_ascii_case(target)
+            };
+            if !matches {
                 continue;
             }
             let mut allowed = true;
@@ -3385,9 +3393,9 @@ fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// GET /api/stats/heartbeat/snapshot - shared immutable JSON snapshot of the
-/// Heartbeat v2 state mirror. Serves pre-compressed `gzip` bytes directly when
-/// accepted by the client so Tower's compression layer does zero per-request
-/// compression work.
+/// Heartbeat v2 state mirror. Serves pre-compressed `br` (preferred) or `gzip`
+/// bytes directly when accepted by the client so Tower's compression layer does
+/// zero per-request compression work.
 pub async fn get_heartbeat_snapshot(
     State(state): State<SharedStatsState>,
     headers: axum::http::HeaderMap,
@@ -3395,12 +3403,14 @@ pub async fn get_heartbeat_snapshot(
     use axum::response::IntoResponse as _;
 
     let snap = state.heartbeat_store.snapshot_async_swr().await;
-    let use_gzip = accepts_gzip(&headers) && !snap.gzip.is_empty();
-    let body = if use_gzip {
-        snap.gzip.clone()
-    } else {
-        snap.json.clone()
-    };
+    let (body, content_encoding) =
+        if accepts_encoding(&headers, "br") && !snap.brotli.is_empty() {
+            (snap.brotli.clone(), Some("br"))
+        } else if accepts_encoding(&headers, "gzip") && !snap.gzip.is_empty() {
+            (snap.gzip.clone(), Some("gzip"))
+        } else {
+            (snap.json.clone(), None)
+        };
     let mut resp = (
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
@@ -3418,10 +3428,10 @@ pub async fn get_heartbeat_snapshot(
         body,
     )
         .into_response();
-    if use_gzip {
+    if let Some(enc) = content_encoding {
         resp.headers_mut().insert(
             header::CONTENT_ENCODING,
-            header::HeaderValue::from_static("gzip"),
+            header::HeaderValue::from_static(enc),
         );
     }
     resp
@@ -4100,36 +4110,41 @@ pub async fn get_heartbeat_block_range(
 
 #[cfg(test)]
 mod gzip_negotiation_tests {
-    use super::accepts_gzip;
+    use super::accepts_encoding;
     use axum::http::{header, HeaderMap, HeaderValue};
 
     #[test]
-    fn accepts_gzip_respects_q_values_and_tokens() {
+    fn accepts_encoding_respects_q_values_and_tokens() {
         let mut h = HeaderMap::new();
-        assert!(!accepts_gzip(&h));
+        assert!(!accepts_encoding(&h, "gzip"));
+        assert!(!accepts_encoding(&h, "br"));
 
         h.insert(
             header::ACCEPT_ENCODING,
             HeaderValue::from_static("br, gzip, deflate"),
         );
-        assert!(accepts_gzip(&h));
+        assert!(accepts_encoding(&h, "br"));
+        assert!(accepts_encoding(&h, "gzip"));
 
         h.insert(
             header::ACCEPT_ENCODING,
             HeaderValue::from_static("br, gzip;q=0"),
         );
-        assert!(!accepts_gzip(&h));
+        assert!(accepts_encoding(&h, "br"));
+        assert!(!accepts_encoding(&h, "gzip"));
 
         h.insert(
             header::ACCEPT_ENCODING,
             HeaderValue::from_static("x-gzip;q=0.5"),
         );
-        assert!(accepts_gzip(&h));
+        assert!(accepts_encoding(&h, "gzip"));
+        assert!(!accepts_encoding(&h, "br"));
 
         h.insert(
             header::ACCEPT_ENCODING,
             HeaderValue::from_static("identity"),
         );
-        assert!(!accepts_gzip(&h));
+        assert!(!accepts_encoding(&h, "gzip"));
+        assert!(!accepts_encoding(&h, "br"));
     }
 }

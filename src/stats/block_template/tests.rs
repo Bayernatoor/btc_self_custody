@@ -1333,3 +1333,649 @@ async fn live_core_getblocktemplate_oracle_matches_greedy_packer() {
         "expected >= 98.0% overlap with Core getblocktemplate (with floor ties), got {floor_pct:.2}% (exact {exact_pct:.2}%)"
     );
 }
+
+#[test]
+fn counterexample_1a_flat_floor_tail_skip_keeps_parity() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB):
+    // tx1: 300 vB @ 10 sat/vB -> Block 1 (300/500 vB)
+    // tx2..tx5: four 200 vB @ 2 sat/vB (1 fits in Block 1 -> 500 vB,
+    //           2 fit in Block 2 -> 400 vB, 1 fits in Block 3)
+    // tx6..tx7: two 100 vB @ 1 sat/vB (1 tail-fills Block 2 -> 500 vB,
+    //           1 lands in Block 3).
+    dag.upsert(mk_id(1), 3_000, 300, 1_200, 100, Some(vec![]));
+    for i in 2..=5u32 {
+        dag.upsert(mk_id(i), 400, 200, 800, 100 + u64::from(i), Some(vec![]));
+    }
+    for i in 6..=7u32 {
+        dag.upsert(mk_id(i), 100, 100, 400, 100 + u64::from(i), Some(vec![]));
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        2_000,
+        (None, 0),
+    );
+    assert!(built.projection.cutoff_contested);
+    let b2 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 2)
+        .expect("Block 2 expected");
+    // Block 2 cutoff must stay >= 2 sat/vB instead of oscillating down to 1 sat/vB.
+    assert!(
+        super::super::block_projection::compare_fee_rate(
+            b2.cutoff_fee,
+            b2.cutoff_vsize,
+            2,
+            1,
+        ) != std::cmp::Ordering::Less,
+        "Block 2 cutoff inverted below flat floor: {}/{}",
+        b2.cutoff_fee,
+        b2.cutoff_vsize
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn counterexample_1b_segwit_subvbyte_rounding_sandwich_sets_exact_span() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB):
+    // 10x txA: 1000 sat / 100 vB / 397 WU (2.5189 sat/WU -> packs in Block 1)
+    // 10x txB: 1005 sat / 100 vB / 400 WU (2.5125 sat/WU -> packs in Block 2)
+    // 10x txC: 1000 sat / 100 vB / 400 WU (2.5000 sat/WU -> packs in Block 3)
+    // 1x txD:  100 sat / 100 vB / 400 WU  (Block 4)
+    // Solo rate of txA and txC is identically 10.0 sat/vB even though Block 2
+    // clears strictly higher at 10.05 sat/vB -> Block 1 contested span MUST
+    // carry explicit `contested_through_block == 3`.
+    let mut id = 1u32;
+    for _ in 0..10 {
+        dag.upsert(
+            mk_id(id),
+            1_000,
+            100,
+            397,
+            100 + u64::from(id),
+            Some(vec![]),
+        );
+        id += 1;
+    }
+    for _ in 0..10 {
+        dag.upsert(
+            mk_id(id),
+            1_005,
+            100,
+            400,
+            100 + u64::from(id),
+            Some(vec![]),
+        );
+        id += 1;
+    }
+    for _ in 0..10 {
+        dag.upsert(
+            mk_id(id),
+            1_000,
+            100,
+            400,
+            100 + u64::from(id),
+            Some(vec![]),
+        );
+        id += 1;
+    }
+    dag.upsert(mk_id(id), 100, 100, 400, 500, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+    assert!(built.projection.cutoff_contested);
+    assert_eq!(built.projection.contested_through_block, 3);
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn counterexample_1c_giant_high_fee_tail_skip_keeps_parity() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB):
+    // tx1: 600 vB @ 50 sat/vB -> Block 1
+    // tx2..tx3: two 500 vB @ 40 sat/vB -> tail-skipped past Block 1, fill Block 2
+    // tx4..tx9: six 100 vB @ 2 sat/vB -> 4 tail-fill Block 1, 2 land in Block 3.
+    dag.upsert(mk_id(1), 30_000, 600, 2_400, 100, Some(vec![]));
+    dag.upsert(mk_id(2), 20_000, 500, 2_000, 101, Some(vec![]));
+    dag.upsert(mk_id(3), 20_000, 500, 2_000, 102, Some(vec![]));
+    for i in 4..=9u32 {
+        dag.upsert(mk_id(i), 200, 100, 400, 100 + u64::from(i), Some(vec![]));
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn counterexample_1d_cpfp_package_fills_block_2_at_contested_floor() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000 WU (500 vB):
+    // Block 1: tx1 (500 vB @ 20 sat/vB) fills Block 1 cleanly.
+    // Block 2: CPFP package P (250 vB @ 1 sat/vB) + C (250 vB @ 9 sat/vB)
+    //          has effective package rate 2500/500 = 5.0 sat/vB and older
+    //          timestamp, filling Block 2 cleanly.
+    // Block 3+: tx3..tx5 (three 200 vB @ 5.0 sat/vB) + tx6 (500 vB @ 1 sat/vB).
+    dag.upsert(mk_id(1), 10_000, 500, 2_000, 10, Some(vec![]));
+    let p_id = mk_id(2);
+    let c_id = mk_id(3);
+    dag.upsert(p_id.clone(), 250, 250, 1_000, 50, Some(vec![]));
+    dag.upsert(c_id, 2_250, 250, 1_000, 51, Some(vec![p_id]));
+    for i in 4..=6u32 {
+        dag.upsert(mk_id(i), 1_000, 200, 800, 100 + u64::from(i), Some(vec![]));
+    }
+    dag.upsert(mk_id(7), 500, 500, 2_000, 200, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        2_000,
+        (None, 0),
+    );
+    let b2 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 2)
+        .expect("Block 2 expected");
+    assert!(
+        b2.cutoff_contested,
+        "Block 2 filled by 5.0 sat/vB CPFP package with unpacked 5.0 sat/vB peers must be contested"
+    );
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn later_parent_blocked_dedup_and_below_b1_cutoff_retention() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB per block):
+    // Block 1: 1,000 vB @ 50 sat/vB
+    // Block 2: 1,000 vB @ 30 sat/vB
+    // Block 3: 1,000 vB @ 15 sat/vB
+    // Block 4: b4_fill (600 vB @ 10 sat/vB) + P3 (400 vB @ 8 sat/vB)
+    dag.upsert(mk_id(1), 50_000, 1_000, 4_000, 10, Some(vec![]));
+    dag.upsert(mk_id(2), 30_000, 1_000, 4_000, 11, Some(vec![]));
+    dag.upsert(mk_id(3), 15_000, 1_000, 4_000, 12, Some(vec![]));
+    dag.upsert(mk_id(4), 6_000, 600, 2_400, 13, Some(vec![]));
+
+    // Package 1: C1 (20 sat/vB < B1 cutoff 50) parent-blocked into Block 5+
+    let p1 = mk_id(10);
+    let c1 = mk_id(11);
+    dag.upsert(p1.clone(), 800, 800, 3_200, 20, Some(vec![]));
+    dag.upsert(c1.clone(), 2_000, 100, 400, 21, Some(vec![p1]));
+
+    // Package 2: C2 (100 sat/vB > B1 cutoff 50) parent-blocked into Block 5+
+    let p2 = mk_id(20);
+    let c2 = mk_id(21);
+    dag.upsert(p2.clone(), 90, 900, 3_600, 30, Some(vec![]));
+    dag.upsert(c2.clone(), 3_000, 30, 120, 31, Some(vec![p2]));
+
+    // Package 3: P3 (400 vB @ 8 sat/vB) clears in Block 4, while child C3
+    // (700 vB @ 9 sat/vB) cannot fit alongside P3 or b4_fill in Block 4 and is
+    // tail-skipped into Block 5+ with ALL parents cleared by Block 4.
+    let p3 = mk_id(30);
+    let c3 = mk_id(31);
+    dag.upsert(p3.clone(), 3_200, 400, 1_600, 40, Some(vec![]));
+    dag.upsert(c3.clone(), 6_300, 700, 2_800, 41, Some(vec![p3]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+    assert_client_parity(&snap, &built);
+
+    let key_c1 = super::super::block_projection::exception_key(&c1).to_string();
+    let key_c2 = super::super::block_projection::exception_key(&c2).to_string();
+    assert!(
+        built
+            .projection
+            .later_parent_blocked_exceptions
+            .contains(&key_c1),
+        "C1 (below B1 cutoff, blocked past B4) must live in later_parent_blocked_exceptions"
+    );
+    assert!(
+        built
+            .projection
+            .later_parent_blocked_exceptions
+            .contains(&key_c2),
+        "C2 (above B1 cutoff, blocked past B4) must live in later_parent_blocked_exceptions"
+    );
+    // Deduplication: neither C1 nor C2 should duplicate into Block 1..4 excluded_exceptions.
+    assert!(!built.projection.excluded_exceptions.contains(&key_c1));
+    assert!(!built.projection.excluded_exceptions.contains(&key_c2));
+    for u in &built.projection.upcoming_blocks {
+        assert!(!u.excluded_exceptions.contains(&key_c1));
+        assert!(!u.excluded_exceptions.contains(&key_c2));
+    }
+
+    let idx = NextBlockIndex::new(built.projection.clone());
+    assert_eq!(
+        idx.classify(&c1, Some(2_000), Some(100)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: false
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&c1, Some(2_000), Some(100)),
+        BlockProjectionTier::Later {
+            blocked_by_parent: true
+        }
+    );
+    assert_eq!(
+        idx.classify(&c2, Some(3_000), Some(30)),
+        NextBlockStatus::LaterBlock {
+            blocked_by_parent: true
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&c2, Some(3_000), Some(30)),
+        BlockProjectionTier::Later {
+            blocked_by_parent: true
+        }
+    );
+    assert_eq!(
+        idx.classify_block(&c3, Some(6_300), Some(700)),
+        BlockProjectionTier::Later {
+            blocked_by_parent: false
+        }
+    );
+}
+
+#[test]
+fn high_cpfp_upcoming_block_4500_txs_not_truncated() {
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // Budget = 2,000,000 WU (500,000 vB):
+    // Block 1: 1 giant 500,000 vB tx @ 100 sat/vB.
+    // Block 2: 4,500 CPFP pairs (parent 50 vB @ 1 sat/vB + child 50 vB @ 19 sat/vB
+    //          = 10 sat/vB package) = 450,000 vB + 2 fillers (25,000 vB each @ 10 sat/vB).
+    // Block 3: 1 standalone tx @ 5 sat/vB.
+    dag.upsert(mk_id(1), 50_000_000, 500_000, 2_000_000, 10, Some(vec![]));
+    for k in 0..4_500u32 {
+        let p_id = mk_id(10_000 + k * 2);
+        let c_id = mk_id(10_000 + k * 2 + 1);
+        dag.upsert(p_id.clone(), 50, 50, 200, 100 + u64::from(k), Some(vec![]));
+        dag.upsert(c_id, 950, 50, 200, 100 + u64::from(k), Some(vec![p_id]));
+    }
+    dag.upsert(mk_id(2), 250_000, 25_000, 100_000, 50, Some(vec![]));
+    dag.upsert(mk_id(3), 250_000, 25_000, 100_000, 51, Some(vec![]));
+    dag.upsert(mk_id(4), 500, 100, 400, 6_000, Some(vec![]));
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        2_000_000,
+        (None, 0),
+    );
+    assert!(
+        !built.projection.exceptions_truncated,
+        "4,500 CPFP rescues in Block 2 must fit under MAX_UPCOMING_PROJECTION_EXCEPTIONS without truncating"
+    );
+    let b2 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 2)
+        .expect("Block 2 expected");
+    assert_eq!(b2.cpfp_rescued_count, 4_500);
+    assert_eq!(b2.included_exceptions.len(), 4_500);
+    assert_client_parity(&snap, &built);
+}
+
+#[test]
+fn randomized_50_mempool_parity_fuzz() {
+    let mut seed = 0x5EED_CAFE_BABE_1234u64;
+    let mut next_u64 = || -> u64 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for trial in 0..50u32 {
+        let mut dag = MempoolDag::new();
+        dag.mark_package_graph_seeded();
+        let tx_count = 18 + (next_u64() % 65) as u32;
+        let budget = 1_600 + (next_u64() % 4_400) as u32;
+        // Pool of fee rates biased to produce flat contested floors + outliers.
+        let rates = [1u64, 2, 2, 2, 5, 5, 10, 10, 25, 60];
+        let mut created_ids: Vec<String> =
+            Vec::with_capacity(tx_count as usize);
+
+        for i in 0..tx_count {
+            let id = mk_id(trial * 1_000 + i + 1);
+            let vsize = match next_u64() % 6 {
+                0 => 400 + (next_u64() % 300) as u32, // giant tail-skip trigger
+                _ => 60 + (next_u64() % 180) as u32,
+            };
+            // Exercise SegWit sub-vbyte rounding (4*vsize - 0..=3).
+            let sub = (next_u64() % 4) as u32;
+            let weight = vsize.saturating_mul(4).saturating_sub(sub).max(4);
+            let rate = rates[(next_u64() as usize) % rates.len()];
+            let jitter = if next_u64() % 4 == 0 {
+                next_u64() % 7
+            } else {
+                0
+            };
+            let fee =
+                rate.saturating_mul(u64::from(vsize)).saturating_add(jitter);
+            let mut deps = Vec::new();
+            if !created_ids.is_empty() && next_u64() % 3 == 0 {
+                let p_idx = (next_u64() as usize) % created_ids.len();
+                deps.push(created_ids[p_idx].clone());
+                if created_ids.len() > 2 && next_u64() % 4 == 0 {
+                    let p2_idx = (next_u64() as usize) % created_ids.len();
+                    if p2_idx != p_idx {
+                        deps.push(created_ids[p2_idx].clone());
+                    }
+                }
+            }
+            dag.upsert(
+                id.clone(),
+                fee,
+                vsize,
+                weight,
+                1_700_000_000 + u64::from(i),
+                Some(deps),
+            );
+            created_ids.push(id);
+        }
+
+        let snap = dag.snapshot();
+        let built = build_next_block_projection(
+            &GreedyAncestorPacker,
+            &snap,
+            u64::from(trial + 1),
+            1_700_000_500,
+            budget,
+            (None, 0),
+        );
+        assert_client_parity(&snap, &built);
+    }
+}
+
+#[test]
+fn tail_scrape_of_large_lower_fee_wall_keeps_body_cutoff_and_exact_parity() {
+    // Full 3,992,000 WU (998,000 vB) block budget:
+    // - Body fills 997,700 vB at 2.0 sat/vB (leaves 300 vB < 4,000 vB tail guard)
+    // - 1 oversized 500 vB tx at 1.5 sat/vB is tail-skipped into Block 2
+    // - 2 tiny 150 vB txs at 1.0 sat/vB squeeze into the 300 vB tail, while
+    //   100 other 1.0 sat/vB txs wait in Block 2.
+    // The projection must keep the honest 2.0 sat/vB body cutoff (listing the
+    // 2 tiny tail fills in `included_tail_exceptions`) instead of picking 1.0
+    // sat/vB contested and painting all 100 Block-2 txs as Block 1 floor.
+    let mut dag = MempoolDag::new();
+    let mut id_seq = 1u32;
+    // 997 × 1,000 vB + 1 × 700 vB = 997,700 vB at 2.0 sat/vB
+    for _ in 0..997 {
+        dag.upsert(mk_id(id_seq), 2_000, 1_000, 4_000, 100, Some(vec![]));
+        id_seq += 1;
+    }
+    dag.upsert(mk_id(id_seq), 1_400, 700, 2_800, 100, Some(vec![]));
+    id_seq += 1;
+    // Oversized 500 vB tx at 1.5 sat/vB (skipped into Block 2)
+    dag.upsert(mk_id(id_seq), 750, 500, 2_000, 101, Some(vec![]));
+    id_seq += 1;
+    // 102 tiny 150 vB txs at 1.0 sat/vB: 2 squeeze into Block 1's 300 vB tail,
+    // 100 land in Block 2.
+    let mut wall_ids = Vec::new();
+    for _ in 0..102 {
+        let id = mk_id(id_seq);
+        dag.upsert(id.clone(), 150, 150, 600, 102, Some(vec![]));
+        wall_ids.push(id);
+        id_seq += 1;
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        DEFAULT_TX_WEIGHT_BUDGET,
+        (None, 0),
+    );
+    assert_client_parity(&snap, &built);
+    assert!(
+        built.projection.cutoff_sat_per_vb() >= 1.99,
+        "expected ~2.0 sat/vB body cutoff, got {}",
+        built.projection.cutoff_sat_per_vb()
+    );
+    assert!(
+        !built.projection.cutoff_contested,
+        "body cutoff 2.0 sat/vB has no overflow and must not be marked contested"
+    );
+    assert_eq!(
+        built.contested_floor_txids.len(),
+        0,
+        "100 lower-wall txs must NOT be painted as contested Block 1 floor"
+    );
+    assert_eq!(
+        built.projection.included_tail_exceptions.len(),
+        2,
+        "the 2 tiny 1.0 sat/vB tail fills must travel cleanly in included_tail_exceptions"
+    );
+    let idx = NextBlockIndex::new(built.projection.clone());
+    let wall_in_b2 = wall_ids
+        .iter()
+        .filter(|id| {
+            idx.classify_block(id, Some(150), Some(150))
+                == BlockProjectionTier::InBlock {
+                    block: 2,
+                    via_cpfp: false,
+                }
+        })
+        .count();
+    assert_eq!(
+        wall_in_b2, 100,
+        "all 100 unincluded 1.0 sat/vB wall txs must classify cleanly into Block 2"
+    );
+}
+
+#[test]
+fn giant_tx_skip_tail_scrape_and_continuing_contested_floor_stay_clean() {
+    // Part A: Giant-tx skip tail scrape on Block 3 (mirrors live mainnet):
+    // - Blocks 1 & 2 fill cleanly at 2.0 and 1.0 sat/vB
+    // - Block 3 fills 989,750 vB at 0.20 sat/vB (leaving 8,250 vB)
+    // - 10 giant 64,506 vB txs at 10,321 / 64,506 (~0.16000062 sat/vB) cannot
+    //   fit in Block 3's remaining 8,250 vB and spill into Block 4 (~645 kvB)
+    // - 1,000 tiny 125 vB txs at exact 0.160000 sat/vB (20 sat / 125 vB):
+    //   66 squeeze into Block 3's 8,250 vB tail behind the skipped giants,
+    //   the rest fill Block 4 and spill into Block 5+.
+    // Block 3 must keep its 0.20 pre-skip cutoff (listing only the 66 tail
+    // fills in `included_tail_exceptions`), and Block 4 must cleanly own the
+    // 0.160000 contested floor with ZERO spurious demotions.
+    let mut dag = MempoolDag::new();
+    let mut id_seq = 1u32;
+    // Block 1: 998 × 1,000 vB at 2.0 sat/vB
+    for _ in 0..998 {
+        dag.upsert(mk_id(id_seq), 2_000, 1_000, 4_000, 100, Some(vec![]));
+        id_seq += 1;
+    }
+    // Block 2: 998 × 1,000 vB at 1.0 sat/vB
+    for _ in 0..998 {
+        dag.upsert(mk_id(id_seq), 1_000, 1_000, 4_000, 101, Some(vec![]));
+        id_seq += 1;
+    }
+    // Block 3 body: 989 × 1,000 vB + 1 × 750 vB = 989,750 vB at 0.20 sat/vB
+    // (leaves exactly 8,250 vB < 64,506 vB giant tx)
+    for _ in 0..989 {
+        dag.upsert(mk_id(id_seq), 200, 1_000, 4_000, 102, Some(vec![]));
+        id_seq += 1;
+    }
+    dag.upsert(mk_id(id_seq), 150, 750, 3_000, 102, Some(vec![]));
+    id_seq += 1;
+    // 10 giant 64,506 vB txs at 10,321 sat (0.16000062 sat/vB > 0.160000)
+    for _ in 0..10 {
+        dag.upsert(
+            mk_id(id_seq),
+            10_321,
+            64_506,
+            64_506 * 4,
+            103,
+            Some(vec![]),
+        );
+        id_seq += 1;
+    }
+    // 3,500 tiny 125 vB txs at exact 0.160000 sat/vB (20 sat / 125 vB)
+    for _ in 0..3_500 {
+        dag.upsert(mk_id(id_seq), 20, 125, 500, 104, Some(vec![]));
+        id_seq += 1;
+    }
+
+    let snap = dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap,
+        1,
+        1_700_000_000,
+        DEFAULT_TX_WEIGHT_BUDGET,
+        (None, 0),
+    );
+    assert_client_parity(&snap, &built);
+    let b3 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 3)
+        .expect("Block 3 present");
+    let b4 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 4)
+        .expect("Block 4 present");
+    assert!(
+        !b3.cutoff_contested,
+        "Block 3 scraping 8,250 vB behind skipped 64.5 kvB txs must not hijack the 0.16 wall"
+    );
+    assert_eq!(b3.included_tail_exceptions.len(), 66);
+    assert!(
+        b3.excluded_exceptions.is_empty(),
+        "Block 3 must have 0 excluded_exceptions, got {}",
+        b3.excluded_exceptions.len()
+    );
+    assert!(
+        b4.cutoff_contested,
+        "Block 4 must cleanly own the 0.160000 contested floor"
+    );
+    assert_eq!(b4.cutoff_fee * 25, b4.cutoff_vsize as u64 * 4);
+
+    // Part B: Genuine contested floor spanning Block 3 (100 kvB) -> Block 4
+    // (898 kvB, with a skipped giant tx at 0.16000062 inside Block 4) -> Block 5+:
+    // - Block 4 must continue the active 0.160000 contested floor (not freeze
+    //   at 0.16000062 and trigger a massive Block 3 excluded_exceptions demotion)
+    // - Block 3 must report `contested_through_block == 4` and
+    //   `contested_dominant_block == 4` because Block 4 holds the majority share.
+    let mut dag2 = MempoolDag::new();
+    let mut seq2 = 1u32;
+    for _ in 0..998 {
+        dag2.upsert(mk_id(seq2), 2_000, 1_000, 4_000, 200, Some(vec![]));
+        seq2 += 1;
+    }
+    for _ in 0..998 {
+        dag2.upsert(mk_id(seq2), 1_000, 1_000, 4_000, 201, Some(vec![]));
+        seq2 += 1;
+    }
+    // Block 3 body: 904 × 1,000 vB at 0.20 sat/vB -> leaves 94,000 vB (> 50 kvB)
+    // so Block 3 skips the 100 kvB giant txs at 0.16001 sat/vB and fills 94,000 vB
+    // (752 txs) from the 0.1600 wall. Block 4 packs 9 × 100 kvB giants (900 kvB),
+    // skips the 10th giant (freezing pre_skip_k at 0.16001), and fills the remaining
+    // 98,000 vB (784 txs > 752 txs in Block 3) from the 0.1600 wall, leaving 2,464
+    // 0.1600 txs in Block 5+.
+    for _ in 0..904 {
+        dag2.upsert(mk_id(seq2), 200, 1_000, 4_000, 202, Some(vec![]));
+        seq2 += 1;
+    }
+    for _ in 0..10 {
+        dag2.upsert(
+            mk_id(seq2),
+            16_001, // 16001 / 100000 = 0.16001 > 0.16
+            100_000,
+            100_000 * 4,
+            203,
+            Some(vec![]),
+        );
+        seq2 += 1;
+    }
+    for _ in 0..4_000 {
+        dag2.upsert(mk_id(seq2), 20, 125, 500, 204, Some(vec![]));
+        seq2 += 1;
+    }
+
+    let snap2 = dag2.snapshot();
+    let built2 = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &snap2,
+        2,
+        1_700_000_000,
+        DEFAULT_TX_WEIGHT_BUDGET,
+        (None, 0),
+    );
+    assert_client_parity(&snap2, &built2);
+    let b3_2 = built2
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 3)
+        .expect("Block 3 present");
+    let b4_2 = built2
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 4)
+        .expect("Block 4 present");
+    assert!(b3_2.cutoff_contested);
+    assert_eq!(b3_2.contested_through_block, 4);
+    assert_eq!(
+        b3_2.contested_dominant_block, 4,
+        "Block 4 holds more of the 0.16 floor (98 kvB vs 94 kvB) and must be dominant"
+    );
+    assert!(
+        b4_2.cutoff_contested,
+        "Block 4 must continue the active 0.160000 contested floor despite skipping the 10th giant tx"
+    );
+    assert!(
+        b3_2.excluded_exceptions.len() <= 10,
+        "Block 3 must NOT demote thousands of Block 5+ floor txs into excluded_exceptions, got {}",
+        b3_2.excluded_exceptions.len()
+    );
+}

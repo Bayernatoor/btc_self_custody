@@ -14,8 +14,10 @@ use super::{
     hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
     normalize_tx_query, parse_history_mode_info, parse_search_query,
     pinned_from_compact, pinned_from_confirmed, pinned_from_replaced,
-    PinnedTxStatus, PinnedTxView, RawTxDetailResponse, SearchQuery,
+    update_pinned_from_mirror, PinnedTxStatus, PinnedTxView,
+    RawTxDetailResponse, SearchQuery,
 };
+use crate::stats::block_projection::BLOCK_SPOTLIGHT_ALL_MASK;
 use crate::stats::heartbeat_sync::{
     Coverage, MirrorTxMatch, TxFlags, TxLookupStatus,
 };
@@ -291,14 +293,15 @@ impl HeartbeatClient {
     }
 
     /// Update the active canvas spotlight filter (multi-select fee-band OR
-    /// bitmask + multi-select X-Ray pill mask + Next Block template toggle)
+    /// bitmask + multi-select X-Ray pill mask + 4-bit projected-block bitmask)
     /// and immediately compute the exact matched transaction count.
     pub fn set_spotlight(
         &self,
         band_mask: u16,
         xray_mask: u32,
-        next_block_only: bool,
+        block_mask: u8,
     ) {
+        let block_mask = block_mask & BLOCK_SPOTLIGHT_ALL_MASK;
         let match_count = {
             let mut st = self.inner.state.borrow_mut();
             if st.destroyed {
@@ -306,12 +309,10 @@ impl HeartbeatClient {
             }
             st.spotlight_band_mask = band_mask;
             st.spotlight_xray = xray_mask;
-            st.spotlight_next_block = next_block_only;
-            let count = if band_mask != 0 || xray_mask != 0 || next_block_only {
-                Some(st.mirror.count_matching_spotlight_with_next_block(
-                    band_mask,
-                    xray_mask,
-                    next_block_only,
+            st.spotlight_block_mask = block_mask;
+            let count = if band_mask != 0 || xray_mask != 0 || block_mask != 0 {
+                Some(st.mirror.count_matching_spotlight_with_block_mask(
+                    band_mask, xray_mask, block_mask,
                 ))
             } else {
                 None
@@ -319,7 +320,7 @@ impl HeartbeatClient {
             st.last_spotlight_match = count;
             count
         };
-        hb_v2_set_spotlight_filter(band_mask, xray_mask, next_block_only);
+        hb_v2_set_spotlight_filter(band_mask, xray_mask, block_mask);
         let _ = self
             .inner
             .signals
@@ -1003,6 +1004,9 @@ impl HeartbeatClient {
                         apply_deep_details(&mut pv, &raw);
                         let queue = {
                             let mut st = ok_client.inner.state.borrow_mut();
+                            // Reconcile against live mirror state in case the
+                            // tx arrived or confirmed while HTTP fallback ran.
+                            update_pinned_from_mirror(&mut pv, &st.mirror);
                             let now_ms = client_now_ms();
                             st.insert_cached_tx_detail(
                                 &txid_owned,
@@ -1259,29 +1263,39 @@ impl HeartbeatClient {
                     if let Ok(raw) =
                         serde_json::from_str::<RawTxDetailResponse>(&body)
                     {
-                        {
-                            ok_client
-                                .inner
-                                .state
-                                .borrow_mut()
-                                .insert_cached_tx_detail(
-                                    &txid_ok,
-                                    raw.clone(),
-                                    client_now_ms(),
-                                );
-                        }
+                        let raw_confirmed = raw.confirmed.unwrap_or(false)
+                            || raw.confirmations.unwrap_or(0) > 0;
                         let mut refreshed_pv: Option<PinnedTxView> = None;
+                        let mut skip_cache = false;
                         let _ =
                             ok_client.inner.signals.set_pinned_tx.try_update(
                                 |opt| {
                                     if let Some(p) = opt.as_mut() {
                                         if p.txid == txid_ok {
+                                            if matches!(
+                                                p.status,
+                                                PinnedTxStatus::Confirmed { .. }
+                                            ) && !raw_confirmed
+                                            {
+                                                skip_cache = true;
+                                            }
                                             apply_deep_details(p, &raw);
                                             refreshed_pv = Some(p.clone());
                                         }
                                     }
                                 },
                             );
+                        if !skip_cache {
+                            ok_client
+                                .inner
+                                .state
+                                .borrow_mut()
+                                .insert_cached_tx_detail(
+                                    &txid_ok,
+                                    raw,
+                                    client_now_ms(),
+                                );
+                        }
                         // If deep details hydrated a previously fee-pending tx,
                         // compute its queue position immediately instead of waiting.
                         if let Some(pv) = refreshed_pv {

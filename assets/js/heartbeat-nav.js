@@ -3,7 +3,9 @@
 
 import { getState } from './heartbeat-state.js';
 import { activeSpotlightBandMask, blipMatchesSpotlight } from './heartbeat-timeline.js';
-import { getNextBlockProjection } from './heartbeat-projection.js';
+import {
+    getNextBlockProjection, activeSpotlightBlockMask
+} from './heartbeat-projection.js';
 import { getLiveFlatline } from './heartbeat-placement.js';
 
 // ── Navigation & connection-state entry points (v2) ──────────────────────
@@ -114,16 +116,16 @@ export function hbV2StepSpotlight(dir) {
     if (!_hb || !_hb.timeline) return '';
     var spotBandMask = activeSpotlightBandMask(_hb);
     var spotXray = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-    var spotNextBlock = !!_hb._spotlightNextBlock;
-    var nextBlockProj = spotNextBlock ? getNextBlockProjection(_hb) : null;
-    if (spotBandMask === 0 && spotXray === 0 && !spotNextBlock) return '';
+    var spotBlockMask = activeSpotlightBlockMask(_hb);
+    var nextBlockProj = spotBlockMask !== 0 ? getNextBlockProjection(_hb) : null;
+    if (spotBandMask === 0 && spotXray === 0 && spotBlockMask === 0) return '';
 
     var tl = (_hb._viewMode === 'history' && _hb._liveBackup) ? _hb._liveBackup.timeline : _hb.timeline;
     if (!tl || tl.length === 0) return '';
 
     var curTxid = _hb._spotlightCursorTxid || _hb._pinnedTxid || null;
     var curBlip = curTxid ? lookupBlipOnTimeline(_hb, curTxid) : null;
-    if (curBlip && (curBlip._removed || curBlip.fadeStart > 0 || !blipMatchesSpotlight(curBlip, spotBandMask, spotXray, spotNextBlock, nextBlockProj))) {
+    if (curBlip && (curBlip._removed || curBlip.fadeStart > 0 || !blipMatchesSpotlight(curBlip, spotBandMask, spotXray, spotBlockMask, nextBlockProj))) {
         curBlip = null;
     }
 
@@ -140,7 +142,7 @@ export function hbV2StepSpotlight(dir) {
         for (var bi = 0; bi < blips.length; bi++) {
             var b = blips[bi];
             if (!b || b._removed || b.fadeStart > 0 || !b.txid) continue;
-            if (!blipMatchesSpotlight(b, spotBandMask, spotXray, spotNextBlock, nextBlockProj)) continue;
+            if (!blipMatchesSpotlight(b, spotBandMask, spotXray, spotBlockMask, nextBlockProj)) continue;
             total++;
             if (!minBlip || compareBlipOrder(b, minBlip) < 0) minBlip = b;
             if (!maxBlip || compareBlipOrder(b, maxBlip) > 0) maxBlip = b;
@@ -176,7 +178,7 @@ export function hbV2StepSpotlight(dir) {
         for (var bi2 = 0; bi2 < blips2.length; bi2++) {
             var b2 = blips2[bi2];
             if (!b2 || b2._removed || b2.fadeStart > 0 || !b2.txid) continue;
-            if (!blipMatchesSpotlight(b2, spotBandMask, spotXray, spotNextBlock, nextBlockProj)) continue;
+            if (!blipMatchesSpotlight(b2, spotBandMask, spotXray, spotBlockMask, nextBlockProj)) continue;
             if (compareBlipOrder(b2, target) < 0) beforeCount++;
         }
     }

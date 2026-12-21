@@ -60,19 +60,23 @@ use vitals::{
 use vitals::{landmark_matches, MempoolDisplay};
 #[cfg(test)]
 use xray_bar::{
-    format_active_spotlight_label, format_band_chip_metrics,
+    any_selected_block_contested, format_active_spotlight_label,
+    format_band_chip_metrics, format_block_mask_label,
     format_next_block_chip_metrics, format_next_block_tooltip,
-    format_xray_chip_metrics, format_xray_coverage_note,
+    format_upcoming_block_tooltip, format_xray_chip_metrics,
+    format_xray_coverage_note,
 };
 use xray_bar::{
-    render_desktop_fee_strip, render_spotlight_hud, SpotlightHudProps,
+    available_block_mask, format_projection_rate, render_desktop_fee_strip,
+    render_spotlight_hud, SpotlightHudProps,
 };
 
 use crate::stats::block_projection::NextBlockProjection;
 use crate::stats::heartbeat_client::{
     hb_v2_exit_history_mode, hb_v2_focus_pending_slot,
-    hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage, HistoryModeInfo,
-    PendingBlockBanner, PinnedTxStatus, PinnedTxView,
+    hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage,
+    hb_v2_set_spotlight_filter, HistoryModeInfo, PendingBlockBanner,
+    PinnedTxStatus, PinnedTxView,
 };
 #[cfg(feature = "hydrate")]
 use crate::stats::heartbeat_client::{
@@ -83,7 +87,7 @@ use crate::stats::heartbeat_client::{
 use crate::stats::heartbeat_sync::{
     FeeBandSummary, QueuePosition, XRaySummary,
 };
-use crate::stats::types::HofCategory;
+use crate::stats::types::{HofCategory, LiveStats};
 
 // ---------------------------------------------------------------------------
 // Heartbeat page component
@@ -275,14 +279,15 @@ pub fn HeartbeatPage() -> impl IntoView {
         signal(Option::<NextBlockProjection>::None);
     // Mobile HUD tab (0 = Fee Bands, 1 = X-Ray); desktop always shows the slim
     // Fee Bands strip below the canvas and opens the upward tray for X-Ray.
-    let (spotlight_tab, set_spotlight_tab) = signal(1u8);
+    // Mobile spotlight HUD tab: `2` = Projected Blocks, `0` = Fee Bands, `1` = X-Ray.
+    let (spotlight_tab, set_spotlight_tab) = signal(2u8);
     let (spotlight_drawer_open, set_spotlight_drawer_open) = signal(false);
     // Composable 9-bit fee-band mask (OR union across toggled fee ranges) +
-    // 26-bit X-Ray mask (AND intersection across top-level pills) + Next Block
-    // template filter (AND intersection).
+    // 26-bit X-Ray mask (AND intersection across top-level pills) + 4-bit
+    // projected-block mask (`+1..=+4`, OR union across blocks, AND with bands/X-Ray).
     let (spotlight_band_mask, set_spotlight_band_mask) = signal(0u16);
     let (spotlight_xray, set_spotlight_xray) = signal(0u32);
-    let (spotlight_next_block, set_spotlight_next_block) = signal(false);
+    let (spotlight_block_mask, set_spotlight_block_mask) = signal(0u8);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (spotlight_match_count, set_spotlight_match_count) =
         signal(Option::<u64>::None);
@@ -292,7 +297,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         let _ = (
             spotlight_band_mask.get(),
             spotlight_xray.get(),
-            spotlight_next_block.get(),
+            spotlight_block_mask.get(),
         );
         set_spotlight_step_pos.set(None);
     });
@@ -331,6 +336,28 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     #[cfg(feature = "hydrate")]
     let hb_client = StoredValue::new_local(Option::<HeartbeatClient>::None);
+
+    // Prune any selected upcoming block bit (+2..+4) that disappears when the
+    // mempool drains below that block horizon or during a server-restart resync
+    // where `next_block_proj` temporarily resets to `None` (keeping bit 0 for
+    // the always-visible Next Block button). Uses `.with(...)` for zero clones.
+    Effect::new(move || {
+        let allowed = next_block_proj
+            .with(|proj| proj.as_ref().map_or(0b0001, available_block_mask));
+        let cur = spotlight_block_mask.get_untracked();
+        let pruned = cur & allowed;
+        if pruned != cur {
+            set_spotlight_block_mask.set(pruned);
+            let bands = spotlight_band_mask.get_untracked();
+            let xray = spotlight_xray.get_untracked();
+            #[cfg(feature = "hydrate")]
+            if let Some(c) = hb_client.try_with_value(|c| c.clone()).flatten() {
+                c.set_spotlight(bands, xray, pruned);
+                return;
+            }
+            hb_v2_set_spotlight_filter(bands, xray, pruned);
+        }
+    });
 
     // Handle jumps requested via the global Cmd+K Jump Bar while HeartbeatPage
     // is already mounted (since `client.start` only reads URL params on mount).
@@ -425,7 +452,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     // in server RAM, 1 row) so Heart Rate stays exact without blocking initial
     // canvas load on 2,017 historical blocks. Uses `Option<u64>` so genesis
     // epoch heights `1..2015` cleanly fetch block `#0`.
-    let period_start_height = Signal::derive(move || {
+    let period_start_height = Memo::new(move |_| {
         let h = cached_live
             .get()
             .map(|s| s.blockchain.blocks)
@@ -456,7 +483,9 @@ pub fn HeartbeatPage() -> impl IntoView {
     });
     Effect::new(move || {
         if let Some(Some((ps, ts))) = period_start_res.get() {
-            set_period_start_ts.set(Some((ps, ts)));
+            if period_start_ts.get_untracked() != Some((ps, ts)) {
+                set_period_start_ts.set(Some((ps, ts)));
+            }
         }
     });
 
@@ -616,9 +645,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // resolved so early user input is never lost.
                 let early_bands = spotlight_band_mask.get_untracked();
                 let early_xray = spotlight_xray.get_untracked();
-                let early_nb = spotlight_next_block.get_untracked();
-                if early_bands != 0 || early_xray != 0 || early_nb {
-                    client.set_spotlight(early_bands, early_xray, early_nb);
+                let early_blocks = spotlight_block_mask.get_untracked();
+                if early_bands != 0 || early_xray != 0 || early_blocks != 0 {
+                    client.set_spotlight(early_bands, early_xray, early_blocks);
                 }
             }
         }
@@ -863,6 +892,33 @@ pub fn HeartbeatPage() -> impl IntoView {
     let connected = live_ctx.connected;
     let node_unhealthy = live_ctx.node_unhealthy;
     let live_resource = live_ctx.live;
+
+    // Immediately refetch LiveStats when SSE delivers a newer block than the
+    // cached poll, so the bottom-left mempool count and Temperature tile drop
+    // in lockstep with the block banner instead of waiting up to 6s + cache TTL.
+    {
+        let last_refetched_h = StoredValue::new(0u64);
+        Effect::new(move || {
+            let h = sse_height.get();
+            if h == 0 {
+                return;
+            }
+            let prev = last_refetched_h.get_value();
+            if prev == 0 {
+                last_refetched_h.set_value(h);
+                return;
+            }
+            if h > prev {
+                last_refetched_h.set_value(h);
+                let live_behind = cached_live
+                    .get_untracked()
+                    .is_none_or(|l| l.blockchain.blocks < h);
+                if live_behind {
+                    live_resource.refetch();
+                }
+            }
+        });
+    }
     let node_stale = Signal::derive(move || {
         // Suppressed until the live resource has resolved once, and gated on
         // the shared debounced `node_unhealthy` signal — identical to
@@ -936,11 +992,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // per 60s cooldown so dead sockets self-heal automatically.
                 let js_cs = get_heartbeat_connection_state();
                 let cur_cs = conn_state.get_untracked();
-                if js_cs == "stale" && cur_cs == "live" {
+                if js_cs == "stale" && (cur_cs == "live" || cur_cs == "partial")
+                {
                     set_conn_state.set("stale".to_string());
                     stale_secs.set_value(1);
-                } else if js_cs == "live" && cur_cs == "stale" {
-                    set_conn_state.set("live".to_string());
+                } else if (js_cs == "live" || js_cs == "partial")
+                    && cur_cs == "stale"
+                {
+                    set_conn_state.set(js_cs);
                     stale_secs.set_value(0);
                 } else if js_cs == "stale" && cur_cs == "stale" {
                     let next_s = stale_secs.get_value().saturating_add(1);
@@ -1020,11 +1079,19 @@ pub fn HeartbeatPage() -> impl IntoView {
             Some(elapsed) => format!("{}m {}s ago", elapsed / 60, elapsed % 60),
         });
 
+    // Check `pending_block` before reading `tick` so this derivation does not
+    // subscribe to the 1s timer when no pending block banner is active.
     let pending_block_age = Signal::derive(move || {
-        let _ = tick.get();
         let pb = pending_block.get()?;
+        let _ = tick.get();
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         Some(now.saturating_sub(pb.received_at_client))
+    });
+
+    // Quantize elapsed block time to whole minutes for `network_pulse` (which
+    // only displays whole minutes) so it doesn't clone `LiveStats` every 1s.
+    let elapsed_block_mins = Memo::new(move |_| {
+        elapsed_since_last_block.get().map(|s| s / 60).unwrap_or(0)
     });
 
     let avg_block_secs = Signal::derive(move || {
@@ -1056,18 +1123,16 @@ pub fn HeartbeatPage() -> impl IntoView {
             mempool_vbytes,
             next_block_fee,
             mempool_min_fee,
-            elapsed_since_last_block.get().unwrap_or(0),
+            elapsed_block_mins.get().saturating_mul(60),
             avg_block_secs.get(),
             pending_block_age.get(),
         )
     });
 
-    let fee_display = Signal::derive(move || {
-        cached_live
-            .get()
-            .filter(|s| s.mempool.size > 0 || s.next_block_fee > 0.0)
-            .map(|s| format!("{:.1} sat/vB", s.next_block_fee))
-            .unwrap_or_else(|| "-- sat/vB".to_string())
+    let fee_footer = Signal::derive(move || {
+        let live = cached_live.get();
+        next_block_proj
+            .with(|p| format_next_block_footer_fee(p.as_ref(), live.as_ref()))
     });
 
     let pinned_drawer_props = PinnedDrawerProps {
@@ -1088,7 +1153,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         spotlight_drawer_open,
         spotlight_band_mask,
         spotlight_xray,
-        spotlight_next_block,
+        spotlight_block_mask,
         io_expanded,
         set_io_expanded,
         tx_panel_collapsed,
@@ -1111,8 +1176,8 @@ pub fn HeartbeatPage() -> impl IntoView {
         set_spotlight_band_mask,
         spotlight_xray,
         set_spotlight_xray,
-        spotlight_next_block,
-        set_spotlight_next_block,
+        spotlight_block_mask,
+        set_spotlight_block_mask,
         spotlight_match_count,
         spotlight_step_pos,
         set_spotlight_step_pos,
@@ -1314,12 +1379,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                             id="heartbeat-xray-toggle-btn"
                             aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
                             aria-controls="heartbeat-spotlight-hud"
-                            data-tip="Toggle 13-filter Mempool X-Ray spotlight (combines with Next Block & Fee Bands)"
+                            data-tip="Toggle 13-filter Mempool X-Ray spotlight (combines with Projected Blocks & Fee Bands)"
                             class=move || {
                                 let open = spotlight_drawer_open.get();
                                 let active = spotlight_xray.get() != 0
                                     || spotlight_band_mask.get() != 0
-                                    || spotlight_next_block.get();
+                                    || spotlight_block_mask.get() != 0;
                                 if open {
                                     "inline-flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded-lg bg-info-tint/28 border border-info-tint/80 text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-sm"
                                 } else if active {
@@ -1698,9 +1763,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 </span>
                             })}
                         </span>
-                        <span class="lg:hidden whitespace-nowrap">
+                        <span
+                            class="lg:hidden whitespace-nowrap"
+                            data-tip=move || fee_footer.get().1
+                        >
                             <span class="text-white/75">"Next: "</span>
-                            <span class="font-mono tabular-nums">{fee_display}</span>
+                            <span class="font-mono tabular-nums">{move || fee_footer.get().0}</span>
                         </span>
                     </div>
 
@@ -1831,7 +1899,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                         let open = spotlight_drawer_open.get();
                                         let active = spotlight_band_mask.get() != 0
                                             || spotlight_xray.get() != 0
-                                            || spotlight_next_block.get();
+                                            || spotlight_block_mask.get() != 0;
                                         if open || active {
                                             "md:hidden relative w-7 h-7 shrink-0 rounded-md bg-info-tint/25 border border-info-tint/75 text-white transition-all cursor-pointer flex items-center justify-center"
                                         } else {
@@ -1896,9 +1964,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                     </div>
 
                     // Desktop next-block fee (right on lg+)
-                    <span class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-safe-text">
+                    <span
+                        class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-safe-text"
+                        data-tip=move || fee_footer.get().1
+                    >
                         <span class="text-white/75">"Next block: "</span>
-                        <span class="font-mono tabular-nums">{fee_display}</span>
+                        <span class="font-mono tabular-nums">{move || fee_footer.get().0}</span>
                     </span>
                 </div>
             </div>
@@ -2066,4 +2137,56 @@ pub fn HeartbeatPage() -> impl IntoView {
             {render_landmarks_modal(landmarks_modal_props)}
         </div>
     }
+}
+
+/// Format the bottom-bar next-block fee readout and hover tooltip.
+///
+/// Prefers the live package-aware Block 1 template cutoff so the footer agrees
+/// with the `Next Block` spotlight chip right above it, falling back to the
+/// node's minimum relay fee when the mempool fits in one block and to Bitcoin
+/// Core's `estimatesmartfee(1)` only while the initial template warms up.
+fn format_next_block_footer_fee(
+    proj: Option<&NextBlockProjection>,
+    live: Option<&LiveStats>,
+) -> (String, &'static str) {
+    if let Some(p) = proj {
+        if p.is_full_block {
+            let cmp_prefix = if p.cutoff_contested { "~" } else { "\u{2265}" };
+            return (
+                format!(
+                    "{cmp_prefix}{} sat/vB",
+                    format_projection_rate(p.cutoff_sat_per_vb())
+                ),
+                "Projected Block 1 clearing fee floor from my own node's live package-aware template (3.992 MWU budget).",
+            );
+        }
+        if let Some(min_rate) = live
+            .filter(|s| s.mempool_available && s.mempool.mempoolminfee > 0.0)
+            .map(|s| btc_per_kvb_to_sat_per_vb(s.mempool.mempoolminfee))
+            .filter(|r| r.is_finite() && *r > 0.0)
+        {
+            return (
+                format!("\u{2265}{} sat/vB", format_projection_rate(min_rate)),
+                "Mempool fits in one block. Showing my node's minimum relay fee floor.",
+            );
+        }
+        if p.projected_tx_count > 0 && p.median_sat_per_vb() > 0.0 {
+            return (
+                format!(
+                    "~{} sat/vB",
+                    format_projection_rate(p.median_sat_per_vb())
+                ),
+                "Mempool fits in one block. Showing projected Block 1 median fee rate.",
+            );
+        }
+    }
+    if let Some(s) =
+        live.filter(|s| s.mempool.size > 0 || s.next_block_fee > 0.0)
+    {
+        return (
+            format!("{} sat/vB", format_projection_rate(s.next_block_fee)),
+            "Bitcoin Core estimatesmartfee(1) while the live Block 1 template warms up.",
+        );
+    }
+    ("-- sat/vB".to_string(), "Waiting for live node fee data.")
 }

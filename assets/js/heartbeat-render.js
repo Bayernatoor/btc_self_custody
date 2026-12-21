@@ -10,8 +10,9 @@ import {
 } from './heartbeat-timeline.js';
 import {
     getNextBlockProjection,
-    getActiveNextBlockTransition, evalNextBlockFadeAlpha,
-    nextBlockEmberWave
+    getActiveNextBlockTransition, nextBlockEmberWave,
+    activeSpotlightBlockMask, spotlightTierToAlpha,
+    blipMatchedBlockOffset, blockOffsetColorPrefix
 } from './heartbeat-projection.js';
 import { virtualToCanvas } from './heartbeat-blips.js';
 import { flushTxBatch } from './heartbeat-flush.js';
@@ -26,8 +27,9 @@ import {
 } from './heartbeat-reveal.js';
 import {
     _poolSpotHalos, pushRect, blipSpotlightTier, flushSpotlightHalos,
+    shouldSuppressSpotlightHalos,
     LOD_MIN_BLIPS_DESKTOP, LOD_MIN_BLIPS_MOBILE, SEPARATED_SETTLED_ALPHA,
-    computeBrickGaps, drawFlatlineBlipsLOD, drawFlatlineBricksBatched,
+    drawFlatlineBlipsLOD, drawFlatlineBricksBatched,
     releaseRenderPools
 } from './heartbeat-lod.js';
 import { drawPinnedLineageOverlay } from './heartbeat-lineage-render.js';
@@ -140,6 +142,54 @@ export function drawFrame(frameTime) {
     // Cheap guard: the queue is empty in normal operation.
     if (!isHistory && _hb._blockQueue && _hb._blockQueue.length > 0 && !document.hidden && window._hbDrainBlockQueue) {
         window._hbDrainBlockQueue();
+    }
+
+    // Periodic 1 Hz sweep of sealed segments with absorbing shatter blips so
+    // off-screen harvested blocks release their blips + particle arrays even
+    // when the camera never pans back over them (~100-180 MB/night savings).
+    if (_hb._absorbingSegs && _hb._absorbingSegs.size > 0
+        && now - (_hb._lastAbsorbSweepSec || 0) >= 1.0) {
+        _hb._lastAbsorbSweepSec = now;
+        var absorbSet = _hb._absorbingSegs;
+        absorbSet.forEach(function(aseg) {
+            if (!aseg || !aseg._hasAbsorbing || aseg.x_end === null) {
+                absorbSet.delete(aseg);
+                return;
+            }
+            var blipsA = aseg.blips;
+            if (!blipsA || blipsA.length === 0) {
+                aseg._hasAbsorbing = false;
+                absorbSet.delete(aseg);
+                return;
+            }
+            var anyStill = false;
+            var anyExp = false;
+            for (var ai = 0; ai < blipsA.length; ai++) {
+                var ab = blipsA[ai];
+                if (ab && ab.fadeStart > 0) {
+                    if ((now - ab.fadeStart) < 6.5) anyStill = true;
+                    else anyExp = true;
+                }
+            }
+            if (anyExp) {
+                aseg._sortedByX = false;
+                var keptA = [];
+                for (var ak = 0; ak < blipsA.length; ak++) {
+                    var kb = blipsA[ak];
+                    if (kb && kb.fadeStart > 0 && (now - kb.fadeStart) >= 6.5) {
+                        kb.particles = null;
+                        kb._removed = true;
+                        continue;
+                    }
+                    keptA.push(kb);
+                }
+                aseg.blips = keptA;
+            }
+            if (!anyStill) {
+                aseg._hasAbsorbing = false;
+                absorbSet.delete(aseg);
+            }
+        });
     }
 
     // ── Advance live flatline ──────────────────────────────
@@ -948,10 +998,11 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var lw = zoom > 10 ? 1.5 : zoom > 6 ? 1 : 0.5;
         var spotBandZoom = activeSpotlightBandMask(_hb);
         var spotXrayZoom = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
-        var spotNextBlockZoom = !!_hb._spotlightNextBlock;
-        var nextBlockProjZoom = spotNextBlockZoom ? getNextBlockProjection(_hb) : null;
-        var nbTransZoom = (spotNextBlockZoom && nextBlockProjZoom) ? getActiveNextBlockTransition(_hb, nowSec) : null;
-        var spotActiveZoom = spotBandZoom !== 0 || spotXrayZoom !== 0 || spotNextBlockZoom;
+        var spotBlockMaskZoom = activeSpotlightBlockMask(_hb);
+        var multiBlockZoom = (spotBlockMaskZoom & (spotBlockMaskZoom - 1)) !== 0;
+        var nextBlockProjZoom = spotBlockMaskZoom !== 0 ? getNextBlockProjection(_hb) : null;
+        var nbTransZoom = (spotBlockMaskZoom !== 0 && nextBlockProjZoom) ? getActiveNextBlockTransition(_hb, nowSec) : null;
+        var spotActiveZoom = spotBandZoom !== 0 || spotXrayZoom !== 0 || spotBlockMaskZoom !== 0;
         _poolSpotHalos.len = 0;
         var linObjZoom = (_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid) ? _hb._pinnedLineage : null;
         var linFamZoom = linObjZoom ? linObjZoom.family : null;
@@ -1128,9 +1179,13 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                 var brickBaseColor = blip.feePending
                     ? PENDING_FEE_COLOR
                     : blipColor;
-                    var gapsZ = computeBrickGaps(bw, bh, 1);
-                    var rw = Math.max(bw - gapsZ.h * 2, 0.5);
-                    var rh = Math.max(bh - gapsZ.v * 2, 0.5);
+                    var hGapZ = bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0;
+                    var vGapZ = Math.min(Math.max(bh * 0.095, 0.34), 0.95);
+                    if (bh < 2.6) {
+                        vGapZ *= bh > 1.5 ? (bh - 1.5) / 1.1 : 0;
+                    }
+                    var rw = Math.max(bw - hGapZ * 2, 0.5);
+                    var rh = Math.max(bh - vGapZ * 2, 0.5);
                     var rx = bx - rw * 0.5;
                     var ry = baseline - sy - bh + (bh - rh) * 0.5 - dropOffset;
 
@@ -1154,41 +1209,64 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     var rfZoom = seg._revealFade !== undefined ? seg._revealFade : 1;
                     var isPinnedZoom = !!(_hb._pinnedTxid && blip.txid === _hb._pinnedTxid);
                     var inLinZoom = !!(linFamZoom && blip.txid && linFamZoom.has(blip.txid));
-                    var spotTierZoom = spotActiveZoom ? blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, spotNextBlockZoom, nextBlockProjZoom) : 0;
+                    var spotTierZoom = spotActiveZoom ? blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, nextBlockProjZoom) : 0;
                     var spotMatchZoom = spotTierZoom > 0;
-                    var contestedFloorZoom = spotTierZoom === 1;
                     var dimmedZoom = (!!linFamZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !spotMatchZoom);
+                    var dimZoomA = Math.max(0.06, bOpacity * 0.14);
+                    var highZoomA = Math.max(bOpacity, 0.96);
                     var drawAlpha = isHoveredBlip
                         ? Math.min(1, bOpacity + 0.18)
-                        : (contestedFloorZoom && !isPinnedZoom && !inLinZoom
-                            ? 0.62
-                            : (spotMatchZoom ? Math.max(bOpacity, 0.96) : bOpacity));
-                    if (dimmedZoom) {
-                        drawAlpha = Math.max(0.06, drawAlpha * 0.14);
-                    }
+                        : (dimmedZoom
+                            ? dimZoomA
+                            : (spotActiveZoom && !isPinnedZoom && !inLinZoom
+                                ? spotlightTierToAlpha(spotTierZoom, dimZoomA, highZoomA)
+                                : (spotMatchZoom ? highZoomA : bOpacity)));
+                    var zTransitioning = false;
                     if (!isHoveredBlip && nbTransZoom && !linFamZoom && !isPinnedZoom) {
                         var curTierZoom = dimmedZoom ? 0 : spotTierZoom;
-                        var prevTierZoom = blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, true, nbTransZoom.prev);
-                        var dimZoomA = Math.max(0.06, bOpacity * 0.14);
-                        var highZoomA = Math.max(bOpacity, 0.96);
+                        var prevTierZoom = blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, nbTransZoom.prev);
                         var zWave = nextBlockEmberWave(Math.round((blip.x || 0) * 0.2) * 31 + Math.round(blip.stackY || 0));
                         if (prevTierZoom !== curTierZoom) {
+                            zTransitioning = true;
                             var zEase = zWave === 0 ? nbTransZoom.w0 : (zWave === 1 ? nbTransZoom.w1 : nbTransZoom.w2);
-                            drawAlpha = evalNextBlockFadeAlpha(prevTierZoom, curTierZoom, zEase, dimZoomA, 0.62, highZoomA);
+                            var fromA = spotlightTierToAlpha(prevTierZoom, dimZoomA, highZoomA);
+                            var toA = spotlightTierToAlpha(curTierZoom, dimZoomA, highZoomA);
+                            drawAlpha = fromA + (toA - fromA) * zEase;
                         } else if (nbTransZoom.olderPrev) {
-                            var olderTierZoom = blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, true, nbTransZoom.olderPrev);
+                            var olderTierZoom = blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, nbTransZoom.olderPrev);
                             if (olderTierZoom !== curTierZoom) {
+                                zTransitioning = true;
                                 var zOlderEase = zWave === 0 ? nbTransZoom.olderW0 : (zWave === 1 ? nbTransZoom.olderW1 : nbTransZoom.olderW2);
-                                drawAlpha = evalNextBlockFadeAlpha(olderTierZoom, curTierZoom, zOlderEase, dimZoomA, 0.62, highZoomA);
+                                var oFromA = spotlightTierToAlpha(olderTierZoom, dimZoomA, highZoomA);
+                                var oToA = spotlightTierToAlpha(curTierZoom, dimZoomA, highZoomA);
+                                drawAlpha = oFromA + (oToA - oFromA) * zOlderEase;
                             }
                         }
+                    }
+                    // Multi-block color mode: when 2+ projected blocks are active
+                    // together, color matched (or actively transitioning) bricks
+                    // cleanly by their projected block hue (+1 orange, +2 sky cyan,
+                    // +3 electric lime, +4 violet) at every zoom level.
+                    var drawColorZoom = brickBaseColor;
+                    if (multiBlockZoom && !linFamZoom && nextBlockProjZoom) {
+                        var zoomBlkOff = spotMatchZoom
+                            ? blipMatchedBlockOffset(blip, nextBlockProjZoom, spotBlockMaskZoom)
+                            : 0;
+                        if (zoomBlkOff === 0 && zTransitioning && nbTransZoom) {
+                            zoomBlkOff = blipMatchedBlockOffset(blip, nbTransZoom.prev, spotBlockMaskZoom);
+                            if (zoomBlkOff === 0 && nbTransZoom.olderPrev) {
+                                zoomBlkOff = blipMatchedBlockOffset(blip, nbTransZoom.olderPrev, spotBlockMaskZoom);
+                            }
+                        }
+                        var zoomBlkColor = blockOffsetColorPrefix(zoomBlkOff);
+                        if (zoomBlkColor) drawColorZoom = zoomBlkColor;
                     }
                     drawAlpha *= rfZoom;
                     if (!dimmedZoom && spotMatchZoom && !linFamZoom && !isPinnedZoom) {
                         pushRect(_poolSpotHalos, rx, ry, rw, rh);
                     }
                     if (isHoveredBlip && zoom >= 5) {
-                        var rgbParsed = parseRgbPrefix(brickBaseColor);
+                        var rgbParsed = parseRgbPrefix(drawColorZoom);
                         if (rgbParsed) {
                             ctx.fillStyle = 'rgba('
                                 + Math.min(rgbParsed[0] + 24, 255) + ','
@@ -1196,10 +1274,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                                 + Math.min(rgbParsed[2] + 24, 255) + ','
                                 + drawAlpha + ')';
                         } else {
-                            ctx.fillStyle = brickBaseColor + drawAlpha + ')';
+                            ctx.fillStyle = drawColorZoom + drawAlpha + ')';
                         }
                     } else {
-                        ctx.fillStyle = brickBaseColor + drawAlpha + ')';
+                        ctx.fillStyle = drawColorZoom + drawAlpha + ')';
                     }
 
                     // No shadowBlur. The glow was the dominant render cost (an
@@ -1350,7 +1428,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         ctx.save();
                         ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
                         ctx.lineWidth = Math.max(1.5, Math.min(2.2, zoom * 0.2));
-                        ctx.shadowColor = brickBaseColor + '0.85)';
+                        ctx.shadowColor = drawColorZoom + '0.85)';
                         ctx.shadowBlur = 10;
                         if (useRound) {
                             ctx.beginPath();
@@ -1483,9 +1561,9 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             }
             ctx.shadowBlur = 0;
         }
-        if (spotActiveZoom && !linFamZoom) {
+        if (spotActiveZoom && !linFamZoom && !shouldSuppressSpotlightHalos(_hb, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, nextBlockProjZoom)) {
             var zoomRf = seg._revealFade !== undefined ? seg._revealFade : 1;
-            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, spotNextBlockZoom, zoomRf, 40);
+            flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, zoomRf, 40);
         }
         } // end else (non-LOD per-blip draw)
 
@@ -1532,6 +1610,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             }
             if (!stillAbsorbing) {
                 seg._hasAbsorbing = false;
+                if (_hb._absorbingSegs) _hb._absorbingSegs.delete(seg);
             }
         }
         if (!isLiveSeg && seg.blips.length > MAX_BLIPS_PER_SEGMENT) {
@@ -1603,6 +1682,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         else seg._colBlips.delete(fgx);
                     });
                 }
+                seg._colVersion = (seg._colVersion || 0) + 1;
             }
             if (!anyStillAbsorbing) {
                 seg._hasAbsorbing = false;

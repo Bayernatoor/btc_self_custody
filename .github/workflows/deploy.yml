@@ -69,6 +69,20 @@ jobs:
       - name: Build release with cargo-leptos
         run: cargo leptos build --release
 
+      # Precompress static WASM/JS/CSS assets so leptos_axum's `ServeDir`
+      # serves `.br` / `.gz` directly with zero per-request compression CPU.
+      - name: Precompress static assets (brotli + gzip)
+        run: |
+          if ! command -v brotli >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq brotli
+          fi
+          find target/site/pkg target/site/js -type f \
+            \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.json' \) \
+            -print0 | while IFS= read -r -d '' f; do
+              brotli -f -k -q 11 "$f"
+              gzip -f -k -9 "$f"
+            done
+
       # cargo-leptos builds only `bin-target` (we_hodl_btc), so the one-shot
       # maintenance utilities never reached the droplet and could only be run
       # from a source tree that the deploy no longer guarantees is there.
