@@ -257,11 +257,21 @@ impl MempoolDag {
         let mut weights = Vec::with_capacity(n);
         let mut first_seen = Vec::with_capacity(n);
         let mut raw_depends: Vec<&[Arc<str>]> = Vec::with_capacity(n);
-        let mut id_to_idx: HashMap<&str, u32> = HashMap::with_capacity(n);
+        let has_edges = self.edge_count > 0 && !self.children.is_empty();
+        // Only parent txids present in `self.children` (~2-5% of mainnet txs)
+        // can ever be resolved as a `depends` target, cutting SipHash inserts
+        // under the read lock by ~20x on a 100k-150k tx mempool.
+        let mut id_to_idx: HashMap<&str, u32> = if has_edges {
+            HashMap::with_capacity(self.children.len())
+        } else {
+            HashMap::new()
+        };
 
         for (txid, meta) in &self.nodes {
             let idx = txids.len() as u32;
-            id_to_idx.insert(txid.as_ref(), idx);
+            if has_edges && self.children.contains_key(txid) {
+                id_to_idx.insert(txid.as_ref(), idx);
+            }
             txids.push(Arc::clone(txid));
             fees.push(meta.fee);
             vsizes.push(meta.vsize);
@@ -272,53 +282,60 @@ impl MempoolDag {
 
         // Two-pass flat CSR build: zero per-node Vec<u32> heap allocations.
         let mut parent_offsets = vec![0u32; n + 1];
-        let mut parent_edges: Vec<u32> = Vec::with_capacity(self.edge_count);
-        let mut child_counts = vec![0u32; n];
+        let mut parent_edges: Vec<u32> = if has_edges {
+            Vec::with_capacity(self.edge_count)
+        } else {
+            Vec::new()
+        };
+        let mut child_offsets = vec![0u32; n + 1];
+        let mut child_edges: Vec<u32> = Vec::new();
 
-        for (i, deps) in raw_depends.into_iter().enumerate() {
-            parent_offsets[i] = parent_edges.len() as u32;
-            if deps.is_empty() {
-                continue;
-            }
-            let child_idx = i as u32;
-            let row_start = parent_edges.len();
-            for p_txid in deps {
-                if let Some(&p_idx) = id_to_idx.get(p_txid.as_ref()) {
-                    if p_idx != child_idx
-                        && !parent_edges[row_start..].contains(&p_idx)
-                    {
-                        parent_edges.push(p_idx);
-                        child_counts[p_idx as usize] =
-                            child_counts[p_idx as usize].saturating_add(1);
+        if has_edges && !id_to_idx.is_empty() {
+            let mut child_counts = vec![0u32; n];
+            for (i, deps) in raw_depends.into_iter().enumerate() {
+                parent_offsets[i] = parent_edges.len() as u32;
+                if deps.is_empty() {
+                    continue;
+                }
+                let child_idx = i as u32;
+                let row_start = parent_edges.len();
+                for p_txid in deps {
+                    if let Some(&p_idx) = id_to_idx.get(p_txid.as_ref()) {
+                        if p_idx != child_idx
+                            && !parent_edges[row_start..].contains(&p_idx)
+                        {
+                            parent_edges.push(p_idx);
+                            child_counts[p_idx as usize] =
+                                child_counts[p_idx as usize].saturating_add(1);
+                        }
                     }
                 }
             }
-        }
-        parent_offsets[n] = parent_edges.len() as u32;
+            parent_offsets[n] = parent_edges.len() as u32;
 
-        let mut child_offsets = vec![0u32; n + 1];
-        let mut total_child_edges = 0u32;
-        for i in 0..n {
-            child_offsets[i] = total_child_edges;
-            total_child_edges =
-                total_child_edges.saturating_add(child_counts[i]);
-        }
-        child_offsets[n] = total_child_edges;
-
-        let mut child_edges = vec![0u32; total_child_edges as usize];
-        let mut write_pos = child_offsets[..n].to_vec();
-        for i in 0..n {
-            let start = parent_offsets[i] as usize;
-            let end = parent_offsets[i + 1] as usize;
-            if start == end {
-                continue;
+            let mut total_child_edges = 0u32;
+            for i in 0..n {
+                child_offsets[i] = total_child_edges;
+                total_child_edges =
+                    total_child_edges.saturating_add(child_counts[i]);
             }
-            let child_idx = i as u32;
-            for &p_idx in &parent_edges[start..end] {
-                let pu = p_idx as usize;
-                let pos = write_pos[pu] as usize;
-                child_edges[pos] = child_idx;
-                write_pos[pu] += 1;
+            child_offsets[n] = total_child_edges;
+
+            child_edges = vec![0u32; total_child_edges as usize];
+            let mut write_pos = child_offsets[..n].to_vec();
+            for i in 0..n {
+                let start = parent_offsets[i] as usize;
+                let end = parent_offsets[i + 1] as usize;
+                if start == end {
+                    continue;
+                }
+                let child_idx = i as u32;
+                for &p_idx in &parent_edges[start..end] {
+                    let pu = p_idx as usize;
+                    let pos = write_pos[pu] as usize;
+                    child_edges[pos] = child_idx;
+                    write_pos[pu] += 1;
+                }
             }
         }
 

@@ -1612,13 +1612,275 @@ impl HeartbeatMirror {
         Ok(())
     }
 
-    /// Apply a single sequenced delta frame.
+    /// Apply a single sequenced delta frame without allocating an [`ApplyEffect`].
+    ///
+    /// Used by the server-side `HeartbeatStore` (which sequences and broadcasts
+    /// deltas without needing UI effects) so `NextBlockUpdated`, `BlockInclusion`,
+    /// and `MembershipRemove` avoid redundant deep clones and `Vec<String>`
+    /// allocations on every delta.
     ///
     /// On protocol mismatch, epoch mismatch, uninitialized state, or sequence
     /// gap, sets `resync_reason`, preserves the last coherent state, and
     /// returns [`ApplyOutcome::ResyncNeeded`].
     pub fn apply_delta(&mut self, delta: HeartbeatDelta) -> ApplyOutcome {
-        self.apply_delta_with_effect(&delta).0
+        self.apply_delta_discard_effects(delta)
+    }
+
+    /// Zero-effect owned delta reducer producing state identical to
+    /// [`Self::apply_delta_with_effect`] while moving owned payloads (such as
+    /// `Box<NextBlockProjection>`) straight into the mirror with zero clones.
+    pub fn apply_delta_discard_effects(
+        &mut self,
+        delta: HeartbeatDelta,
+    ) -> ApplyOutcome {
+        if delta.protocol_version != PROTOCOL_VERSION {
+            let reason = format!(
+                "unsupported protocol version: expected {}, got {}",
+                PROTOCOL_VERSION, delta.protocol_version
+            );
+            self.resync_reason = Some(reason.clone());
+            return ApplyOutcome::ResyncNeeded(reason);
+        }
+
+        let Some(current_epoch) = self.epoch.as_deref() else {
+            let reason = "no snapshot installed".to_string();
+            self.resync_reason = Some(reason.clone());
+            return ApplyOutcome::ResyncNeeded(reason);
+        };
+
+        if delta.stream_epoch != current_epoch {
+            let reason = format!(
+                "stream epoch mismatch: expected {current_epoch}, got {}",
+                delta.stream_epoch
+            );
+            self.resync_reason = Some(reason.clone());
+            return ApplyOutcome::ResyncNeeded(reason);
+        }
+
+        if let Some(reason) = &self.resync_reason {
+            return ApplyOutcome::ResyncNeeded(reason.clone());
+        }
+
+        if delta.seq <= self.seq {
+            return ApplyOutcome::DuplicateIgnored;
+        }
+
+        let Some(expected) = self.seq.checked_add(1) else {
+            let reason = "sequence number overflow".to_string();
+            self.resync_reason = Some(reason.clone());
+            return ApplyOutcome::ResyncNeeded(reason);
+        };
+
+        if delta.seq > expected {
+            let reason =
+                format!("sequence gap: expected {expected}, got {}", delta.seq);
+            self.resync_reason = Some(reason.clone());
+            return ApplyOutcome::ResyncNeeded(reason);
+        }
+
+        match delta.kind {
+            DeltaKind::MembershipAdd { txid, first_seen } => {
+                let order = self.tick();
+                self.confirmed.remove(&txid);
+                if !self.members.contains_key(&txid) {
+                    let order_rank = if first_seen > 0 {
+                        self.next_order_rank()
+                    } else {
+                        0
+                    };
+                    let pending = CompactTx::pending(txid.clone(), first_seen);
+                    self.stats.add_tx(&pending);
+                    self.members.insert(
+                        txid,
+                        MirrorTx {
+                            tx: pending,
+                            observed_order: order,
+                            order_rank,
+                        },
+                    );
+                }
+            }
+            DeltaKind::MembershipRemove { txids } => {
+                let track_nb = self.next_block.is_some()
+                    && self.block_mask_match_counts.is_valid();
+                for txid in &txids {
+                    if let Some(removed_tx) = self.members.remove(txid) {
+                        if track_nb {
+                            if let Some(ref idx) = self.next_block {
+                                let old_mask = idx
+                                    .classify_block(
+                                        &removed_tx.tx.txid,
+                                        removed_tx.tx.fee,
+                                        removed_tx.tx.vsize,
+                                    )
+                                    .block_mask();
+                                self.block_mask_match_counts
+                                    .adjust(old_mask, 0);
+                            }
+                        }
+                        self.stats.remove_tx(&removed_tx.tx);
+                    }
+                }
+            }
+            DeltaKind::TxDetails {
+                txid,
+                fee,
+                vsize,
+                value,
+                flags,
+                op_return_text,
+                first_seen,
+            } => {
+                if let Some(member) = self.members.get_mut(&txid) {
+                    let track_nb = self.block_mask_match_counts.is_valid();
+                    let old_mask = if track_nb {
+                        self.next_block.as_ref().map_or(0, |idx| {
+                            idx.classify_block(
+                                &member.tx.txid,
+                                member.tx.fee,
+                                member.tx.vsize,
+                            )
+                            .block_mask()
+                        })
+                    } else {
+                        0
+                    };
+                    self.stats.remove_tx(&member.tx);
+                    member.tx.fee = Some(fee);
+                    member.tx.vsize = Some(vsize);
+                    if let Some(v) = value {
+                        member.tx.value = Some(v);
+                    }
+                    member.tx.flags |= flags;
+                    if op_return_text.is_some() {
+                        member.tx.op_return_text = op_return_text;
+                    }
+                    if member.tx.first_seen == 0 {
+                        if let Some(ts) = first_seen.filter(|&t| t > 0) {
+                            member.tx.first_seen = ts;
+                        }
+                    }
+                    self.stats.add_tx(&member.tx);
+                    if track_nb {
+                        if let Some(ref idx) = self.next_block {
+                            let new_mask = idx
+                                .classify_block(
+                                    &member.tx.txid,
+                                    member.tx.fee,
+                                    member.tx.vsize,
+                                )
+                                .block_mask();
+                            self.block_mask_match_counts
+                                .adjust(old_mask, new_mask);
+                        }
+                    }
+                }
+            }
+            DeltaKind::BlockObserved { hash, observed_at } => {
+                let order = self.tick();
+                self.block_observed_order
+                    .entry(hash.clone())
+                    .or_insert(order);
+                if !self.pending_blocks.iter().any(|b| b.hash == hash)
+                    && !self.recent_blocks.iter().any(|b| b.hash == hash)
+                {
+                    self.pending_blocks.push(PendingBlock {
+                        hash,
+                        observed_at,
+                        height: None,
+                        observed_order: 0,
+                    });
+                    sort_and_cap_pending_blocks(&mut self.pending_blocks);
+                    self.prune_block_observed_orders();
+                }
+            }
+            DeltaKind::BlockDetails(block) => {
+                self.pending_blocks.retain(|b| b.hash != block.hash);
+                self.recent_blocks.retain(|b| b.hash != block.hash);
+                self.recent_blocks.push(block);
+                sort_and_cap_recent_blocks(&mut self.recent_blocks);
+                self.prune_block_observed_orders();
+            }
+            DeltaKind::BlockInclusion {
+                hash,
+                height,
+                txids,
+            } => {
+                let Some(cutoff) =
+                    self.block_observed_order.get(&hash).copied()
+                else {
+                    self.seq = delta.seq;
+                    return ApplyOutcome::Applied;
+                };
+                if let Some(pending) =
+                    self.pending_blocks.iter_mut().find(|b| b.hash == hash)
+                {
+                    if pending.height.is_none() {
+                        pending.height = Some(height);
+                    }
+                }
+                let track_nb = self.next_block.is_some()
+                    && self.block_mask_match_counts.is_valid();
+                for txid in txids {
+                    let eligible = self
+                        .members
+                        .get(&txid)
+                        .is_some_and(|m| m.observed_order <= cutoff);
+                    if eligible {
+                        if let Some(removed_tx) = self.members.remove(&txid) {
+                            if track_nb {
+                                if let Some(ref idx) = self.next_block {
+                                    let old_mask = idx
+                                        .classify_block(
+                                            &removed_tx.tx.txid,
+                                            removed_tx.tx.fee,
+                                            removed_tx.tx.vsize,
+                                        )
+                                        .block_mask();
+                                    self.block_mask_match_counts
+                                        .adjust(old_mask, 0);
+                                }
+                            }
+                            self.stats.remove_tx(&removed_tx.tx);
+                        }
+                        self.record_confirmed(txid, hash.clone(), height);
+                    }
+                }
+            }
+            DeltaKind::BlockDisconnected { hash } => {
+                self.pending_blocks.retain(|b| b.hash != hash);
+                self.recent_blocks.retain(|b| b.hash != hash);
+                self.block_observed_order.remove(&hash);
+                self.confirmed.retain(|_, entry| entry.block_hash != hash);
+                if self.confirmed_order.len()
+                    > self.confirmed.len().saturating_add(MAX_CONFIRMED_HISTORY)
+                {
+                    self.compact_confirmed_order();
+                }
+            }
+            DeltaKind::CoverageChanged { coverage } => {
+                self.coverage = coverage;
+            }
+            DeltaKind::MetricsUpdated { node_mempool } => {
+                self.node_mempool = node_mempool;
+            }
+            DeltaKind::NextBlockUpdated { projection } => {
+                if let Some(existing) = self.next_block.as_mut() {
+                    if existing.same_classification_rules(&projection) {
+                        existing.refresh_metadata_in_place(&projection);
+                    } else {
+                        *existing = NextBlockIndex::new(*projection);
+                        self.block_mask_match_counts.invalidate();
+                    }
+                } else {
+                    self.next_block = Some(NextBlockIndex::new(*projection));
+                    self.block_mask_match_counts.invalidate();
+                }
+            }
+        }
+
+        self.seq = delta.seq;
+        ApplyOutcome::Applied
     }
 
     /// Apply a single sequenced delta frame and return the effective state
@@ -1927,6 +2189,19 @@ impl HeartbeatMirror {
 
         self.seq = delta.seq;
         (ApplyOutcome::Applied, effect)
+    }
+
+    /// True when `txid` is currently a member and satisfies the mirror's
+    /// `observed_order <= block_observed_order[hash]` re-add fence for
+    /// `DeltaKind::BlockInclusion`, so `MempoolDag` strips the exact same set
+    /// of transactions that the mirror confirms.
+    pub fn eligible_for_block_inclusion(&self, hash: &str, txid: &str) -> bool {
+        let Some(&cutoff) = self.block_observed_order.get(hash) else {
+            return false;
+        };
+        self.members
+            .get(txid)
+            .is_some_and(|m| m.observed_order <= cutoff)
     }
 
     /// Details-only metadata hydration for an existing member.
@@ -6280,5 +6555,85 @@ mod tests {
             .expect("pos_huge");
         assert_eq!(pos_huge.txs_ahead, 0);
         assert_eq!(pos_huge.vbytes_ahead, 0);
+    }
+
+    #[test]
+    fn wave3_apply_delta_discard_effects_matches_apply_delta_with_effect() {
+        use crate::stats::block_projection::NextBlockProjection;
+
+        let snap = base_snapshot(0, vec![CompactTx::pending(hex_id(1), 100)]);
+        let mut with_eff = HeartbeatMirror::default();
+        let mut no_eff = HeartbeatMirror::default();
+        with_eff.install_snapshot(snap.clone()).unwrap();
+        no_eff.install_snapshot(snap).unwrap();
+
+        let deltas = vec![
+            delta(
+                1,
+                DeltaKind::MembershipAdd {
+                    txid: hex_id(2),
+                    first_seen: 101,
+                },
+            ),
+            delta(
+                2,
+                DeltaKind::TxDetails {
+                    txid: hex_id(2),
+                    fee: 600,
+                    vsize: 200,
+                    value: Some(90_000),
+                    flags: TxFlags::SEGWIT | TxFlags::RBF,
+                    op_return_text: Some("hi".to_string()),
+                    first_seen: None,
+                },
+            ),
+            delta(
+                3,
+                DeltaKind::NextBlockUpdated {
+                    projection: Box::new(NextBlockProjection::empty(
+                        1, 102, true,
+                    )),
+                },
+            ),
+            delta(
+                4,
+                DeltaKind::BlockObserved {
+                    hash: hex_id(99),
+                    observed_at: 103,
+                },
+            ),
+            delta(
+                5,
+                DeltaKind::BlockInclusion {
+                    hash: hex_id(99),
+                    height: 900_001,
+                    txids: vec![hex_id(2)],
+                },
+            ),
+            delta(6, DeltaKind::BlockDetails(sample_block(900_001, 99))),
+            delta(
+                7,
+                DeltaKind::MembershipRemove {
+                    txids: vec![hex_id(1)],
+                },
+            ),
+            delta(
+                8,
+                DeltaKind::CoverageChanged {
+                    coverage: Coverage::Partial {
+                        reason: "test".to_string(),
+                    },
+                },
+            ),
+            delta(9, DeltaKind::MetricsUpdated { node_mempool: None }),
+            delta(10, DeltaKind::BlockDisconnected { hash: hex_id(99) }),
+        ];
+
+        for d in deltas {
+            let (out1, _) = with_eff.apply_delta_with_effect(&d);
+            let out2 = no_eff.apply_delta_discard_effects(d);
+            assert_eq!(out1, out2);
+            assert_eq!(with_eff.observable_state(), no_eff.observable_state());
+        }
     }
 }

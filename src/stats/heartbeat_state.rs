@@ -63,21 +63,41 @@ pub const MAX_CACHED_SNAPSHOT_LAG: u64 = 500;
 /// Soft lag threshold that triggers background stale-while-revalidate refresh.
 const SOFT_CACHED_SNAPSHOT_LAG: u64 = 150;
 
+/// Generate a compact 12-hex-char (48-bit random) stream epoch identifier,
+/// saving 48 bytes per SSE frame compared to a 36-char hyphenated UUID while
+/// remaining collision-free across decades of restarts.
+fn new_stream_epoch() -> String {
+    format!("{:012x}", Uuid::new_v4().as_u128() & 0xffff_ffff_ffff)
+}
+
 /// Pre-serialized SSE delta shared across the replay buffer and every connected
 /// `/heartbeat/v2` SSE subscriber so JSON encoding and SSE ID formatting happen
 /// once per delta instead of once per client.
+///
+/// Stores only `(seq, sse_id, json)` without retaining the structured
+/// `HeartbeatDelta` tree, roughly halving replay-buffer RAM and doubling the
+/// effective 16 MB replay window.
 #[derive(Clone, Debug)]
 pub struct SerializedDelta {
-    pub delta: HeartbeatDelta,
+    pub seq: u64,
     pub sse_id: Arc<str>,
     pub json: Arc<str>,
 }
 
-impl std::ops::Deref for SerializedDelta {
-    type Target = HeartbeatDelta;
+impl SerializedDelta {
+    /// Extract the stream epoch prefix from `sse_id` (`"<epoch>:<seq>"`) with
+    /// zero extra storage or allocation.
+    #[inline]
+    pub fn stream_epoch(&self) -> &str {
+        self.sse_id.split(':').next().unwrap_or("")
+    }
+}
 
-    fn deref(&self) -> &Self::Target {
-        &self.delta
+#[cfg(test)]
+impl SerializedDelta {
+    pub(crate) fn parsed_delta(&self) -> HeartbeatDelta {
+        serde_json::from_str(&self.json)
+            .expect("SerializedDelta json is always valid HeartbeatDelta")
     }
 }
 
@@ -136,6 +156,14 @@ pub struct SerializedSnapshot {
     pub gzip: Bytes,
     pub brotli: Bytes,
     pub built_at: Instant,
+    /// Cumulative `StoreInner::replay_total_bytes` at snapshot capture so
+    /// `can_reuse_cached` can verify replay byte lag stays within
+    /// `MAX_SUBSCRIBER_REPLAY_BYTES` in O(1).
+    replay_bytes_at: u64,
+    /// `StoreInner::snapshot_invalidation_gen` at snapshot capture so an
+    /// in-flight `warm_snapshot_async()` started before a block inclusion or
+    /// reorg can never overwrite a post-block cache invalidation.
+    invalidation_gen: u64,
 }
 
 /// Result of an atomic replay-to-live subscription attempt.
@@ -176,6 +204,13 @@ struct StoreInner {
     node_observed_at: Option<u64>,
     replay: VecDeque<ReplayEntry>,
     replay_bytes: usize,
+    /// Monotonic cumulative bytes pushed into `replay` during the current
+    /// `stream_epoch`, enabling O(1) replay byte-lag checks in `can_reuse_cached`.
+    replay_total_bytes: u64,
+    /// Monotonic counter bumped whenever `snapshot_cache` is explicitly
+    /// invalidated (block inclusion, block details, reorg, checkpoint reset)
+    /// so an older in-flight background snapshot build cannot install stale bytes.
+    snapshot_invalidation_gen: u64,
     /// Rolling 60-second window of live ZMQ tx arrival instants for Readings tx/s.
     arrival_times: VecDeque<Instant>,
     first_arrival_at: Option<Instant>,
@@ -262,7 +297,7 @@ impl HeartbeatStore {
         max_replay_events: usize,
         max_replay_bytes: usize,
     ) -> Self {
-        let stream_epoch = Uuid::new_v4().to_string();
+        let stream_epoch = new_stream_epoch();
         let now = now_unix_secs();
         let mut mirror = HeartbeatMirror::default();
         mirror
@@ -294,6 +329,8 @@ impl HeartbeatStore {
                 node_observed_at: None,
                 replay: VecDeque::new(),
                 replay_bytes: 0,
+                replay_total_bytes: 0,
+                snapshot_invalidation_gen: 0,
                 arrival_times: VecDeque::new(),
                 first_arrival_at: None,
                 staged_enrichments: std::collections::HashMap::new(),
@@ -433,6 +470,9 @@ impl HeartbeatStore {
         if cached.stream_epoch != inner.stream_epoch {
             return false;
         }
+        if cached.invalidation_gen != inner.snapshot_invalidation_gen {
+            return false;
+        }
         if cached.built_at.elapsed() >= SNAPSHOT_CACHE_TTL {
             return false;
         }
@@ -443,6 +483,13 @@ impl HeartbeatStore {
             return false;
         }
         if inner.seq - cached.seq > MAX_CACHED_SNAPSHOT_LAG {
+            return false;
+        }
+        if inner
+            .replay_total_bytes
+            .saturating_sub(cached.replay_bytes_at)
+            > MAX_SUBSCRIBER_REPLAY_BYTES as u64
+        {
             return false;
         }
         let Some(first_needed) = cached.seq.checked_add(1) else {
@@ -473,20 +520,31 @@ impl HeartbeatStore {
 
     fn clone_snapshot_for_serialization(
         &self,
-    ) -> (HeartbeatSnapshot, Vec<(CompactTx, u64)>) {
+    ) -> (HeartbeatSnapshot, Vec<(CompactTx, u64)>, u64, u64) {
         let inner = self.read_inner();
-        inner
+        let (snapshot, ranked) = inner
             .mirror
             .to_snapshot_unsorted_with_ranks(
                 Uuid::new_v4().to_string(),
                 now_unix_secs(),
                 inner.node_observed_at,
             )
-            .expect("HeartbeatStore mirror is always initialized")
+            .expect("HeartbeatStore mirror is always initialized");
+        (
+            snapshot,
+            ranked,
+            inner.replay_total_bytes,
+            inner.snapshot_invalidation_gen,
+        )
     }
 
     fn serialize_snapshot(
-        (mut snapshot, ranked_txs): (HeartbeatSnapshot, Vec<(CompactTx, u64)>),
+        (mut snapshot, ranked_txs, replay_bytes_at, invalidation_gen): (
+            HeartbeatSnapshot,
+            Vec<(CompactTx, u64)>,
+            u64,
+            u64,
+        ),
     ) -> Arc<SerializedSnapshot> {
         use std::io::Write as _;
 
@@ -555,6 +613,8 @@ impl HeartbeatStore {
             gzip,
             brotli,
             built_at: Instant::now(),
+            replay_bytes_at,
+            invalidation_gen,
         })
     }
 
@@ -575,14 +635,15 @@ impl HeartbeatStore {
     }
 
     /// Return a shared immutable serialized snapshot, coalescing concurrent
-    /// cache-miss rebuilds and running JSON serialization on `spawn_blocking`
-    /// so Tokio worker threads never block on large mempool snapshots.
+    /// cache-miss rebuilds and running both snapshot cloning and JSON/gzip/br
+    /// serialization on `spawn_blocking` so Tokio worker threads never block
+    /// on large mempool snapshots.
     ///
     /// A cached snapshot is reused across subsequent deltas while its
-    /// `stream_epoch` matches, its age is within [`SNAPSHOT_CACHE_TTL`], and
-    /// its `seq` remains inside the replay window so `/heartbeat/v2` can catch
-    /// callers up seamlessly.
-    pub async fn snapshot_async(&self) -> Arc<SerializedSnapshot> {
+    /// `stream_epoch` and invalidation generation match, its age is within
+    /// [`SNAPSHOT_CACHE_TTL`], and its lag remains within both event-count and
+    /// byte-budget replay limits so `/heartbeat/v2` can catch callers up cleanly.
+    pub async fn snapshot_async(self: &Arc<Self>) -> Arc<SerializedSnapshot> {
         if let Some(cached) = self.cached_snapshot() {
             return cached;
         }
@@ -592,8 +653,9 @@ impl HeartbeatStore {
             return cached;
         }
 
-        let snapshot = self.clone_snapshot_for_serialization();
+        let store = Arc::clone(self);
         let serialized = tokio::task::spawn_blocking(move || {
+            let snapshot = store.clone_snapshot_for_serialization();
             Self::serialize_snapshot(snapshot)
         })
         .await
@@ -630,8 +692,10 @@ impl HeartbeatStore {
             let Ok(_build_guard) = store.snapshot_build_lock.try_lock() else {
                 return;
             };
-            let snapshot = store.clone_snapshot_for_serialization();
+            let store_for_build = Arc::clone(&store);
             if let Ok(serialized) = tokio::task::spawn_blocking(move || {
+                let snapshot =
+                    store_for_build.clone_snapshot_for_serialization();
                 Self::serialize_snapshot(snapshot)
             })
             .await
@@ -762,6 +826,16 @@ impl HeartbeatStore {
             replay,
             live_rx,
             last_replayed: inner.seq,
+        }
+    }
+
+    /// Immediately drop a ZMQ-removed txid from the server projection DAG
+    /// before the 500 ms SSE `MembershipRemove` batch flushes so RBF-replaced
+    /// parents are never double-counted alongside their replacement.
+    pub fn remove_from_dag(&self, txid: &str) {
+        let mut inner = self.write_inner();
+        if inner.dag.contains(txid) {
+            inner.dag.remove_txids(&[txid.to_string()]);
         }
     }
 
@@ -1082,7 +1156,22 @@ impl HeartbeatStore {
             inner.last_contested_floor_txids.clear();
             inner.last_projection_package_aware = false;
             inner.structural_epoch = inner.structural_epoch.wrapping_add(1);
-            inner.dag.remove_txids(&txids);
+            // Honor the mirror's `observed_order <= cutoff` re-add fence so a
+            // transaction re-admitted after `BlockObserved` is never stripped
+            // from the projection DAG while remaining in `mirror`.
+            let fenced_dag_removals: Vec<String> = txids
+                .iter()
+                .filter(|txid| {
+                    inner.dag.contains(txid.as_str())
+                        && inner
+                            .mirror
+                            .eligible_for_block_inclusion(&hash, txid)
+                })
+                .cloned()
+                .collect();
+            if !fenced_dag_removals.is_empty() {
+                inner.dag.remove_txids(&fenced_dag_removals);
+            }
             let now = now_unix_secs();
             self.emit_delta_locked(
                 &mut inner,
@@ -1093,6 +1182,8 @@ impl HeartbeatStore {
                     txids,
                 },
             );
+            inner.snapshot_invalidation_gen =
+                inner.snapshot_invalidation_gen.wrapping_add(1);
             *self.write_snapshot_cache() = None;
         }
         self.projection_notify.notify_one();
@@ -1109,6 +1200,8 @@ impl HeartbeatStore {
             observed_at,
             DeltaKind::BlockDetails(block),
         );
+        inner.snapshot_invalidation_gen =
+            inner.snapshot_invalidation_gen.wrapping_add(1);
         *self.write_snapshot_cache() = None;
     }
 
@@ -1134,6 +1227,8 @@ impl HeartbeatStore {
                 now,
                 DeltaKind::BlockDisconnected { hash },
             );
+            inner.snapshot_invalidation_gen =
+                inner.snapshot_invalidation_gen.wrapping_add(1);
             *self.write_snapshot_cache() = None;
         }
         self.reorg_dag_refresh_pending
@@ -1259,7 +1354,7 @@ impl HeartbeatStore {
 
         if must_reset {
             let was_initial = !inner.initialized;
-            let new_epoch = Uuid::new_v4().to_string();
+            let new_epoch = new_stream_epoch();
 
             let (mut snapshot, ranked) = inner
                 .mirror
@@ -1340,6 +1435,9 @@ impl HeartbeatStore {
             inner.node_observed_at = Some(observed_at);
             inner.replay.clear();
             inner.replay_bytes = 0;
+            inner.replay_total_bytes = 0;
+            inner.snapshot_invalidation_gen =
+                inner.snapshot_invalidation_gen.wrapping_add(1);
 
             *self.write_snapshot_cache() = None;
 
@@ -1575,14 +1673,17 @@ impl HeartbeatStore {
             return updated_count;
         }
 
+        inner.snapshot_invalidation_gen =
+            inner.snapshot_invalidation_gen.wrapping_add(1);
         *self.write_snapshot_cache() = None;
         if inner.initialized {
-            let new_epoch = Uuid::new_v4().to_string();
+            let new_epoch = new_stream_epoch();
             inner.mirror.reset_revision(new_epoch.clone(), 1);
             inner.stream_epoch = new_epoch.clone();
             inner.seq = 1;
             inner.replay.clear();
             inner.replay_bytes = 0;
+            inner.replay_total_bytes = 0;
 
             let resync = SerializedResync::new(ResyncRequired {
                 protocol_version: PROTOCOL_VERSION,
@@ -1973,7 +2074,15 @@ impl HeartbeatStore {
             kind,
         };
 
-        let outcome = inner.mirror.apply_delta(delta.clone());
+        let sse_id: Arc<str> =
+            format!("{}:{}", delta.stream_epoch, delta.seq).into();
+        let json: Arc<str> = serde_json::to_string(&delta)
+            .expect("HeartbeatDelta serialization is infallible")
+            .into();
+        let approx_bytes =
+            std::mem::size_of::<SerializedDelta>() + sse_id.len() + json.len();
+
+        let outcome = inner.mirror.apply_delta_discard_effects(delta);
         debug_assert_eq!(
             outcome,
             ApplyOutcome::Applied,
@@ -1981,15 +2090,8 @@ impl HeartbeatStore {
         );
         inner.seq = next_seq;
 
-        let sse_id: Arc<str> =
-            format!("{}:{}", delta.stream_epoch, delta.seq).into();
-        let json: Arc<str> = serde_json::to_string(&delta)
-            .expect("HeartbeatDelta serialization is infallible")
-            .into();
-        let approx_bytes =
-            estimate_delta_bytes(&delta) + sse_id.len() + json.len();
         let arc_delta = Arc::new(SerializedDelta {
-            delta,
+            seq: next_seq,
             sse_id,
             json,
         });
@@ -1999,6 +2101,8 @@ impl HeartbeatStore {
             approx_bytes,
         });
         inner.replay_bytes = inner.replay_bytes.saturating_add(approx_bytes);
+        inner.replay_total_bytes =
+            inner.replay_total_bytes.saturating_add(approx_bytes as u64);
 
         while !inner.replay.is_empty()
             && (inner.replay.len() > self.max_replay_events
@@ -2015,82 +2119,6 @@ impl HeartbeatStore {
         // total order between `replay` and `live_rx`.
         let _ = self.live_tx.send(Arc::new(StoreEvent::Delta(arc_delta)));
     }
-}
-
-fn estimate_delta_bytes(delta: &HeartbeatDelta) -> usize {
-    let base = std::mem::size_of::<HeartbeatDelta>() + delta.stream_epoch.len();
-    let payload = match &delta.kind {
-        DeltaKind::MembershipAdd { txid, .. } => {
-            txid.capacity().max(txid.len()) + 24
-        }
-        DeltaKind::MembershipRemove { txids } => {
-            txids.capacity() * std::mem::size_of::<String>()
-                + txids
-                    .iter()
-                    .map(|s| s.capacity().max(s.len()))
-                    .sum::<usize>()
-        }
-        DeltaKind::TxDetails {
-            txid,
-            op_return_text,
-            ..
-        } => {
-            txid.capacity().max(txid.len())
-                + 24
-                + op_return_text
-                    .as_ref()
-                    .map_or(0, |s| s.capacity().max(s.len()) + 24)
-        }
-        DeltaKind::BlockObserved { hash, .. } => {
-            hash.capacity().max(hash.len()) + 24
-        }
-        DeltaKind::BlockDetails(block) => {
-            block.hash.capacity().max(block.hash.len()) + 24
-        }
-        DeltaKind::BlockInclusion { hash, txids, .. } => {
-            hash.capacity().max(hash.len())
-                + 24
-                + txids.capacity() * std::mem::size_of::<String>()
-                + txids
-                    .iter()
-                    .map(|s| s.capacity().max(s.len()))
-                    .sum::<usize>()
-        }
-        DeltaKind::BlockDisconnected { hash } => {
-            hash.capacity().max(hash.len()) + 24
-        }
-        DeltaKind::CoverageChanged { coverage } => {
-            coverage.reason().map_or(0, |r| r.len() + 24)
-        }
-        DeltaKind::MetricsUpdated { .. } => 0,
-        DeltaKind::NextBlockUpdated { projection } => {
-            let list_bytes = |v: &Vec<String>| -> usize {
-                v.capacity() * std::mem::size_of::<String>()
-                    + v.iter().map(|s| s.capacity().max(s.len())).sum::<usize>()
-            };
-            let upcoming_bytes: usize = projection.upcoming_blocks.capacity()
-                * std::mem::size_of::<
-                    super::block_projection::ProjectedBlockSummary,
-                >()
-                + projection
-                    .upcoming_blocks
-                    .iter()
-                    .map(|b| {
-                        list_bytes(&b.included_exceptions)
-                            + list_bytes(&b.included_tail_exceptions)
-                            + list_bytes(&b.excluded_exceptions)
-                    })
-                    .sum::<usize>();
-            std::mem::size_of::<super::block_projection::NextBlockProjection>()
-                + list_bytes(&projection.included_exceptions)
-                + list_bytes(&projection.included_tail_exceptions)
-                + list_bytes(&projection.excluded_exceptions)
-                + list_bytes(&projection.excluded_tail_exceptions)
-                + list_bytes(&projection.later_parent_blocked_exceptions)
-                + upcoming_bytes
-        }
-    };
-    base + payload
 }
 
 fn now_unix_secs() -> u64 {
@@ -2644,7 +2672,7 @@ mod tests {
         assert_eq!(seq1, seq0 + 1);
         match live_rx.try_recv().expect("partial delta event").as_ref() {
             StoreEvent::Delta(d) => assert!(matches!(
-                &d.kind,
+                &d.parsed_delta().kind,
                 DeltaKind::TxDetails {
                     txid,
                     fee: 2_000,
@@ -2686,7 +2714,7 @@ mod tests {
         assert_eq!(seq2, seq1 + 1);
         match live_rx.try_recv().expect("delta event").as_ref() {
             StoreEvent::Delta(d) => assert!(matches!(
-                &d.kind,
+                &d.parsed_delta().kind,
                 DeltaKind::TxDetails {
                     txid,
                     fee: 2_000,
@@ -3085,7 +3113,7 @@ mod tests {
         // Priced parent emitted an incremental TxDetails delta (not Resync).
         let ev = rx.try_recv().expect("delta for priced parent");
         match ev.as_ref() {
-            StoreEvent::Delta(d) => match &d.delta.kind {
+            StoreEvent::Delta(d) => match &d.parsed_delta().kind {
                 DeltaKind::TxDetails { txid, flags, .. } => {
                     assert_eq!(txid, &priced_parent);
                     assert_eq!(*flags & pkg_flags, pkg_flags);
@@ -3110,7 +3138,7 @@ mod tests {
         );
         let ev = rx.try_recv().expect("delta for pending parent enrich");
         match ev.as_ref() {
-            StoreEvent::Delta(d) => match &d.delta.kind {
+            StoreEvent::Delta(d) => match &d.parsed_delta().kind {
                 DeltaKind::TxDetails { txid, flags, .. } => {
                     assert_eq!(txid, &pending_parent);
                     assert_eq!(*flags & pkg_flags, pkg_flags);
@@ -3497,5 +3525,98 @@ mod tests {
         assert_eq!(ops.rolling_blocks, 1);
         assert_eq!(ops.last_block_height, Some(900_010));
         assert_eq!(ops.rolling_match_bps, Some(10_000));
+    }
+
+    #[test]
+    fn wave3_compact_epoch_dag_fence_remove_from_dag_and_invalidation_gen() {
+        let store = HeartbeatStore::new();
+        let (epoch0, _) = store.current_revision();
+        assert_eq!(
+            epoch0.len(),
+            12,
+            "stream_epoch must use compact 12-hex format, got {epoch0}"
+        );
+
+        let tx_pre = hex_id(601);
+        let tx_readmit = hex_id(602);
+        let tx_rbf = hex_id(603);
+        store.install_checkpoint(&[&tx_pre, &tx_rbf], true, 1_700_000_000);
+        store.enrich_tx_with_dag(
+            tx_pre.clone(),
+            500,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            None,
+        );
+        store.enrich_tx_with_dag(
+            tx_rbf.clone(),
+            500,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            None,
+        );
+        assert_eq!(store.projection_ops_summary().dag_nodes, 2);
+
+        // Immediate RBF DAG removal drops tx_rbf from DAG before MembershipRemove flushes.
+        store.remove_from_dag(&tx_rbf);
+        assert_eq!(store.projection_ops_summary().dag_nodes, 1);
+        assert!(matches!(
+            store.lookup_tx(&tx_rbf),
+            TxLookupStatus::Unconfirmed(_)
+        ));
+
+        // Re-add fence on apply_block_inclusion: tx_readmit arrives AFTER observe_block,
+        // so BlockInclusion referencing both tx_pre and tx_readmit must strip tx_pre
+        // from DAG while preserving tx_readmit in both mirror and DAG!
+        let blk_hash = hex_id(777);
+        store.observe_block(blk_hash.clone(), 1_700_000_010);
+        store.observe_add(tx_readmit.clone(), 1_700_000_011);
+        store.enrich_tx_with_dag(
+            tx_readmit.clone(),
+            600,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            None,
+        );
+        assert_eq!(store.projection_ops_summary().dag_nodes, 2);
+
+        // Capture a pre-block serialized snapshot to test snapshot_invalidation_gen guard.
+        let pre_block_snap = store.snapshot();
+
+        store.apply_block_inclusion(
+            blk_hash,
+            900_050,
+            vec![tx_pre.clone(), tx_readmit.clone()],
+        );
+        assert_eq!(
+            store.projection_ops_summary().dag_nodes,
+            1,
+            "re-admitted tx_readmit must survive in MempoolDag across fenced BlockInclusion"
+        );
+        assert!(matches!(
+            store.lookup_tx(&tx_pre),
+            TxLookupStatus::Confirmed { .. }
+        ));
+        assert!(matches!(
+            store.lookup_tx(&tx_readmit),
+            TxLookupStatus::Unconfirmed(_)
+        ));
+
+        // Attempting to store an older in-flight pre-block snapshot must be rejected
+        // by snapshot_invalidation_gen even though stream_epoch matches.
+        store.store_snapshot_if_usable(&pre_block_snap);
+        assert!(
+            store.cached_snapshot().is_none(),
+            "stale pre-block snapshot must not overwrite post-block invalidation"
+        );
     }
 }

@@ -157,6 +157,13 @@ async fn subscribe(
                                             .observe_add(txid.clone(), now);
                                     }
                                     ShadowAction::Remove(txid) => {
+                                        // Evict from the server projection DAG immediately
+                                        // (before the 500ms SSE remove batch flushes) so
+                                        // RBF-replaced parents are never double-counted
+                                        // alongside their replacement in `GreedyAncestorPacker`.
+                                        state
+                                            .heartbeat_store
+                                            .remove_from_dag(txid);
                                         store_removed.insert(txid.clone());
                                     }
                                     ShadowAction::Connect(_)
@@ -275,16 +282,22 @@ async fn subscribe(
                             } else {
                                 Vec::new()
                             };
-                            let members: Vec<&String> =
-                                view.members().collect();
-                            state
-                                .heartbeat_store
-                                .install_checkpoint_with_hydration(
-                                    &members,
-                                    view.complete(),
-                                    now_unix_secs(),
+                            let members_owned: Vec<String> =
+                                view.members().cloned().collect();
+                            let complete = view.complete();
+                            let store = Arc::clone(&state.heartbeat_store);
+                            let ts = now_unix_secs();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let refs: Vec<&String> =
+                                    members_owned.iter().collect();
+                                store.install_checkpoint_with_hydration(
+                                    &refs,
+                                    complete,
+                                    ts,
                                     &initial_hydration,
                                 );
+                            })
+                            .await;
                             state.heartbeat_store.warm_snapshot_async();
                         } else if was_complete && !view.complete() {
                             state.heartbeat_store.set_coverage(

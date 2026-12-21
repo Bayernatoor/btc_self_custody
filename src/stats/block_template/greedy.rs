@@ -9,23 +9,42 @@ use super::{
     MAX_CONSECUTIVE_TAIL_SKIPS,
 };
 
+/// First 8 ASCII bytes of `txid` packed big-endian for zero-alloc lexicographic
+/// tie-breaking inside the package max-heap (works for both 64-hex mainnet
+/// txids and short synthetic test ids).
+#[inline]
+fn txid_sort_prefix(txid: &str) -> u64 {
+    let bytes = txid.as_bytes();
+    let mut out = 0u64;
+    let mut i = 0usize;
+    while i < 8 {
+        let b = if i < bytes.len() { bytes[i] } else { 0 };
+        out = (out << 8) | u64::from(b);
+        i += 1;
+    }
+    out
+}
+
 /// Heap entry for packaged nodes ordered by exact descending `u128` ancestor
-/// fee-per-weight ratio, then earlier `first_seen`, then lower `idx`.
+/// fee-per-vsize ratio (matching Bitcoin Core's sigop-adjusted `GetTxSize()`),
+/// then lexicographical `txid`, then lower `idx`. Exact `anc_weight` is kept
+/// alongside for the 3.992 MWU block weight budget check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PackageHeapItem {
     anc_fee: u64,
+    anc_vsize: u32,
     anc_weight: u32,
-    first_seen: u64,
+    txid_prefix: u64,
     idx: u32,
     gen: u32,
 }
 
 impl Ord for PackageHeapItem {
     fn cmp(&self, other: &Self) -> Ordering {
-        let lhs = u128::from(self.anc_fee) * u128::from(other.anc_weight);
-        let rhs = u128::from(other.anc_fee) * u128::from(self.anc_weight);
+        let lhs = u128::from(self.anc_fee) * u128::from(other.anc_vsize);
+        let rhs = u128::from(other.anc_fee) * u128::from(self.anc_vsize);
         lhs.cmp(&rhs)
-            .then_with(|| other.first_seen.cmp(&self.first_seen))
+            .then_with(|| other.txid_prefix.cmp(&self.txid_prefix))
             .then_with(|| other.idx.cmp(&self.idx))
     }
 }
@@ -40,7 +59,8 @@ impl PartialOrd for PackageHeapItem {
 ///
 /// Splits the mempool into a pre-sorted standalone slice (~90-95% of mainnet
 /// txs) and a lazy-invalidated ancestor-set max-heap for packaged nodes
-/// (~5-10%), merging them in exact `u128` fee-per-weight order.
+/// (~5-10%), merging them in exact `u128` fee-per-vsize order while enforcing
+/// the exact weight budget (`3,992,000 WU`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GreedyAncestorPacker;
 
@@ -48,6 +68,7 @@ impl GreedyAncestorPacker {
     /// Collect all unincluded ancestors of `root` (including `root`) using a
     /// reusable monotonic stamp array so diamond DAGs count shared grandparents
     /// once with zero per-call HashSet allocation and full cycle immunity.
+    /// Returns `(total_fee, total_vsize, total_weight)`.
     pub(super) fn collect_unincluded_ancestors(
         snapshot: &DagSnapshot,
         root: u32,
@@ -55,7 +76,7 @@ impl GreedyAncestorPacker {
         stamp_buf: &mut [u32],
         stamp: &mut u32,
         out: &mut Vec<u32>,
-    ) -> (u64, u32) {
+    ) -> (u64, u32, u32) {
         *stamp = stamp.wrapping_add(1);
         if *stamp == 0 {
             stamp_buf.fill(0);
@@ -64,18 +85,20 @@ impl GreedyAncestorPacker {
         let cur = *stamp;
         out.clear();
         if included[root as usize] {
-            return (0, 0);
+            return (0, 0, 0);
         }
         stamp_buf[root as usize] = cur;
         out.push(root);
         let mut cursor = 0usize;
         let mut total_fee = 0u64;
+        let mut total_vsize = 0u32;
         let mut total_weight = 0u32;
 
         while cursor < out.len() {
             let u = out[cursor] as usize;
             cursor += 1;
             total_fee = total_fee.saturating_add(snapshot.fees[u]);
+            total_vsize = total_vsize.saturating_add(snapshot.vsizes[u]);
             total_weight = total_weight.saturating_add(snapshot.weights[u]);
             for &p in snapshot.parents(u) {
                 let pu = p as usize;
@@ -85,7 +108,7 @@ impl GreedyAncestorPacker {
                 }
             }
         }
-        (total_fee, total_weight)
+        (total_fee, total_vsize, total_weight)
     }
 
     /// Sort a small ancestor subset in topological order (parents before children)
@@ -182,16 +205,16 @@ impl GreedyAncestorPacker {
     }
 }
 
-/// Deterministic standalone descending order: exact `u128` fee/weight, then
-/// earlier `first_seen`, then lexicographical `txid`.
+/// Deterministic standalone descending order: exact `u128` sigop-adjusted
+/// fee/vsize (matching Bitcoin Core's `GetTxSize()`), then lexicographical
+/// `txid`.
 #[inline]
 fn cmp_standalone_desc(snapshot: &DagSnapshot, a: u32, b: u32) -> Ordering {
     let au = a as usize;
     let bu = b as usize;
-    let lhs = u128::from(snapshot.fees[bu]) * u128::from(snapshot.weights[au]);
-    let rhs = u128::from(snapshot.fees[au]) * u128::from(snapshot.weights[bu]);
+    let lhs = u128::from(snapshot.fees[bu]) * u128::from(snapshot.vsizes[au]);
+    let rhs = u128::from(snapshot.fees[au]) * u128::from(snapshot.vsizes[bu]);
     lhs.cmp(&rhs)
-        .then_with(|| snapshot.first_seen[au].cmp(&snapshot.first_seen[bu]))
         .then_with(|| snapshot.txids[au].cmp(&snapshot.txids[bu]))
 }
 
@@ -238,7 +261,7 @@ impl TemplatePacker for GreedyAncestorPacker {
         let mut standalone: Vec<u32> = Vec::with_capacity(n);
         let mut packaged: Vec<u32> = Vec::new();
         for i in 0..n {
-            if snapshot.weights[i] == 0 {
+            if snapshot.weights[i] == 0 || snapshot.vsizes[i] == 0 {
                 continue;
             }
             if snapshot.is_standalone(i) {
@@ -270,19 +293,23 @@ impl TemplatePacker for GreedyAncestorPacker {
         let mut heap: BinaryHeap<PackageHeapItem> =
             BinaryHeap::with_capacity(packaged.len());
         for &idx in &packaged {
-            let (anc_fee, anc_weight) = Self::collect_unincluded_ancestors(
-                snapshot,
-                idx,
-                &included,
-                &mut stamp_buf,
-                &mut stamp,
-                &mut scratch_anc,
-            );
-            if anc_weight > 0 {
+            let (anc_fee, anc_vsize, anc_weight) =
+                Self::collect_unincluded_ancestors(
+                    snapshot,
+                    idx,
+                    &included,
+                    &mut stamp_buf,
+                    &mut stamp,
+                    &mut scratch_anc,
+                );
+            if anc_weight > 0 && anc_vsize > 0 {
                 heap.push(PackageHeapItem {
                     anc_fee,
+                    anc_vsize,
                     anc_weight,
-                    first_seen: snapshot.first_seen[idx as usize],
+                    txid_prefix: txid_sort_prefix(
+                        &snapshot.txids[idx as usize],
+                    ),
                     idx,
                     gen: 0,
                 });
@@ -380,14 +407,15 @@ impl TemplatePacker for GreedyAncestorPacker {
                     (Some(s_idx), Some(p_item)) => {
                         let su = s_idx as usize;
                         let p_lhs = u128::from(p_item.anc_fee)
-                            * u128::from(snapshot.weights[su]);
+                            * u128::from(snapshot.vsizes[su]);
                         let s_rhs = u128::from(snapshot.fees[su])
-                            * u128::from(p_item.anc_weight);
+                            * u128::from(p_item.anc_vsize);
                         match p_lhs.cmp(&s_rhs) {
                             Ordering::Greater => true,
                             Ordering::Less => false,
                             Ordering::Equal => {
-                                p_item.first_seen < snapshot.first_seen[su]
+                                snapshot.txids[p_item.idx as usize]
+                                    < snapshot.txids[su]
                             }
                         }
                     }
@@ -447,7 +475,7 @@ impl TemplatePacker for GreedyAncestorPacker {
                         continue;
                     }
 
-                    let (anc_fee, anc_weight) =
+                    let (anc_fee, anc_vsize, anc_weight) =
                         Self::collect_unincluded_ancestors(
                             snapshot,
                             p_item.idx,
@@ -457,6 +485,7 @@ impl TemplatePacker for GreedyAncestorPacker {
                             &mut scratch_anc,
                         );
                     if anc_weight == 0
+                        || anc_vsize == 0
                         || total_weight.saturating_add(anc_weight)
                             > opts.block_weight_budget
                     {
@@ -477,13 +506,7 @@ impl TemplatePacker for GreedyAncestorPacker {
 
                     let remaining_before =
                         opts.block_weight_budget.saturating_sub(total_weight);
-                    let mut pkg_vbytes = 0u32;
-                    for &u in &scratch_topo {
-                        let uu = u as usize;
-                        pkg_vbytes =
-                            pkg_vbytes.saturating_add(snapshot.vsizes[uu]);
-                    }
-                    let eff_rate = (anc_fee, pkg_vbytes.max(1));
+                    let eff_rate = (anc_fee, anc_vsize.max(1));
                     for &u in &scratch_topo {
                         let uu = u as usize;
                         included[uu] = true;
@@ -496,10 +519,10 @@ impl TemplatePacker for GreedyAncestorPacker {
                         total_fees =
                             total_fees.saturating_add(snapshot.fees[uu]);
                     }
-                    if !had_tail_skip && pkg_vbytes > 0 {
+                    if !had_tail_skip && anc_vsize > 0 {
                         marginal_any_rate = Some(eff_rate);
                     }
-                    if pkg_vbytes > 0
+                    if anc_vsize > 0
                         && (remaining_before >= tail_guard_wu
                             || body_effective_rate.is_none())
                     {
@@ -519,7 +542,7 @@ impl TemplatePacker for GreedyAncestorPacker {
                     for &desc in &scratch_desc {
                         let du = desc as usize;
                         pkg_gen[du] = pkg_gen[du].wrapping_add(1);
-                        let (d_fee, d_weight) =
+                        let (d_fee, d_vsize, d_weight) =
                             Self::collect_unincluded_ancestors(
                                 snapshot,
                                 desc,
@@ -528,11 +551,14 @@ impl TemplatePacker for GreedyAncestorPacker {
                                 &mut stamp,
                                 &mut scratch_anc,
                             );
-                        if d_weight > 0 {
+                        if d_weight > 0 && d_vsize > 0 {
                             heap.push(PackageHeapItem {
                                 anc_fee: d_fee,
+                                anc_vsize: d_vsize,
                                 anc_weight: d_weight,
-                                first_seen: snapshot.first_seen[du],
+                                txid_prefix: txid_sort_prefix(
+                                    &snapshot.txids[du],
+                                ),
                                 idx: desc,
                                 gen: pkg_gen[du],
                             });

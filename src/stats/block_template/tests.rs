@@ -1440,8 +1440,23 @@ fn counterexample_1b_segwit_subvbyte_rounding_sandwich_sets_exact_span() {
         4_000,
         (None, 0),
     );
-    assert!(built.projection.cutoff_contested);
-    assert_eq!(built.projection.contested_through_block, 3);
+    // Ranking by Core's sigop-adjusted vsize eliminates the sub-vbyte weight
+    // rounding sandwich completely: Block 1 packs all ten 10.05 sat/vB txs
+    // cleanly (uncontested, zero rounding exceptions), while Block 2 contests
+    // the twenty 10.00 sat/vB txs (both weight=397 and weight=400) through Block 3.
+    assert!(!built.projection.cutoff_contested);
+    assert_eq!(built.projection.cutoff_fee, 1_005);
+    assert_eq!(built.projection.cutoff_vsize, 100);
+    assert!(built.projection.included_tail_exceptions.is_empty());
+    assert!(built.projection.excluded_tail_exceptions.is_empty());
+    let b2 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 2)
+        .expect("Block 2 present");
+    assert!(b2.cutoff_contested);
+    assert_eq!(b2.contested_through_block, 3);
     assert_client_parity(&snap, &built);
 }
 
@@ -1977,5 +1992,107 @@ fn giant_tx_skip_tail_scrape_and_continuing_contested_floor_stay_clean() {
         b3_2.excluded_exceptions.len() <= 10,
         "Block 3 must NOT demote thousands of Block 5+ floor txs into excluded_exceptions, got {}",
         b3_2.excluded_exceptions.len()
+    );
+}
+
+#[test]
+fn wave3_packer_ranks_by_sigop_adjusted_vsize_and_prefers_body_effective_rate_on_cpfp_tie(
+) {
+    // Part A: Core sigop-adjusted vsize ranking (not raw weight) + txid tie-break.
+    let mut dag = MempoolDag::new();
+    dag.mark_package_graph_seeded();
+    // tx_sigop: weight=400, sigop-adjusted vsize=200, fee=400 -> 2.0 sat/vB (1.0 sat/WU)
+    // tx_clean: weight=404, vsize=101, fee=303 -> 3.0 sat/vB (0.75 sat/WU)
+    // Under Core's GetTxSize() ranking, tx_clean (3 sat/vB) MUST outrank tx_sigop (2 sat/vB).
+    let tx_sigop = mk_id(1);
+    let tx_clean = mk_id(2);
+    dag.upsert(tx_sigop.clone(), 400, 200, 400, 100, Some(vec![]));
+    dag.upsert(tx_clean.clone(), 303, 101, 404, 200, Some(vec![]));
+    let snap = dag.snapshot();
+    // Budget = 450 WU fits only one of them -> must pick tx_clean.
+    let packed = GreedyAncestorPacker.pack(
+        &snap,
+        PackOptions {
+            max_blocks: 1,
+            block_weight_budget: 450,
+        },
+    );
+    assert_eq!(packed.blocks.len(), 1);
+    assert_eq!(packed.blocks[0].tx_indices.len(), 1);
+    assert_eq!(
+        snap.txids[packed.blocks[0].tx_indices[0] as usize].as_ref(),
+        tx_clean
+    );
+
+    // Exact fee/vsize tie breaks by lexicographical txid (not first_seen).
+    let mut tie_dag = MempoolDag::new();
+    tie_dag.mark_package_graph_seeded();
+    let tx_low_id = format!("{:064x}", 1u64);
+    let tx_high_id = format!("{:064x}", 2u64);
+    tie_dag.upsert(tx_high_id.clone(), 500, 100, 400, 50, Some(vec![])); // older first_seen
+    tie_dag.upsert(tx_low_id.clone(), 500, 100, 400, 999, Some(vec![])); // newer first_seen, smaller txid
+    let tie_snap = tie_dag.snapshot();
+    let tie_packed = GreedyAncestorPacker.pack(
+        &tie_snap,
+        PackOptions {
+            max_blocks: 1,
+            block_weight_budget: 450,
+        },
+    );
+    assert_eq!(
+        tie_snap.txids[tie_packed.blocks[0].tx_indices[0] as usize].as_ref(),
+        tx_low_id,
+        "exact fee/vsize tie must break by lexicographical txid"
+    );
+
+    // Part B: CPFP-dominated block boundary prefers body_effective_rate (0.30 sat/vB)
+    // over last standalone tx (1.00 sat/vB) when exception counts tie.
+    let mut cpfp_dag = MempoolDag::new();
+    cpfp_dag.mark_package_graph_seeded();
+    // Budget = 4,000 WU (1,000 vB per block):
+    // Block +1: two 500 vB standalone txs @ 5.0 sat/vB.
+    cpfp_dag.upsert(mk_id(10), 2_500, 500, 2_000, 100, Some(vec![]));
+    cpfp_dag.upsert(mk_id(11), 2_500, 500, 2_000, 101, Some(vec![]));
+    // Block +2: one 200 vB standalone tx @ 1.00 sat/vB, then four 2-tx CPFP packages
+    // (each parent 100 vB @ 0.10 sat/vB + child 100 vB @ 0.50 sat/vB -> package 0.30 sat/vB,
+    // total 800 vB), with zero standalone txs between 0.30 and 1.00.
+    cpfp_dag.upsert(mk_id(12), 200, 200, 800, 102, Some(vec![]));
+    for k in 0..4u32 {
+        let p = mk_id(20 + k * 2);
+        let c = mk_id(21 + k * 2);
+        cpfp_dag.upsert(
+            p.clone(),
+            10,
+            100,
+            400,
+            110 + u64::from(k),
+            Some(vec![]),
+        );
+        cpfp_dag.upsert(c, 50, 100, 400, 120 + u64::from(k), Some(vec![p]));
+    }
+    // Block +3: two 500 vB standalone txs @ 0.15 sat/vB.
+    cpfp_dag.upsert(mk_id(40), 75, 500, 2_000, 200, Some(vec![]));
+    cpfp_dag.upsert(mk_id(41), 75, 500, 2_000, 201, Some(vec![]));
+
+    let cpfp_snap = cpfp_dag.snapshot();
+    let built = build_next_block_projection(
+        &GreedyAncestorPacker,
+        &cpfp_snap,
+        1,
+        1_700_000_000,
+        4_000,
+        (None, 0),
+    );
+    assert_client_parity(&cpfp_snap, &built);
+    let b2 = built
+        .projection
+        .upcoming_blocks
+        .iter()
+        .find(|b| b.block_offset == 2)
+        .expect("Block +2 present");
+    let b2_rate = b2.cutoff_fee as f64 / b2.cutoff_vsize.max(1) as f64;
+    assert!(
+        (b2_rate - 0.30).abs() < 0.01,
+        "CPFP-dominated Block +2 cutoff must report effective floor 0.30 sat/vB, got {b2_rate:.3}"
     );
 }

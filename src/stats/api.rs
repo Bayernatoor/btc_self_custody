@@ -3403,6 +3403,33 @@ pub async fn get_heartbeat_snapshot(
     use axum::response::IntoResponse as _;
 
     let snap = state.heartbeat_store.snapshot_async_swr().await;
+    let etag = format!("W/\"{}:{}\"", snap.stream_epoch, snap.seq);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|inm| {
+            inm.split(',')
+                .any(|tag| tag.trim() == etag || tag.trim() == "*")
+        })
+    {
+        return (
+            axum::http::StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+                (header::VARY, "Accept-Encoding".to_string()),
+                (
+                    header::HeaderName::from_static("x-heartbeat-epoch"),
+                    snap.stream_epoch.clone(),
+                ),
+                (
+                    header::HeaderName::from_static("x-heartbeat-seq"),
+                    snap.seq.to_string(),
+                ),
+            ],
+        )
+            .into_response();
+    }
     let (body, content_encoding) =
         if accepts_encoding(&headers, "br") && !snap.brotli.is_empty() {
             (snap.brotli.clone(), Some("br"))
@@ -3416,6 +3443,7 @@ pub async fn get_heartbeat_snapshot(
             (header::CONTENT_TYPE, "application/json".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
             (header::VARY, "Accept-Encoding".to_string()),
+            (header::ETAG, etag),
             (
                 header::HeaderName::from_static("x-heartbeat-epoch"),
                 snap.stream_epoch.clone(),
@@ -3618,7 +3646,7 @@ pub async fn get_heartbeat_v2_sse(
                                 super::heartbeat_state::StoreEvent::Delta(
                                     delta,
                                 ) => {
-                                    if delta.stream_epoch != expected_epoch {
+                                    if delta.stream_epoch() != expected_epoch {
                                         let (stream_epoch, latest_seq) = state
                                             .heartbeat_store
                                             .current_revision();

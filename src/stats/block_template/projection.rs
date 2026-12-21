@@ -232,7 +232,7 @@ pub fn build_next_block_projection(
             if drag_stamp_buf.is_empty() {
                 drag_stamp_buf.resize(n, 0);
             }
-            let (anc_fee, anc_weight) =
+            let (anc_fee, anc_vsize, _) =
                 GreedyAncestorPacker::collect_unincluded_ancestors(
                     snapshot,
                     i as u32,
@@ -241,9 +241,9 @@ pub fn build_next_block_projection(
                     &mut drag_stamp,
                     &mut drag_scratch_anc,
                 );
-            if anc_weight > 0
-                && u128::from(anc_fee) * u128::from(snapshot.weights[i])
-                    < u128::from(snapshot.fees[i]) * u128::from(anc_weight)
+            if anc_vsize > 0
+                && u128::from(anc_fee) * u128::from(snapshot.vsizes[i])
+                    < u128::from(snapshot.fees[i]) * u128::from(anc_vsize)
             {
                 dragged_final[i] = true;
             }
@@ -310,7 +310,7 @@ pub fn build_next_block_projection(
             if drag_stamp_buf.is_empty() {
                 drag_stamp_buf.resize(n, 0);
             }
-            let (anc_fee, anc_weight) =
+            let (anc_fee, anc_vsize, _) =
                 GreedyAncestorPacker::collect_unincluded_ancestors(
                     snapshot,
                     i as u32,
@@ -319,9 +319,9 @@ pub fn build_next_block_projection(
                     &mut drag_stamp,
                     &mut drag_scratch_anc,
                 );
-            anc_weight > 0
-                && u128::from(anc_fee) * u128::from(snapshot.weights[i])
-                    < u128::from(snapshot.fees[i]) * u128::from(anc_weight)
+            anc_vsize > 0
+                && u128::from(anc_fee) * u128::from(snapshot.vsizes[i])
+                    < u128::from(snapshot.fees[i]) * u128::from(anc_vsize)
         };
         dragged_cache.insert(i as u32, dragged);
         dragged
@@ -396,12 +396,26 @@ pub fn build_next_block_projection(
         }
         exc
     };
+    // Prefer `body_effective_rate` on an exception-count tie ONLY when packages
+    // genuinely packed strictly below the lowest standalone body tx (CPFP-
+    // dominated boundary), never when a standalone tail-fill behind a skipped
+    // giant ties the honest pre-skip cutoff.
+    let cpfp_dominated_b1 = matches!(
+        (block0.body_effective_rate, block0.body_standalone_rate),
+        (Some(ef), Some(st))
+            if ef.1 > 0
+                && st.1 > 0
+                && compare_fee_rate(ef.0, ef.1, st.0, st.1) == Ordering::Less
+    );
     let mut best_cutoff = pre_skip_cutoff;
     let mut best_exc: Option<usize> = None;
-    for cand in [block0.body_standalone_rate, block0.body_effective_rate]
-        .into_iter()
-        .flatten()
-    {
+    for (cand_opt, prefer_lower_on_tie) in [
+        (block0.body_standalone_rate, false),
+        (block0.body_effective_rate, cpfp_dominated_b1),
+    ] {
+        let Some(cand) = cand_opt else {
+            continue;
+        };
         if cand.1 == 0
             || compare_fee_rate(cand.0, cand.1, best_cutoff.0, best_cutoff.1)
                 == Ordering::Equal
@@ -411,7 +425,16 @@ pub fn build_next_block_projection(
         let cur_best = *best_exc
             .get_or_insert_with(|| count_all_exc(best_cutoff.0, best_cutoff.1));
         let cand_exc = count_all_exc(cand.0, cand.1);
-        if cand_exc < cur_best {
+        let better = cand_exc < cur_best
+            || (prefer_lower_on_tie
+                && cand_exc == cur_best
+                && compare_fee_rate(
+                    cand.0,
+                    cand.1,
+                    best_cutoff.0,
+                    best_cutoff.1,
+                ) == Ordering::Less);
+        if better {
             best_cutoff = cand;
             best_exc = Some(cand_exc);
         }
@@ -635,7 +658,7 @@ pub fn build_next_block_projection(
                 if drag_stamp_buf.is_empty() {
                     drag_stamp_buf.resize(n, 0);
                 }
-                let (anc_fee, anc_weight) =
+                let (anc_fee, anc_vsize, _) =
                     GreedyAncestorPacker::collect_unincluded_ancestors(
                         snapshot,
                         i as u32,
@@ -644,9 +667,9 @@ pub fn build_next_block_projection(
                         &mut drag_stamp,
                         &mut drag_scratch_anc,
                     );
-                anc_weight > 0
-                    && u128::from(anc_fee) * u128::from(snapshot.weights[i])
-                        < u128::from(snapshot.fees[i]) * u128::from(anc_weight)
+                anc_vsize > 0
+                    && u128::from(anc_fee) * u128::from(snapshot.vsizes[i])
+                        < u128::from(snapshot.fees[i]) * u128::from(anc_vsize)
             };
             dragged_k_cache.insert(i as u32, dragged);
             dragged
@@ -784,16 +807,24 @@ pub fn build_next_block_projection(
             exc
         };
 
+        let cpfp_dominated_k = matches!(
+            (blk.body_effective_rate, blk.body_standalone_rate),
+            (Some(ef), Some(st))
+                if ef.1 > 0
+                    && st.1 > 0
+                    && compare_fee_rate(ef.0, ef.1, st.0, st.1)
+                        == Ordering::Less
+        );
         let mut best_k = pre_skip_k;
         let mut best_k_exc: Option<usize> = None;
-        for cand in [
-            blk.body_standalone_rate,
-            blk.body_effective_rate,
-            active_floor_cand,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for (cand_opt, prefer_lower_on_tie) in [
+            (blk.body_standalone_rate, false),
+            (blk.body_effective_rate, cpfp_dominated_k),
+            (active_floor_cand, false),
+        ] {
+            let Some(cand) = cand_opt else {
+                continue;
+            };
             if cand.1 == 0
                 || compare_fee_rate(cand.0, cand.1, best_k.0, best_k.1)
                     == Ordering::Equal
@@ -803,7 +834,12 @@ pub fn build_next_block_projection(
             let cur_best = *best_k_exc
                 .get_or_insert_with(|| count_k_exc(best_k.0, best_k.1));
             let cand_exc = count_k_exc(cand.0, cand.1);
-            if cand_exc < cur_best {
+            let better = cand_exc < cur_best
+                || (prefer_lower_on_tie
+                    && cand_exc == cur_best
+                    && compare_fee_rate(cand.0, cand.1, best_k.0, best_k.1)
+                        == Ordering::Less);
+            if better {
                 best_k = cand;
                 best_k_exc = Some(cand_exc);
             }

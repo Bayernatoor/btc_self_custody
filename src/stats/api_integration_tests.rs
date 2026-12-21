@@ -962,6 +962,28 @@ async fn heartbeat_snapshot_returns_200_with_epoch_and_seq_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("gzip")
     );
+    let etag = gz_resp
+        .headers()
+        .get(axum::http::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .expect("snapshot response includes ETag")
+        .to_string();
+
+    // Matching If-None-Match returns 304 Not Modified with empty body
+    let inm_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::IF_NONE_MATCH, etag.as_str())
+        .body(Body::empty())
+        .expect("build conditional request");
+    let inm_resp = app.send(inm_req).await;
+    assert_eq!(inm_resp.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        inm_resp
+            .headers()
+            .get(axum::http::header::ETAG)
+            .and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
 }
 
 #[tokio::test]
