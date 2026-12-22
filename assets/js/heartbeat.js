@@ -4,7 +4,7 @@
 
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
 import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, crispPixelPitchForZoom } from './heartbeat-timeline.js';
-import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY } from './heartbeat-interaction.js';
+import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY, checkAutoFollow } from './heartbeat-interaction.js';
 import { installNextBlockProjection, normalizeBlockMask, activeSpotlightBlockMask } from './heartbeat-projection.js';
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
@@ -130,6 +130,8 @@ window.initHeartbeat = function(canvasId) {
         _histMaxReached: false,
         _histTipHeight: 0,
         _histFetchCooldownUntil: 0,
+        _histPanRightPx: 0,
+        _preserveCameraOnSnapshot: false,
 
         // Rendering
         rafId: null,
@@ -315,9 +317,12 @@ window.initHeartbeat = function(canvasId) {
             }
             // Keep the live head locked cleanly when viewport width changes (mobile
             // orientation change or address-bar resize) instead of drifting across frames.
-            if (Math.abs(r.width - prevW) > 0.5 && s._viewMode !== 'history' && s.autoFollow && !s._reveal && !s._pinnedTxid && s.zoom > 0) {
-                var headFrac = s._liveHeadFrac || HEAD_POSITION_FRAC;
-                s.viewOffset = s.virtualX - (s.width * headFrac) / s.zoom;
+            if (Math.abs(r.width - prevW) > 0.5) {
+                s._histPanRightPx = 0;
+                if (s._viewMode !== 'history' && s.autoFollow && !s._reveal && !s._pinnedTxid && s.zoom > 0) {
+                    var headFrac = s._liveHeadFrac || HEAD_POSITION_FRAC;
+                    s.viewOffset = s.virtualX - (s.width * headFrac) / s.zoom;
+                }
             }
         });
         _hb.resizeObs.observe(/** @type {Element} */ (container));
@@ -2128,6 +2133,7 @@ function promoteLiveToHistoryInPlace(_hb, bounds) {
     _hb._histTipHeight = tipH;
     _hb._histMinReached = bounds.minH <= 0;
     _hb._histMaxReached = tipH > 0 && bounds.maxH >= tipH;
+    _hb._histPanRightPx = 0;
     _hb._viewMode = 'history';
     _hb.autoFollow = false;
     _hb.hoveredPendingBlock = null;
@@ -2455,18 +2461,91 @@ export function appendHistoricalBlocks(_hb, blocks) {
     return filtered.length;
 }
 
-// Called from drawFrame: triggers seamless leftward (live + history) and
-// rightward (history-only) historical block fetches when the viewport nears an edge.
+function findBlockByHeight(tl, height) {
+    if (!Array.isArray(tl) || height == null || height < 0) return null;
+    for (var i = tl.length - 1; i >= 0; i--) {
+        var seg = tl[i];
+        if (seg && seg.type === 'block' && seg.height === height) return seg;
+    }
+    return null;
+}
+
+function findLastConfirmedBlock(tl) {
+    if (!Array.isArray(tl)) return null;
+    for (var i = tl.length - 1; i >= 0; i--) {
+        var seg = tl[i];
+        if (seg && seg.type === 'block') return seg;
+    }
+    return null;
+}
+
+function getKnownLiveTipHeight(_hb) {
+    var best = Math.max(_hb._histTipHeight || 0, _hb.blockHeight || 0);
+    if (_hb._liveBackup && Array.isArray(_hb._liveBackup.timeline)) {
+        var bLast = findLastConfirmedBlock(_hb._liveBackup.timeline);
+        if (bLast && typeof bLast.height === 'number' && bLast.height > best) {
+            best = bLast.height;
+        }
+    }
+    return best;
+}
+
+// Called from drawFrame: triggers seamless leftward (live + history),
+// rightward (history-only) historical block fetches, and seamless right-edge
+// History -> LIVE return once the viewer pans back across the live tip.
 export function maybeFetchMoreBlocks(_hb, viewLeft, viewRight) {
-    if (!_hb || _hb._reveal || typeof fetch !== 'function') return;
+    if (!_hb || _hb._reveal) return;
     if (!_hb.timeline || _hb.timeline.length === 0) return;
     if (!isFinite(viewLeft) || !isFinite(viewRight)) return;
+
+    var bounds = getTimelineBlockBounds(_hb.timeline);
+
+    // Seamless History -> LIVE right-edge return (runs before fetch/cooldown
+    // checks because returning to a parked live backup requires zero network).
+    if (_hb._viewMode === 'history') {
+        // Keep _histTipHeight synced with newer live SSE blocks so 2+ blocks
+        // arriving while browsing history never deadlock right-edge fetching.
+        var liveTip = getKnownLiveTipHeight(_hb);
+        if (liveTip > (_hb._histTipHeight || 0)) {
+            _hb._histTipHeight = liveTip;
+            if (bounds.maxIdx >= 0 && bounds.maxH < liveTip) {
+                _hb._histMaxReached = false;
+            }
+        }
+
+        var viewSpan = Math.max(1, viewRight - viewLeft);
+        var hasBackup = !!(_hb._liveBackup && Array.isArray(_hb._liveBackup.timeline) && _hb._liveBackup.timeline.length > 0);
+        var atLiveTip = _hb._histMaxReached || (liveTip > 0 && bounds.maxIdx >= 0 && bounds.maxH >= liveTip);
+        var canAnchorInBackup = !!(hasBackup && bounds.maxIdx >= 0 && findBlockByHeight(_hb._liveBackup.timeline, bounds.maxH));
+        if (atLiveTip
+            && (_hb._histPanRightPx || 0) >= 24
+            && !_hb._histFetchRight
+            && bounds.maxIdx >= 0
+            && (liveTip === 0 || bounds.maxH >= liveTip - 1 || canAnchorInBackup)
+            && hasBackup
+            && typeof window.hbV2ExitHistoryMode === 'function') {
+            var tipBlk = _hb.timeline[bounds.maxIdx];
+            var tipEdge = tipBlk.x_end !== null ? tipBlk.x_end : _hb.virtualX;
+            // Require >= 15% of the viewport (and >= 30 virtual px) open to the
+            // right of the tip block so peeking near the edge never bounces early.
+            if (viewRight >= tipEdge + Math.max(30, viewSpan * 0.15)) {
+                var tipScreenX = (tipEdge - viewLeft) * _hb.zoom;
+                window.hbV2ExitHistoryMode({
+                    preserveCamera: true,
+                    histAnchorHeight: bounds.maxH,
+                    histAnchorScreenX: tipScreenX
+                });
+                return;
+            }
+        }
+    }
+
+    if (typeof fetch !== 'function') return;
 
     var nowMs = Date.now();
     if (nowMs < (_hb._histFetchCooldownUntil || 0)) return;
 
     var margin = Math.max(800, (viewRight - viewLeft) * 0.75);
-    var bounds = getTimelineBlockBounds(_hb.timeline);
 
     // Left trigger (both 'live' and 'history' modes)
     if (!_hb._histFetchLeft
@@ -2685,6 +2764,7 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
     } else {
         _hb.viewOffset = 0;
     }
+    _hb._histPanRightPx = 0;
 
     if (typeof window.__hbHistoryModeChange === 'function') {
         window.__hbHistoryModeChange(JSON.stringify(_hb._historyMeta));
@@ -2693,12 +2773,24 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
     return true;
 };
 
-window.hbV2ExitHistoryMode = function() {
+window.hbV2ExitHistoryMode = function(opts) {
     var _hb = getState();
     if (!_hb || _hb._viewMode !== 'history') return false;
+    var preserveCamera = !!(opts && typeof opts === 'object' && opts.preserveCamera);
+    var prevOffset = _hb.viewOffset;
+    var prevZoom = _hb.zoom;
+    var prevOffsetY = _hb.viewOffsetY || 0;
+    var prevPixelGridPitch = _hb._pixelGridPitch || 0;
+    var prevHistTimeline = preserveCamera ? _hb.timeline : null;
+    var anchorHeight = (opts && typeof opts.histAnchorHeight === 'number') ? opts.histAnchorHeight : -1;
+    var anchorScreenX = (opts && typeof opts.histAnchorScreenX === 'number' && isFinite(opts.histAnchorScreenX))
+        ? opts.histAnchorScreenX : null;
+
     stopZoomAnim();
     stopZoomHold();
-    stopMomentum();
+    if (!preserveCamera) {
+        stopMomentum();
+    }
 
     _hb._fetchGen = (_hb._fetchGen || 0) + 1;
     _hb._histFetchLeft = false;
@@ -2707,6 +2799,7 @@ window.hbV2ExitHistoryMode = function() {
     _hb._histMaxReached = false;
     _hb._histTipHeight = 0;
     _hb._histFetchCooldownUntil = 0;
+    _hb._histPanRightPx = 0;
 
     var backup = _hb._liveBackup;
     _hb._liveBackup = null;
@@ -2715,62 +2808,138 @@ window.hbV2ExitHistoryMode = function() {
     if (backup) {
         _hb.timeline = backup.timeline;
         _hb.virtualX = backup.virtualX;
-        _hb.zoom = backup.zoom || 1.6;
-        _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        if (preserveCamera && prevZoom > 0) {
+            _hb.zoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, prevZoom));
+            _hb._pixelGridPitch = prevPixelGridPitch > 0 ? prevPixelGridPitch : crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        } else {
+            _hb.zoom = backup.zoom || 1.6;
+            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        }
     }
-    _hb.autoFollow = true;
+    _hb.autoFollow = !preserveCamera;
     _hb.paused = false;
-    _hb.viewOffsetY = 0;
+    _hb.viewOffsetY = preserveCamera ? prevOffsetY : 0;
+    if (preserveCamera) clampViewOffsetY(_hb);
     _hb.hoveredBlock = null;
     _hb._focusedBlock = null;
     _hb.hoveredPendingBlock = null;
     _hb.hoveredBlip = null;
     _hb.hoveredFlatline = null;
 
-    // Advance virtualX across the time spent browsing history (and ensure enough
-    // horizontal room for all buffered live arrivals) before spreading them by
-    // real first_seen timestamp, preventing a narrow skyscraper tower on Return to LIVE.
-    var queuedDuringHistory = (_hb._pendingAdds ? _hb._pendingAdds.size : 0)
-        + (_hb._txBatchQueue ? _hb._txBatchQueue.size : 0)
-        + (_hb._hiddenTxMap ? _hb._hiddenTxMap.size : 0);
-    var nowExitSec = Date.now() / 1000;
-    var enteredAt = (backup && backup.enteredAt > 0) ? backup.enteredAt : nowExitSec;
-    var actualAway = Math.max(0, nowExitSec - enteredAt);
-    if (queuedDuringHistory > 0) {
-        var gapStartExit = _hb.virtualX;
-        var winStartExit = enteredAt;
-        if (_hb.lastBlockTime > 0 && _hb.lastBlockTime > winStartExit && _hb.lastBlockTime < nowExitSec) {
-            winStartExit = _hb.lastBlockTime;
-            actualAway = Math.max(0, nowExitSec - winStartExit);
+    var willMirrorResync = !!(backup && backup.needsMirrorResync && typeof window.__hbResyncCanvasFromMirror === 'function');
+
+    // Only advance virtualX and drain buffered arrivals onto `backup.timeline`
+    // when NOT running a full mirror resync (mirror resync replaces liveSeg
+    // cleanly; pre-inflating virtualX beforehand would leave stale void until
+    // staged rAF completion).
+    if (!willMirrorResync) {
+        var queuedDuringHistory = (_hb._pendingAdds ? _hb._pendingAdds.size : 0)
+            + (_hb._txBatchQueue ? _hb._txBatchQueue.size : 0)
+            + (_hb._hiddenTxMap ? _hb._hiddenTxMap.size : 0);
+        var nowExitSec = Date.now() / 1000;
+        var enteredAt = (backup && backup.enteredAt > 0) ? backup.enteredAt : nowExitSec;
+        var actualAway = Math.max(0, nowExitSec - enteredAt);
+        if (queuedDuringHistory > 0) {
+            var gapStartExit = _hb.virtualX;
+            var winStartExit = enteredAt;
+            if (_hb.lastBlockTime > 0 && _hb.lastBlockTime > winStartExit && _hb.lastBlockTime < nowExitSec) {
+                winStartExit = _hb.lastBlockTime;
+                actualAway = Math.max(0, nowExitSec - winStartExit);
+            }
+            // Size the recovery span proportionally to the queued arrivals at the same
+            // ~65 px/col (2.4 px/s) density used by snapshot and live streaming.
+            var volSpanPx = Math.max(15, Math.ceil(queuedDuringHistory / 12) * 5);
+            var timeCapPx = Math.min(actualAway, 180) * (FLATLINE_PX_PER_SEC * 0.48);
+            var exitSpanPx = Math.min(Math.max(volSpanPx, Math.min(timeCapPx, Math.max(volSpanPx * 1.25, 45))), Math.max(volSpanPx, 1500));
+            if (exitSpanPx > 0) {
+                _hb.virtualX += exitSpanPx;
+            }
+            drainHiddenTxsAcrossGap(gapStartExit, Math.max(gapStartExit, _hb.virtualX - 5), winStartExit, nowExitSec);
+        } else if (actualAway > 1) {
+            // No queued arrivals while browsing history: keep the gap modest so
+            // returning to LIVE does not drop the viewer into a 1,500px empty void.
+            _hb.virtualX += Math.min(actualAway, 10) * (FLATLINE_PX_PER_SEC * 0.20);
         }
-        // Size the recovery span proportionally to the queued arrivals at the same
-        // ~65 px/col (2.4 px/s) density used by snapshot and live streaming.
-        var volSpanPx = Math.max(15, Math.ceil(queuedDuringHistory / 12) * 5);
-        var timeCapPx = Math.min(actualAway, 180) * (FLATLINE_PX_PER_SEC * 0.48);
-        var exitSpanPx = Math.min(Math.max(volSpanPx, Math.min(timeCapPx, Math.max(volSpanPx * 1.25, 45))), Math.max(volSpanPx, 1500));
-        if (exitSpanPx > 0) {
-            _hb.virtualX += exitSpanPx;
-        }
-        drainHiddenTxsAcrossGap(gapStartExit, Math.max(gapStartExit, _hb.virtualX - 5), winStartExit, nowExitSec);
-    } else if (actualAway > 1) {
-        // No queued arrivals while browsing history: keep the gap modest so
-        // returning to LIVE does not drop the viewer into a 1,500px empty void.
-        _hb.virtualX += Math.min(actualAway, 10) * (FLATLINE_PX_PER_SEC * 0.20);
     }
 
-    _hb.viewOffset = _hb.virtualX - ((_hb.width || 800) * HEAD_POSITION_FRAC) / _hb.zoom;
+    // Only force a full WASM->JS mirror resync when a block or reorg arrived
+    // while browsing history. Arm `_preserveCameraOnSnapshot` when preserving
+    // camera so an async staged mainnet resync (>4k txs) cannot teleport
+    // `viewOffset` back to `HEAD_POSITION_FRAC` 100-250ms later.
+    if (willMirrorResync && typeof window.__hbResyncCanvasFromMirror === 'function') {
+        if (preserveCamera) _hb._preserveCameraOnSnapshot = true;
+        window.__hbResyncCanvasFromMirror();
+        if (preserveCamera && prevZoom > 0) {
+            _hb.zoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, prevZoom));
+            _hb._pixelGridPitch = prevPixelGridPitch > 0 ? prevPixelGridPitch : crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            _hb.viewOffsetY = prevOffsetY;
+            clampViewOffsetY(_hb);
+        }
+    }
+
+    var viewW = _hb.width || 800;
+    if (preserveCamera) {
+        var anchorBlk = (anchorHeight >= 0 ? findBlockByHeight(_hb.timeline, anchorHeight) : null)
+            || findLastConfirmedBlock(_hb.timeline);
+        if (anchorBlk && anchorScreenX !== null) {
+            var clampedScreenX = Math.min(viewW * 0.88, anchorScreenX);
+            _hb.viewOffset = anchorBlk.x_end - clampedScreenX / _hb.zoom;
+            // Guard against landing past the live head into empty future void.
+            if (_hb.virtualX < _hb.viewOffset + (viewW * 0.05) / _hb.zoom) {
+                _hb.viewOffset = _hb.virtualX - (viewW * HEAD_POSITION_FRAC) / _hb.zoom;
+            }
+        } else {
+            _hb.viewOffset = _hb.virtualX - (viewW * HEAD_POSITION_FRAC) / _hb.zoom;
+        }
+
+        // At extreme zoom-out, carry already-loaded older History blocks onto the
+        // left edge of the compact live timeline synchronously so the left half
+        // never flashes blank waiting for a round-trip fetch.
+        if (prevHistTimeline && _hb.timeline && _hb.timeline.length > 0 && _hb.viewOffset < _hb.timeline[0].x_start) {
+            var liveBounds = getTimelineBlockBounds(_hb.timeline);
+            if (liveBounds.minIdx >= 0 && liveBounds.minH > 0) {
+                var olderHistBlocks = [];
+                var maxCarryBlocks = Math.max(0, Math.floor((MAX_TIMELINE_SEGS - _hb.timeline.length - 4) / 2));
+                for (var hi = prevHistTimeline.length - 1; hi >= 0 && olderHistBlocks.length < maxCarryBlocks; hi--) {
+                    var hSeg = prevHistTimeline[hi];
+                    if (hSeg && hSeg.type === 'block' && typeof hSeg.height === 'number' && hSeg.height < liveBounds.minH) {
+                        olderHistBlocks.push(hSeg);
+                    }
+                }
+                if (olderHistBlocks.length > 0) {
+                    prependHistoricalBlocks(_hb, olderHistBlocks);
+                }
+            }
+        }
+
+        // Rebase ALL active gesture anchors across the virtual coordinate handoff
+        // (mouse drag, 1-finger pre-lock & locked touch drag, 2-finger pinch-pan,
+        // and Safari macOS trackpad gesture) so continuing any gesture moves
+        // linearly with zero teleport back into History X space.
+        var offsetDelta = _hb.viewOffset - prevOffset;
+        if (typeof _hb.dragStartOffset === 'number' && isFinite(_hb.dragStartOffset)) {
+            _hb.dragStartOffset += offsetDelta;
+        }
+        if (_hb._pinching && _hb._pinchMid && _hb.zoom > 0) {
+            _hb._pinchVx = _hb.viewOffset + _hb._pinchMid.x / _hb.zoom;
+        }
+        if (_hb._gestureActive && typeof _hb._gestureAnchorX === 'number' && _hb.zoom > 0) {
+            _hb._gestureAnchorVx = _hb.viewOffset + _hb._gestureAnchorX / _hb.zoom;
+        }
+        // Only engage autoFollow once no drag/pinch/momentum gesture owns the camera.
+        if (!_hb.isDragging && !_hb._pinching && !_hb._gestureActive && !_hb._momentumId) {
+            checkAutoFollow();
+        }
+    } else {
+        _hb._preserveCameraOnSnapshot = false;
+        _hb.viewOffset = _hb.virtualX - (viewW * HEAD_POSITION_FRAC) / _hb.zoom;
+    }
 
     if (_hb._pinnedTxid) {
         hbV2SetPinnedTx(_hb._pinnedTxid);
     }
     if (typeof window.__hbHistoryModeChange === 'function') {
         window.__hbHistoryModeChange('');
-    }
-    // Only force a full WASM->JS mirror resync when a block or reorg arrived
-    // while browsing history; routine landmark peeks already applied live tx
-    // updates cleanly onto `_liveBackup` and drained `_hiddenTxMap` above.
-    if (backup && backup.needsMirrorResync && typeof window.__hbResyncCanvasFromMirror === 'function') {
-        window.__hbResyncCanvasFromMirror();
     }
     if (_hb._syncControls) _hb._syncControls();
     return true;

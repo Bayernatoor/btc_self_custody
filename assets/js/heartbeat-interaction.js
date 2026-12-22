@@ -50,6 +50,18 @@ export function clampViewOffsetY(_hb) {
     _hb.viewOffsetY = v;
 }
 
+// Record genuine horizontal rightward pan distance (screen px) while in History
+// mode so seamless History -> LIVE return responds ONLY to deliberate rightward
+// panning (never to cursor-anchored zoom, resize, Fit, Center, or Next-block).
+function recordHistoryPanDelta(_hb, screenDeltaRightPx) {
+    if (!_hb || _hb._viewMode !== 'history' || !isFinite(screenDeltaRightPx)) return;
+    if (screenDeltaRightPx > 0) {
+        _hb._histPanRightPx = Math.min(2000, (_hb._histPanRightPx || 0) + screenDeltaRightPx);
+    } else if (screenDeltaRightPx < -2) {
+        _hb._histPanRightPx = 0;
+    }
+}
+
 // Momentum scrolling (dt-normalized so 120Hz matches 60Hz, single rAF loop)
 export function startMomentum(velocity) {
     var _hb = getState();
@@ -73,7 +85,9 @@ export function startMomentum(velocity) {
             : ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
         var dt60 = Math.max(0.25, Math.min(2.5, (nowTs - lastTs) / 16.6667));
         lastTs = nowTs;
-        s.viewOffset -= (/** @type {number} */ (s._momentumVel) * dt60) / s.zoom;
+        var stepPx = /** @type {number} */ (s._momentumVel) * dt60;
+        s.viewOffset -= stepPx / s.zoom;
+        recordHistoryPanDelta(s, -stepPx);
         s._momentumVel = /** @type {number} */ (s._momentumVel) * Math.pow(0.92, dt60); // frame-rate-independent friction
         s._momentumId = requestAnimationFrame(tick);
     }
@@ -159,6 +173,7 @@ function applyZoomAt(_hb, nextZoom, anchorX) {
     _hb.zoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, nextZoom));
     _hb._pixelGridPitch = 0;
     _hb.viewOffset = vx - ax / _hb.zoom;
+    _hb._histPanRightPx = 0;
     clampViewOffsetY(_hb);
     if (_hb._focusedBlock) {
         _hb._focusedBlock = null;
@@ -214,6 +229,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
         var z = t >= 1 ? clamped : Math.exp(startLog + (endLog - startLog) * eased);
         s.zoom = Math.max(s.minZoom, Math.min(s.maxZoom, z));
         s.viewOffset = anchorVx - ax / s.zoom;
+        s._histPanRightPx = 0;
         clampViewOffsetY(s);
         if (s._focusedBlock) {
             s._focusedBlock = null;
@@ -595,7 +611,9 @@ export function setupInputHandlers(canvas) {
 
         var action = computeWheelAction(e);
         if (action.kind === 'pan') {
-            _hb.viewOffset += /** @type {number} */ (action.dx) / _hb.zoom;
+            var wheelPanDx = /** @type {number} */ (action.dx);
+            _hb.viewOffset += wheelPanDx / _hb.zoom;
+            recordHistoryPanDelta(_hb, wheelPanDx);
             _hb.autoFollow = false;
             checkAutoFollow();
         } else {
@@ -634,6 +652,7 @@ export function setupInputHandlers(canvas) {
         _hb.zoom = nextZoom;
         _hb._pixelGridPitch = 0;
         _hb.viewOffset = /** @type {number} */ (_hb._gestureAnchorVx) - /** @type {number} */ (_hb._gestureAnchorX) / nextZoom;
+        _hb._histPanRightPx = 0;
         clampViewOffsetY(_hb);
         if (_hb._focusedBlock) {
             _hb._focusedBlock = null;
@@ -740,8 +759,10 @@ export function setupInputHandlers(canvas) {
         if (_hb.isDragging) {
             var dx = e.clientX - _hb.dragStartX;
             var dy = e.clientY - (_hb.dragStartY || e.clientY);
+            var stepMouseRight = (_hb._lastDragX != null ? _hb._lastDragX : e.clientX) - e.clientX;
             _hb.viewOffset = _hb.dragStartOffset - dx / _hb.zoom;
             _hb.viewOffsetY = (_hb.dragStartOffsetY || 0) + dy;
+            recordHistoryPanDelta(_hb, stepMouseRight);
             clampViewOffsetY(_hb);
             _hb.autoFollow = false;
             // Track velocity for momentum (clamped to prevent flyaway on tiny dt)
@@ -1049,6 +1070,7 @@ export function setupInputHandlers(canvas) {
             var dist = touchDistance(e.touches[0], e.touches[1]);
             if (!(/** @type {number} */ (_hb._pinchStartDist) > 0) || !(dist > 0)) return;
             var mid = touchMidpoint(e.touches[0], e.touches[1], rect);
+            var prevMidX = _hb._pinchMid ? _hb._pinchMid.x : mid.x;
             var scale = dist / /** @type {number} */ (_hb._pinchStartDist);
             var newZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, /** @type {number} */ (_hb._pinchStartZoom) * scale));
             _hb.zoom = newZoom;
@@ -1057,6 +1079,7 @@ export function setupInputHandlers(canvas) {
             // Horizontal: keep the virtual point grabbed at gesture start glued under
             // the CURRENT finger midpoint, so the gesture zooms and pans left/right.
             _hb.viewOffset = /** @type {number} */ (_hb._pinchVx) - mid.x / newZoom;
+            recordHistoryPanDelta(_hb, prevMidX - mid.x);
             // Vertical: accumulate the midpoint's y travel into viewOffsetY. It's a
             // screen-space offset (not zoom-scaled) to match the baseline convention
             // and the mouse-drag path. Clamp so you can reach the tallest stack only.
@@ -1087,7 +1110,9 @@ export function setupInputHandlers(canvas) {
             if (e.cancelable) e.preventDefault(); // horizontal pan — block scroll
             // Pan
             var dx = e.touches[0].clientX - _hb.dragStartX;
+            var stepTouchRight = (_hb._lastDragX != null ? _hb._lastDragX : e.touches[0].clientX) - e.touches[0].clientX;
             _hb.viewOffset = _hb.dragStartOffset - dx / _hb.zoom;
+            recordHistoryPanDelta(_hb, stepTouchRight);
             _hb.autoFollow = false;
             // Track velocity (clamped to prevent flyaway on tiny dt)
             var now = Date.now();
@@ -1265,6 +1290,7 @@ export function handleControlClick(id) {
                     _hb._focusedBlock = null;
                     var mid = (seg.x_start + seg.x_end) / 2;
                     _hb.viewOffset = mid - _hb.width / 2 / _hb.zoom;
+                    _hb._histPanRightPx = 0;
                     break;
                 }
             }
@@ -1281,6 +1307,7 @@ export function handleControlClick(id) {
                     _hb._focusedBlock = null;
                     var nMid = (nSeg.x_start + nSeg.x_end) / 2;
                     _hb.viewOffset = nMid - _hb.width / 2 / _hb.zoom;
+                    _hb._histPanRightPx = 0;
                     break;
                 }
             }
@@ -1333,6 +1360,7 @@ export function handleControlClick(id) {
                     _hb.viewOffset = hSpanMid - (_hb.width * 0.5) / _hb.zoom;
                 }
                 _hb.viewOffsetY = 0;
+                _hb._histPanRightPx = 0;
                 break;
             }
             // Center viewport on the live head and reset vertical pan
@@ -1362,6 +1390,7 @@ export function handleControlClick(id) {
                 _hb._focusedBlock = null;
                 _hb.hoveredPendingBlock = null;
                 _hb.hoveredBlip = null;
+                _hb._histPanRightPx = 0;
                 break;
             }
             // Frame the whole current mempool inside [4%, HEAD_POSITION_FRAC] with no left clip.

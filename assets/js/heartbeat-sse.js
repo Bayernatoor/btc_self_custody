@@ -711,14 +711,20 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         targetVirtualX = snapshotEndX + 0.01;
     }
     var flatlineSpan = targetVirtualX - liveSeg.x_start;
+    var preserveCameraOnResync = !!(_hb._preserveCameraOnSnapshot && isResync);
     if (!deferVirtualX) {
         if (isResync) {
             // Compact away any pre-resync empty void or bloated live flatline.
             _hb.virtualX = targetVirtualX;
             liveSeg._carryEndX = undefined;
-            if (!_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width > 0 && _hb.zoom > 0) {
-                _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
+            if (!preserveCameraOnResync
+                && !_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid
+                && !_hb.isDragging && !_hb._pinching && !_hb._gestureActive && !_hb._momentumId
+                && _hb.width > 0 && _hb.zoom > 0) {
+                var headFracSync = _hb._liveHeadFrac || HEAD_POSITION_FRAC;
+                _hb.viewOffset = _hb.virtualX - (_hb.width * headFracSync) / _hb.zoom;
             }
+            if (preserveCameraOnResync) _hb._preserveCameraOnSnapshot = false;
         } else if (targetVirtualX > _hb.virtualX) {
             _hb.virtualX = targetVirtualX;
         }
@@ -972,8 +978,14 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             }
             if (deferVirtualX && curSeg.x_end === null) {
                 _hb.virtualX = Math.max(finalTargetVirtualX, stageMaxGx + 0.01);
-                if (!_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width > 0 && _hb.zoom > 0) {
-                    _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
+                var skipCamSnap = preserveCameraOnResync || !!_hb._preserveCameraOnSnapshot;
+                if (skipCamSnap) _hb._preserveCameraOnSnapshot = false;
+                if (!skipCamSnap
+                    && !_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid
+                    && !_hb.isDragging && !_hb._pinching && !_hb._gestureActive && !_hb._momentumId
+                    && _hb.width > 0 && _hb.zoom > 0) {
+                    var headFracAsync = _hb._liveHeadFrac || HEAD_POSITION_FRAC;
+                    _hb.viewOffset = _hb.virtualX - (_hb.width * headFracAsync) / _hb.zoom;
                 }
             }
         }

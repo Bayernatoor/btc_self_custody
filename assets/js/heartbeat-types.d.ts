@@ -448,6 +448,8 @@ interface HeartbeatState {
     _histMaxReached: boolean;
     _histTipHeight: number;
     _histFetchCooldownUntil: number;
+    _histPanRightPx?: number;
+    _preserveCameraOnSnapshot?: boolean;
 
     // Rendering & animation handles
     rafId: number | null;
@@ -647,7 +649,7 @@ interface Window {
     hbV2FocusPendingSlot?: (hash: string) => boolean;
     hbV2IsPendingSlotOffscreen?: (hash: string) => boolean;
     hbV2EnterHistoryMode?: (json: string) => void;
-    hbV2ExitHistoryMode?: () => void;
+    hbV2ExitHistoryMode?: (opts?: { preserveCamera?: boolean; histAnchorHeight?: number; histAnchorScreenX?: number }) => boolean | void;
     __hbSelectTx?: (txid: string, meta?: any) => void;
     __hbClearPinnedTx?: () => void;
     __hbHistoryModeChange?: (payload: any) => void;

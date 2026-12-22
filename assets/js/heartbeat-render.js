@@ -248,7 +248,7 @@ export function drawFrame(frameTime) {
         // Sequencer owns the camera this frame.
     } else if (_hb._intro && runIntro(_hb, dt, now, w)) {
         // First-load intro owns the camera this frame.
-    } else if (_hb.autoFollow && !_hb.isDragging) {
+    } else if (_hb.autoFollow && !_hb.isDragging && !_hb._pinching && !_hb._gestureActive && !_hb._momentumId) {
         var activeHeadFrac = _hb._liveHeadFrac || HEAD_POSITION_FRAC;
         var targetOffset = _hb.virtualX - (w * activeHeadFrac) / _hb.zoom;
         var offDiff = targetOffset - _hb.viewOffset;
@@ -312,6 +312,16 @@ export function drawFrame(frameTime) {
     // ── Bidirectional lazy-loading of historical blocks ─────
     if (window._hbMaybeFetchMoreBlocks) {
         window._hbMaybeFetchMoreBlocks(_hb, viewLeft, viewRight);
+        // Re-sync local frame variables if History -> LIVE auto-return swapped
+        // timelines and camera coordinates synchronously during this frame.
+        if ((_hb._viewMode === 'history') !== isHistory || _hb.viewOffset !== viewLeft) {
+            isHistory = _hb._viewMode === 'history';
+            viewLeft = _hb.viewOffset;
+            viewRight = _hb.viewOffset + w / _hb.zoom;
+            baseline = (h < 350 ? h * 0.78 : h * 0.55) + (_hb.viewOffsetY || 0);
+            liveSeg = (!isHistory && _hb.timeline.length > 0) ? _hb.timeline[_hb.timeline.length - 1] : null;
+            elapsed = _hb.lastBlockTime > 0 ? Math.max(0, now - _hb.lastBlockTime) : 0;
+        }
     }
 
     // ── Draw timeline segments ─────────────────────────────

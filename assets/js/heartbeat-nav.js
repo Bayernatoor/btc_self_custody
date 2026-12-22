@@ -641,6 +641,7 @@ export function hbV2FocusBlockHeight(height) {
     var mid = (target.x_start + target.x_end) / 2;
     _hb.viewOffset = mid - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;
+    _hb._histPanRightPx = 0;
     _hb.hoveredBlock = target;
     _hb._focusedBlock = target;
     return true;

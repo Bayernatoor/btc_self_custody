@@ -7257,6 +7257,270 @@ runScenario('54. Lineage Pass 1 clarity, Pass 2 Focus Chain lift, cluster framin
     }
 });
 
+runScenario('55. Seamless History -> LIVE right-edge auto-return (zero-jump anchor, drag continuity, no-bounce guards)', () => {
+    const t0 = Math.floor(Date.now() / 1000);
+    const mkBlk = (h, ts) => ({
+        height: h,
+        hash: txid(h),
+        timestamp: ts,
+        observed_at: ts,
+        tx_count: 1500,
+        total_fees: 5000000,
+        size: 1500000,
+        weight: 3900000,
+        miner: 'Foundry USA',
+        inter_block_seconds: 600,
+    });
+
+    // Helper: build a clean live timeline ending at block `tipH` + open live flatline
+    function setupLiveAt(tipH, liveZoom = 1.6) {
+        const s = resetState({ zoom: liveZoom, width: 1000, height: 500, viewOffset: 0, virtualX: 0, blockHeight: tipH });
+        const tl = [];
+        let x = 1000;
+        for (let h = tipH - 5; h <= tipH; h++) {
+            const f = timeline.createFlatlineSegment(x, x + 80);
+            f._compressed = true;
+            tl.push(f);
+            x = f.x_end;
+            const b = timeline.createBlockSegment(mkBlk(h, t0 - (tipH - h) * 600), x);
+            tl.push(b);
+            x = b.x_end;
+        }
+        const liveFlat = timeline.createFlatlineSegment(x, null);
+        tl.push(liveFlat);
+        s.timeline = tl;
+        s.virtualX = x + 320;
+        s.viewOffset = s.virtualX - (s.width * 0.78) / s.zoom;
+        s.autoFollow = true;
+        return s;
+    }
+
+    // 53a: Landmark jump near tip (_histMaxReached=true immediately) must NOT bounce on idle, center-zoom, or Fit
+    {
+        const s = setupLiveAt(981107, 1.6);
+        const histBlocks = [];
+        for (let h = 981100; h <= 981107; h++) histBlocks.push(mkBlk(h, t0 - (981107 - h) * 600));
+        let lastHistoryEvent = null;
+        window.__hbHistoryModeChange = (v) => { lastHistoryEvent = v; };
+
+        window.hbV2EnterHistoryMode(JSON.stringify({
+            target_height: 981106,
+            tip_height: 981107,
+            blocks: histBlocks,
+        }));
+        assert(s._viewMode === 'history' && s._histMaxReached === true, '53a: should enter history at tip');
+
+        // Frame 1 right after entry (even if tip is near right edge): must stay in history
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'history', '53a: initial frame after landmark entry must not bounce to live');
+
+        // Zooming out centered on viewport moves viewRight past tipEdge, but viewCenter is unchanged -> must stay in history!
+        const centerBefore = s.viewOffset + (s.width * 0.5) / s.zoom;
+        s.zoom = 0.25;
+        s.viewOffset = centerBefore - (s.width * 0.5) / s.zoom;
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'history', '53a: zooming out in place must not trigger History -> LIVE return');
+
+        // Fit in history mode resets rightward intent -> must stay in history
+        window.handleControlClick('fit');
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'history', '53a: Fit in history mode must not trigger History -> LIVE return');
+        window.__hbHistoryModeChange = undefined;
+    }
+
+    // 53b + 53c: Panning right across the live tip seamlessly restores LIVE with 0.0px jump, preserved zoom, and continuous mid-drag anchor
+    {
+        const s = setupLiveAt(981107, 1.6);
+        const histBlocks = [];
+        for (let h = 981090; h <= 981107; h++) histBlocks.push(mkBlk(h, t0 - (981107 - h) * 600));
+        let exitedBanner = false;
+        window.__hbHistoryModeChange = (v) => { if (v === '') exitedBanner = true; };
+
+        window.hbV2EnterHistoryMode(JSON.stringify({
+            target_height: 981095,
+            tip_height: 981107,
+            blocks: histBlocks,
+        }));
+        // User zooms to 0.9x while browsing history (different from backup.zoom = 1.6x)
+        s.zoom = 0.9;
+        const tipSeg = s.timeline[s.timeline.length - 1];
+        assert(tipSeg.type === 'block' && tipSeg.height === 981107, '53b: expected tip block 981107 at right end');
+
+        // Simulate active mouse drag rightward until tip block sits at 78% of screen width (22% open space to its right)
+        const targetScreenX = s.width * 0.78;
+        const dragViewOffset = tipSeg.x_end - targetScreenX / s.zoom;
+        s.isDragging = true;
+        s.dragStartX = 500;
+        s.dragStartOffset = dragViewOffset + 200 / s.zoom; // pretend we dragged 200px left (panning timeline right)
+        s.viewOffset = dragViewOffset;
+        s._histPanRightPx = 120; // genuine rightward pan recorded by interaction handler
+        const oldDragStartOffset = s.dragStartOffset;
+
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+
+        assert(s._viewMode === 'live', '53b: panning right across tip must auto-return to LIVE');
+        assert(exitedBanner === true, '53b: __hbHistoryModeChange("") must fire to dismiss History banner');
+        assert(Math.abs(s.zoom - 0.9) < 1e-6, `53b: zoom must stay preserved at 0.9x (not snap to backup 1.6x), got ${s.zoom}`);
+
+        // Tip block #981107 must sit at the EXACT same screen pixel (0.0px jump!)
+        const liveTipBlk = s.timeline.find(seg => seg.type === 'block' && seg.height === 981107);
+        assert(liveTipBlk, '53b: live timeline must contain tip block 981107');
+        const newScreenX = (liveTipBlk.x_end - s.viewOffset) * s.zoom;
+        assert(Math.abs(newScreenX - targetScreenX) < 0.01,
+            `53b: expected 0.0px visual jump (tip at ${targetScreenX}px), got ${newScreenX}px`);
+
+        // 53c: Continuing the active drag by 10px moves linearly with ZERO teleport!
+        assert(s.isDragging === true, '53c: seamless return must not drop active drag');
+        assert(s.autoFollow === false, '53c: active drag must not engage autoFollow mid-gesture');
+        const nextMouseDx = 210; // was 200px, moved 10px further
+        const expectedNextOffset = s.viewOffset - 10 / s.zoom;
+        const computedNextOffset = s.dragStartOffset - nextMouseDx / s.zoom;
+        assert(Math.abs(computedNextOffset - expectedNextOffset) < 0.01,
+            `53c: mid-drag coordinate continuity broken (expected ${expectedNextOffset}, got ${computedNextOffset}, oldStart=${oldDragStartOffset}, newStart=${s.dragStartOffset})`);
+        s.isDragging = false;
+        window.__hbHistoryModeChange = undefined;
+    }
+
+    // 53d: Real async staged resync (>4,000 txs) with needsMirrorResync=true must NOT teleport viewOffset after rAF chunks finish
+    {
+        const s = setupLiveAt(981107, 1.6);
+        const histBlocks = [];
+        for (let h = 981095; h <= 981107; h++) histBlocks.push(mkBlk(h, t0 - (981107 - h) * 600));
+        window.hbV2EnterHistoryMode(JSON.stringify({
+            target_height: 981098,
+            tip_height: 981107,
+            blocks: histBlocks,
+        }));
+        s._liveBackup.needsMirrorResync = true;
+        s.zoom = 0.75;
+
+        // Build a real 4,100-tx snapshot payload that triggers `stageResync` + `deferVirtualX` across rAF chunks
+        const bigTxs = [];
+        for (let i = 0; i < 4100; i++) {
+            bigTxs.push({ txid: txid(900000 + i), fee: 400 + (i % 50), vsize: 140, value: 10000, first_seen: t0 - 30, flags: 0 });
+        }
+        let resyncCalled = false;
+        window.__hbResyncCanvasFromMirror = () => {
+            resyncCalled = true;
+            sse.hbV2InstallSnapshot(JSON.stringify({
+                stream_epoch: 'e53d00000001',
+                seq: 10,
+                coverage: { status: 'complete' },
+                recent_blocks: [mkBlk(981106, t0 - 1200), mkBlk(981107, t0 - 600), mkBlk(981108, t0)],
+                pending_blocks: [],
+                txs: bigTxs,
+            }), true);
+        };
+
+        const tipSeg = s.timeline[s.timeline.length - 1];
+        const targetScreenX = s.width * 0.75;
+        s.viewOffset = tipSeg.x_end - targetScreenX / s.zoom;
+        s._histPanRightPx = 80;
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+
+        assert(resyncCalled === true, '53d: needsMirrorResync must invoke __hbResyncCanvasFromMirror');
+        assert(s._viewMode === 'live', '53d: must transition cleanly to live');
+        assert(Math.abs(s.zoom - 0.75) < 1e-6, `53d: must preserve 0.75x zoom after mirror resync, got ${s.zoom}`);
+        const offsetBeforeStageFinish = s.viewOffset;
+        // Drain all async rAF staging chunks so finishSnapshot(true) runs
+        drainRafs(200);
+        assert(Math.abs(s.viewOffset - offsetBeforeStageFinish) < 0.01,
+            `53d: async finishSnapshot(true) must NOT teleport viewOffset (before=${offsetBeforeStageFinish}, after=${s.viewOffset})`);
+        window.__hbResyncCanvasFromMirror = undefined;
+    }
+
+    // 53e: 2-finger pinch (_pinchVx) + Safari trackpad gesture (_gestureAnchorVx) rebase with zero teleport & no autoFollow fight
+    {
+        const s = setupLiveAt(981107, 1.6);
+        const histBlocks = [];
+        for (let h = 981100; h <= 981107; h++) histBlocks.push(mkBlk(h, t0 - (981107 - h) * 600));
+        window.hbV2EnterHistoryMode(JSON.stringify({ target_height: 981102, tip_height: 981107, blocks: histBlocks }));
+        s.zoom = 1.1;
+        const tipSeg = s.timeline[s.timeline.length - 1];
+        const targetScreenX = s.width * 0.72;
+        s.viewOffset = tipSeg.x_end - targetScreenX / s.zoom;
+        s._pinching = true;
+        s._pinchMid = { x: 400, y: 200 };
+        s._pinchVx = s.viewOffset + 400 / s.zoom;
+        s._gestureActive = true;
+        s._gestureAnchorX = 300;
+        s._gestureAnchorVx = s.viewOffset + 300 / s.zoom;
+        s._histPanRightPx = 90;
+
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'live', '53e: pinch-pan past tip must exit to live');
+        assert(s.autoFollow === false, '53e: active pinch must not engage autoFollow mid-gesture');
+        // Next pinch move at same mid/zoom must yield exact same viewOffset (0px jump)
+        const recomputedPinchOffset = s._pinchVx - s._pinchMid.x / s.zoom;
+        assert(Math.abs(recomputedPinchOffset - s.viewOffset) < 0.01,
+            `53e: _pinchVx must be rebased to live coords (${recomputedPinchOffset} vs ${s.viewOffset})`);
+        const recomputedGestureOffset = s._gestureAnchorVx - s._gestureAnchorX / s.zoom;
+        assert(Math.abs(recomputedGestureOffset - s.viewOffset) < 0.01,
+            `53e: _gestureAnchorVx must be rebased to live coords (${recomputedGestureOffset} vs ${s.viewOffset})`);
+        s._pinching = false;
+        s._gestureActive = false;
+    }
+
+    // 53f: 2+ new blocks arriving in History Mode must unstick _histMaxReached (no permanent deadlock) & allow seamless anchor
+    {
+        const s = setupLiveAt(981107, 1.6);
+        const histBlocks = [];
+        for (let h = 981100; h <= 981107; h++) histBlocks.push(mkBlk(h, t0 - (981107 - h) * 600));
+        window.hbV2EnterHistoryMode(JSON.stringify({ target_height: 981105, tip_height: 981107, blocks: histBlocks }));
+        assert(s._histMaxReached === true, '53f: initially at tip 981107');
+
+        // Simulate 2 new blocks arriving via live SSE while user browses History Mode
+        s.blockHeight = 981109;
+        // Without fetch returning new blocks yet, liveTip > _histTipHeight must sync _histTipHeight & clear _histMaxReached
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._histTipHeight === 981109 && s._histMaxReached === false,
+            `53f: 2 new SSE blocks must raise _histTipHeight to 981109 and clear _histMaxReached (got tip=${s._histTipHeight}, maxReached=${s._histMaxReached})`);
+
+        // Even if the historical API lags behind live SSE and finishes with 0 blocks
+        // (setting _histFetchRight=false, _histMaxReached=true at 981107),
+        // 981107 is still inside _liveBackup.timeline so rightward pan seamlessly anchors on 981107 without deadlocking!
+        s._histFetchRight = false;
+        s._histMaxReached = true;
+        const tipSeg = s.timeline[s.timeline.length - 1];
+        s.viewOffset = tipSeg.x_end - (s.width * 0.75) / s.zoom;
+        s._histPanRightPx = 60;
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'live', '53f: lagging historical API must still allow seamless anchor return via _liveBackup');
+    }
+
+    // 53g: False-positive guard — Next/ArrowRight, cursor-anchored left zoom, FocusBlockHeight, & zero _histPanRightPx never bounce
+    {
+        const s = setupLiveAt(981107, 1.6);
+        const histBlocks = [];
+        for (let h = 981100; h <= 981107; h++) histBlocks.push(mkBlk(h, t0 - (981107 - h) * 600));
+        window.hbV2EnterHistoryMode(JSON.stringify({ target_height: 981106, tip_height: 981107, blocks: histBlocks }));
+        // Focus directly on tip block 981107 (puts 50% open space to its right)
+        window.hbV2FocusBlockHeight(981107);
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'history', '53g: hbV2FocusBlockHeight(tip) must not falsely bounce to LIVE');
+        // Next button onto tip block must reset _histPanRightPx and stay in history
+        s._histPanRightPx = 100;
+        window.hbV2FocusBlockHeight(981105);
+        window.handleControlClick('next');
+        assert(s._histPanRightPx === 0, '53g: Next block button must reset _histPanRightPx');
+        window._hbMaybeFetchMoreBlocks(s, s.viewOffset, s.viewOffset + s.width / s.zoom);
+        assert(s._viewMode === 'history', '53g: Next block button must not falsely bounce to LIVE');
+    }
+
+    // 53h: Explicit Return to LIVE button (no opts) keeps classic snap to backup.zoom & autoFollow=true
+    {
+        const s = setupLiveAt(981107, 1.8);
+        const histBlocks = [mkBlk(981106, t0 - 600), mkBlk(981107, t0)];
+        window.hbV2EnterHistoryMode(JSON.stringify({ target_height: 981106, tip_height: 981107, blocks: histBlocks }));
+        s.zoom = 0.6;
+        s.viewOffsetY = 45;
+        window.hbV2ExitHistoryMode();
+        assert(s._viewMode === 'live', '53h: explicit exit must return to live');
+        assert(Math.abs(s.zoom - 1.8) < 1e-6, `53h: explicit exit must restore backup.zoom 1.8, got ${s.zoom}`);
+        assert(s.autoFollow === true && s.viewOffsetY === 0, '53h: explicit exit must re-engage autoFollow & reset viewOffsetY');
+    }
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);
