@@ -583,9 +583,9 @@ interface Window {
     // Core canvas lifecycle & bridges
     __hbEnsureLoaded?: () => Promise<any>;
     __hbModulePromise?: Promise<any> | null;
-    __hbEarlySnapshot?: { promise: Promise<string | null>; ts: number; abort?: () => void } | null;
-    initHeartbeat?: (canvasId: string) => void;
-    destroyHeartbeat?: () => void;
+    __hbEarlySnapshot?: { promise: Promise<Response>; ts: number; abort?: (() => void) | null } | null;
+    initHeartbeat?: (canvasId: string) => boolean;
+    destroyHeartbeat?: (expectedCanvas?: HTMLCanvasElement | null) => void;
     pushHeartbeatBlocks?: (blocksJson: string, isReplay?: boolean) => void;
     updateHeartbeatLive?: (dataJson: string) => void;
     getHeartbeatVitals?: () => string;

@@ -47,5 +47,6 @@ use helpers::ambiguous_hex_not_found_message;
 
 #[cfg(feature = "hydrate")]
 pub use controller::{
-    prefetch_heartbeat_snapshot, HeartbeatClient, HeartbeatClientSignals,
+    abort_early_snapshot_prefetch, prefetch_heartbeat_snapshot,
+    HeartbeatClient, HeartbeatClientSignals,
 };

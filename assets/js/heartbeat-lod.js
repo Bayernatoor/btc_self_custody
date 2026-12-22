@@ -695,6 +695,8 @@ export function computeBrickGaps(bw, bh, sepT) {
 // array (`col._lod`). Invalidated in heartbeat-sse.js whenever that column mutates.
 function getColumnLodSummary(col) {
     if (col._lod) return col._lod;
+    col._spotCache = null;
+    col._transCache = null;
     var runs = [];
     var notableRuns = [];
     var h = 0;
@@ -1272,7 +1274,9 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
         if (bxVirt < viewLeft || bxVirt > viewRight || bxVirt > revealEnd) continue;
 
         if (blip.fadeStart > 0) {
-            _poolAbsorbing[absCount++] = blip;
+            // When `useColIter` is active, visible absorbing blips were already
+            // pushed once from `seg._absorbingList` above; skip duplicates here.
+            if (!useColIter) _poolAbsorbing[absCount++] = blip;
             continue;
         }
         if (rf <= 0) continue;

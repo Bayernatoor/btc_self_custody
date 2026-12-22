@@ -34,6 +34,20 @@ pub struct MempoolDag {
     package_graph_seeded: bool,
 }
 
+/// Lightweight snapshot of a DAG node and its incident edges captured during
+/// optimistic `remove_from_dag` eviction so a fast `Remove -> Add` re-admission
+/// within the 500 ms ZMQ batch window restores the node and any surviving child
+/// links losslessly.
+#[derive(Debug, Clone)]
+pub struct StashedDagNode {
+    pub fee: u64,
+    pub vsize: u32,
+    pub weight: u32,
+    pub first_seen: u64,
+    pub depends: Vec<String>,
+    pub children: Vec<String>,
+}
+
 impl MempoolDag {
     pub fn new() -> Self {
         Self::default()
@@ -60,6 +74,88 @@ impl MempoolDag {
 
     pub fn contains(&self, txid: &str) -> bool {
         self.nodes.contains_key(txid)
+    }
+
+    /// True if any surviving DAG node references `txid` as a parent (even when
+    /// `txid` itself was not yet enriched into `self.nodes`).
+    pub fn has_children(&self, txid: &str) -> bool {
+        self.children.contains_key(txid)
+    }
+
+    /// Snapshot a node's metadata plus both parent (`depends`) and reverse
+    /// (`children`) edges before optimistic removal.
+    pub fn snapshot_node(&self, txid: &str) -> Option<StashedDagNode> {
+        let meta = self.nodes.get(txid)?;
+        let depends = meta.depends.iter().map(|d| d.to_string()).collect();
+        let children = self
+            .children
+            .get(txid)
+            .map(|kids| kids.iter().map(|c| c.to_string()).collect())
+            .unwrap_or_default();
+        Some(StashedDagNode {
+            fee: meta.fee,
+            vsize: meta.vsize,
+            weight: meta.weight,
+            first_seen: meta.first_seen,
+            depends,
+            children,
+        })
+    }
+
+    /// Restore a previously stashed node and re-attach any surviving child
+    /// edges that were stripped when it was optimistically removed.
+    pub fn restore_stashed(&mut self, txid: String, stashed: StashedDagNode) {
+        if stashed.vsize == 0 {
+            return;
+        }
+        let StashedDagNode {
+            fee,
+            vsize,
+            weight,
+            first_seen,
+            depends,
+            children,
+        } = stashed;
+        self.upsert(
+            txid.clone(),
+            fee,
+            vsize,
+            weight,
+            first_seen,
+            Some(depends),
+        );
+        if children.is_empty() {
+            return;
+        }
+        let Some((parent_arc, _)) = self.nodes.get_key_value(txid.as_str())
+        else {
+            return;
+        };
+        let parent_arc = Arc::clone(parent_arc);
+        let mut relinked = false;
+        for child_id in children {
+            if child_id == txid {
+                continue;
+            }
+            let Some((child_arc, _)) =
+                self.nodes.get_key_value(child_id.as_str())
+            else {
+                continue;
+            };
+            let child_arc = Arc::clone(child_arc);
+            if let Some(child_meta) = self.nodes.get_mut(child_arc.as_ref()) {
+                if !child_meta.depends.iter().any(|p| p.as_ref() == txid) {
+                    child_meta.depends.push(Arc::clone(&parent_arc));
+                    child_meta.depends.sort_unstable();
+                    self.edge_count = self.edge_count.saturating_add(1);
+                    self.link_child(Arc::clone(&parent_arc), child_arc);
+                    relinked = true;
+                }
+            }
+        }
+        if relinked {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     pub fn edge_count(&self) -> usize {

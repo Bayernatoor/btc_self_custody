@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name = initHeartbeat)]
-    pub(super) fn init_heartbeat(canvas_id: &str);
+    pub(super) fn init_heartbeat(canvas_id: &str) -> bool;
 
     #[wasm_bindgen(js_name = pushHeartbeatBlocks)]
     pub(super) fn push_heartbeat_blocks(json: &str, replay: bool);
@@ -25,6 +25,11 @@ extern "C" {
     #[wasm_bindgen(js_name = destroyHeartbeat)]
     pub(super) fn destroy_heartbeat();
 
+    #[wasm_bindgen(js_name = destroyHeartbeat)]
+    pub(super) fn destroy_heartbeat_canvas(
+        canvas: &leptos::web_sys::HtmlCanvasElement,
+    );
+
     // Phase 2: Vital signs
     #[wasm_bindgen(js_name = getHeartbeatVitals)]
     pub(super) fn get_heartbeat_vitals() -> String;
@@ -32,6 +37,9 @@ extern "C" {
     // Phase 3: Rhythm strip
     #[wasm_bindgen(js_name = renderRhythmStrip)]
     pub(super) fn render_rhythm_strip(canvas_id: &str, blocks_json: &str);
+
+    #[wasm_bindgen(js_name = getHeartbeatRecentBlocks)]
+    pub(super) fn get_heartbeat_recent_blocks() -> String;
 
     // Freshest block on the SSE/ZMQ-driven timeline (JSON {height, timestamp})
     #[wasm_bindgen(js_name = getHeartbeatLatestBlock)]
@@ -51,22 +59,104 @@ pub(super) fn show_block_detail_js(height: u64) {
     let _ = js_show_block_detail(height as f64);
 }
 
-/// Resolve once `/js/heartbeat.js` (route-scoped in `app.rs`) has attached
-/// `window.initHeartbeat`, invoking `on_ready` synchronously if already loaded.
 #[cfg(feature = "hydrate")]
-pub(super) fn ensure_heartbeat_module_ready(on_ready: impl FnOnce() + 'static) {
+#[wasm_bindgen]
+extern "C" {
+    type JsInteropPromise;
+
+    #[wasm_bindgen(method, js_name = "then")]
+    fn then_js(
+        this: &JsInteropPromise,
+        on_fulfilled: &JsValue,
+        on_rejected: &JsValue,
+    ) -> leptos::web_sys::js_sys::Promise;
+}
+
+#[cfg(feature = "hydrate")]
+type ModuleReadyCallbacks = (Box<dyn FnOnce()>, Box<dyn FnOnce()>);
+
+#[cfg(feature = "hydrate")]
+fn is_heartbeat_module_attached(win: &leptos::web_sys::Window) -> bool {
+    leptos::web_sys::js_sys::Reflect::get(
+        win,
+        &JsValue::from_str("initHeartbeat"),
+    )
+    .ok()
+    .is_some_and(|v| v.is_function())
+}
+
+#[cfg(feature = "hydrate")]
+fn ensure_heartbeat_module_attempt(
+    attempt: usize,
+    alive: leptos::prelude::StoredValue<bool>,
+    callbacks: std::rc::Rc<std::cell::RefCell<Option<ModuleReadyCallbacks>>>,
+) {
+    use leptos::prelude::WithValue;
     use leptos::web_sys::js_sys;
     use wasm_bindgen::JsCast;
 
-    let win = leptos::prelude::window();
-    let already_ready =
-        js_sys::Reflect::get(&win, &JsValue::from_str("initHeartbeat"))
-            .ok()
-            .is_some_and(|v| v.is_function());
-    if already_ready {
-        on_ready();
+    const RETRY_DELAYS_MS: [u64; 3] = [500, 1500, 3000];
+
+    if !alive.try_with_value(|a| *a).unwrap_or(false) {
+        let _ = callbacks.borrow_mut().take();
         return;
     }
+
+    let win = leptos::prelude::window();
+    if is_heartbeat_module_attached(&win) {
+        if let Some((on_ready, _)) = callbacks.borrow_mut().take() {
+            on_ready();
+        }
+        return;
+    }
+
+    let schedule_retry_or_fail = move |cbs: std::rc::Rc<
+        std::cell::RefCell<Option<ModuleReadyCallbacks>>,
+    >| {
+        if !alive.try_with_value(|a| *a).unwrap_or(false) {
+            let _ = cbs.borrow_mut().take();
+            return;
+        }
+        if let Some(&delay_ms) = RETRY_DELAYS_MS.get(attempt) {
+            leptos::prelude::set_timeout(
+                move || {
+                    ensure_heartbeat_module_attempt(attempt + 1, alive, cbs);
+                },
+                std::time::Duration::from_millis(delay_ms),
+            );
+        } else if let Some((_, on_failed)) = cbs.borrow_mut().take() {
+            on_failed();
+        }
+    };
+
+    // Prefer `window.__hbWhenLoaded(cb)` (defined inline in `app.rs`), which
+    // invokes a single `Closure::once_into_js(bool)` on BOTH fulfill and reject
+    // so zero wasm-bindgen closure handles leak without weak-refs.
+    let when_loaded_fn =
+        js_sys::Reflect::get(&win, &JsValue::from_str("__hbWhenLoaded"))
+            .ok()
+            .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
+    if let Some(f) = when_loaded_fn {
+        let cbs_done = std::rc::Rc::clone(&callbacks);
+        let on_done = Closure::once_into_js(move |ok: bool| {
+            if !alive.try_with_value(|a| *a).unwrap_or(false) {
+                let _ = cbs_done.borrow_mut().take();
+                return;
+            }
+            let win = leptos::prelude::window();
+            if ok && is_heartbeat_module_attached(&win) {
+                if let Some((on_ready, _)) = cbs_done.borrow_mut().take() {
+                    on_ready();
+                }
+            } else {
+                schedule_retry_or_fail(cbs_done);
+            }
+        });
+        if f.call1(&win, &on_done).is_ok() {
+            return;
+        }
+    }
+
     let ensure_fn =
         js_sys::Reflect::get(&win, &JsValue::from_str("__hbEnsureLoaded"))
             .ok()
@@ -74,19 +164,53 @@ pub(super) fn ensure_heartbeat_module_ready(on_ready: impl FnOnce() + 'static) {
     if let Some(f) = ensure_fn {
         if let Ok(promise_val) = f.call0(&win) {
             if let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>() {
-                let mut cb_opt = Some(on_ready);
-                let then_cb = Closure::once(move |_val: JsValue| {
-                    if let Some(cb) = cb_opt.take() {
-                        cb();
+                let cbs_ok = std::rc::Rc::clone(&callbacks);
+                let cbs_err = std::rc::Rc::clone(&callbacks);
+                let on_ok = Closure::once_into_js(move |_val: JsValue| {
+                    if !alive.try_with_value(|a| *a).unwrap_or(false) {
+                        let _ = cbs_ok.borrow_mut().take();
+                        return;
+                    }
+                    let win = leptos::prelude::window();
+                    if is_heartbeat_module_attached(&win) {
+                        if let Some((on_ready, _)) = cbs_ok.borrow_mut().take()
+                        {
+                            on_ready();
+                        }
+                    } else {
+                        schedule_retry_or_fail(cbs_ok);
                     }
                 });
-                let _ = promise.then(&then_cb);
-                then_cb.forget();
+                let on_err = Closure::once_into_js(move |_err: JsValue| {
+                    schedule_retry_or_fail(cbs_err);
+                });
+                let _ = promise
+                    .unchecked_ref::<JsInteropPromise>()
+                    .then_js(&on_ok, &on_err);
                 return;
             }
         }
     }
-    on_ready();
+
+    schedule_retry_or_fail(callbacks);
+}
+
+/// Resolve once `/js/heartbeat.js` (route-scoped in `app.rs`) has attached
+/// `window.initHeartbeat`, invoking `on_ready` synchronously if already loaded.
+/// On rejection or missing attachment, retries with bounded backoff while the
+/// component remains mounted and invokes `on_failed` once retries are exhausted
+/// so the page never freezes behind its loading overlay.
+#[cfg(feature = "hydrate")]
+pub(super) fn ensure_heartbeat_module_ready(
+    alive: leptos::prelude::StoredValue<bool>,
+    on_ready: impl FnOnce() + 'static,
+    on_failed: impl FnOnce() + 'static,
+) {
+    let callbacks = std::rc::Rc::new(std::cell::RefCell::new(Some((
+        Box::new(on_ready) as Box<dyn FnOnce()>,
+        Box::new(on_failed) as Box<dyn FnOnce()>,
+    ))));
+    ensure_heartbeat_module_attempt(0, alive, callbacks);
 }
 
 /// Open the Transaction Anatomy modal once `#tx-detail-modal` (portaled by
@@ -145,6 +269,10 @@ pub(super) fn get_heartbeat_vitals() -> String {
 }
 #[cfg(not(feature = "hydrate"))]
 pub(super) fn render_rhythm_strip(_: &str, _: &str) {}
+#[cfg(not(feature = "hydrate"))]
+pub(super) fn get_heartbeat_recent_blocks() -> String {
+    "[]".to_string()
+}
 #[cfg(not(feature = "hydrate"))]
 #[allow(dead_code)]
 pub(super) fn get_heartbeat_latest_block() -> String {

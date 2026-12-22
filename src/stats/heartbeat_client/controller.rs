@@ -106,6 +106,8 @@ pub(super) struct ClientState {
     event_source: Option<EventSource>,
     es_listeners: Vec<EventListenerEntry>,
     snapshot_abort: Option<AbortController>,
+    early_snapshot_abort: Option<js_sys::Function>,
+    snapshot_in_flight: bool,
     pub(super) lookup_abort: Option<AbortController>,
     pub(super) block_lookup_abort: Option<AbortController>,
     retry_timer_id: Option<i32>,
@@ -334,7 +336,7 @@ impl HeartbeatClient {
             }
             let needs_resync = {
                 let st = vis_client.inner.state.borrow();
-                if st.destroyed || st.snapshot_abort.is_some() {
+                if st.destroyed || st.snapshot_in_flight {
                     false
                 } else {
                     match &st.event_source {
@@ -547,6 +549,7 @@ impl HeartbeatClient {
             es,
             es_listeners,
             snap_abort,
+            early_snap_abort,
             lookup_abort,
             block_lookup_abort,
             timer_id,
@@ -562,6 +565,7 @@ impl HeartbeatClient {
             let mut st = self.inner.state.borrow_mut();
             st.destroyed = true;
             st.connected = false;
+            st.snapshot_in_flight = false;
             st.history_mode = None;
             st.pending_block = None;
             st.mirror = HeartbeatMirror::default();
@@ -569,6 +573,7 @@ impl HeartbeatClient {
                 st.event_source.take(),
                 std::mem::take(&mut st.es_listeners),
                 st.snapshot_abort.take(),
+                st.early_snapshot_abort.take(),
                 st.lookup_abort.take(),
                 st.block_lookup_abort.take(),
                 st.retry_timer_id.take(),
@@ -586,6 +591,9 @@ impl HeartbeatClient {
         teardown_event_source(es, es_listeners);
         if let Some(ac) = snap_abort {
             ac.abort();
+        }
+        if let Some(early_abort) = early_snap_abort {
+            let _ = early_abort.call0(&JsValue::UNDEFINED);
         }
         if let Some(ac) = lookup_abort {
             ac.abort();
@@ -711,30 +719,24 @@ impl HeartbeatClient {
         self.close_event_source();
         self.clear_retry_timer();
 
-        let prev_abort = {
+        let (prev_abort, prev_early_abort) = {
             let mut st = self.inner.state.borrow_mut();
             if st.destroyed {
                 return;
             }
             st.resume_attempted = true;
-            st.snapshot_abort.take()
+            st.snapshot_in_flight = false;
+            (st.snapshot_abort.take(), st.early_snapshot_abort.take())
         };
         if let Some(ac) = prev_abort {
             ac.abort();
         }
+        if let Some(early_abort) = prev_early_abort {
+            let _ = early_abort.call0(&JsValue::UNDEFINED);
+        }
 
         self.set_conn_state("syncing");
         self.arm_sync_watchdog(mount_gen, cycle_gen);
-
-        let Ok(controller) = AbortController::new() else {
-            self.schedule_retry(mount_gen, cycle_gen);
-            return;
-        };
-        let fetch_controller = controller.clone();
-        {
-            let mut st = self.inner.state.borrow_mut();
-            st.snapshot_abort = Some(controller);
-        }
 
         let ok_client = self.downgrade();
         let err_client = self.downgrade();
@@ -746,7 +748,10 @@ impl HeartbeatClient {
                 return;
             }
             {
-                ok_client.inner.state.borrow_mut().snapshot_abort = None;
+                let mut st = ok_client.inner.state.borrow_mut();
+                st.snapshot_abort = None;
+                st.early_snapshot_abort = None;
+                st.snapshot_in_flight = false;
             }
             if status != 200 {
                 let _ = ok_client.inner.signals.set_loading.try_set(false);
@@ -783,7 +788,10 @@ impl HeartbeatClient {
                 return;
             }
             {
-                err_client.inner.state.borrow_mut().snapshot_abort = None;
+                let mut st = err_client.inner.state.borrow_mut();
+                st.snapshot_abort = None;
+                st.early_snapshot_abort = None;
+                st.snapshot_in_flight = false;
             }
             let _ = err_client.inner.signals.set_loading.try_set(false);
             err_client.set_conn_state("disconnected");
@@ -791,10 +799,28 @@ impl HeartbeatClient {
         };
 
         if !is_resync {
-            if let Some(early_promise) = take_early_snapshot_promise() {
+            if let Some((early_promise, early_abort)) =
+                take_early_snapshot_promise()
+            {
+                {
+                    let mut st = self.inner.state.borrow_mut();
+                    st.early_snapshot_abort = early_abort;
+                    st.snapshot_in_flight = true;
+                }
                 attach_response_promise_js(early_promise, on_ok, on_err);
                 return;
             }
+        }
+
+        let Ok(controller) = AbortController::new() else {
+            self.schedule_retry(mount_gen, cycle_gen);
+            return;
+        };
+        let fetch_controller = controller.clone();
+        {
+            let mut st = self.inner.state.borrow_mut();
+            st.snapshot_abort = Some(controller);
+            st.snapshot_in_flight = true;
         }
 
         fetch_text_js_with_abort(
@@ -1748,6 +1774,41 @@ fn promise_then2(
         .then_js(on_fulfilled, on_rejected)
 }
 
+/// Cached session-lifetime no-op callback for side-branch `.catch()` rejection
+/// suppression (avoids both `new Function("")` under strict CSP and per-visit
+/// `Closure::once_into_js` leaks).
+fn js_noop_fn() -> JsValue {
+    thread_local! {
+        static NOOP: Closure<dyn FnMut(JsValue)> =
+            Closure::new(|_: JsValue| {});
+    }
+    NOOP.with(|c| c.as_ref().clone())
+}
+
+/// Abort and clear any unconsumed `window.__hbEarlySnapshot` prefetch (e.g. if
+/// the user leaves `/observatory/heartbeat` before `/js/heartbeat.js` finishes
+/// loading and `HeartbeatClient::start` claims the promise).
+pub fn abort_early_snapshot_prefetch() {
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let key = JsValue::from_str("__hbEarlySnapshot");
+    let Ok(existing) = js_sys::Reflect::get(&win, &key) else {
+        return;
+    };
+    let _ = js_sys::Reflect::delete_property(&win, &key);
+    if existing.is_undefined() || existing.is_null() {
+        return;
+    }
+    if let Ok(abort_fn) =
+        js_sys::Reflect::get(&existing, &JsValue::from_str("abort"))
+    {
+        if let Ok(f) = abort_fn.dyn_into::<js_sys::Function>() {
+            let _ = f.call0(&existing);
+        }
+    }
+}
+
 /// Start prefetching `/api/stats/heartbeat/snapshot` into `window.__hbEarlySnapshot`
 /// if a fresh (<15s) prefetch is not already in flight. Covers client-side SPA
 /// navigation onto `/observatory/heartbeat` (full page loads already start this
@@ -1756,6 +1817,7 @@ pub fn prefetch_heartbeat_snapshot() {
     let Some(win) = web_sys::window() else {
         return;
     };
+    let noop = js_noop_fn();
     // Kick off route-scoped `/js/heartbeat.js` module load in parallel with
     // snapshot prefetch during SPA navigations onto `/observatory/heartbeat`.
     if let Ok(ensure_fn) =
@@ -1763,7 +1825,6 @@ pub fn prefetch_heartbeat_snapshot() {
     {
         if let Ok(f) = ensure_fn.dyn_into::<js_sys::Function>() {
             if let Ok(p) = f.call0(&win) {
-                let noop = Closure::once_into_js(|_: JsValue| {});
                 let _ = p.unchecked_ref::<JsPromise>().catch_js(&noop);
             }
         }
@@ -1803,9 +1864,8 @@ pub fn prefetch_heartbeat_snapshot() {
     };
     // Attach a side-branch no-op catch handler so offline/unconsumed
     // prefetch rejections never emit `unhandledrejection`, while preserving
-    // the original `promise` for `attach_response_promise` to observe errors.
-    let noop_reject = Closure::once_into_js(|_: JsValue| {});
-    let _ = promise.unchecked_ref::<JsPromise>().catch_js(&noop_reject);
+    // the original `promise` for `attach_response_promise_js` to observe errors.
+    let _ = promise.unchecked_ref::<JsPromise>().catch_js(&noop);
     let obj = js_sys::Object::new();
     let _ = js_sys::Reflect::set(
         &obj,
@@ -1814,16 +1874,22 @@ pub fn prefetch_heartbeat_snapshot() {
     );
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("promise"), &promise);
     if let Some(ctrl) = abort_ctrl {
-        let abort_cb = Closure::once_into_js(move || {
-            ctrl.abort();
-        });
-        let _ =
-            js_sys::Reflect::set(&obj, &JsValue::from_str("abort"), &abort_cb);
+        // Pure-JS bound `ctrl.abort` avoids allocating a wasm-bindgen Closure
+        // that would leak whenever the prefetch succeeds un-aborted.
+        if let Ok(abort_fn) =
+            js_sys::Reflect::get(&ctrl, &JsValue::from_str("abort"))
+                .and_then(|v| v.dyn_into::<js_sys::Function>())
+        {
+            let bound = abort_fn.bind0(&ctrl);
+            let _ =
+                js_sys::Reflect::set(&obj, &JsValue::from_str("abort"), &bound);
+        }
     }
     let _ = js_sys::Reflect::set(&win, &key, &obj);
 }
 
-fn take_early_snapshot_promise() -> Option<js_sys::Promise> {
+fn take_early_snapshot_promise(
+) -> Option<(js_sys::Promise, Option<js_sys::Function>)> {
     let win = web_sys::window()?;
     let key = JsValue::from_str("__hbEarlySnapshot");
     let existing = js_sys::Reflect::get(&win, &key).ok()?;
@@ -1835,20 +1901,21 @@ fn take_early_snapshot_promise() -> Option<js_sys::Promise> {
         .ok()
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
+    let abort_fn = js_sys::Reflect::get(&existing, &JsValue::from_str("abort"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
     if (js_sys::Date::now() - ts) > 15_000.0 {
-        if let Ok(abort_fn) =
-            js_sys::Reflect::get(&existing, &JsValue::from_str("abort"))
-        {
-            if let Ok(f) = abort_fn.dyn_into::<js_sys::Function>() {
-                let _ = f.call0(&existing);
-            }
+        if let Some(f) = abort_fn {
+            let _ = f.call0(&existing);
         }
         return None;
     }
-    js_sys::Reflect::get(&existing, &JsValue::from_str("promise"))
-        .ok()?
-        .dyn_into::<js_sys::Promise>()
-        .ok()
+    let promise =
+        js_sys::Reflect::get(&existing, &JsValue::from_str("promise"))
+            .ok()?
+            .dyn_into::<js_sys::Promise>()
+            .ok()?;
+    Some((promise, abort_fn))
 }
 
 fn fetch_text_js_with_abort(

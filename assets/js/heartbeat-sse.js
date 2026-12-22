@@ -211,6 +211,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         if (rvOld) {
             rvOld._revealFade = undefined;
             rvOld._hasAbsorbing = false;
+            rvOld._absorbingList = null;
             rvOld.blips = [];
             if (rvOld._blipsByTxid) rvOld._blipsByTxid.clear();
             if (rvOld._colBlips) rvOld._colBlips.clear();
@@ -353,6 +354,21 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 // Clear the canvas blip ref if removed, but NEVER clear _hb._pinnedTxid:
                 // WASM updates the pinned panel with confirmed/removed status.
                 if (_hb._pinnedBlip === rBlip) _hb._pinnedBlip = null;
+            }
+            if (aSeg._absorbingList) {
+                var keptAbsR = [];
+                for (var ari = 0; ari < aSeg._absorbingList.length; ari++) {
+                    var arb = aSeg._absorbingList[ari];
+                    if (arb && !arb._removed && arb.fadeStart > 0) keptAbsR.push(arb);
+                }
+                if (keptAbsR.length > 0) {
+                    aSeg._absorbingList = keptAbsR;
+                } else {
+                    aSeg._absorbingList = null;
+                    aSeg._hasAbsorbing = false;
+                }
+            } else if (aSeg._hasAbsorbing && aSeg.blips.length === 0) {
+                aSeg._hasAbsorbing = false;
             }
             if (aDirty.size > 0) dirtyBySeg.set(aSeg, aDirty);
         }
@@ -671,6 +687,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         liveSeg._colBlips = new Map();
         liveSeg._maxColHeight = 0;
         liveSeg._hasAbsorbing = false;
+        liveSeg._absorbingList = null;
         liveSeg._snapshotEndX = undefined;
         liveSeg._snapshotTailX = undefined;
     }
@@ -754,6 +771,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
         _colBlips: new Map(),
         _maxColHeight: 0,
         _hasAbsorbing: false,
+        _absorbingList: null,
         _sortedByX: false
     } : null;
     var snapRec = {
@@ -943,6 +961,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
             curSeg._colVersion = (curSeg._colVersion || 0) + 1;
             curSeg._maxColHeight = stSeg._maxColHeight;
             curSeg._hasAbsorbing = false;
+            curSeg._absorbingList = null;
             curSeg._sortedByX = false;
             curSeg._carryEndX = undefined;
             curSeg._snapshotTailX = parsedCount > 0 ? (finalSnapEndX - 5) : undefined;
@@ -1197,7 +1216,17 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         } else if (typeof leftSeg._snapshotTailX === 'number') {
             leftSeg._snapshotTailX = leftMaxGx >= minLeftGx ? Math.min(leftSeg._snapshotTailX, leftMaxGx) : undefined;
         }
-        if (rightSeg._hasAbsorbing) leftSeg._hasAbsorbing = true;
+        if (rightSeg._hasAbsorbing) {
+            if (leftSeg._hasAbsorbing && !leftSeg._absorbingList && leftSeg.blips) {
+                leftSeg._absorbingList = [];
+                for (var lai = 0; lai < leftSeg.blips.length; lai++) {
+                    var lab = leftSeg.blips[lai];
+                    if (lab && !lab._removed && lab.fadeStart > 0) leftSeg._absorbingList.push(lab);
+                }
+            }
+            leftSeg._hasAbsorbing = true;
+            if (!leftSeg._absorbingList) leftSeg._absorbingList = [];
+        }
 
         if (rightSeg.blips && rightSeg.blips.length > 0) {
             for (var rbi = 0; rbi < rightSeg.blips.length; rbi++) {
@@ -1219,6 +1248,7 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
                 } else {
                     rb._segIdx = leftSeg.blips.length;
                     leftSeg.blips.push(rb);
+                    if (leftSeg._absorbingList) leftSeg._absorbingList.push(rb);
                 }
             }
         }
@@ -1228,6 +1258,15 @@ function mergeAdjacentFlatlines(_hb, spliceIdx, removedWidth, removedEnd) {
         }
         if (_hb._pendingCarry && _hb._pendingCarry.seg === rightSeg) {
             _hb._pendingCarry.seg = leftSeg;
+        }
+        rightSeg.blips = [];
+        rightSeg._absorbingList = null;
+        rightSeg._hasAbsorbing = false;
+        if (_hb._absorbingSegs) {
+            _hb._absorbingSegs.delete(rightSeg);
+            if (leftSeg.x_end !== null && leftSeg._hasAbsorbing) {
+                _hb._absorbingSegs.add(leftSeg);
+            }
         }
         _hb.timeline.splice(spliceIdx, 1);
 
@@ -1783,6 +1822,7 @@ function _hbV2ApplyEffectInner(_hb, effect) {
                 if (orphRev.oldSeg) {
                     orphRev.oldSeg._revealFade = undefined;
                     orphRev.oldSeg._hasAbsorbing = false;
+                    orphRev.oldSeg._absorbingList = null;
                     orphRev.oldSeg._sortedByX = false;
                     orphRev.oldSeg.blips = [];
                     orphRev.oldSeg._blipsByTxid = new Map();

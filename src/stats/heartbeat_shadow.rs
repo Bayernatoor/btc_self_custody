@@ -248,7 +248,7 @@ async fn subscribe(
                                 POST_CONNECT_FALLBACK.as_secs(),
                             );
                         let was_complete = view.complete();
-                        let installed = if defer_for_inclusion {
+                        let mut installed = if defer_for_inclusion {
                             view.abort_checkpoint(ticket);
                             tracing::info!(
                                 "deferring heartbeat checkpoint until pending block inclusion arrives"
@@ -287,7 +287,7 @@ async fn subscribe(
                             let complete = view.complete();
                             let store = Arc::clone(&state.heartbeat_store);
                             let ts = now_unix_secs();
-                            let _ = tokio::task::spawn_blocking(move || {
+                            match tokio::task::spawn_blocking(move || {
                                 let refs: Vec<&String> =
                                     members_owned.iter().collect();
                                 store.install_checkpoint_with_hydration(
@@ -297,8 +297,19 @@ async fn subscribe(
                                     &initial_hydration,
                                 );
                             })
-                            .await;
-                            state.heartbeat_store.warm_snapshot_async();
+                            .await
+                            {
+                                Ok(()) => {
+                                    state.heartbeat_store.warm_snapshot_async();
+                                }
+                                Err(err) => {
+                                    installed = false;
+                                    tracing::error!(
+                                        error = %err,
+                                        "heartbeat shadow checkpoint install task failed"
+                                    );
+                                }
+                            }
                         } else if was_complete && !view.complete() {
                             state.heartbeat_store.set_coverage(
                                 Coverage::Partial {

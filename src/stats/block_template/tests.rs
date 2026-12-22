@@ -2096,3 +2096,85 @@ fn wave3_packer_ranks_by_sigop_adjusted_vsize_and_prefers_body_effective_rate_on
         "CPFP-dominated Block +2 cutoff must report effective floor 0.30 sat/vB, got {b2_rate:.3}"
     );
 }
+
+#[test]
+fn packaged_txs_sharing_8byte_prefix_tiebreak_by_full_txid_deterministically() {
+    // Two independent 2-tx packages whose child txids share the exact same first
+    // 8 ASCII hex characters ("00000000...") plus a standalone tx at the identical
+    // fee rate (5.0 sat/vB). Verify full-txid tie-breaking is 100% deterministic
+    // regardless of DAG insertion order and remains transitive with standalone txs.
+    let parent_a = format!("10000000{:056x}", 1u64);
+    let child_a = format!("00000000{:056x}", 1u64); // lexicographically smallest
+    let parent_b = format!("20000000{:056x}", 2u64);
+    let child_b = format!("00000000{:056x}", 2u64); // same 8-byte prefix as child_a
+    let standalone = format!("00000000{:056x}", 3u64); // same 8-byte prefix, largest
+
+    for reverse_insert in [false, true] {
+        let mut dag = MempoolDag::new();
+        dag.mark_package_graph_seeded();
+        if !reverse_insert {
+            dag.upsert(parent_a.clone(), 200, 100, 400, 100, Some(vec![]));
+            dag.upsert(
+                child_a.clone(),
+                800,
+                100,
+                400,
+                101,
+                Some(vec![parent_a.clone()]),
+            );
+            dag.upsert(parent_b.clone(), 200, 100, 400, 102, Some(vec![]));
+            dag.upsert(
+                child_b.clone(),
+                800,
+                100,
+                400,
+                103,
+                Some(vec![parent_b.clone()]),
+            );
+            dag.upsert(standalone.clone(), 1_000, 200, 800, 104, Some(vec![]));
+        } else {
+            dag.upsert(standalone.clone(), 1_000, 200, 800, 104, Some(vec![]));
+            dag.upsert(parent_b.clone(), 200, 100, 400, 102, Some(vec![]));
+            dag.upsert(
+                child_b.clone(),
+                800,
+                100,
+                400,
+                103,
+                Some(vec![parent_b.clone()]),
+            );
+            dag.upsert(parent_a.clone(), 200, 100, 400, 100, Some(vec![]));
+            dag.upsert(
+                child_a.clone(),
+                800,
+                100,
+                400,
+                101,
+                Some(vec![parent_a.clone()]),
+            );
+        }
+
+        // Budget fits exactly ONE 800 WU unit (either package A, package B, or standalone).
+        // Because all three have identical 5.0 sat/vB ancestor fee rate, child_a's package
+        // must always win by full lexicographical txid comparison.
+        let snap = dag.snapshot();
+        let packed = GreedyAncestorPacker.pack(
+            &snap,
+            PackOptions {
+                max_blocks: 1,
+                block_weight_budget: 800,
+            },
+        );
+        assert_eq!(packed.blocks.len(), 1);
+        let picked: Vec<&str> = packed.blocks[0]
+            .tx_indices
+            .iter()
+            .map(|&i| snap.txids[i as usize].as_ref())
+            .collect();
+        assert_eq!(
+            picked,
+            vec![parent_a.as_str(), child_a.as_str()],
+            "reverse_insert={reverse_insert}: packaged tie-break must use full txid order"
+        );
+    }
+}

@@ -15,7 +15,7 @@ mod projection;
 #[cfg(test)]
 mod tests;
 
-pub use dag::{DagNodeMeta, DagSnapshot, MempoolDag};
+pub use dag::{DagNodeMeta, DagSnapshot, MempoolDag, StashedDagNode};
 pub use greedy::GreedyAncestorPacker;
 pub use match_tracker::{
     BlockMatchSample, BlockMatchTracker, ProjectionOpsSummary,

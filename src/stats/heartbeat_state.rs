@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::block_template::{
     build_next_block_projection, BlockMatchTracker, GreedyAncestorPacker,
-    MempoolDag, ProjectionOpsSummary, DEFAULT_TX_WEIGHT_BUDGET,
+    MempoolDag, ProjectionOpsSummary, StashedDagNode, DEFAULT_TX_WEIGHT_BUDGET,
 };
 use super::heartbeat_sync::{
     ApplyOutcome, CanonicalBlock, CompactTx, Coverage, DeltaKind,
@@ -222,6 +222,14 @@ struct StoreInner {
     /// Server-side exact-weight mempool dependency graph for Block-1 template
     /// packing (`weight` and `depends` stay strictly server-side).
     dag: MempoolDag,
+    /// Txids optimistically evicted from `dag` on ZMQ `sequence R` while
+    /// awaiting the 500 ms `observe_remove` batch flush. Stores the evicted
+    /// node snapshot (if enriched) so:
+    ///   - in-flight `enrich_tx_with_dag` cannot resurrect an RBF-evicted tx,
+    ///   - a fast `Remove -> Add` re-admission within 500 ms restores the node
+    ///     (and its `depends` edges) losslessly into `dag`.
+    pending_dag_removals:
+        std::collections::HashMap<String, Option<StashedDagNode>>,
     /// Rolling 12-block empirical match tracker comparing pre-block projections
     /// against confirmed `BlockInclusion` txids.
     match_tracker: BlockMatchTracker,
@@ -336,6 +344,7 @@ impl HeartbeatStore {
                 staged_enrichments: std::collections::HashMap::new(),
                 staged_enrichment_order: VecDeque::new(),
                 dag: MempoolDag::new(),
+                pending_dag_removals: std::collections::HashMap::new(),
                 match_tracker: BlockMatchTracker::new(),
                 last_included_txids: HashSet::new(),
                 last_contested_floor_txids: HashSet::new(),
@@ -503,19 +512,23 @@ impl HeartbeatStore {
 
     fn cached_snapshot_with_lag(
         &self,
-    ) -> Option<(Arc<SerializedSnapshot>, u64)> {
+    ) -> Option<(Arc<SerializedSnapshot>, u64, u64)> {
         let inner = self.read_inner();
         let cache = self.read_snapshot_cache();
         cache
             .as_ref()
             .filter(|cached| Self::can_reuse_cached(cached, &inner))
             .map(|cached| {
-                (Arc::clone(cached), inner.seq.saturating_sub(cached.seq))
+                let seq_lag = inner.seq.saturating_sub(cached.seq);
+                let bytes_lag = inner
+                    .replay_total_bytes
+                    .saturating_sub(cached.replay_bytes_at);
+                (Arc::clone(cached), seq_lag, bytes_lag)
             })
     }
 
     fn cached_snapshot(&self) -> Option<Arc<SerializedSnapshot>> {
-        self.cached_snapshot_with_lag().map(|(snap, _)| snap)
+        self.cached_snapshot_with_lag().map(|(snap, _, _)| snap)
     }
 
     fn clone_snapshot_for_serialization(
@@ -538,14 +551,15 @@ impl HeartbeatStore {
         )
     }
 
-    fn serialize_snapshot(
+    fn serialize_snapshot_with_guard(
         (mut snapshot, ranked_txs, replay_bytes_at, invalidation_gen): (
             HeartbeatSnapshot,
             Vec<(CompactTx, u64)>,
             u64,
             u64,
         ),
-    ) -> Arc<SerializedSnapshot> {
+        abort_if_stale: Option<&Self>,
+    ) -> Option<Arc<SerializedSnapshot>> {
         use std::io::Write as _;
 
         // Canonical `(first_seen, order_rank, txid)` sort runs off-lock (inside
@@ -574,9 +588,24 @@ impl HeartbeatStore {
                     || pending_hashes.contains(c.hash.as_str())
             });
         }
+        // Bail before running expensive JSON/gzip/brotli compression when a
+        // background warm build has already been superseded by a block or
+        // checkpoint invalidation.
+        if let Some(store) = abort_if_stale {
+            if store.read_inner().snapshot_invalidation_gen != invalidation_gen
+            {
+                return None;
+            }
+        }
         let mut json_vec = serde_json::to_vec(&snapshot)
             .expect("HeartbeatSnapshot serialization is infallible");
         json_vec.shrink_to_fit();
+        if let Some(store) = abort_if_stale {
+            if store.read_inner().snapshot_invalidation_gen != invalidation_gen
+            {
+                return None;
+            }
+        }
         let mut gz = flate2::write::GzEncoder::new(
             Vec::with_capacity(json_vec.len() / 3),
             flate2::Compression::new(6),
@@ -591,6 +620,12 @@ impl HeartbeatStore {
         } else {
             Bytes::new()
         };
+        if let Some(store) = abort_if_stale {
+            if store.read_inner().snapshot_invalidation_gen != invalidation_gen
+            {
+                return None;
+            }
+        }
         let brotli = {
             let mut br_out = Vec::with_capacity(json_vec.len() / 4);
             let ok = {
@@ -605,7 +640,7 @@ impl HeartbeatStore {
                 Bytes::new()
             }
         };
-        Arc::new(SerializedSnapshot {
+        Some(Arc::new(SerializedSnapshot {
             snapshot_id: snapshot.snapshot_id,
             stream_epoch: snapshot.stream_epoch,
             seq: snapshot.seq,
@@ -615,11 +650,28 @@ impl HeartbeatStore {
             built_at: Instant::now(),
             replay_bytes_at,
             invalidation_gen,
-        })
+        }))
     }
 
-    fn store_snapshot_if_usable(&self, serialized: &Arc<SerializedSnapshot>) {
+    fn serialize_snapshot(
+        input: (HeartbeatSnapshot, Vec<(CompactTx, u64)>, u64, u64),
+    ) -> Arc<SerializedSnapshot> {
+        Self::serialize_snapshot_with_guard(input, None)
+            .expect("unguarded snapshot serialization always succeeds")
+    }
+
+    /// Store `serialized` into `snapshot_cache` if still reusable. Returns
+    /// `true` when `serialized`'s `invalidation_gen` is still current (so a
+    /// background warm build does not need to retry), or `false` when a
+    /// block/checkpoint invalidation bumped `snapshot_invalidation_gen` while
+    /// compression was in flight.
+    fn store_snapshot_if_usable(
+        &self,
+        serialized: &Arc<SerializedSnapshot>,
+    ) -> bool {
         let inner = self.read_inner();
+        let gen_current =
+            serialized.invalidation_gen == inner.snapshot_invalidation_gen;
         if Self::can_reuse_cached(serialized, &inner) {
             let mut cache = self.write_snapshot_cache();
             let should_store = cache.as_ref().is_none_or(|existing| {
@@ -632,6 +684,7 @@ impl HeartbeatStore {
                 *cache = Some(Arc::clone(serialized));
             }
         }
+        gen_current
     }
 
     /// Return a shared immutable serialized snapshot, coalescing concurrent
@@ -672,10 +725,12 @@ impl HeartbeatStore {
     pub async fn snapshot_async_swr(
         self: &Arc<Self>,
     ) -> Arc<SerializedSnapshot> {
-        if let Some((cached, lag)) = self.cached_snapshot_with_lag() {
+        if let Some((cached, lag, bytes_lag)) = self.cached_snapshot_with_lag()
+        {
             if lag > 0
                 && (cached.built_at.elapsed() >= SNAPSHOT_CACHE_SOFT_TTL
-                    || lag >= SOFT_CACHED_SNAPSHOT_LAG)
+                    || lag >= SOFT_CACHED_SNAPSHOT_LAG
+                    || bytes_lag >= (MAX_SUBSCRIBER_REPLAY_BYTES as u64) / 2)
             {
                 self.warm_snapshot_async();
             }
@@ -685,22 +740,48 @@ impl HeartbeatStore {
     }
 
     /// Trigger a non-blocking, coalesced background snapshot build and store it
-    /// into `snapshot_cache`. No-ops if a build is already in flight.
+    /// into `snapshot_cache`. No-ops if a build is already in flight. If a
+    /// block/checkpoint invalidation fires mid-build, aborts before expensive
+    /// gzip/brotli compression and retries once so the post-block pre-warm is
+    /// not dropped by a `try_lock()` collision.
     pub fn warm_snapshot_async(self: &Arc<Self>) {
         let store = Arc::clone(self);
         tokio::spawn(async move {
             let Ok(_build_guard) = store.snapshot_build_lock.try_lock() else {
                 return;
             };
-            let store_for_build = Arc::clone(&store);
-            if let Ok(serialized) = tokio::task::spawn_blocking(move || {
-                let snapshot =
-                    store_for_build.clone_snapshot_for_serialization();
-                Self::serialize_snapshot(snapshot)
-            })
-            .await
-            {
-                store.store_snapshot_if_usable(&serialized);
+            for _attempt in 0..2 {
+                let store_for_build = Arc::clone(&store);
+                match tokio::task::spawn_blocking(move || {
+                    let snapshot =
+                        store_for_build.clone_snapshot_for_serialization();
+                    Self::serialize_snapshot_with_guard(
+                        snapshot,
+                        Some(&store_for_build),
+                    )
+                })
+                .await
+                {
+                    Ok(Some(serialized)) => {
+                        if store.store_snapshot_if_usable(&serialized) {
+                            break;
+                        }
+                        // Invalidated mid-compression; retry once against the
+                        // fresh state while holding `_build_guard`.
+                        continue;
+                    }
+                    Ok(None) => {
+                        // Superseded mid-build before compression; retry once
+                        // against the fresh state while holding `_build_guard`.
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            "Background heartbeat snapshot warm task failed: {e}"
+                        );
+                        break;
+                    }
+                }
             }
         });
     }
@@ -832,17 +913,73 @@ impl HeartbeatStore {
     /// Immediately drop a ZMQ-removed txid from the server projection DAG
     /// before the 500 ms SSE `MembershipRemove` batch flushes so RBF-replaced
     /// parents are never double-counted alongside their replacement.
+    ///
+    /// Stashes the evicted DAG metadata in `pending_dag_removals` so an
+    /// in-flight `enrich_tx_with_dag` cannot resurrect it during the 500 ms
+    /// window, while a fast `Remove -> Add` re-admission restores it losslessly.
     pub fn remove_from_dag(&self, txid: &str) {
         let mut inner = self.write_inner();
-        if inner.dag.contains(txid) {
+        let snap = inner.dag.snapshot_node(txid);
+        if snap.is_some() || inner.dag.has_children(txid) {
             inner.dag.remove_txids(&[txid.to_string()]);
+        }
+        if inner.pending_dag_removals.len() >= 4_096 {
+            inner.pending_dag_removals.clear();
+        }
+        match inner.pending_dag_removals.entry(txid.to_string()) {
+            std::collections::hash_map::Entry::Occupied(mut occ) => {
+                // Never overwrite an already-stashed `Some(StashedDagNode)`
+                // with `None` on duplicate `remove_from_dag` calls.
+                if snap.is_some() {
+                    *occ.get_mut() = snap;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                vac.insert(snap);
+            }
         }
     }
 
     /// Admit a mempool transaction observed via ZMQ `sequence` `A`.
     pub fn observe_add(&self, txid: String, first_seen: u64) {
         let mut inner = self.write_inner();
+        let pending_removed = inner.pending_dag_removals.remove(&txid);
         if inner.mirror.has_tx(&txid) {
+            // Fast `Remove -> Add` within the 500 ms batch window: `mirror`
+            // still holds the tx, so restore its evicted DAG node + edges now
+            // instead of leaving it permanently missing from `inner.dag`.
+            if let Some(stashed) = pending_removed {
+                if let Some(mut node) = stashed {
+                    // Drop any parent that left the mempool or is itself
+                    // pending removal during the 500 ms window so we never
+                    // recreate dangling reverse `children` edges.
+                    let StoreInner {
+                        ref mirror,
+                        ref pending_dag_removals,
+                        ref mut dag,
+                        ..
+                    } = *inner;
+                    node.depends.retain(|p| {
+                        mirror.has_tx(p)
+                            && !pending_dag_removals.contains_key(p)
+                    });
+                    dag.restore_stashed(txid, node);
+                } else {
+                    let existing_meta =
+                        inner.mirror.get_tx(&txid).and_then(|existing| {
+                            let fee = existing.fee?;
+                            let vsize = existing.vsize?;
+                            (vsize > 0).then_some((
+                                fee,
+                                vsize,
+                                existing.first_seen,
+                            ))
+                        });
+                    if let Some((fee, vsize, fs)) = existing_meta {
+                        inner.dag.upsert(txid, fee, vsize, 0, fs, None);
+                    }
+                }
+            }
             return;
         }
         let now_inst = Instant::now();
@@ -926,6 +1063,9 @@ impl HeartbeatStore {
             return;
         }
         let mut inner = self.write_inner();
+        for txid in &txids {
+            inner.pending_dag_removals.remove(txid.as_str());
+        }
         txids.retain(|txid| inner.mirror.has_tx(txid));
         if txids.is_empty() {
             return;
@@ -1035,14 +1175,33 @@ impl HeartbeatStore {
             return;
         };
         if vsize > 0 {
-            inner.dag.upsert(
-                txid.clone(),
-                fee,
-                vsize,
-                weight,
-                existing.first_seen,
-                depends,
-            );
+            if let Some(slot) = inner.pending_dag_removals.get_mut(&txid) {
+                // Tx is awaiting its 500 ms `observe_remove` flush: update the
+                // stashed entry instead of resurrecting it in `inner.dag`.
+                let (prev_deps, prev_children, prev_weight) = slot
+                    .as_ref()
+                    .map(|n| (n.depends.clone(), n.children.clone(), n.weight))
+                    .unwrap_or_default();
+                let next_deps = depends.unwrap_or(prev_deps);
+                let next_weight = if weight > 0 { weight } else { prev_weight };
+                *slot = Some(StashedDagNode {
+                    fee,
+                    vsize,
+                    weight: next_weight,
+                    first_seen: existing.first_seen,
+                    depends: next_deps,
+                    children: prev_children,
+                });
+            } else {
+                inner.dag.upsert(
+                    txid.clone(),
+                    fee,
+                    vsize,
+                    weight,
+                    existing.first_seen,
+                    depends,
+                );
+            }
         }
         let merged_flags = existing.flags | flags;
         if existing.fee == Some(fee)
@@ -1158,14 +1317,20 @@ impl HeartbeatStore {
             inner.structural_epoch = inner.structural_epoch.wrapping_add(1);
             // Honor the mirror's `observed_order <= cutoff` re-add fence so a
             // transaction re-admitted after `BlockObserved` is never stripped
-            // from the projection DAG while remaining in `mirror`.
+            // from the projection DAG while remaining in `mirror`. Also include
+            // unenriched parents with reverse `children` edges so mined parents
+            // never leave dangling edges behind.
             let fenced_dag_removals: Vec<String> = txids
                 .iter()
                 .filter(|txid| {
-                    inner.dag.contains(txid.as_str())
-                        && inner
-                            .mirror
-                            .eligible_for_block_inclusion(&hash, txid)
+                    let eligible =
+                        inner.mirror.eligible_for_block_inclusion(&hash, txid);
+                    if eligible {
+                        inner.pending_dag_removals.remove(txid.as_str());
+                    }
+                    eligible
+                        && (inner.dag.contains(txid.as_str())
+                            || inner.dag.has_children(txid.as_str()))
                 })
                 .cloned()
                 .collect();
@@ -1436,6 +1601,7 @@ impl HeartbeatStore {
             inner.replay.clear();
             inner.replay_bytes = 0;
             inner.replay_total_bytes = 0;
+            inner.pending_dag_removals.clear();
             inner.snapshot_invalidation_gen =
                 inner.snapshot_invalidation_gen.wrapping_add(1);
 
@@ -1458,6 +1624,40 @@ impl HeartbeatStore {
         }
 
         inner.node_observed_at = Some(observed_at);
+
+        // Reconcile any optimistic `remove_from_dag` stashes against the
+        // authoritative checkpoint membership (`heartbeat_shadow` clears
+        // `store_removed` before calling us, so `observe_remove` will not fire
+        // for those txids). Txids still present in `incoming_set` are restored
+        // cleanly into `inner.dag`; departed ones are dropped.
+        if !inner.pending_dag_removals.is_empty() {
+            let drained = std::mem::take(&mut inner.pending_dag_removals);
+            for (txid, stashed) in drained {
+                if !incoming_set.contains(txid.as_str())
+                    || inner.dag.contains(&txid)
+                {
+                    continue;
+                }
+                if let Some(mut node) = stashed {
+                    node.depends.retain(|p| incoming_set.contains(p.as_str()));
+                    inner.dag.restore_stashed(txid, node);
+                } else {
+                    let existing_meta =
+                        inner.mirror.get_tx(&txid).and_then(|existing| {
+                            let fee = existing.fee?;
+                            let vsize = existing.vsize?;
+                            (vsize > 0).then_some((
+                                fee,
+                                vsize,
+                                existing.first_seen,
+                            ))
+                        });
+                    if let Some((fee, vsize, fs)) = existing_meta {
+                        inner.dag.upsert(txid, fee, vsize, 0, fs, None);
+                    }
+                }
+            }
+        }
 
         if !removed.is_empty() {
             inner.dag.remove_txids(&removed);
@@ -1614,19 +1814,43 @@ impl HeartbeatStore {
                 }
             }
             if upsert_dag {
-                if let Some(tx) = inner.mirror.get_tx(&entry.txid) {
-                    if let (Some(fee), Some(vsize)) = (tx.fee, tx.vsize) {
-                        if vsize > 0 {
-                            let first_seen = tx.first_seen;
-                            inner.dag.upsert(
-                                entry.txid.clone(),
-                                fee,
-                                vsize,
-                                0,
-                                first_seen,
-                                None,
-                            );
-                        }
+                let hydrated_meta =
+                    inner.mirror.get_tx(&entry.txid).and_then(|tx| {
+                        let fee = tx.fee?;
+                        let vsize = tx.vsize?;
+                        (vsize > 0).then_some((fee, vsize, tx.first_seen))
+                    });
+                if let Some((fee, vsize, first_seen)) = hydrated_meta {
+                    if let Some(slot) =
+                        inner.pending_dag_removals.get_mut(&entry.txid)
+                    {
+                        let (prev_deps, prev_children, prev_weight) = slot
+                            .as_ref()
+                            .map(|n| {
+                                (
+                                    n.depends.clone(),
+                                    n.children.clone(),
+                                    n.weight,
+                                )
+                            })
+                            .unwrap_or_default();
+                        *slot = Some(StashedDagNode {
+                            fee,
+                            vsize,
+                            weight: prev_weight,
+                            first_seen,
+                            depends: prev_deps,
+                            children: prev_children,
+                        });
+                    } else {
+                        inner.dag.upsert(
+                            entry.txid.clone(),
+                            fee,
+                            vsize,
+                            0,
+                            first_seen,
+                            None,
+                        );
                     }
                 }
             }
@@ -1706,6 +1930,7 @@ impl HeartbeatStore {
         let StoreInner {
             ref mirror,
             ref mut dag,
+            ref mut pending_dag_removals,
             ..
         } = *inner;
         let was_seeded = dag.is_package_graph_seeded();
@@ -1723,6 +1948,22 @@ impl HeartbeatStore {
             } else {
                 mirror.get_tx(&entry.txid).map_or(0, |t| t.first_seen)
             };
+            if let Some(slot) = pending_dag_removals.get_mut(&entry.txid) {
+                let prev_children = slot
+                    .as_ref()
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default();
+                *slot = Some(StashedDagNode {
+                    fee: entry.fee,
+                    vsize: entry.vsize,
+                    weight: entry.weight,
+                    first_seen,
+                    depends: entry.depends.clone(),
+                    children: prev_children,
+                });
+                updated += 1;
+                continue;
+            }
             if dag.upsert(
                 entry.txid.clone(),
                 entry.fee,
@@ -3618,5 +3859,168 @@ mod tests {
             store.cached_snapshot().is_none(),
             "stale pre-block snapshot must not overwrite post-block invalidation"
         );
+    }
+
+    #[test]
+    fn wave2_wave3_review_dag_pending_removal_and_orphan_child_cleanup() {
+        let store = HeartbeatStore::new();
+        let tx_parent = hex_id(701);
+        let tx_child = hex_id(702);
+        let tx_unenriched_parent = hex_id(703);
+        let tx_child_of_unenriched = hex_id(704);
+
+        store.install_checkpoint(
+            &[
+                &tx_parent,
+                &tx_child,
+                &tx_unenriched_parent,
+                &tx_child_of_unenriched,
+            ],
+            true,
+            1_700_000_000,
+        );
+        store.enrich_tx_with_dag(
+            tx_parent.clone(),
+            400,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            Some(vec![]),
+        );
+        store.enrich_tx_with_dag(
+            tx_child.clone(),
+            800,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            Some(vec![tx_parent.clone()]),
+        );
+        // tx_unenriched_parent is deliberately NOT enriched in the DAG, while
+        // tx_child_of_unenriched references it as an in-mempool parent.
+        store.enrich_tx_with_dag(
+            tx_child_of_unenriched.clone(),
+            600,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            Some(vec![tx_unenriched_parent.clone()]),
+        );
+        assert_eq!(store.projection_ops_summary().dag_nodes, 3);
+
+        // 1. Immediate remove_from_dag evicts tx_parent and stashes it so a late
+        //    rawtx enrichment (or duplicate remove_from_dag / verbose hydrate)
+        //    during the 500ms sequence batch window cannot resurrect or wipe it.
+        store.remove_from_dag(&tx_parent);
+        store.remove_from_dag(&tx_parent); // duplicate remove must keep stashed node
+        assert_eq!(store.projection_ops_summary().dag_nodes, 2);
+        store.enrich_tx_with_dag(
+            tx_parent.clone(),
+            400,
+            100,
+            10_000,
+            TxFlags::SEGWIT,
+            None,
+            400,
+            Some(vec![]),
+        );
+        store.hydrate_dag_from_verbose(
+            &[VerboseMempoolEntry {
+                txid: tx_parent.clone(),
+                vsize: 100,
+                weight: 400,
+                fee: 400,
+                time: 1_700_000_000,
+                is_rbf: false,
+                is_segwit: true,
+                is_package: false,
+                is_1p1c: false,
+                is_cpfp: false,
+                is_chain: false,
+                depends: vec![],
+            }],
+            false,
+        );
+        assert_eq!(
+            store.projection_ops_summary().dag_nodes,
+            2,
+            "late enrichment or verbose hydration during pending_dag_removals must not resurrect evicted tx"
+        );
+
+        // 2. Fast Remove -> Add re-admission within 500ms restores tx_parent AND
+        //    re-attaches its child edge in MempoolDag even though mirror still has tx_parent.
+        store.observe_add(tx_parent.clone(), 1_700_000_002);
+        assert_eq!(
+            store.projection_ops_summary().dag_nodes,
+            3,
+            "fast Remove -> Add re-admission must restore stashed DAG node"
+        );
+        {
+            let inner = store.read_inner();
+            assert!(
+                inner.dag.has_children(&tx_parent),
+                "restored parent must re-attach reverse child edge"
+            );
+        }
+
+        // 2b. Incremental checkpoint while tx_parent is in pending_dag_removals
+        //     must drain pending_dag_removals and restore tx_parent if surviving.
+        store.remove_from_dag(&tx_parent);
+        assert_eq!(store.projection_ops_summary().dag_nodes, 2);
+        store.install_checkpoint(
+            &[
+                &tx_parent,
+                &tx_child,
+                &tx_unenriched_parent,
+                &tx_child_of_unenriched,
+            ],
+            true,
+            1_700_000_005,
+        );
+        assert_eq!(
+            store.projection_ops_summary().dag_nodes,
+            3,
+            "incremental checkpoint must reconcile pending_dag_removals for surviving members"
+        );
+        {
+            let inner = store.read_inner();
+            assert!(inner.pending_dag_removals.is_empty());
+            assert!(inner.dag.has_children(&tx_parent));
+        }
+
+        // 3. Normal RBF eviction: remove_from_dag followed by observe_remove clears stash.
+        store.remove_from_dag(&tx_parent);
+        store.observe_remove(vec![tx_parent.clone()]);
+        assert_eq!(store.projection_ops_summary().dag_nodes, 2);
+        {
+            let inner = store.read_inner();
+            assert!(!inner.pending_dag_removals.contains_key(&tx_parent));
+        }
+
+        // 4. Mining an unenriched parent must still clean up reverse children edges.
+        {
+            let inner = store.read_inner();
+            assert!(!inner.dag.contains(&tx_unenriched_parent));
+            assert!(inner.dag.has_children(&tx_unenriched_parent));
+        }
+        let blk = hex_id(799);
+        store.observe_block(blk.clone(), 1_700_000_010);
+        store.apply_block_inclusion(
+            blk,
+            900_100,
+            vec![tx_unenriched_parent.clone()],
+        );
+        {
+            let inner = store.read_inner();
+            assert!(
+                !inner.dag.has_children(&tx_unenriched_parent),
+                "mining an unenriched parent must still strip dangling reverse children links"
+            );
+        }
     }
 }

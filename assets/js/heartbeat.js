@@ -32,11 +32,11 @@ var HEARTBEAT_STALL_SECS = 90;
 // ── Public API ─────────────────────────────────────────────
 
 window.initHeartbeat = function(canvasId) {
-    if (getState()) /** @type {() => void} */ (window.destroyHeartbeat)();
-    if (window._seenNotableTxids) window._seenNotableTxids.clear();
-
     var canvas = /** @type {HTMLCanvasElement} */ (document.getElementById(canvasId));
-    if (!canvas) return;
+    if (!canvas || canvas.isConnected === false) return false;
+
+    if (getState()) /** @type {(expectedCanvas?: HTMLCanvasElement | null) => void} */ (window.destroyHeartbeat)();
+    if (window._seenNotableTxids) window._seenNotableTxids.clear();
 
     var container = canvas.parentElement;
     // Pin canvas to fill container's flex-computed box even when wrap.style.height='auto'
@@ -378,6 +378,7 @@ window.initHeartbeat = function(canvasId) {
             }
         }
     };
+    return true;
 };
 
 /**
@@ -613,15 +614,31 @@ window.pushHeartbeatBlocks = function(json, replay) {
         var blocks = JSON.parse(json);
         if (!Array.isArray(blocks)) return;
         // When the live snapshot arrived before the 144-block SQLite history
-        // fetch, prepend the older blocks seamlessly leftward without disturbing
-        // the live flatline, bricks, virtualX, or camera viewOffset.
+        // fetch (so the timeline already holds confirmed blocks, pending slots,
+        // or live mempool bricks), prepend the older blocks seamlessly leftward
+        // without disturbing the live flatline, bricks, virtualX, or camera.
+        // Note: `initHeartbeat` always seeds one empty live flatline, so check
+        // for actual live content rather than `_hb.timeline.length > 0`.
         if (isReplay && _hb.timeline && _hb.timeline.length > 0) {
             var curBounds = getTimelineBlockBounds(_hb.timeline);
-            var minH = curBounds.minIdx >= 0 ? curBounds.minH : Infinity;
-            if (blocks.some(function(blk) { return blk && typeof blk.height === 'number' && blk.height < minH; })) {
-                prependHistoricalBlocks(_hb, blocks);
+            var hasLiveState = curBounds.minIdx >= 0;
+            if (!hasLiveState) {
+                for (var li = 0; li < _hb.timeline.length; li++) {
+                    var lseg = _hb.timeline[li];
+                    if (lseg.type === 'pending_block'
+                        || (lseg.type === 'flatline' && lseg.blips && lseg.blips.length > 0)) {
+                        hasLiveState = true;
+                        break;
+                    }
+                }
             }
-            return;
+            if (hasLiveState) {
+                var minH = curBounds.minIdx >= 0 ? curBounds.minH : Infinity;
+                if (blocks.some(function(blk) { return blk && typeof blk.height === 'number' && blk.height < minH; })) {
+                    prependHistoricalBlocks(_hb, blocks);
+                }
+                return;
+            }
         }
         for (var i = 0; i < blocks.length; i++) {
             var b = blocks[i];
@@ -978,6 +995,9 @@ window.pushHeartbeatBlocks = function(json, replay) {
             var wallBlockTime = effectiveBlockWallTime(b, Math.floor(Date.now() / 1000));
             if (wallBlockTime > 0 && wallBlockTime >= (_hb.lastBlockTime || 0)) {
                 _hb.lastBlockTime = wallBlockTime;
+            }
+            if (b.height && b.height > (_hb.blockHeight || 0)) {
+                _hb.blockHeight = b.height;
             }
 
             // Carry unconfirmed leftovers onto the open live flatline (or arm reveal even when
@@ -1515,9 +1535,10 @@ window.updateHeartbeatLive = function(json) {
 // Expose handleControlClick for HTML buttons
 window.handleControlClick = handleControlClick;
 
-window.destroyHeartbeat = function() {
+window.destroyHeartbeat = function(expectedCanvas) {
     var _hb = getState();
     if (!_hb) return;
+    if (expectedCanvas && _hb.canvas !== expectedCanvas) return;
     _hb._fetchGen = (_hb._fetchGen || 0) + 1;
     _hb._histFetchLeft = false;
     _hb._histFetchRight = false;
@@ -2180,11 +2201,28 @@ export function prependHistoricalBlocks(_hb, blocks) {
 
     // If the leftmost segment is a block without a preceding flatline (and not genesis),
     // insert its preceding flatline ending at cursor before prepending older blocks.
+    var newestPre = filtered[filtered.length - 1];
+    var backfilledHeight = -1;
+    /** @type {number | null} */
+    var backfilledInter = null;
     if (firstSeg.type === 'block' && firstSeg.height > 0) {
         var firstRawInter = resolveInterBlockSeconds(firstSeg);
-        var newestPre = filtered[filtered.length - 1];
         if (firstRawInter === null && firstSeg.timestamp && newestPre.timestamp && newestPre.height === firstSeg.height - 1) {
             firstRawInter = firstSeg.timestamp - newestPre.timestamp;
+            backfilledHeight = firstSeg.height;
+            backfilledInter = firstRawInter;
+            // Upgrade the previously gray boundary block now that its predecessor arrived.
+            var upgradedFirst = createBlockSegment(
+                Object.assign({}, firstSeg, { inter_block_seconds: firstRawInter }),
+                firstSeg.x_start
+            );
+            firstSeg.inter_block_seconds = firstRawInter;
+            firstSeg.points = upgradedFirst.points;
+            firstSeg._minY = upgradedFirst._minY;
+            firstSeg._minYIdx = upgradedFirst._minYIdx;
+            firstSeg._maxY = upgradedFirst._maxY;
+            firstSeg._maxYIdx = upgradedFirst._maxYIdx;
+            firstSeg.color = upgradedFirst.color;
         }
         var firstFlatW = historyFlatlineWidth(firstRawInter);
         var firstFlat = createFlatlineSegment(cursor - firstFlatW, cursor);
@@ -2193,9 +2231,37 @@ export function prependHistoricalBlocks(_hb, blocks) {
         firstFlat._compressed = true;
         cursor = firstFlat.x_start;
         prefixRev.push(firstFlat);
+    } else if (bounds.minIdx >= 0) {
+        // Leftmost segment is a flatline preceding `bounds.minIdx`: if that boundary
+        // block arrived from a snapshot with unknown interval (`inter_block_seconds === null`),
+        // backfill both the block and its preceding flatline now that `height - 1` arrived.
+        var minBlk = _hb.timeline[bounds.minIdx];
+        if (minBlk && minBlk.type === 'block' && resolveInterBlockSeconds(minBlk) === null
+            && minBlk.timestamp && newestPre.timestamp && newestPre.height === minBlk.height - 1) {
+            var filledInter = minBlk.timestamp - newestPre.timestamp;
+            backfilledHeight = minBlk.height;
+            backfilledInter = filledInter;
+            var upgradedMin = createBlockSegment(
+                Object.assign({}, minBlk, { inter_block_seconds: filledInter }),
+                minBlk.x_start
+            );
+            minBlk.inter_block_seconds = filledInter;
+            minBlk.points = upgradedMin.points;
+            minBlk._minY = upgradedMin._minY;
+            minBlk._minYIdx = upgradedMin._minYIdx;
+            minBlk._maxY = upgradedMin._maxY;
+            minBlk._maxYIdx = upgradedMin._maxYIdx;
+            minBlk.color = upgradedMin.color;
+            if (bounds.minIdx > 0 && _hb.timeline[bounds.minIdx - 1].type === 'flatline') {
+                var leadFlat = _hb.timeline[bounds.minIdx - 1];
+                leadFlat.inter_block_seconds = filledInter;
+                leadFlat.color = waitColor(Math.max(0, filledInter));
+            }
+        }
     }
 
     var blockSpan = 51 * POINT_WIDTH;
+    var normalizedPre = new Array(filtered.length);
     for (var i = filtered.length - 1; i >= 0; i--) {
         var b = filtered[i];
         var rawInter = resolveInterBlockSeconds(b);
@@ -2205,6 +2271,7 @@ export function prependHistoricalBlocks(_hb, blocks) {
         var blkInput = rawInter !== b.inter_block_seconds
             ? Object.assign({}, b, { inter_block_seconds: rawInter })
             : b;
+        normalizedPre[i] = blkInput;
         var blkSeg = createBlockSegment(blkInput, cursor - blockSpan);
         if (blkSeg.x_end !== cursor) {
             var actualW = blkSeg.x_end - blkSeg.x_start;
@@ -2227,6 +2294,47 @@ export function prependHistoricalBlocks(_hb, blocks) {
 
     prefixRev.reverse();
     _hb.timeline = prefixRev.concat(_hb.timeline);
+
+    // Keep LIVE `_hb.recentBlocks` (24h Rhythm Strip + Heart Rate) and
+    // `_hb.lastBlockTime` populated when prepending recent blocks into LIVE mode
+    // (never pollute LIVE vitals when scrolling deep History mode).
+    if (_hb._viewMode !== 'history') {
+        var byHeight = new Map();
+        var existingRecent = Array.isArray(_hb.recentBlocks) ? _hb.recentBlocks : [];
+        for (var ri = 0; ri < existingRecent.length; ri++) {
+            var eb = existingRecent[ri];
+            if (eb && typeof eb.height === 'number') byHeight.set(eb.height, eb);
+        }
+        if (backfilledHeight >= 0 && backfilledInter !== null && byHeight.has(backfilledHeight)) {
+            var bfEntry = byHeight.get(backfilledHeight);
+            if (bfEntry && resolveInterBlockSeconds(bfEntry) === null) {
+                bfEntry.inter_block_seconds = backfilledInter;
+            }
+        }
+        for (var fi = 0; fi < normalizedPre.length; fi++) {
+            var fb = normalizedPre[fi];
+            if (fb && typeof fb.height === 'number' && !byHeight.has(fb.height)) {
+                byHeight.set(fb.height, fb);
+            }
+        }
+        var mergedRecent = Array.from(byHeight.values()).sort(function(a, b) {
+            return a.height - b.height;
+        });
+        if (mergedRecent.length > RETARGET_PERIOD) {
+            mergedRecent = mergedRecent.slice(mergedRecent.length - RETARGET_PERIOD);
+        }
+        _hb.recentBlocks = mergedRecent;
+
+        if (newestPre) {
+            if (!(_hb.blockHeight > 0) || newestPre.height > _hb.blockHeight) {
+                _hb.blockHeight = newestPre.height;
+            }
+            if (!(_hb.lastBlockTime > 0)) {
+                var wallTs = effectiveBlockWallTime(newestPre, Date.now() / 1000);
+                if (wallTs > 0) _hb.lastBlockTime = wallTs;
+            }
+        }
+    }
 
     if (filtered[0].height === 0 || cappedLive) {
         _hb._histMinReached = true;

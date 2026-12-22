@@ -9,43 +9,36 @@ use super::{
     MAX_CONSECUTIVE_TAIL_SKIPS,
 };
 
-/// First 8 ASCII bytes of `txid` packed big-endian for zero-alloc lexicographic
-/// tie-breaking inside the package max-heap (works for both 64-hex mainnet
-/// txids and short synthetic test ids).
-#[inline]
-fn txid_sort_prefix(txid: &str) -> u64 {
-    let bytes = txid.as_bytes();
-    let mut out = 0u64;
-    let mut i = 0usize;
-    while i < 8 {
-        let b = if i < bytes.len() { bytes[i] } else { 0 };
-        out = (out << 8) | u64::from(b);
-        i += 1;
-    }
-    out
-}
-
 /// Heap entry for packaged nodes ordered by exact descending `u128` ancestor
 /// fee-per-vsize ratio (matching Bitcoin Core's sigop-adjusted `GetTxSize()`),
-/// then lexicographical `txid`, then lower `idx`. Exact `anc_weight` is kept
-/// alongside for the 3.992 MWU block weight budget check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// then exact full-txid lexicographical rank (`txid_rank`, lower = earlier
+/// txid, immune to SipHash `HashMap` iteration order), then `gen`.
+/// Exact `anc_weight` is kept alongside for the 3.992 MWU block weight budget.
+#[derive(Clone, Copy, Debug)]
 struct PackageHeapItem {
     anc_fee: u64,
     anc_vsize: u32,
     anc_weight: u32,
-    txid_prefix: u64,
+    txid_rank: u32,
     idx: u32,
     gen: u32,
 }
+
+impl PartialEq for PackageHeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for PackageHeapItem {}
 
 impl Ord for PackageHeapItem {
     fn cmp(&self, other: &Self) -> Ordering {
         let lhs = u128::from(self.anc_fee) * u128::from(other.anc_vsize);
         let rhs = u128::from(other.anc_fee) * u128::from(self.anc_vsize);
         lhs.cmp(&rhs)
-            .then_with(|| other.txid_prefix.cmp(&self.txid_prefix))
-            .then_with(|| other.idx.cmp(&self.idx))
+            .then_with(|| other.txid_rank.cmp(&self.txid_rank))
+            .then_with(|| self.gen.cmp(&other.gen))
     }
 }
 
@@ -290,6 +283,20 @@ impl TemplatePacker for GreedyAncestorPacker {
         let mut scratch_topo = Vec::with_capacity(64);
         let mut scratch_desc = Vec::with_capacity(64);
 
+        // Precompute exact full-txid lexicographic ranks across packaged nodes
+        // (~5-10% of the mempool) so heap tie-breaking is 100% deterministic
+        // and transitive with standalone full-txid tie-breaks (independent of
+        // HashMap SipHash iteration order).
+        let mut pkg_txid_rank = vec![0u32; n];
+        if !packaged.is_empty() {
+            packaged.sort_unstable_by(|&a, &b| {
+                snapshot.txids[a as usize].cmp(&snapshot.txids[b as usize])
+            });
+            for (rank, &idx) in packaged.iter().enumerate() {
+                pkg_txid_rank[idx as usize] = rank as u32;
+            }
+        }
+
         let mut heap: BinaryHeap<PackageHeapItem> =
             BinaryHeap::with_capacity(packaged.len());
         for &idx in &packaged {
@@ -307,9 +314,7 @@ impl TemplatePacker for GreedyAncestorPacker {
                     anc_fee,
                     anc_vsize,
                     anc_weight,
-                    txid_prefix: txid_sort_prefix(
-                        &snapshot.txids[idx as usize],
-                    ),
+                    txid_rank: pkg_txid_rank[idx as usize],
                     idx,
                     gen: 0,
                 });
@@ -556,9 +561,7 @@ impl TemplatePacker for GreedyAncestorPacker {
                                 anc_fee: d_fee,
                                 anc_vsize: d_vsize,
                                 anc_weight: d_weight,
-                                txid_prefix: txid_sort_prefix(
-                                    &snapshot.txids[du],
-                                ),
+                                txid_rank: pkg_txid_rank[du],
                                 idx: desc,
                                 gen: pkg_gen[du],
                             });

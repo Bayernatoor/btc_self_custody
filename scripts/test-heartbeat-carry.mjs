@@ -6806,15 +6806,179 @@ runScenario('52. Wave 2: LOD thresholds, post-snapshot block replay prepend, met
         seg._hasAbsorbing = true;
         seg._absorbingList = [bAbs];
 
-        let fillCount = 0;
+        let rectCount = 0;
         const ctx = {
             fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '',
-            beginPath() {}, moveTo() {}, lineTo() {}, rect() {}, fill() { fillCount++; }, fillRect() { fillCount++; },
+            beginPath() {}, moveTo() {}, lineTo() {}, rect() { rectCount++; }, fill() {}, fillRect() { rectCount++; },
             stroke() {}, strokeRect() {}, save() {}, restore() {},
             createLinearGradient() { return { addColorStop() {} }; },
         };
-        render.drawFlatlineSegment(ctx, seg, 300, 0, 300, 300, '#2dd4bf', true, t0 + 0.5, 60, true);
-        assert(fillCount >= 2, `52f: expected both steady brick and absorbing particle fills, got ${fillCount}`);
+        lod.drawFlatlineBricksBatched(ctx, s, seg, 0, 300, 300, 1.5, t0 + 0.5);
+        assert(rectCount === 2, `52f: expected exactly 2 rects (1 steady brick + 1 absorbing particle, no double-draw), got ${rectCount}`);
+    }
+});
+
+// ── Scenario 53: Wave 2 + Wave 3 review fixes (cold-load recentBlocks/lastBlockTime/boundary color, _absorbingList resync & reorg, single-draw, LOD cache coherence) ──
+runScenario('53. Wave 2+3 review: cold-load recentBlocks/boundary backfill, _absorbingList resync & reorg merge, LOD cache coherence', () => {
+    const t0 = 1797890000;
+
+    // 53a: Cold-load order 1 — pushHeartbeatBlocks(replay, true) arrives BEFORE snapshot
+    //      while timeline only contains initHeartbeat's empty placeholder flatline.
+    //      Must take full replay path and populate recentBlocks, lastBlockTime, blockHeight.
+    {
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600, autoFollow: true, _revealEnabled: false, lastBlockTime: 0, blockHeight: 0 });
+        assert(s.timeline.length === 1 && s.timeline[0].type === 'flatline' && s.timeline[0].blips.length === 0,
+            '53a: precondition empty initial flatline');
+        const replayBlocks = [
+            { height: 981101, hash: 'b1'.repeat(32), timestamp: t0 - 1200, inter_block_seconds: 600, tx_count: 1200, total_fees: 1000000, size: 900000, weight: 3500000 },
+            { height: 981102, hash: 'b2'.repeat(32), timestamp: t0 - 600, inter_block_seconds: 600, tx_count: 1300, total_fees: 1100000, size: 950000, weight: 3600000 },
+            { height: 981103, hash: 'b3'.repeat(32), timestamp: t0 - 60, inter_block_seconds: 540, tx_count: 1500, total_fees: 2000000, size: 1000000, weight: 3800000 },
+        ];
+        window.pushHeartbeatBlocks(JSON.stringify(replayBlocks), true);
+        assert(s.recentBlocks.length === 3,
+            `53a: cold-load replay before snapshot must populate recentBlocks (expected 3), got ${s.recentBlocks.length}`);
+        assert(s.lastBlockTime === t0 - 60,
+            `53a: cold-load replay must set lastBlockTime=${t0 - 60}, got ${s.lastBlockTime}`);
+        assert(s.blockHeight === 981103,
+            `53a: cold-load replay must set blockHeight=981103, got ${s.blockHeight}`);
+    }
+
+    // 53b: Cold-load order 2 — snapshot arrives BEFORE pushHeartbeatBlocks(replay, true).
+    //      Prepend path must still populate recentBlocks (sorted & deduped), set lastBlockTime/blockHeight,
+    //      and backfill the snapshot boundary block's unknown inter_block_seconds & color from its parent.
+    {
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600, autoFollow: true, _revealEnabled: false, lastBlockTime: 0, blockHeight: 0 });
+        const snapTx = txid(53001);
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: [[snapTx, t0 - 10, 400, 200, 50000, 0, '', 1]],
+            recent_blocks: [{
+                height: 981200, hash: 'c0'.repeat(32), timestamp: t0 - 60,
+                tx_count: 1500, total_fees: 2000000, size: 1000000, weight: 3800000,
+            }],
+            pending_blocks: [], recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        const boundaryBefore = s.timeline.find((seg) => seg.type === 'block' && seg.height === 981200);
+        assert(boundaryBefore && !boundaryBefore.inter_block_seconds,
+            '53b: snapshot-only boundary block starts with unknown inter_block_seconds');
+        const replayBlocks = [
+            { height: 981198, hash: 'c8'.repeat(32), timestamp: t0 - 1260, inter_block_seconds: 600, tx_count: 1200, total_fees: 1000000, size: 900000, weight: 3500000 },
+            { height: 981199, hash: 'c9'.repeat(32), timestamp: t0 - 660, inter_block_seconds: 600, tx_count: 1300, total_fees: 1100000, size: 950000, weight: 3600000 },
+            { height: 981200, hash: 'c0'.repeat(32), timestamp: t0 - 60, inter_block_seconds: 600, tx_count: 1500, total_fees: 2000000, size: 1000000, weight: 3800000 },
+        ];
+        window.pushHeartbeatBlocks(JSON.stringify(replayBlocks), true);
+        assert(s.recentBlocks.length === 3,
+            `53b: snapshot-first prepend must merge recentBlocks (expected 3), got ${s.recentBlocks.length}`);
+        assert(s.recentBlocks[0].height === 981198 && s.recentBlocks[2].height === 981200,
+            `53b: recentBlocks must stay sorted ascending, got ${JSON.stringify(s.recentBlocks.map((b) => b.height))}`);
+        assert(s.lastBlockTime === t0 - 60 && s.blockHeight === 981200,
+            `53b: snapshot-first prepend must sync lastBlockTime & blockHeight, got ${s.lastBlockTime} / ${s.blockHeight}`);
+        const boundaryAfter = s.timeline.find((seg) => seg.type === 'block' && seg.height === 981200);
+        assert(boundaryAfter && boundaryAfter.inter_block_seconds === 600,
+            `53b: boundary block #981200 must backfill inter_block_seconds=600, got ${boundaryAfter && boundaryAfter.inter_block_seconds}`);
+        assert(boundaryAfter.color && boundaryAfter.color !== '#6e7681',
+            `53b: boundary block #981200 must upgrade from neutral gray to cadence color, got ${boundaryAfter.color}`);
+        assert(s.recentBlocks[2].inter_block_seconds === 600,
+            `53b: recentBlocks boundary entry #981200 must also backfill inter_block_seconds=600, got ${s.recentBlocks[2].inter_block_seconds}`);
+    }
+
+    // 53c: _absorbingList cleared on in-place resync & preserved across reorg mergeAdjacentFlatlines
+    {
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600, autoFollow: false, _revealEnabled: false });
+        const seg = s.timeline[0];
+        const idAbs = txid(53101);
+        const bAbs = sse.buildBlip({ txid: idAbs, fee: 500, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 80, 80, 0, t0 - 20, false);
+        bAbs.fadeStart = t0;
+        bAbs.particles = [{ offsetX: 0, offsetY: 5, speed: 1, arcHeight: 10, delay: 0, size: 2 }];
+        sse.registerBlipInSeg(seg, bAbs);
+        seg._hasAbsorbing = true;
+        seg._absorbingList = [bAbs];
+
+        // In-place resync drops absorbing blips -> must clear _absorbingList to null
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: [], recent_blocks: [], pending_blocks: [], recent_confirmations: [],
+            coverage: { status: 'complete' },
+        }), true);
+        assert(seg._hasAbsorbing === false && seg._absorbingList === null,
+            `53c: resync must clear _absorbingList (got ${JSON.stringify(seg._absorbingList)})`);
+
+        // Reorg disconnect merging two flatlines preserves absorbing blips in leftSeg._absorbingList
+        const sReorg = resetState({ zoom: 1.5, width: 1200, height: 600, autoFollow: false, _revealEnabled: false });
+        const leftFlat = sReorg.timeline[0];
+        leftFlat.x_start = 0; leftFlat.x_end = 100;
+        const blkHash = 'd1'.repeat(32);
+        const rightFlat = {
+            type: 'flatline', x_start: 160, x_end: null,
+            blips: [], _colBlips: new Map(), _blipsByTxid: new Map(), _colHeights: {},
+            _hasAbsorbing: true, _absorbingList: [],
+        };
+        const bRightAbs = sse.buildBlip({ txid: txid(53102), fee: 500, vsize: 100, value: 10000, first_seen: t0 - 5, flags: 0 }, 170, 170, 0, t0 - 5, false);
+        bRightAbs.fadeStart = t0;
+        bRightAbs.particles = [{ offsetX: 0, offsetY: 5, speed: 1, arcHeight: 10, delay: 0, size: 2 }];
+        sse.registerBlipInSeg(rightFlat, bRightAbs);
+        rightFlat._absorbingList.push(bRightAbs);
+        sReorg.timeline = [
+            leftFlat,
+            { type: 'block', hash: blkHash, height: 981300, timestamp: t0 - 10, x_start: 100, x_end: 160, points: [] },
+            rightFlat,
+        ];
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'block_disconnected', hash: blkHash }));
+        assert(sReorg.timeline.length === 1 && sReorg.timeline[0] === leftFlat,
+            '53c: block_disconnected must merge adjacent flatlines into leftFlat');
+        assert(leftFlat._hasAbsorbing === true && Array.isArray(leftFlat._absorbingList) && leftFlat._absorbingList.includes(bRightAbs),
+            '53c: reorg mergeAdjacentFlatlines must preserve absorbing blips in leftSeg._absorbingList');
+    }
+
+    // 53d: Rebuilding col._lod clears stale col._spotCache and col._transCache
+    {
+        const s = resetState({ zoom: 0.1, width: 1200, height: 600, viewOffset: 0, virtualX: 300 });
+        const seg = s.timeline[0];
+        const b1 = sse.buildBlip({ txid: txid(53201), fee: 500, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 100, 100, 0, t0 - 20, false);
+        sse.registerBlipInSeg(seg, b1);
+        const col = seg._colBlips.get(100);
+        col._lod = null;
+        col._spotCache = { key: 'stale', runs: [] };
+        col._transCache = { key: 'stale', runs: [] };
+        const ctx = {
+            fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, shadowBlur: 0, shadowColor: '',
+            beginPath() {}, rect() {}, fill() {}, fillRect() {}, stroke() {}, strokeRect() {}, save() {}, restore() {},
+        };
+        render.drawFlatlineBlipsLOD(ctx, seg, 0, 300, 300, 0.1, t0 + 5);
+        assert(col._lod !== null, '53d: LOD pass must rebuild col._lod');
+        assert(col._spotCache === null && col._transCache === null,
+            '53d: rebuilding col._lod must clear stale _spotCache and _transCache');
+    }
+
+    // 53e: initHeartbeat returns false on missing/detached canvas without destroying active state,
+    //      and destroyHeartbeat(expectedCanvas) ignores stale canvas cleanups from a prior route mount.
+    {
+        const activeCanvas = makeEl();
+        const staleCanvas = makeEl();
+        const s = resetState({ zoom: 1.5, width: 1200, height: 600 });
+        s.canvas = activeCanvas;
+
+        const origGetById = document.getElementById;
+        document.getElementById = () => null;
+        assert(window.initHeartbeat('heartbeat-canvas') === false,
+            '53e: initHeartbeat must return false when canvas is not yet mounted in DOM');
+        assert(state.getState() === s,
+            '53e: failed initHeartbeat on missing canvas must not destroy existing state');
+
+        const detachedCanvas = makeEl();
+        detachedCanvas.isConnected = false;
+        document.getElementById = () => detachedCanvas;
+        assert(window.initHeartbeat('heartbeat-canvas') === false,
+            '53e: initHeartbeat must return false when canvas.isConnected === false');
+        assert(state.getState() === s,
+            '53e: failed initHeartbeat on detached canvas must not destroy existing state');
+        document.getElementById = origGetById;
+
+        window.destroyHeartbeat(staleCanvas);
+        assert(state.getState() === s,
+            '53e: destroyHeartbeat(staleCanvas) must NOT tear down a newer mount canvas');
+        window.destroyHeartbeat(activeCanvas);
+        assert(state.getState() === null,
+            '53e: destroyHeartbeat(activeCanvas) must tear down matching canvas');
     }
 });
 

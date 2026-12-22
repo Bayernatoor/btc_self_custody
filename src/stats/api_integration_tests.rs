@@ -894,7 +894,7 @@ async fn heartbeat_snapshot_returns_200_with_epoch_and_seq_headers() {
         headers
             .get(axum::http::header::CACHE_CONTROL)
             .and_then(|v| v.to_str().ok()),
-        Some("no-store")
+        Some("private, no-cache")
     );
     let epoch_hdr = headers
         .get("x-heartbeat-epoch")
@@ -962,6 +962,14 @@ async fn heartbeat_snapshot_returns_200_with_epoch_and_seq_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("gzip")
     );
+    assert_eq!(
+        gz_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, no-cache"),
+        "snapshot must use private, no-cache (not no-store) so browser ETag revalidation works"
+    );
     let etag = gz_resp
         .headers()
         .get(axum::http::header::ETAG)
@@ -969,7 +977,7 @@ async fn heartbeat_snapshot_returns_200_with_epoch_and_seq_headers() {
         .expect("snapshot response includes ETag")
         .to_string();
 
-    // Matching If-None-Match returns 304 Not Modified with empty body
+    // Matching weak If-None-Match returns 304 Not Modified with empty body
     let inm_req = Request::builder()
         .uri("/heartbeat/snapshot")
         .header(axum::http::header::IF_NONE_MATCH, etag.as_str())
@@ -984,6 +992,75 @@ async fn heartbeat_snapshot_returns_200_with_epoch_and_seq_headers() {
             .and_then(|v| v.to_str().ok()),
         Some(etag.as_str())
     );
+    assert_eq!(
+        inm_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, no-cache")
+    );
+
+    // RFC 9110 weak comparison: strong-form equivalent tag matches weak ETag
+    let strong_etag = etag.strip_prefix("W/").unwrap_or(etag.as_str());
+    let strong_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::IF_NONE_MATCH, strong_etag)
+        .body(Body::empty())
+        .expect("build strong-tag conditional request");
+    assert_eq!(
+        app.send(strong_req).await.status(),
+        StatusCode::NOT_MODIFIED
+    );
+
+    // Multiple If-None-Match headers & comma-separated list match
+    let multi_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(
+            axum::http::header::IF_NONE_MATCH,
+            "\"other-1\", \"other-2\"",
+        )
+        .header(
+            axum::http::header::IF_NONE_MATCH,
+            format!("W/\"old\", {strong_etag}"),
+        )
+        .body(Body::empty())
+        .expect("build multi-header conditional request");
+    assert_eq!(app.send(multi_req).await.status(), StatusCode::NOT_MODIFIED);
+
+    // Wildcard '*' matches current representation
+    let star_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::IF_NONE_MATCH, "*")
+        .body(Body::empty())
+        .expect("build wildcard conditional request");
+    assert_eq!(app.send(star_req).await.status(), StatusCode::NOT_MODIFIED);
+
+    // Quoted ETag containing commas and '*' must not match wildcard, and
+    // RFC 9110 weak indicator 'W/' is strictly case-sensitive.
+    let quoted_star_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::IF_NONE_MATCH, "\"foo,*,bar\"")
+        .body(Body::empty())
+        .expect("build quoted-star conditional request");
+    assert_eq!(app.send(quoted_star_req).await.status(), StatusCode::OK);
+
+    let lower_w_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(
+            axum::http::header::IF_NONE_MATCH,
+            format!("w/{strong_etag}"),
+        )
+        .body(Body::empty())
+        .expect("build lowercase-w conditional request");
+    assert_eq!(app.send(lower_w_req).await.status(), StatusCode::OK);
+
+    // Non-matching ETag returns 200 OK
+    let miss_req = Request::builder()
+        .uri("/heartbeat/snapshot")
+        .header(axum::http::header::IF_NONE_MATCH, "W/\"stale:0\"")
+        .body(Body::empty())
+        .expect("build non-matching conditional request");
+    assert_eq!(app.send(miss_req).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]

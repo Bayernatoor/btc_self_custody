@@ -127,6 +127,9 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                         }
                         return window.__hbModulePromise;
                     };
+                    window.__hbWhenLoaded = function(cb) {
+                        window.__hbEnsureLoaded().then(function() { cb(true); }, function() { cb(false); });
+                    };
                     if (location.pathname === '/observatory/heartbeat' || location.pathname === '/observatory/heartbeat/') {
                         window.__hbEnsureLoaded().catch(function() {});
                         var __hbCtrl = typeof AbortController === 'function' ? new AbortController() : null;

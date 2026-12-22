@@ -1594,9 +1594,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         if (!isLiveSeg && seg._hasAbsorbing) {
             var stillAbsorbing = false;
             var hasExpiredAbsorbing = false;
-            for (var abCheck = 0; abCheck < seg.blips.length; abCheck++) {
-                var abb = seg.blips[abCheck];
-                if (abb && abb.fadeStart > 0) {
+            var absCheckList = seg._absorbingList || seg.blips;
+            for (var abCheck = 0; abCheck < absCheckList.length; abCheck++) {
+                var abb = absCheckList[abCheck];
+                if (abb && !abb._removed && abb.fadeStart > 0) {
                     if ((nowSec - abb.fadeStart) < 6.5) {
                         stillAbsorbing = true;
                     } else {
@@ -1658,14 +1659,15 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                 }
             }
         } else if (isLiveSeg && seg._hasAbsorbing) {
-            // Live segment: only scan/clean up faded absorption particles when
-            // absorbing bricks actually exist (O(1) skip on 99.9% of frames).
+            // Live segment: scan the compact `_absorbingList` (~2k blips) when
+            // present instead of all 100k+ mempool blips every frame for 6.5s.
             var cutoff2 = nowSec;
             var hasFaded = false;
             var anyStillAbsorbing = false;
-            for (var fi = 0; fi < seg.blips.length; fi++) {
-                var fbl = seg.blips[fi];
-                if (fbl && fbl.fadeStart > 0) {
+            var liveAbsCheck = seg._absorbingList || seg.blips;
+            for (var fi = 0; fi < liveAbsCheck.length; fi++) {
+                var fbl = liveAbsCheck[fi];
+                if (fbl && !fbl._removed && fbl.fadeStart > 0) {
                     if ((cutoff2 - fbl.fadeStart) >= 6.5) hasFaded = true;
                     else anyStillAbsorbing = true;
                 }

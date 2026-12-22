@@ -3392,6 +3392,38 @@ fn accepts_encoding(headers: &axum::http::HeaderMap, target: &str) -> bool {
     false
 }
 
+/// RFC 9110 §13.1.2 / §8.8.3.2 weak ETag matching for `If-None-Match`.
+/// Splits comma-separated entity-tags while respecting quoted strings (so a
+/// comma or `*` inside a quoted opaque-tag is never misinterpreted), and strips
+/// only the case-sensitive `W/` weak indicator.
+fn if_none_match_matches(header_val: &str, strong_etag: &str) -> bool {
+    let trimmed = header_val.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut in_quotes = false;
+    let mut start = 0usize;
+    let check_token = |token: &str| {
+        let t = token.trim();
+        let stripped = t.strip_prefix("W/").unwrap_or(t);
+        stripped == strong_etag
+    };
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => {
+                if check_token(&trimmed[start..i]) {
+                    return true;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    check_token(&trimmed[start..])
+}
+
 /// GET /api/stats/heartbeat/snapshot - shared immutable JSON snapshot of the
 /// Heartbeat v2 state mirror. Serves pre-compressed `br` (preferred) or `gzip`
 /// bytes directly when accepted by the client so Tower's compression layer does
@@ -3403,20 +3435,22 @@ pub async fn get_heartbeat_snapshot(
     use axum::response::IntoResponse as _;
 
     let snap = state.heartbeat_store.snapshot_async_swr().await;
-    let etag = format!("W/\"{}:{}\"", snap.stream_epoch, snap.seq);
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|inm| {
-            inm.split(',')
-                .any(|tag| tag.trim() == etag || tag.trim() == "*")
-        })
-    {
+    let strong_etag = format!("\"{}:{}\"", snap.stream_epoch, snap.seq);
+    let etag = format!("W/{strong_etag}");
+    // RFC 9110 §13.1.2 weak comparison across all `If-None-Match` header lines
+    // (matches both weak `W/"..."` and strong `"..."` tags, plus `*`, without
+    // splitting inside quoted entity-tags).
+    let not_modified =
+        headers.get_all(header::IF_NONE_MATCH).iter().any(|val| {
+            val.to_str()
+                .is_ok_and(|inm| if_none_match_matches(inm, &strong_etag))
+        });
+    if not_modified {
         return (
             axum::http::StatusCode::NOT_MODIFIED,
             [
                 (header::ETAG, etag),
-                (header::CACHE_CONTROL, "no-store".to_string()),
+                (header::CACHE_CONTROL, "private, no-cache".to_string()),
                 (header::VARY, "Accept-Encoding".to_string()),
                 (
                     header::HeaderName::from_static("x-heartbeat-epoch"),
@@ -3441,7 +3475,7 @@ pub async fn get_heartbeat_snapshot(
     let mut resp = (
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
-            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::CACHE_CONTROL, "private, no-cache".to_string()),
             (header::VARY, "Accept-Encoding".to_string()),
             (header::ETAG, etag),
             (

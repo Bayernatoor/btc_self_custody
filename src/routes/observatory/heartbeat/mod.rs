@@ -29,14 +29,15 @@ use leptos::prelude::*;
 use leptos_meta::*;
 
 use js_interop::{
-    destroy_heartbeat, get_heartbeat_vitals, push_heartbeat_blocks,
-    render_rhythm_strip, show_block_detail_js, update_heartbeat_live,
+    destroy_heartbeat, get_heartbeat_recent_blocks, get_heartbeat_vitals,
+    push_heartbeat_blocks, render_rhythm_strip, show_block_detail_js,
+    update_heartbeat_live,
 };
 #[cfg(feature = "hydrate")]
 use js_interop::{
-    ensure_heartbeat_module_ready, get_heartbeat_connection_state,
-    get_heartbeat_latest_block, init_heartbeat, open_tx_anatomy_when_ready,
-    set_heartbeat_landmarks,
+    destroy_heartbeat_canvas, ensure_heartbeat_module_ready,
+    get_heartbeat_connection_state, get_heartbeat_latest_block, init_heartbeat,
+    open_tx_anatomy_when_ready, set_heartbeat_landmarks,
 };
 use landmarks_modal::{render_landmarks_modal, LandmarksModalProps};
 #[cfg(all(test, not(feature = "hydrate")))]
@@ -72,17 +73,17 @@ use xray_bar::{
 };
 
 use crate::stats::block_projection::NextBlockHudSummary;
+#[cfg(feature = "hydrate")]
+use crate::stats::heartbeat_client::{
+    abort_early_snapshot_prefetch, parse_initial_search_param,
+    prefetch_heartbeat_snapshot, wants_anatomy_from_search, HeartbeatClient,
+    HeartbeatClientSignals, InitialSearchParam,
+};
 use crate::stats::heartbeat_client::{
     hb_v2_exit_history_mode, hb_v2_focus_pending_slot,
     hb_v2_is_pending_slot_offscreen, hb_v2_set_pinned_lineage,
     hb_v2_set_spotlight_filter, HistoryModeInfo, PendingBlockBanner,
     PinnedTxStatus, PinnedTxView,
-};
-#[cfg(feature = "hydrate")]
-use crate::stats::heartbeat_client::{
-    parse_initial_search_param, prefetch_heartbeat_snapshot,
-    wants_anatomy_from_search, HeartbeatClient, HeartbeatClientSignals,
-    InitialSearchParam,
 };
 use crate::stats::heartbeat_sync::{
     FeeBandSummary, QueuePosition, XRaySummary,
@@ -420,6 +421,9 @@ pub fn HeartbeatPage() -> impl IntoView {
     // vitals + Heart Rate without waiting for the next 6s live poll.
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let (canvas_ready, set_canvas_ready) = signal(false);
+    let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    #[cfg(feature = "hydrate")]
+    let (canvas_mount_tick, set_canvas_mount_tick) = signal(0u32);
 
     // Blocks until next difficulty adjustment
     let blocks_until_retarget = Signal::derive(move || {
@@ -496,11 +500,21 @@ pub fn HeartbeatPage() -> impl IntoView {
 
     let (hb_module_ready, set_hb_module_ready) = signal(false);
     #[cfg(feature = "hydrate")]
-    ensure_heartbeat_module_ready(move || {
-        if mount_alive.try_with_value(|a| *a).unwrap_or(false) {
-            let _ = set_hb_module_ready.try_set(true);
-        }
-    });
+    ensure_heartbeat_module_ready(
+        mount_alive,
+        move || {
+            if mount_alive.try_with_value(|a| *a).unwrap_or(false) {
+                let _ = set_hb_module_ready.try_set(true);
+            }
+        },
+        move || {
+            abort_early_snapshot_prefetch();
+            if mount_alive.try_with_value(|a| *a).unwrap_or(false) {
+                let _ = set_loading.try_set(false);
+                let _ = set_conn_state.try_set("disconnected".to_string());
+            }
+        },
+    );
     #[cfg(not(feature = "hydrate"))]
     let _ = (hb_module_ready, set_hb_module_ready);
 
@@ -521,7 +535,31 @@ pub fn HeartbeatPage() -> impl IntoView {
 
         #[cfg(feature = "hydrate")]
         {
-            init_heartbeat("heartbeat-canvas");
+            let _ = canvas_mount_tick.get();
+            let Some(canvas_el) = canvas_ref.get() else {
+                return;
+            };
+            // On SPA navigations back to `/observatory/heartbeat` once
+            // `/js/heartbeat.js` is already loaded, `hb_module_ready` flips
+            // synchronously before `<Outlet/>` finishes attaching our new
+            // `<canvas>` to `document` (or detaching a prior mount's canvas).
+            // Defer one animation frame until this exact `<canvas>` owns
+            // `#heartbeat-canvas` in the live DOM so `initHeartbeat` never
+            // exits silently leaving a blank canvas.
+            let canvas_dom: &leptos::web_sys::Element = canvas_el.as_ref();
+            let attached_in_doc = canvas_el.is_connected()
+                && leptos::prelude::document()
+                    .get_element_by_id("heartbeat-canvas")
+                    .is_some_and(|el| el == *canvas_dom);
+            if !attached_in_doc || !init_heartbeat("heartbeat-canvas") {
+                leptos::prelude::request_animation_frame(move || {
+                    if mount_alive.try_with_value(|a| *a).unwrap_or(false) {
+                        let _ = set_canvas_mount_tick
+                            .try_update(|n| *n = n.wrapping_add(1));
+                    }
+                });
+                return;
+            }
             set_heartbeat_landmarks(&landmarks_to_json());
             init_initialized.set(true);
             set_canvas_ready.set(true);
@@ -636,13 +674,22 @@ pub fn HeartbeatPage() -> impl IntoView {
                 }
             }
 
-            // Seed recent 25 block timestamps for Rust-computed 20-block average cadence
+            // Seed recent 25 block timestamps for Rust-computed 20-block average
+            // cadence, preserving any newer live blocks that landed first.
             let tail_start = blocks.len().saturating_sub(25);
             let seeded_pairs: Vec<(u64, u64)> = blocks[tail_start..]
                 .iter()
                 .map(|b| (b.height, b.timestamp))
                 .collect();
-            set_recent_block_pairs.set(seeded_pairs);
+            set_recent_block_pairs.update(|pairs| {
+                let mut merged = seeded_pairs;
+                for &(h, t) in pairs.iter() {
+                    if merged.last().is_none_or(|&(last_h, _)| h >= last_h) {
+                        record_recent_block_pair(&mut merged, h, t);
+                    }
+                }
+                *pairs = merged;
+            });
 
             // Build the 24h (144-block) payload once with exact parent-derived
             // intervals and feed both the EKG timeline and Rhythm Strip.
@@ -660,7 +707,16 @@ pub fn HeartbeatPage() -> impl IntoView {
             let replay_height = blocks.last().map(|b| b.height).unwrap_or(0);
             init_last_height.set(std::cmp::max(live_height, replay_height));
 
-            render_rhythm_strip("rhythm-strip-canvas", &json);
+            // Prefer the merged JS recentBlocks list when live blocks already
+            // arrived ahead of `initial_blocks`, so the Rhythm Strip never
+            // regresses by dropping the newest live block.
+            let merged_strip = get_heartbeat_recent_blocks();
+            let strip_payload = if merged_strip.len() > 2 {
+                merged_strip.as_str()
+            } else {
+                json.as_str()
+            };
+            render_rhythm_strip("rhythm-strip-canvas", strip_payload);
         }
     });
 
@@ -720,6 +776,9 @@ pub fn HeartbeatPage() -> impl IntoView {
             }
         }
 
+        if !canvas_ready.get_untracked() {
+            return;
+        }
         let vitals_json = get_heartbeat_vitals();
         // Parse the JSON manually (no serde dependency needed)
         if let Some(v) = parse_vitals_json(&vitals_json) {
@@ -768,8 +827,10 @@ pub fn HeartbeatPage() -> impl IntoView {
     // LiveStats only updates the vital signs panel and network stress color.
     Effect::new(move || {
         // Subscribe to canvas readiness so SPA navigations (where `cached_live`
-        // is already `Some`) push live vitals into JS immediately once mounted.
-        let _ = canvas_ready.get();
+        // is already `Some`) push live vitals into JS immediately once mounted,
+        // without invoking unloaded JS externs while `/js/heartbeat.js` loads
+        // or after module load failure.
+        let is_canvas_ready = canvas_ready.get();
         let Some(live) = cached_live.get() else {
             return;
         };
@@ -832,7 +893,9 @@ pub fn HeartbeatPage() -> impl IntoView {
             live.blockchain.difficulty,
             live.blockchain.blocks,
         );
-        update_heartbeat_live(&live_json);
+        if is_canvas_ready {
+            update_heartbeat_live(&live_json);
+        }
 
         // Refresh vitals display
         refresh_vitals();
@@ -866,12 +929,20 @@ pub fn HeartbeatPage() -> impl IntoView {
         let _ = pkg_modal.pinned_heartbeat_txid.try_set(None);
         #[cfg(feature = "hydrate")]
         {
+            abort_early_snapshot_prefetch();
             let client = hb_client.try_update_value(|c| c.take()).flatten();
             if let Some(c) = client {
                 c.destroy();
             }
         }
         if canvas_ready.get_untracked() {
+            #[cfg(feature = "hydrate")]
+            if let Some(canvas_el) = canvas_ref.get_untracked() {
+                destroy_heartbeat_canvas(&canvas_el);
+            } else {
+                destroy_heartbeat();
+            }
+            #[cfg(not(feature = "hydrate"))]
             destroy_heartbeat();
         }
     });
@@ -1529,6 +1600,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                 <div id="heartbeat-canvas-wrap" class="relative flex-1 min-h-0 sm:min-h-[250px]">
                     <canvas
                         id="heartbeat-canvas"
+                        node_ref=canvas_ref
                         class="block absolute inset-0 w-full h-full"
                     ></canvas>
 
