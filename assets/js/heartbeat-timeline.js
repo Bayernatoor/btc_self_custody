@@ -697,6 +697,24 @@ export function createFlatlineSegment(xStart, xEnd) {
     };
 }
 
+// ── Shared canvas baseline geometry ────────────────────────
+// Default EKG baseline Y for a canvas of height `h` (CSS px):
+//   - Compact/docked canvases (`h <= 350`): 0.78h leaves ~70px below for S-dips
+//     and block #height tags while maximizing sky for stacks and Focus Chain.
+//   - Tall canvases (`h >= 500`): 0.55h leaves room below for floating overlays.
+//   - Intermediate laptop canvases (`350 < h < 500`): smooth linear ramp avoids
+//     an abrupt vertical jump when docking/collapsing the Pinned TX panel.
+/**
+ * @param {number} h
+ * @returns {number}
+ */
+export function defaultBaselineY(h) {
+    if (h <= 350) return h * 0.78;
+    if (h >= 500) return h * 0.55;
+    var t = (h - 350) / 150;
+    return h * (0.78 - 0.23 * t);
+}
+
 // ── Shared formatting helpers ──────────────────────────────
 
 // Format BTC preserving precision: avoids 99.99998 showing as "100.0000"

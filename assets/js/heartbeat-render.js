@@ -5,7 +5,7 @@ import {
     computeColor, lerpColor, drawGrid,
     PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, activeSpotlightBandMask,
     overpayMultiple, formatOverpayBadge, formatFeeRate,
-    TX_PACKAGE_1P1C, brickHeightScale,
+    TX_PACKAGE_1P1C, brickHeightScale, defaultBaselineY,
     buildFlatlineGradient, waitColor, resolveInterBlockSeconds
 } from './heartbeat-timeline.js';
 import {
@@ -126,7 +126,7 @@ export function drawFrame(frameTime) {
     var ctx = /** @type {CanvasRenderingContext2D} */ (_hb.ctx);
     var w = _hb.width;
     var h = _hb.height;
-    var baseline = (h < 350 ? h * 0.78 : h * 0.55) + (_hb.viewOffsetY || 0);
+    var baseline = defaultBaselineY(h) + (_hb.viewOffsetY || 0);
 
     // Compute time delta (small after a recovery, since it reset lastFrameTime)
     var rawFrameDt = _hb.lastFrameTime > 0 ? (now - _hb.lastFrameTime) : 0;
@@ -318,7 +318,7 @@ export function drawFrame(frameTime) {
             isHistory = _hb._viewMode === 'history';
             viewLeft = _hb.viewOffset;
             viewRight = _hb.viewOffset + w / _hb.zoom;
-            baseline = (h < 350 ? h * 0.78 : h * 0.55) + (_hb.viewOffsetY || 0);
+            baseline = defaultBaselineY(h) + (_hb.viewOffsetY || 0);
             liveSeg = (!isHistory && _hb.timeline.length > 0) ? _hb.timeline[_hb.timeline.length - 1] : null;
             elapsed = _hb.lastBlockTime > 0 ? Math.max(0, now - _hb.lastBlockTime) : 0;
         }

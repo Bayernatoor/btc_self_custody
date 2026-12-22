@@ -39,9 +39,6 @@ pub(super) struct PinnedDrawerProps {
     pub copied_tx_link: ReadSignal<bool>,
     pub set_copied_tx_link: WriteSignal<bool>,
     pub spotlight_drawer_open: ReadSignal<bool>,
-    pub spotlight_band_mask: ReadSignal<u16>,
-    pub spotlight_xray: ReadSignal<u32>,
-    pub spotlight_block_mask: ReadSignal<u8>,
     pub io_expanded: ReadSignal<bool>,
     pub set_io_expanded: WriteSignal<bool>,
     pub tx_panel_collapsed: ReadSignal<bool>,
@@ -73,9 +70,6 @@ pub(super) fn render_pinned_tx_drawer(
         copied_tx_link,
         set_copied_tx_link,
         spotlight_drawer_open,
-        spotlight_band_mask,
-        spotlight_xray,
-        spotlight_block_mask,
         io_expanded,
         set_io_expanded,
         tx_panel_collapsed,
@@ -101,9 +95,9 @@ pub(super) fn render_pinned_tx_drawer(
     let pinned_open = Memo::new(move |_| pinned_tx.with(|opt| opt.is_some()));
 
     view! {
-                    // Floating bottom-docked Pinned Transaction Detail Drawer (visible in fullscreen too).
-                    // Anchored with dedicated bottom clearance (`bottom-10 sm:bottom-12`) so users can still
-                    // grab and swipe/scroll along the bottom edge of the timeline canvas unobstructed.
+                    // Adaptive Pinned Transaction Detail Drawer (visible in fullscreen too):
+                    // docks flush beneath the canvas on phones/laptops (< 1280x920) so it never
+                    // covers the timeline, and promotes to a floating overlay on tall displays.
                     <Show when=move || pinned_open.get()>
                         {
                             move || {
@@ -239,25 +233,20 @@ pub(super) fn render_pinned_tx_drawer(
                                     <div
                                         id="heartbeat-pinned-tx-panel"
                                         class=move || {
-                                            let height_cls = if tx_panel_collapsed.get() {
-                                                "max-h-40"
+                                            let state_cls = if tx_panel_collapsed.get() {
+                                                "hb-pinned-collapsed"
                                             } else if io_expanded.get() {
-                                                "max-h-[72%] sm:max-h-[66%] xl:max-h-[74%] 2xl:max-h-[78%]"
+                                                "hb-pinned-io-open"
                                             } else {
-                                                "max-h-[54%] sm:max-h-[50%] xl:max-h-[58%] 2xl:max-h-[62%]"
+                                                ""
                                             };
-                                            let clearance_cls = if spotlight_drawer_open.get() {
-                                                "mb-2.5 sm:mb-3"
-                                            } else if spotlight_band_mask.get() != 0
-                                                || spotlight_xray.get() != 0
-                                                || spotlight_block_mask.get() != 0
-                                            {
-                                                "mb-2 md:mb-12"
+                                            let hud_cls = if spotlight_drawer_open.get() {
+                                                "hb-pinned-has-hud"
                                             } else {
-                                                "mb-10 sm:mb-12"
+                                                ""
                                             };
                                             format!(
-                                                "pointer-events-auto relative mx-auto w-[calc(100%-1rem)] sm:w-[calc(100%-2rem)] lg:w-[calc(100%-3rem)] max-w-6xl min-h-0 bg-[#071320]/94 border border-white/15 rounded-xl shadow-[0_14px_40px_rgba(0,0,0,0.58)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {clearance_cls} {height_cls}"
+                                                "hb-pinned-panel pointer-events-auto relative w-full min-h-0 bg-[#071320]/96 border-t border-white/15 shadow-[0_-8px_24px_rgba(0,0,0,0.38)] backdrop-blur-md text-xs text-white/85 overflow-hidden flex flex-col transition-all duration-200 {state_cls} {hud_cls}"
                                             )
                                         }
                                     >
@@ -269,7 +258,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 " border-b border-white/[0.08]"
                                             };
                                             format!(
-                                                "hb-pinned-header shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 sm:px-4 py-2.5 bg-white/[0.025]{border_cls}"
+                                                "hb-pinned-header shrink-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 px-3 sm:px-3.5 py-1.5 bg-white/[0.025]{border_cls}"
                                             )
                                         }>
                                             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
@@ -458,7 +447,7 @@ pub(super) fn render_pinned_tx_drawer(
 
                                                 // Inline fee rate when collapsed to 1-line ticker
                                                 {move || tx_panel_collapsed.get().then(|| view! {
-                                                    <span class="hidden sm:inline-flex items-center gap-1.5 font-mono text-[11px] text-white/85 tabular-nums pl-1">
+                                                    <span class="inline-flex items-center gap-1.5 font-mono text-[11px] text-white/85 tabular-nums pl-0.5 sm:pl-1">
                                                         <span class="text-white/25">"\u{b7}"</span>
                                                         <span class="w-1.5 h-1.5 rounded-full shrink-0" style=format!("background-color: {band_color}")></span>
                                                         <span>{fee_rate_short_bar.clone()}</span>
@@ -645,7 +634,7 @@ pub(super) fn render_pinned_tx_drawer(
                                             // Calm 3-column hairline grid (wider Col 3 for Package/RBF breathing room)
                                             <div class="hb-pinned-grid grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,1.25fr)] divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
                                                 // Column 1: Queue Position / Status + Fee
-                                                <div class="hb-pinned-col px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
+                                                <div class="hb-pinned-col px-3 py-2 flex flex-col justify-between gap-2 min-w-0">
                                                     {if is_unconfirmed {
                                                         // Reads `pinned_queue` inside its own reactive scope so 2.5s
                                                         // refreshes update only these nodes without remounting the drawer.
@@ -744,8 +733,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                 </div>
 
                                                 // Column 2: Vitals & Upward I/O Toggle
-                                                <div class="hb-pinned-col px-4 py-3.5 flex flex-col justify-between gap-3 min-w-0">
-                                                    <div class="hb-pinned-vitals-grid grid grid-cols-2 gap-x-4 gap-y-3">
+                                                <div class="hb-pinned-col px-3 py-2 flex flex-col justify-between gap-2 min-w-0">
+                                                    <div class="hb-pinned-vitals-grid grid grid-cols-2 gap-x-3 gap-y-1.5">
                                                         <div>
                                                             <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Output Value"</div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{value_text}</div>
@@ -843,7 +832,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 </div>
 
                                                 // Column 3: Contextual Details (Package / RBF / OP_RETURN / Quick Flow Preview)
-                                                <div class="hb-pinned-col px-4 py-3.5 space-y-2.5 min-w-0">
+                                                <div class="hb-pinned-col px-3 py-2 space-y-1.5 min-w-0">
                                                     // 3a. Mempool Package & Lineage (unconfirmed only)
                                                     {is_unconfirmed.then(|| deep_for_col3.as_ref().and_then(|d| d.lineage.clone())).flatten().map(|lin| {
                                                         let parents_list = lin.parents.clone();
@@ -998,7 +987,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                                 </div>
 
                                                                 {(!parents_list.is_empty() || !children_list.is_empty()).then(|| view! {
-                                                                    <div class="flex flex-wrap gap-1.5 max-h-20 xl:max-h-32 2xl:max-h-40 overflow-y-auto pt-0.5">
+                                                                    <div class="hb-pinned-sublist flex flex-wrap gap-1.5 max-h-14 overflow-y-auto pt-0.5">
                                                                         {parents_list.into_iter().map(|ptx| {
                                                                             let short = short_io_label(&ptx);
                                                                             let target = ptx.clone();
@@ -1099,7 +1088,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                                         <span class="font-mono text-[#f4a949] font-semibold tabular-nums">{b}</span>
                                                                     })}
                                                                 </div>
-                                                                <div class="space-y-1 max-h-20 xl:max-h-36 2xl:max-h-44 overflow-y-auto">
+                                                                <div class="hb-pinned-sublist space-y-1 max-h-14 overflow-y-auto">
                                                                     {hops.into_iter().enumerate().map(|(idx, hop)| {
                                                                         let is_viewing = hop.txid.eq_ignore_ascii_case(&viewing_id);
                                                                         let is_last = idx + 1 == total_hops;
@@ -1180,7 +1169,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                         view! {
                                                             <div class=top_div>
                                                                 <div class="text-[10px] text-caution-text uppercase tracking-wider font-semibold">"OP_RETURN"</div>
-                                                                <p class="font-mono text-[11px] text-white/85 break-words line-clamp-3 xl:line-clamp-4 2xl:line-clamp-5 whitespace-pre-wrap">{msg}</p>
+                                                                <p class="hb-pinned-opret font-mono text-[11px] text-white/85 break-words line-clamp-2 whitespace-pre-wrap">{msg}</p>
                                                             </div>
                                                         }
                                                     })}
@@ -1354,7 +1343,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 Some(view! {
                                                     <div
                                                         class=move || if io_expanded.get() {
-                                                            "bd-modal-scroll border-t border-white/[0.08] bg-[#040c16]/85 px-3.5 py-2.5 max-h-48 xl:max-h-60 2xl:max-h-72 overflow-y-auto overscroll-contain"
+                                                            "hb-pinned-io-scroll bd-modal-scroll border-t border-white/[0.08] bg-[#040c16]/85 px-3 py-2 max-h-36 overflow-y-auto overscroll-contain"
                                                         } else {
                                                             "hidden"
                                                         }

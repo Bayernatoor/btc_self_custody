@@ -193,9 +193,9 @@ fn render_next_block_chip_view(
                         class=move || {
                             let on = (spotlight_block_mask.get() & bit) != 0;
                             if on {
-                                "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-white text-xs font-mono font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-all"
+                                "inline-flex items-center gap-1 px-1.5 2xl:px-2 py-1 rounded-md border text-white text-[11px] 2xl:text-xs font-mono font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-all"
                             } else {
-                                "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-white/90 hover:text-white text-xs font-mono font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-85 hover:opacity-100"
+                                "inline-flex items-center gap-1 px-1.5 2xl:px-2 py-1 rounded-md border text-white/90 hover:text-white text-[11px] 2xl:text-xs font-mono font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-85 hover:opacity-100"
                             }
                         }
                         style=move || {
@@ -229,7 +229,7 @@ fn render_next_block_chip_view(
                         ></span>
                         <span>{label.clone()}</span>
                         {show_upcoming_rates.then(|| view! {
-                            <span class="font-mono text-xs text-white/85 tabular-nums">
+                            <span class="font-mono text-[11px] 2xl:text-xs text-white/85 tabular-nums">
                                 {move || {
                                     next_block_proj.with(|proj| {
                                         proj.as_ref()
@@ -277,9 +277,9 @@ fn render_next_block_chip_view(
                 class=move || {
                     let on = (spotlight_block_mask.get() & 0b0001) != 0;
                     if on {
-                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#f7931a]/22 border border-[#f7931a]/80 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(247,147,26,0.18)]"
+                        "inline-flex items-center gap-1.5 px-2 2xl:px-2.5 py-1 rounded-md bg-[#f7931a]/22 border border-[#f7931a]/80 text-white text-[11px] 2xl:text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(247,147,26,0.18)]"
                     } else {
-                        "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#f7931a]/[0.08] hover:bg-[#f7931a]/[0.15] border border-[#f7931a]/35 hover:border-[#f7931a]/65 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all"
+                        "inline-flex items-center gap-1.5 px-2 2xl:px-2.5 py-1 rounded-md bg-[#f7931a]/[0.08] hover:bg-[#f7931a]/[0.15] border border-[#f7931a]/35 hover:border-[#f7931a]/65 text-white text-[11px] 2xl:text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all"
                     }
                 }
                 on:click=move |_| {
@@ -304,7 +304,7 @@ fn render_next_block_chip_view(
                     <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
                 </svg>
                 <span class="font-semibold text-white">"Next Block"</span>
-                <span class="font-mono text-xs text-white/90 tabular-nums">
+                <span class="font-mono text-[11px] 2xl:text-xs text-white/90 tabular-nums">
                     {move || {
                         next_block_proj.with(|proj| {
                             format_next_block_chip_metrics(proj.as_ref())
@@ -448,11 +448,12 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
         .skip(1) // Band 0 ("Pending") stays in the data model for unenriched bricks but is omitted from the UI strip
         .map(|(idx, &(band_label, band_color))| {
             let bit = 1u16 << idx;
-            let width_cls = match idx {
-                1 => "min-w-[12rem]",
-                2..=4 => "min-w-[11rem]",
-                5..=6 => "min-w-[10rem]",
-                _ => "min-w-[7.75rem]",
+            // Compact width below 2xl lets all 8 bands sit unclipped on 1280px
+            // laptops while small count min-widths stop digit-width jitter on live ticks.
+            let count_min_w = match idx {
+                1..=3 => "min-w-[2.4rem] 2xl:min-w-0",
+                4..=6 => "min-w-[1.8rem] 2xl:min-w-0",
+                _ => "min-w-[1.25rem] 2xl:min-w-0",
             };
             view! {
                 <button
@@ -475,17 +476,11 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
                     class=move || {
                         let cur = spotlight_band_mask.get();
                         if (cur & bit) != 0 {
-                            format!(
-                                "inline-flex items-center justify-between gap-1.5 {width_cls} px-2 py-1 rounded-md bg-white/[0.15] border border-white/60 text-white whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)]"
-                            )
+                            "inline-flex items-center justify-between gap-1.5 px-1.5 2xl:px-2 py-1 rounded-md bg-white/[0.15] border border-white/60 text-white text-[11px] 2xl:text-xs whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)]"
                         } else if cur != 0 {
-                            format!(
-                                "inline-flex items-center justify-between gap-1.5 {width_cls} px-2 py-1 rounded-md bg-white/[0.03] border border-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-55 hover:opacity-90"
-                            )
+                            "inline-flex items-center justify-between gap-1.5 px-1.5 2xl:px-2 py-1 rounded-md bg-white/[0.03] border border-white/10 text-[11px] 2xl:text-xs whitespace-nowrap shrink-0 cursor-pointer transition-all opacity-55 hover:opacity-90"
                         } else {
-                            format!(
-                                "inline-flex items-center justify-between gap-1.5 {width_cls} px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 whitespace-nowrap shrink-0 cursor-pointer transition-all"
-                            )
+                            "inline-flex items-center justify-between gap-1.5 px-1.5 2xl:px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 hover:border-white/30 text-[11px] 2xl:text-xs whitespace-nowrap shrink-0 cursor-pointer transition-all"
                         }
                     }
                     on:click=move |_| {
@@ -496,9 +491,9 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
                         apply_spotlight_state(props, next_bands, mask, blocks);
                     }
                 >
-                    <span class="inline-flex items-center gap-1.5 shrink-0">
+                    <span class="inline-flex items-center gap-1 2xl:gap-1.5 shrink-0">
                         <span
-                            class="w-2.5 h-2.5 rounded-sm shrink-0"
+                            class="w-2 h-2 2xl:w-2.5 2xl:h-2.5 rounded-sm shrink-0"
                             style=format!("background-color:{band_color}")
                         ></span>
                         <span class="font-mono font-semibold text-white tabular-nums">
@@ -508,22 +503,40 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
                     <span
                         class=move || {
                             if fee_bands.get().bands[idx].tx_count == 0 {
-                                "font-mono text-xs text-white/65 tabular-nums text-right"
+                                format!("font-mono text-[11px] 2xl:text-xs text-white/60 tabular-nums text-right {count_min_w}")
                             } else {
-                                "font-mono text-xs text-white/90 tabular-nums text-right truncate"
+                                format!("font-mono text-[11px] 2xl:text-xs text-white/90 tabular-nums text-right {count_min_w}")
                             }
                         }
                     >
-                        {move || {
-                            let txt = format_band_chip_metrics(
-                                fee_bands.get().bands[idx],
-                            );
-                            if txt.is_empty() {
-                                "0".to_string()
-                            } else {
-                                txt
-                            }
-                        }}
+                        // Show full `count · vMB` on mobile touch carousels and wide 2xl+
+                        // desktop monitors; keep md..xl compact so all 8 bands fit unclipped
+                        // on 1280px laptops (full vMB stays in the hover tooltip). Static
+                        // spans avoid per-tick DOM remounting on 2s mempool updates.
+                        <span>
+                            {move || {
+                                let (count, _) = format_band_chip_parts(
+                                    fee_bands.get().bands[idx],
+                                );
+                                if count.is_empty() {
+                                    "0".to_string()
+                                } else {
+                                    count
+                                }
+                            }}
+                        </span>
+                        <span class="md:hidden 2xl:inline text-white/75">
+                            {move || {
+                                let (_, vol) = format_band_chip_parts(
+                                    fee_bands.get().bands[idx],
+                                );
+                                if vol.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" \u{00b7} {vol}")
+                                }
+                            }}
+                        </span>
                     </span>
                 </button>
             }
@@ -549,21 +562,21 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
         move || render_next_block_chip_view(props, true);
 
     view! {
-                    // ── Mobile Floating Active Spotlight Pill (<md when HUD is collapsed) ──
+                    // ── Mobile Docked Active Spotlight Strip (<md when HUD is collapsed) ──
                     <Show when=move || {
                         !spotlight_drawer_open.get()
                             && (spotlight_band_mask.get() != 0
                                 || spotlight_xray.get() != 0
                                 || spotlight_block_mask.get() != 0)
                     }>
-                        <div class="md:hidden shrink-0 mx-2 mb-2 flex items-center gap-1.5 pointer-events-none">
-                            <div class="pointer-events-auto min-w-0 max-w-[calc(100%-3.75rem)]">
+                        <div class="md:hidden shrink-0 px-2.5 py-1.5 border-t border-white/10 bg-[#081726]/95 flex items-center justify-between gap-1.5 pointer-events-auto">
+                            <div class="min-w-0 flex-1">
                                 {render_stepper_pill_view(props, move || !spotlight_drawer_open.get())}
                             </div>
                             <button
                                 type="button"
                                 aria-label="Edit spotlight filters"
-                                class="pointer-events-auto inline-flex items-center h-7 px-2.5 rounded-full bg-[#071320]/95 border border-info-tint/60 text-xs font-semibold text-white hover:border-info-tint cursor-pointer shrink-0 shadow-md backdrop-blur-md transition-colors"
+                                class="inline-flex items-center h-7 px-2.5 rounded-full bg-[#071320]/95 border border-info-tint/60 text-xs font-semibold text-white hover:border-info-tint cursor-pointer shrink-0 transition-colors"
                                 on:click=move |_| set_spotlight_drawer_open.set(true)
                             >
                                 "Edit"
@@ -571,14 +584,14 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                         </div>
                     </Show>
 
-                    // ── Unified Upward Frosted Spotlight HUD (Option 2 floating card on <md, Option 1 dock-attached tray on md+) ──
+                    // ── Unified Spotlight HUD (docked below canvas on phones/laptops; bottom-anchored tray on tall desktops) ──
                     <div
                         id="heartbeat-spotlight-hud"
                         role="region"
                         aria-label="Mempool Spotlight and X-Ray filters"
                         class=move || {
                             if spotlight_drawer_open.get() {
-                                "pointer-events-auto shrink-0 mx-2 mb-2 rounded-xl border border-info-tint/45 bg-[#071320]/95 backdrop-blur-md shadow-[0_14px_36px_rgba(0,0,0,0.68)] px-3 py-2 space-y-2 md:mx-0 md:mb-0 md:rounded-none md:rounded-t-xl md:border-x-0 md:border-b-0 md:px-3.5 md:py-2.5"
+                                "hb-spotlight-hud pointer-events-auto min-h-0 border-t border-info-tint/45 bg-[#071320]/96 backdrop-blur-md px-2.5 sm:px-3.5 py-2 space-y-1.5 md:space-y-2 overflow-y-auto"
                             } else {
                                 "hidden"
                             }
@@ -1015,87 +1028,28 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
 pub(super) fn render_desktop_fee_strip(
     props: SpotlightHudProps,
 ) -> impl IntoView {
-    let set_spotlight_tab = props.set_spotlight_tab;
     let spotlight_drawer_open = props.spotlight_drawer_open;
-    let set_spotlight_drawer_open = props.set_spotlight_drawer_open;
     let spotlight_band_mask = props.spotlight_band_mask;
     let spotlight_xray = props.spotlight_xray;
     let spotlight_block_mask = props.spotlight_block_mask;
     let render_fee_band_chips = move || render_fee_band_chips_view(props);
 
     view! {
-                // ── Desktop Integrated Slim Spotlight Strip (Option 1: md+, always above the fold & fullscreen-ready) ──
-                <div class="hidden md:flex items-center gap-2 px-3 py-1.5 border-t border-white/10 bg-[#081726]/95">
-                    <div class="inline-flex items-center rounded-lg bg-[#071320]/95 border border-white/20 p-0.5 text-xs shrink-0">
-                        <button
-                            type="button"
-                            class=move || {
-                                if !spotlight_drawer_open.get() {
-                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/16 text-white font-semibold cursor-pointer transition-colors"
-                                } else {
-                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
-                                }
-                            }
-                            on:click=move |_| {
-                                set_spotlight_tab.set(0);
-                                set_spotlight_drawer_open.set(false);
-                            }
-                        >
-                            <span>"Fees"</span>
-                            {move || {
-                                let bm = spotlight_band_mask.get();
-                                (bm != 0).then(|| {
-                                    let dot_color = spotlight_band_dot_color(bm);
-                                    view! {
-                                        <span
-                                            class="w-1.5 h-1.5 rounded-full shrink-0"
-                                            style=format!("background-color:{dot_color}")
-                                        ></span>
-                                    }
-                                })
-                            }}
-                        </button>
-                        <button
-                            type="button"
-                            aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
-                            aria-controls="heartbeat-spotlight-hud"
-                            class=move || {
-                                if spotlight_drawer_open.get() {
-                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-info-tint/30 text-white font-semibold cursor-pointer transition-colors"
-                                } else {
-                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-white/85 hover:text-white cursor-pointer transition-colors"
-                                }
-                            }
-                            on:click=move |_| {
-                                let next = !spotlight_drawer_open.get_untracked();
-                                if next {
-                                    set_spotlight_tab.set(1);
-                                }
-                                set_spotlight_drawer_open.set(next);
-                            }
-                        >
-                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
-                                <circle cx="12" cy="12" r="8"/>
-                                <circle cx="12" cy="12" r="3"/>
-                            </svg>
-                            <span>"X-Ray"</span>
-                            {move || (spotlight_xray.get() != 0).then(|| view! {
-                                <span class="w-1.5 h-1.5 rounded-full bg-info shrink-0"></span>
-                            })}
-                        </button>
-                    </div>
-
+                // ── Desktop Integrated Slim Spotlight Strip (md+, always above the fold & fullscreen-ready) ──
+                // X-Ray lives in the card top header bar, freeing the entire strip width so
+                // Next Block (+1..+4) and all 8 fee bands fit unclipped on 1280px laptops.
+                <div class="hb-desktop-fee-strip hidden md:flex items-center gap-1.5 2xl:gap-2 px-2.5 2xl:px-3 py-1.5 border-t border-white/10 bg-[#081726]/95 shrink-0">
                     // Pinned projected-block chips (always visible, never scrolled off) + hairline divider
                     {render_next_block_chip_view(props, false)}
                     <div class="w-px h-5 bg-white/15 shrink-0" aria-hidden="true"></div>
 
-                    // Single-line horizontal carousel of multi-select Fee Band chips (keeps min width on md)
-                    <div class="flex flex-nowrap items-center gap-1.5 overflow-x-auto [scrollbar-width:none] flex-1 min-w-[6rem] pr-2 text-xs text-white">
+                    // Single-line horizontal carousel of multi-select Fee Band chips (fits all 8 unclipped at 1280px+)
+                    <div class="flex flex-nowrap items-center gap-1 2xl:gap-1.5 overflow-x-auto [scrollbar-width:none] flex-1 min-w-[6rem] pr-1 text-[11px] 2xl:text-xs text-white">
                         {render_fee_band_chips()}
                     </div>
 
                     // Right status: bounded shrinkable stepper pill so `truncate` activates on md without clipping `×`
-                    <div class="min-w-0 max-w-[14rem] lg:max-w-[20rem] xl:max-w-none shrink">
+                    <div class="min-w-0 max-w-[13rem] lg:max-w-[16rem] 2xl:max-w-none shrink">
                         {render_stepper_pill_view(props, move || !spotlight_drawer_open.get())}
                         <Show when=move || {
                             !spotlight_drawer_open.get()
@@ -1103,7 +1057,7 @@ pub(super) fn render_desktop_fee_strip(
                                 && spotlight_xray.get() == 0
                                 && spotlight_block_mask.get() == 0
                         }>
-                            <span class="hidden xl:inline text-xs text-white/85 whitespace-nowrap">
+                            <span class="hidden 2xl:inline text-xs text-white/85 whitespace-nowrap">
                                 "Multi-select (sat/vB)"
                             </span>
                         </Show>
@@ -1811,27 +1765,26 @@ pub(super) fn format_active_spotlight_label(
     }
 }
 
-/// Compact inline metrics for a Fee Bands legend chip (e.g. `12.4k · 4.2 vMB`).
-/// Returns empty when zero so empty bands stay tidy.
-pub(super) fn format_band_chip_metrics(stat: FeeBandStat) -> String {
+/// Split a Fee Bands legend chip metric into `(count, volume)` so compact
+/// laptop viewports can display the count inline while wide desktop monitors
+/// and touch carousels show `count · volume`.
+pub(super) fn format_band_chip_parts(stat: FeeBandStat) -> (String, String) {
     if stat.tx_count == 0 {
-        return String::new();
+        return (String::new(), String::new());
     }
     let count_str = if stat.tx_count >= 1_000 {
         format!("{:.1}k", stat.tx_count as f64 / 1_000.0)
     } else {
         stat.tx_count.to_string()
     };
-    if stat.vbytes >= 100_000 {
-        format!(
-            "{count_str} \u{00b7} {:.1} vMB",
-            stat.vbytes as f64 / 1_000_000.0
-        )
+    let vol_str = if stat.vbytes >= 100_000 {
+        format!("{:.1} vMB", stat.vbytes as f64 / 1_000_000.0)
     } else if stat.vbytes >= 1_000 {
-        format!("{count_str} \u{00b7} {} kvB", (stat.vbytes + 500) / 1_000)
+        format!("{} kvB", (stat.vbytes + 500) / 1_000)
     } else {
-        count_str
-    }
+        String::new()
+    };
+    (count_str, vol_str)
 }
 
 /// Detailed hover tooltip for a Fee Bands legend chip.

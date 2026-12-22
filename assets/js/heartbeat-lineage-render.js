@@ -273,8 +273,8 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     // crossing spaghetti arcs while well-spaced hops stay over their true X.
     var isCompactH = h < 340;
     var isCompactW = w < 640;
-    var topSafe = isCompactH ? 26 : 54;
-    var maxRibbonBottom = Math.max(topSafe + 48, Math.min(baseline - 52, h * 0.36));
+    var topSafe = isCompactH ? 38 : 54;
+    var maxRibbonBottom = Math.max(topSafe + 44, Math.min(baseline - 46, h * 0.42));
     /** @type {Array<{x:number, y:number, w:number, h:number}>} */
     var liftedTileBoxes = [];
     if (focusMode && visibleNodes.length > 0) {
@@ -819,6 +819,29 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
         drawNodeVisual(pinnedPos, PIN_HEX, PIN_RGB, 2.6, 11, true, hoveredTxid === lin.pinned);
     }
 
+    // Pre-measure compact floating canvas legend (top-left empty sky, only while
+    // lineage is active) so hop pills automatically dodge it instead of overlapping.
+    var legFont = '10px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = legFont;
+    /** @type {Array<{ color: string | null, text: string, w: number }>} */
+    var legItems = [
+        { color: ANC_HEX, text: lin.directOnly ? 'Parent (-1)' : ('Ancestors (' + lin.ancestors.size + ')'), w: 0 },
+        { color: PIN_HEX, text: 'This TX', w: 0 },
+        { color: DESC_HEX, text: lin.directOnly ? 'Child (+1)' : ('Descendants (' + lin.descendants.size + ')'), w: 0 }
+    ];
+    if (w >= 520) {
+        legItems.push({ color: null, text: focusMode ? 'Elevated \u00b7 Parent \u2192 Child' : 'Flow: Parent \u2192 Child', w: 0 });
+    }
+    var totalLegW = 14;
+    for (var li = 0; li < legItems.length; li++) {
+        legItems[li].w = cachedMeasureText(ctx, legFont, legItems[li].text);
+        totalLegW += (legItems[li].color ? 11 : 0) + legItems[li].w + 12;
+    }
+    var legH = 22;
+    var lx = 12;
+    var ly = 10;
+    var showLegend = w > totalLegW + 24;
+
     // 3. Always-visible, priority-ordered, collision-skipped compact hop pills
     // Checks BOTH placed pills AND lifted tile boxes (trying right/left/below
     // side-slots when lifted so hop labels never obscure adjacent lifted tiles).
@@ -854,7 +877,7 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     });
 
     /** @type {Array<{x:number, y:number, w:number, h:number}>} */
-    var placedPills = [];
+    var placedPills = showLegend ? [{ x: lx, y: ly, w: totalLegW, h: legH }] : [];
     for (var pi2 = 0; pi2 < pillCandidates.length; pi2++) {
         var pc = pillCandidates[pi2];
         var tw = cachedMeasureText(ctx, pillFont, pc.label);
@@ -868,13 +891,13 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
         /** @type {Array<[number, number]>} */
         var slots = [[pxCenter, pyAbove]];
         if (pc.node.lifted) {
-            var sideY = Math.max(6, Math.min(h - ph - 44, pc.node.cy - ph * 0.5));
+            var sideY = Math.max(6, Math.min(h - ph - 14, pc.node.cy - ph * 0.5));
             var rxSide = pc.node.x + pc.node.w + 5;
             var lxSide = pc.node.x - pw - 5;
             if (rxSide + pw <= w - 6) slots.push([rxSide, sideY]);
             if (lxSide >= 6) slots.push([lxSide, sideY]);
             var pyBelow = pc.node.y + pc.node.h + 5;
-            if (pyBelow + ph < h - 44) slots.push([pxCenter, pyBelow]);
+            if (pyBelow + ph < h - 14) slots.push([pxCenter, pyBelow]);
         } else if (pc.prio <= 2) {
             var altUp = pyAbove - (ph + 4);
             if (altUp >= 6) slots.push([pxCenter, altUp]);
@@ -923,7 +946,7 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
     // 4. Clickable off-screen hop indicators (`← N older hops` / `N newer hops →`)
     // Placed below the lifted ribbon in Focus Mode so mobile edge pills stay clear.
     var edgePillY = focusMode
-        ? Math.max(topSafe + 4, Math.min(h - 68, maxRibbonBottom + 8))
+        ? Math.max(topSafe + 4, Math.min(h - 34, maxRibbonBottom + 8))
         : Math.max(46, Math.min(h * 0.28, baseline - 86));
     var edgeFont = 'bold 10px "JetBrains Mono", ui-monospace, monospace';
     ctx.font = edgeFont;
@@ -984,31 +1007,17 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
         });
     }
 
-    // 5. Compact floating canvas legend (bottom-left, only while lineage is active)
-    var legFont = '10px "JetBrains Mono", ui-monospace, monospace';
-    ctx.font = legFont;
-    var legItems = [
-        { color: ANC_HEX, text: lin.directOnly ? 'Parent (-1)' : ('Ancestors (' + lin.ancestors.size + ')'), w: 0 },
-        { color: PIN_HEX, text: 'This TX', w: 0 },
-        { color: DESC_HEX, text: lin.directOnly ? 'Child (+1)' : ('Descendants (' + lin.descendants.size + ')'), w: 0 },
-        { color: null, text: focusMode ? 'Elevated \u00b7 Parent \u2192 Child' : 'Flow: Parent \u2192 Child', w: 0 }
-    ];
-    var totalLegW = 18;
-    for (var li = 0; li < legItems.length; li++) {
-        legItems[li].w = cachedMeasureText(ctx, legFont, legItems[li].text);
-        totalLegW += (legItems[li].color ? 12 : 0) + legItems[li].w + 14;
-    }
-    if (w > totalLegW + 32) {
-        var lx = 14;
-        var ly = h - 38;
+    // 5. Compact floating canvas legend (top-left empty sky, only while lineage is active)
+    if (showLegend) {
+        ctx.font = legFont;
         ctx.fillStyle = 'rgba(7, 19, 32, 0.90)';
         ctx.strokeStyle = focusMode ? 'rgba(247, 147, 26, 0.45)' : 'rgba(' + ANC_RGB + ', 0.36)';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        roundRect(ctx, lx, ly, totalLegW, 24, 8);
+        roundRect(ctx, lx, ly, totalLegW, legH, 7);
         ctx.fill();
         ctx.stroke();
-        var cxLeg = lx + 11;
+        var cxLeg = lx + 9;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         for (var lj = 0; lj < legItems.length; lj++) {
@@ -1016,15 +1025,15 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
             if (item.color) {
                 ctx.fillStyle = item.color;
                 ctx.beginPath();
-                ctx.arc(cxLeg + 3, ly + 12, 3.2, 0, Math.PI * 2);
+                ctx.arc(cxLeg + 3, ly + legH * 0.5, 3, 0, Math.PI * 2);
                 ctx.fill();
-                cxLeg += 11;
+                cxLeg += 10;
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
             } else {
                 ctx.fillStyle = focusMode ? '#f4a949' : 'rgba(148, 163, 184, 0.92)';
             }
-            ctx.fillText(item.text, cxLeg, ly + 12.5);
-            cxLeg += item.w + 14;
+            ctx.fillText(item.text, cxLeg, ly + legH * 0.5 + 0.5);
+            cxLeg += item.w + 12;
         }
     }
     ctx.restore();

@@ -187,7 +187,7 @@ pub fn ObservatoryPage() -> impl IntoView {
             } else if on_chart_section.get() {
                 "max-w-[1750px] mx-auto pl-7 pr-3 sm:pl-11 sm:pr-4 lg:pl-11 lg:pr-8 xl:pl-12 pt-3.5 xl:pt-5 pb-20 xl:pb-24"
             } else if on_heartbeat.get() {
-                "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-6 xl:px-8 pt-2.5 sm:pt-3 pb-12 sm:pb-16"
+                "hb-obs-section max-w-[1750px] mx-auto px-3 sm:px-4 xl:px-5 2xl:px-8 pt-2.5 sm:pt-3 pb-12 sm:pb-16"
             } else {
                 "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-3.5 xl:pt-5 pb-12 xl:pb-20"
             }

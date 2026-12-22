@@ -62,7 +62,7 @@ use vitals::{landmark_matches, MempoolDisplay};
 #[cfg(test)]
 use xray_bar::{
     any_selected_block_contested, format_active_spotlight_label,
-    format_band_chip_metrics, format_block_mask_label,
+    format_band_chip_parts, format_block_mask_label,
     format_next_block_chip_metrics, format_next_block_tooltip,
     format_upcoming_block_tooltip, format_xray_chip_metrics,
     format_xray_coverage_note,
@@ -1277,9 +1277,6 @@ pub fn HeartbeatPage() -> impl IntoView {
         copied_tx_link,
         set_copied_tx_link,
         spotlight_drawer_open,
-        spotlight_band_mask,
-        spotlight_xray,
-        spotlight_block_mask,
         io_expanded,
         set_io_expanded,
         tx_panel_collapsed,
@@ -1376,7 +1373,7 @@ pub fn HeartbeatPage() -> impl IntoView {
         <div class="space-y-2.5 sm:space-y-3 relative min-[1800px]:w-[95vw] min-[1800px]:left-1/2 min-[1800px]:-translate-x-1/2">
             // Compact single-line header so the full EKG canvas + bottom controls
             // fit cleanly inside 13-14" laptop viewports without scrolling.
-            <header class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <header class="hb-page-header flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                 <h1 class="text-xl sm:text-2xl font-title font-semibold tracking-wide text-white leading-tight">
                     "Block Heartbeat"
                 </h1>
@@ -1389,11 +1386,11 @@ pub fn HeartbeatPage() -> impl IntoView {
             // Sleek 2-bar terminal layout on desktop (single top header + single
             // unified bottom bar) and compact 2-row top + 1-row controls on mobile,
             // maximizing vertical canvas space on both phones and 13-14" laptops.
-            <div id="heartbeat-card" class="relative bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden flex flex-col max-sm:h-[calc(100vh-155px)] max-sm:min-h-[380px] sm:h-[calc(100vh-170px)] lg:h-[calc(100dvh-124px)] xl:h-[calc(100dvh-136px)] sm:min-h-[380px]">
+            <div id="heartbeat-card" class="relative bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden flex flex-col max-sm:h-[calc(100dvh-134px)] max-sm:min-h-[400px] sm:h-[calc(100dvh-146px)] lg:h-[calc(100dvh-124px)] xl:h-[calc(100dvh-136px)] sm:min-h-[420px]">
                 // Unified top header bar:
                 // - lg+: 1 sleek row (LIVE + height | compact search + Landmarks | Last block + fullscreen)
                 // - <lg: 2 clean rows (status/timer row + compact search/Landmarks row)
-                <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 sm:py-2 border-b border-white/10 bg-[#0a1929]/55">
+                <div class="hb-card-topbar flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 sm:py-2 border-b border-white/10 bg-[#0a1929]/55 shrink-0">
                     // Status + tip height (left on all viewports; timer shares this row on <lg)
                     <div class="flex items-center justify-between lg:justify-start gap-2 sm:gap-2.5 shrink-0">
                         <div class="flex items-center gap-2">
@@ -1630,12 +1627,14 @@ pub fn HeartbeatPage() -> impl IntoView {
                     }}
                 </Show>
 
-                // Canvas with overlays
-                // The canvas flexes to fill all card space left over after the
-                // status/search/control/info bars: on both mobile and desktop the card
-                // is now viewport-height, so flex-1 absorbs the remainder. (Also
-                // how it fills during fullscreen when JS sets the card to 100vh.)
-                <div id="heartbeat-canvas-wrap" class="relative flex-1 min-h-0 sm:min-h-[250px] touch-pan-y">
+                // Stage: pairs the flex canvas with the adaptive bottom tray.
+                // Below 1280x920 (phones, tablets, 13-14" laptops), the tray docks
+                // in flex flow beneath the canvas so the Pinned TX panel and X-Ray
+                // HUD never obscure the EKG baseline, bricks, or tooltips. On tall
+                // desktop monitors (>= 1280x920), CSS promotes the tray to an
+                // absolute bottom overlay over the open space below the baseline.
+                <div id="heartbeat-stage" class="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+                <div id="heartbeat-canvas-wrap" class="relative flex-1 min-h-0 touch-pan-y">
                     <canvas
                         id="heartbeat-canvas"
                         node_ref=canvas_ref
@@ -1831,21 +1830,45 @@ pub fn HeartbeatPage() -> impl IntoView {
                             "New block found..."
                         </p>
                     </div>
+
+                </div>
+
+                    // Adaptive bottom tray (Pinned TX Drawer + Mobile Active Pill + Spotlight HUD):
+                    // docked in normal flex flow below the canvas on laptops/mobile, promoted to
+                    // an absolute bottom overlay on tall desktop displays (>= 1280x920).
+                    <div
+                        id="heartbeat-bottom-tray"
+                        class=move || {
+                            if io_expanded.get()
+                                && !tx_panel_collapsed.get()
+                                && pinned_tx.with(|opt| opt.is_some())
+                            {
+                                "hb-bottom-tray hb-tray-io-open"
+                            } else {
+                                "hb-bottom-tray"
+                            }
+                        }
+                    >
+                        {render_pinned_tx_drawer(pinned_drawer_props)}
+                        {render_spotlight_hud(spotlight_hud_props)}
+                    </div>
+
                     // On-demand guide & shortcuts overlay (opened by the (i) button
-                    // in the control dock; always in SSR HTML with `hidden` toggled
-                    // so click-to-dismiss hydrates cleanly without blocking first visit).
+                    // in the control dock; mounted on #heartbeat-stage so it covers
+                    // both the canvas and any open docked drawer cleanly, and kept
+                    // in SSR HTML with `hidden` toggled so click-to-dismiss hydrates).
                     <div
                         id="heartbeat-hint-overlay"
                         class=move || {
                             if show_hint.get() {
-                                "absolute inset-0 z-40 flex items-center justify-center bg-[#0d2137]/90 cursor-pointer"
+                                "absolute inset-0 z-40 flex items-center justify-center p-3 overflow-y-auto bg-[#0d2137]/90 cursor-pointer"
                             } else {
                                 "hidden"
                             }
                         }
                         on:click=move |_| set_show_hint.set(false)
                     >
-                            <div class="max-w-md w-full mx-4 bg-[#0a1a2e] border border-white/15 rounded-xl p-5 sm:p-6 shadow-2xl space-y-4 text-center">
+                            <div class="my-auto max-w-md w-full mx-4 bg-[#0a1a2e] border border-white/15 rounded-xl p-5 sm:p-6 shadow-2xl space-y-4 text-center">
                                 <p class="text-white/90 text-sm sm:text-base leading-relaxed">
                                     "Each "
                                     <span class="text-[#f7931a] font-semibold">"spike"</span>
@@ -1894,14 +1917,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 <p class="text-white/30 text-[10px] sm:text-xs pt-2 border-t border-white/10">"Tap anywhere to dismiss"</p>
                             </div>
                         </div>
-
-                    // Bottom-anchored overlay stack (Pinned TX Drawer + Mobile Active Pill + Spotlight HUD)
-                    // keeps the Pinned TX Drawer cleanly above the Spotlight/X-Ray tray at every width and sub-filter height.
-                    <div class="absolute inset-0 z-20 flex flex-col justify-end pointer-events-none">
-                    {render_pinned_tx_drawer(pinned_drawer_props)}
-                    {render_spotlight_hud(spotlight_hud_props)}
-                    </div>
-
                 </div>
 
                 {render_desktop_fee_strip(spotlight_hud_props)}
@@ -1909,7 +1924,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // Unified bottom bar:
                 // - lg+: 1 sleek row (mempool + tx/s | compact control dock | Next block fee)
                 // - <lg: 1 clean single-row control strip + slim mempool/fee strip below
-                <div class="relative z-30 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 border-t border-white/10 bg-[#0a1929]/65">
+                <div class="hb-card-bottombar relative z-30 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-3 px-2.5 sm:px-3.5 py-1.5 border-t border-white/10 bg-[#0a1929]/65 shrink-0">
                     // Mempool total + prominent live 60s tx/s badge (left on lg+, wraps cleanly on narrow phones)
                     <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-safe-text min-w-0">
                         <span class="whitespace-nowrap inline-flex items-center gap-1.5 sm:gap-2">

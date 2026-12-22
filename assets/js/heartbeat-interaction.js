@@ -1,7 +1,7 @@
 // heartbeat-interaction.js: User input handling, momentum scrolling, control buttons
 import { getState, HEAD_POSITION_FRAC, FLATLINE_PX_PER_SEC } from './heartbeat-state.js';
 import { canvasToVirtual, virtualToCanvas, blockAtCanvasXY, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
-import { brickHeightScale, snapZoomToPhysicalPitch, crispPixelPitchForZoom } from './heartbeat-timeline.js';
+import { brickHeightScale, defaultBaselineY, snapZoomToPhysicalPitch, crispPixelPitchForZoom } from './heartbeat-timeline.js';
 import { isSoundEnabled, getSoundMode, toggleSound, toggleNotableOnly, unlockAudioOnGesture } from './heartbeat-audio.js';
 import { lineageNodeAtCanvasXY, lineageOffscreenPillAtCanvasXY } from './heartbeat-lineage-render.js';
 import { hbV2PanToLineageSide } from './heartbeat-nav.js';
@@ -13,7 +13,7 @@ import { hbV2PanToLineageSide } from './heartbeat-nav.js';
 export function clampViewOffsetY(_hb) {
     if (!_hb) return;
     var h = _hb.height || 400;
-    var base = (h < 350 ? h * 0.78 : h * 0.55);
+    var base = defaultBaselineY(h);
     var zoom = _hb.zoom;
     var heightScale = brickHeightScale(zoom);
     // Measure actual tallest stack on the active live flatline when available
@@ -503,7 +503,7 @@ function handleCanvasTap(mx, my) {
     var _hb = getState();
     if (!_hb) return;
     var vx = canvasToVirtual(mx);
-    var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
+    var baseline = defaultBaselineY(_hb.height) + (_hb.viewOffsetY || 0);
 
     // Clickable off-screen lineage edge indicator (`← N older hops` / `N newer hops →`)
     var tappedEdgePill = lineageOffscreenPillAtCanvasXY(_hb, mx, my);
@@ -667,11 +667,12 @@ export function setupInputHandlers(canvas) {
         _hb._gestureActive = false;
     }, { passive: false });
 
-    // Multi-touch page-zoom shield on `#heartbeat-canvas-wrap`: if one finger starts
-    // on the canvas and the second finger clips an overlay edge inside the wrap
-    // (such as the Pinned TX panel or legend), block browser page pinch-zoom.
+    // Multi-touch page-zoom shield on `#heartbeat-stage` (falling back to
+    // `#heartbeat-canvas-wrap`): if one finger starts on the canvas and the
+    // second finger clips an overlay edge (Pinned TX panel or Spotlight HUD),
+    // block browser page pinch-zoom without affecting single-finger scrolling.
     var canvasWrap = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
-        ? document.getElementById('heartbeat-canvas-wrap')
+        ? (document.getElementById('heartbeat-stage') || document.getElementById('heartbeat-canvas-wrap'))
         : null;
     if (canvasWrap && canvasWrap !== canvas) {
         listen(canvasWrap, 'touchstart', function(e) {
@@ -701,7 +702,7 @@ export function setupInputHandlers(canvas) {
                 if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) return;
             }
         }
-        var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
+        var baseline = defaultBaselineY(_hb.height) + (_hb.viewOffsetY || 0);
         if (lineageOffscreenPillAtCanvasXY(_hb, mx, my)) return;
         if (lineageNodeAtCanvasXY(_hb, mx, my, 3)) return;
         if (my < baseline + 4 && _hb.zoom >= 0.8 && blipAtCanvasXY(mx, my, baseline, 2)) return;
@@ -794,7 +795,7 @@ export function setupInputHandlers(canvas) {
             var my = e.clientY - rect.top;
             if (overCanvas && mx >= 0 && mx <= _hb.width && my >= 0 && my <= _hb.height) {
                 var vx = canvasToVirtual(mx);
-                var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
+                var baseline = defaultBaselineY(_hb.height) + (_hb.viewOffsetY || 0);
                 _hb._focusedBlock = null;
                 var overEdgePill = lineageOffscreenPillAtCanvasXY(_hb, mx, my);
                 var overLinNode = overEdgePill ? null : lineageNodeAtCanvasXY(_hb, mx, my, 3);

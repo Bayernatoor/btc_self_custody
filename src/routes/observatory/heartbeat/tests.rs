@@ -827,32 +827,32 @@ fn v2_1_helpers_format_fee_bands_arrival_rate_and_mempool_ram() {
     use crate::stats::heartbeat_sync::FeeBandStat;
 
     assert_eq!(
-        super::format_band_chip_metrics(FeeBandStat {
+        super::format_band_chip_parts(FeeBandStat {
             tx_count: 0,
             vbytes: 0,
         }),
-        ""
+        (String::new(), String::new())
     );
     assert_eq!(
-        super::format_band_chip_metrics(FeeBandStat {
+        super::format_band_chip_parts(FeeBandStat {
             tx_count: 42,
             vbytes: 0,
         }),
-        "42"
+        ("42".to_string(), String::new())
     );
     assert_eq!(
-        super::format_band_chip_metrics(FeeBandStat {
+        super::format_band_chip_parts(FeeBandStat {
             tx_count: 150,
             vbytes: 34_200,
         }),
-        "150 \u{00b7} 34 kvB"
+        ("150".to_string(), "34 kvB".to_string())
     );
     assert_eq!(
-        super::format_band_chip_metrics(FeeBandStat {
+        super::format_band_chip_parts(FeeBandStat {
             tx_count: 12_450,
             vbytes: 4_250_000,
         }),
-        "12.4k \u{00b7} 4.2 vMB"
+        ("12.4k".to_string(), "4.2 vMB".to_string())
     );
 
     assert_eq!(super::format_arrival_rate(None), None);

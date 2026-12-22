@@ -3,7 +3,7 @@
 // that the Leptos component calls via wasm_bindgen.
 
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
-import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, crispPixelPitchForZoom } from './heartbeat-timeline.js';
+import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, crispPixelPitchForZoom, defaultBaselineY } from './heartbeat-timeline.js';
 import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY, checkAutoFollow } from './heartbeat-interaction.js';
 import { installNextBlockProjection, normalizeBlockMask, activeSpotlightBlockMask } from './heartbeat-projection.js';
 import {
@@ -310,8 +310,10 @@ window.initHeartbeat = function(canvasId) {
             // 0.66h too low: 0.60 is the midpoint). Tunable knob.
             if (s._recenterPending && r.height > 0) {
                 s._recenterPending = false;
-                var base = (s.height < 350 ? s.height * 0.78 : s.height * 0.55);
-                s.viewOffsetY = s.height * 0.60 - base;
+                var base = defaultBaselineY(s.height);
+                // Only nudge downward on tall canvases (0.55h -> 0.60h); compact docked
+                // fullscreen canvases already place baseline lower via defaultBaselineY.
+                s.viewOffsetY = Math.max(0, s.height * 0.60 - base);
             } else {
                 clampViewOffsetY(s);
             }

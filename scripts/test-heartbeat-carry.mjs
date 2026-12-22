@@ -7237,12 +7237,21 @@ runScenario('54. Lineage Pass 1 clarity, Pass 2 Focus Chain lift, cluster framin
             ancestors: ids.slice(0, 9), descendants: [], edges,
             directOnly: false, focusMode: true,
         }));
-        const { ctx } = makeLineageCtx();
+        const { ctx, texts } = makeLineageCtx();
         lineageRender.drawPinnedLineageOverlay(ctx, s, 390, 280, 218, t0 + 1);
         const nodes = s._pinnedLineage._hitNodes;
         assert(nodes.length === 10, `53f: expected 10 lifted nodes, got ${nodes.length}`);
         const coords = new Set(nodes.map(n => `${Math.round(n.cx)}:${Math.round(n.cy)}`));
         assert(coords.size === 10, `53f: all 10 same-column hops must have distinct clickable (cx,cy), got ${coords.size} unique`);
+        // Top-left legend sits in open sky (y < 36) and lifted tiles stay clear below it (y >= 38)
+        const legThis = texts.find(t => t.txt === 'This TX');
+        assert(legThis && legThis.y < 36, `53f: lineage legend must sit at top-left sky, got ${JSON.stringify(legThis)}`);
+        assert(nodes.every(n => n.y >= 38), `53f: lifted tiles must stay below top-left legend (minY=${Math.min(...nodes.map(n => n.y))})`);
+        // Compact laptop docked canvas (1240x322) + smooth baseline continuity (zero jump at h=350)
+        assert(Math.abs(timeline.defaultBaselineY(320) - 320 * 0.78) < 1e-6, '53f: compact h<=350 baseline must stay 0.78h');
+        assert(Math.abs(timeline.defaultBaselineY(500) - 500 * 0.55) < 1e-6, '53f: tall h>=500 baseline must stay 0.55h');
+        assert(Math.abs(timeline.defaultBaselineY(351) - timeline.defaultBaselineY(350)) < 2,
+            `53f: baseline must not cliff-jump at h=350 (${timeline.defaultBaselineY(350).toFixed(1)} -> ${timeline.defaultBaselineY(351).toFixed(1)})`);
     }
 
     // 53g: Clicking a sibling hop re-roots _pinnedLineage in-place (preserving focusMode with zero flicker)
