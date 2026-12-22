@@ -113,14 +113,17 @@ pub fn MiningChartsPage() -> impl IntoView {
     }
 
     view! {
-        <Title text="Bitcoin Mining Charts: Difficulty & Pool Distribution | We Hodl BTC"/>
+        <Title text="Bitcoin Mining Charts: Difficulty & Pools | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin mining charts: hash rate, difficulty adjustments, mining pool share, HHI diversity index, merged mining, and empty block history."/>
         <crate::extras::schema::SocialMeta
-            title="Bitcoin Mining Charts: Difficulty & Pool Distribution | We Hodl BTC"
+            title="Bitcoin Mining Charts: Difficulty & Pools | We Hodl BTC"
             description="Bitcoin mining charts: hash rate, difficulty adjustments, mining pool share, HHI diversity index, merged mining, and empty block history."
             url="https://www.wehodlbtc.com/observatory/charts/mining"
+            image="https://www.wehodlbtc.com/api/stats/og/page/charts-mining.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/mining"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_MINING/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Mining Charts", "")])/>
         <ChartPageLayout
             title="Mining"
             description="Difficulty adjustments and mining pool distribution"

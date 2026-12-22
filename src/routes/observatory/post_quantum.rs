@@ -226,15 +226,17 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
     );
 
     view! {
-        <Title text="Bitcoin Post-Quantum Exposure: Which Outputs Publish a Public Key | We Hodl BTC"/>
-        <Meta name="description" content="Which Bitcoin outputs publish a public key on chain, measured from my own node. 55,611,217 unspent outputs hold 1,935,871 BTC with their key already exposed."/>
+        <Title text="Bitcoin Post-Quantum Public Key Exposure | We Hodl BTC"/>
+        <Meta name="description" content="Which Bitcoin outputs publish a public key on chain, measured from an archival node: 55,611,217 unspent outputs hold 1,935,871 BTC already exposed."/>
         <crate::extras::schema::SocialMeta
-            title="Bitcoin Post-Quantum Exposure: Which Outputs Publish a Public Key | We Hodl BTC"
+            title="Bitcoin Post-Quantum Public Key Exposure | We Hodl BTC"
             description="Which Bitcoin outputs publish a public key on chain, measured from an archival Bitcoin Core node's UTXO set and live per-block deltas."
             url="https://www.wehodlbtc.com/observatory/charts/post-quantum"
+            image="https://www.wehodlbtc.com/api/stats/og/page/charts-post-quantum.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/post-quantum"/>
         <StaticJsonLd doc=static_docs::DATASET_POST_QUANTUM/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Post-Quantum Charts", "")])/>
         <ChartPageLayout
             title="Post-Quantum"
             description="Public key exposure across unspent holdings, creation flows, and address reuse"

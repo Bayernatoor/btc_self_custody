@@ -23,7 +23,7 @@
 //! ## Miner Identification
 //!
 //! Uses a vendored snapshot of `mempool/mining-pools` `pools-v2.json` (MIT
-//! license, 172 pools, 207 coinbase tags, 220 payout addresses), plus dynamic
+//! license, 173 pools, 208 coinbase tags, 220 payout addresses), plus dynamic
 //! `OCEAN / <subminer>` extraction for OCEAN template miners.
 
 use std::collections::HashMap;

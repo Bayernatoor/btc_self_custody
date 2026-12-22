@@ -806,9 +806,11 @@ pub fn WhaleWatchPage() -> impl IntoView {
             title="The Lookout: Notable Bitcoin Transactions | We Hodl BTC"
             description="Live and historical archive of notable Bitcoin transactions since 2009: whales, dormant coins, post-quantum spends, fee outliers, and OP_RETURN messages."
             url="https://www.wehodlbtc.com/observatory/lookout"
+            image="https://www.wehodlbtc.com/api/stats/og/page/lookout.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/lookout"/>
         <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_LOOKOUT/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("The Lookout", "")])/>
 
         // SEO text (hidden, crawlable)
         <p class="sr-only">"The Lookout tracks notable Bitcoin transactions in real-time and across full block history. It detects whale transfers, Satoshi-era and long-dormant coin wakes, script-level post-quantum spends, confirmed non-standard policy transactions, UTXO consolidations, exchange batch payouts, large Ordinals inscriptions, extreme fee rates, and readable OP_RETURN messages. Browse historical data with filters, leaderboards, and aggregated statistics."</p>

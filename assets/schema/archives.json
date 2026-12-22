@@ -1,0 +1,44 @@
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "CollectionPage",
+   "name": "The Archives: Remarkable Bitcoin Blocks & Transactions",
+   "description": "Curated museum of 78 remarkable Bitcoin blocks, transactions, and historical events from 2009 to present across five categories: Milestones, Records, Attacks and Stress Tests, Protocol Moments, and Oddities.",
+   "url": "https://www.wehodlbtc.com/observatory/archives",
+   "inLanguage": "en",
+   "isPartOf": {
+    "@type": "WebSite",
+    "@id": "https://www.wehodlbtc.com/#website"
+   }
+  },
+  {
+   "@type": "Dataset",
+   "name": "The Bitcoin Observatory Archives",
+   "description": "78 searchable landmark Bitcoin blocks and transactions from genesis (2009) to present, cross-linked with live Bitcoin Core block and Transaction Anatomy inspectors and primary historical sources.",
+   "url": "https://www.wehodlbtc.com/observatory/archives",
+   "inLanguage": "en",
+   "license": "https://creativecommons.org/licenses/by/4.0/",
+   "isAccessibleForFree": true,
+   "temporalCoverage": "2009-01-03/..",
+   "keywords": [
+    "historic Bitcoin blocks",
+    "Bitcoin genesis block",
+    "Bitcoin pizza transaction",
+    "Bitcoin halvings",
+    "Bitcoin protocol history"
+   ],
+   "includedInDataCatalog": {
+    "@type": "DataCatalog",
+    "name": "The Bitcoin Observatory",
+    "url": "https://www.wehodlbtc.com/observatory"
+   },
+   "creator": {
+    "@type": "Organization",
+    "@id": "https://www.wehodlbtc.com/#org",
+    "name": "We Hodl BTC",
+    "url": "https://www.wehodlbtc.com"
+   }
+  }
+ ]
+}

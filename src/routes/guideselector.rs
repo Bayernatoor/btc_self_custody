@@ -54,30 +54,58 @@ fn back_button_view(
     }
 }
 
-/// Route handler for `/guides/:level`: pre-selects the level.
+/// Route handler for `/guides/:level`: pre-selects the level, or returns a
+/// real HTTP 404 when `:level` does not match any known guide tier.
+/// Dispatches reactively so client-side navigation between `/guides/:level`
+/// paths updates the view and head metadata cleanly.
 #[component]
 pub fn GuideLevelSelector() -> impl IntoView {
     use leptos_router::hooks::use_params_map;
     let params = use_params_map();
-    // A gated tier is never pre-selected; the reader lands on the level list, where
-    // it is shown as under construction.
-    let initial_level = params
-        .read()
-        .get("level")
-        .and_then(|id| guides::find_level(&id))
-        .filter(|l| !l.under_construction)
-        .map(|l| l.id);
+    let raw_level = move || params.read().get("level");
 
-    let (selected_level, set_selected_level) = signal(initial_level);
-    let (selected_platform, set_selected_platform) =
-        signal(None::<&'static str>);
+    view! {
+        {move || {
+            let matched = raw_level().as_deref().and_then(guides::find_level);
+            match matched {
+                None => {
+                    crate::app::set_not_found_status();
+                    view! {
+                        <Title text="Guide Not Found | We Hodl BTC"/>
+                        <Meta name="description" content="This Bitcoin self-custody guide level could not be found on We Hodl BTC."/>
+                        <Meta name="robots" content="noindex"/>
+                        <div class="flex flex-col items-center justify-center min-h-[50vh] px-6 text-center">
+                            <div class="text-[4rem] font-title text-white/10 font-bold mb-4">"404"</div>
+                            <h1 class="text-xl text-white font-semibold mb-2">"Guide not found"</h1>
+                            <p class="text-sm text-white/50 mb-8">"That self-custody guide level does not exist."</p>
+                            <a href="/guides" class="px-5 py-2.5 bg-[#f7931a] text-white text-sm font-medium rounded-xl hover:bg-[#f4a949] transition-all">"Browse Self-Custody Guides"</a>
+                        </div>
+                    }
+                    .into_any()
+                }
+                Some(level) => {
+                    let is_gated = level.under_construction;
+                    // A gated tier is never pre-selected; the reader lands on the level list, where
+                    // it is shown as under construction.
+                    let initial_level = (!is_gated).then_some(level.id);
 
-    guide_selector_view(
-        selected_level,
-        set_selected_level,
-        selected_platform,
-        set_selected_platform,
-    )
+                    let (selected_level, set_selected_level) =
+                        signal(initial_level);
+                    let (selected_platform, set_selected_platform) =
+                        signal(None::<&'static str>);
+
+                    guide_selector_view(
+                        selected_level,
+                        set_selected_level,
+                        selected_platform,
+                        set_selected_platform,
+                        is_gated,
+                    )
+                    .into_any()
+                }
+            }
+        }}
+    }
 }
 
 #[component]
@@ -91,6 +119,7 @@ pub fn GuideSelector() -> impl IntoView {
         set_selected_level,
         selected_platform,
         set_selected_platform,
+        false,
     )
 }
 
@@ -99,7 +128,56 @@ pub fn guide_selector_view(
     set_selected_level: WriteSignal<Option<&'static str>>,
     selected_platform: ReadSignal<Option<&'static str>>,
     set_selected_platform: WriteSignal<Option<&'static str>>,
+    noindex: bool,
 ) -> impl IntoView {
+    // Capture initial route context for canonical, title, description, and
+    // structured data so `/guides`, `/guides/basic`, and `/guides/basic/desktop`
+    // each emit their own accurate self-canonical URL and metadata on SSR.
+    let init_level = selected_level.get_untracked();
+    let init_platform = selected_platform.get_untracked();
+    let (page_title, meta_desc, social_desc, canonical, crumb_ld, root_ld) =
+        match (init_level, init_platform) {
+            (Some(lid), Some("desktop")) => {
+                let lname = guides::find_level(lid)
+                    .map(|l| l.name)
+                    .unwrap_or("Basic");
+                let title =
+                    format!("{lname} Desktop Bitcoin Self-Custody Guides | We Hodl BTC");
+                let desc = "Choose Linux, macOS, or Windows to follow our step-by-step Sparrow Wallet Bitcoin self-custody desktop guide.".to_string();
+                let url = format!("https://www.wehodlbtc.com/guides/{lid}/desktop");
+                let crumbs_ld = crate::extras::schema::breadcrumbs(&[
+                    (lname.to_string(), format!("/guides/{lid}")),
+                    ("Desktop".to_string(), String::new()),
+                ]);
+                (title, desc.clone(), desc, url, Some(crumbs_ld), None)
+            }
+            (Some(lid), None) => {
+                let lname = guides::find_level(lid)
+                    .map(|l| l.name)
+                    .unwrap_or("Basic");
+                let title =
+                    format!("{lname} Bitcoin Self-Custody Guides | We Hodl BTC");
+                let desc = "Choose Android, iOS, or Desktop to set up your first Bitcoin-only, open-source, non-custodial self-custody wallet step by step.".to_string();
+                let url = format!("https://www.wehodlbtc.com/guides/{lid}");
+                let crumbs_ld = crate::extras::schema::breadcrumbs(&[(
+                    lname.to_string(),
+                    String::new(),
+                )]);
+                (title, desc.clone(), desc, url, Some(crumbs_ld), None)
+            }
+            _ => (
+                "Choose Your Bitcoin Self-Custody Guide | We Hodl BTC"
+                    .to_string(),
+                "Choose your Bitcoin self-custody guide: Basic (mobile wallets), Intermediate (hardware wallet and own node), or Advanced (2-of-3 multisig)."
+                    .to_string(),
+                "Free step-by-step Bitcoin self-custody guides: Basic mobile and desktop wallets, Intermediate hardware wallets, and Advanced multisig."
+                    .to_string(),
+                "https://www.wehodlbtc.com/guides".to_string(),
+                None,
+                (!noindex).then_some(crate::extras::schema::static_docs::GUIDES),
+            ),
+        };
+
     // Step: 1 = level, 2 = platform, 3 = OS (desktop only)
     let step = Signal::derive(move || {
         if selected_platform.get().is_some() {
@@ -145,14 +223,17 @@ pub fn guide_selector_view(
     };
 
     view! {
-        <Title text="Choose Your Bitcoin Self-Custody Guide | We Hodl BTC"/>
-        <Meta name="description" content="Choose your Bitcoin self-custody guide: Basic (mobile wallets), Intermediate (hardware wallet and own node), or Advanced (2-of-3 multisig)."/>
+        <Title text=page_title.clone()/>
+        <Meta name="description" content=meta_desc/>
+        {noindex.then(|| view! { <Meta name="robots" content="noindex"/> })}
         <crate::extras::schema::SocialMeta
-            title="Choose Your Bitcoin Self-Custody Guide | We Hodl BTC"
-            description="Free step-by-step Bitcoin self-custody guides: Basic mobile and desktop wallets, Intermediate hardware wallets, and Advanced multisig."
-            url="https://www.wehodlbtc.com/guides"
+            title=page_title
+            description=social_desc
+            url=canonical.clone()
         />
-        <Link rel="canonical" href="https://www.wehodlbtc.com/guides"/>
+        {(!noindex).then(|| view! { <Link rel="canonical" href=canonical/> })}
+        {root_ld.map(|doc| view! { <crate::extras::schema::StaticJsonLd doc=doc/> })}
+        {crumb_ld.map(|data| view! { <crate::extras::schema::JsonLd data=data/> })}
         <div class="g2-shell">
             {move || view! { <Breadcrumbs crumbs=crumbs()/> }}
             <div class="g2-prog">

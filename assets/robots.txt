@@ -5,6 +5,68 @@ Allow: /
 Allow: /api/stats/og/
 Disallow: /api/
 
+# Explicitly allow live search & user-triggered AI citation bots
+User-agent: OAI-SearchBot
+Allow: /
+Allow: /api/stats/og/
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Allow: /api/stats/og/
+Disallow: /api/
+
+User-agent: Claude-SearchBot
+Allow: /
+Allow: /api/stats/og/
+Disallow: /api/
+
+User-agent: Claude-User
+Allow: /
+Allow: /api/stats/og/
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Allow: /api/stats/og/
+Disallow: /api/
+
+User-agent: Perplexity-User
+Allow: /
+Allow: /api/stats/og/
+Disallow: /api/
+
+# Block pure AI training and bulk-scraping crawlers
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: Applebot-Extended
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
+
+User-agent: Omgilibot
+Disallow: /
+
+User-agent: Diffbot
+Disallow: /
+
+User-agent: meta-externalagent
+Disallow: /
+
 # Meta's headless-browser web indexer fires full WASM/JS sweeps and pollutes
 # analytics without sending search referrals (facebookexternalhit stays allowed
 # so Facebook/WhatsApp link previews keep working).

@@ -1361,8 +1361,12 @@ pub fn StatsSummaryPage() -> impl IntoView {
             title="The Logbook: Bitcoin Network Statistics by Range | We Hodl BTC"
             description="Range-filtered Bitcoin statistics and block records from 2009 to present: transactions, fees, SegWit, Taproot, inscriptions, Runes, and mining pools."
             url="https://www.wehodlbtc.com/observatory/logbook"
+            image="https://www.wehodlbtc.com/api/stats/og/page/logbook.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/logbook"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_LOGBOOK/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("The Logbook", "")])/>
+        <p class="sr-only">"The Logbook aggregates Bitcoin blockchain statistics and single-block records across any selectable time range from 2009 to present, sourced from an archival Bitcoin Core node. Includes period-over-period delta badges across block space, vbyte-weighted fees, SegWit and Taproot adoption, net UTXO set change, CoinJoin volume, same-tx address reuse, uncompressed public keys, P2A spends, timelocks, embedded protocols, mining pools, and record-breaking block extremes."</p>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="The Logbook"

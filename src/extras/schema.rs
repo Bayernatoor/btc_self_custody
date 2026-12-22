@@ -68,32 +68,40 @@ pub const DEFAULT_OG_IMAGE: &str =
     "https://www.wehodlbtc.com/img/og_site_v2.jpg";
 
 /// Renders per-route OpenGraph and Twitter Card `<meta>` tags so every page
-/// unfurls with its own title, description, canonical URL, and preview image
-/// rather than the homepage's static defaults.
+/// unfurls with its own type, title, description, canonical URL, preview image,
+/// and image alt text rather than the homepage's static defaults.
 #[component]
 pub fn SocialMeta(
     #[prop(into)] title: String,
     #[prop(into)] description: String,
     #[prop(into)] url: String,
     #[prop(optional, into)] image: Option<String>,
+    #[prop(optional, into)] og_type: Option<String>,
+    #[prop(optional, into)] image_alt: Option<String>,
 ) -> impl IntoView {
     use leptos_meta::Meta;
+    let og_type = og_type.unwrap_or_else(|| "website".to_string());
     let og_title = title.clone();
     let og_desc = description.clone();
     let og_url = url.clone();
     let og_image = image.unwrap_or_else(|| DEFAULT_OG_IMAGE.to_string());
     let tw_image = og_image.clone();
+    let og_alt = image_alt.unwrap_or_else(|| title.clone());
+    let tw_alt = og_alt.clone();
     view! {
+        <Meta property="og:type" content=og_type/>
         <Meta property="og:title" content=og_title/>
         <Meta property="og:description" content=og_desc/>
         <Meta property="og:url" content=og_url/>
         <Meta property="og:image" content=og_image/>
         <Meta property="og:image:width" content="1200"/>
         <Meta property="og:image:height" content="630"/>
+        <Meta property="og:image:alt" content=og_alt/>
         <Meta name="twitter:title" content=title/>
         <Meta name="twitter:description" content=description/>
         <Meta name="twitter:url" content=url/>
         <Meta name="twitter:image" content=tw_image/>
+        <Meta name="twitter:image:alt" content=tw_alt/>
     }
 }
 
@@ -106,18 +114,25 @@ pub fn chart_dataset_json_ld(
     description: &str,
 ) -> String {
     let url = format!("{SITE}/observatory/chart/{slug}");
+    let name = if title.to_ascii_lowercase().starts_with("bitcoin ") {
+        format!("{title} Chart")
+    } else {
+        format!("Bitcoin {title} Chart")
+    };
     render(json!({
         "@context": "https://schema.org",
         "@type": "Dataset",
-        "name": format!("Bitcoin {title} Chart"),
+        "name": name,
         "description": strip_md(description),
         "url": url,
+        "inLanguage": "en",
         "creator": {
             "@type": "Organization",
+            "@id": format!("{SITE}/#org"),
             "name": BRAND,
-            "url": format!("{SITE}/")
+            "url": SITE
         },
-        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
         "isAccessibleForFree": true,
         "temporalCoverage": "2009-01-03/..",
         "variableMeasured": title,
@@ -154,6 +169,15 @@ pub mod static_docs {
     /// `WebApplication` + the blockchain-statistics `Dataset`.
     pub const OBSERVATORY: &str =
         include_str!("../../assets/schema/observatory.json");
+    /// Network charts `Dataset`.
+    pub const DATASET_NETWORK: &str =
+        include_str!("../../assets/schema/dataset-network.json");
+    /// Fee charts `Dataset`.
+    pub const DATASET_FEES: &str =
+        include_str!("../../assets/schema/dataset-fees.json");
+    /// Mining charts `Dataset`.
+    pub const DATASET_MINING: &str =
+        include_str!("../../assets/schema/dataset-mining.json");
     /// Embedded-data `Dataset`, on the chart page it measures.
     pub const DATASET_EMBEDDED: &str =
         include_str!("../../assets/schema/dataset-embedded.json");
@@ -166,6 +190,20 @@ pub mod static_docs {
     /// Notable-transaction `Dataset`, on The Lookout page.
     pub const DATASET_LOOKOUT: &str =
         include_str!("../../assets/schema/dataset-lookout.json");
+    /// Range-filtered summary `Dataset`, on The Logbook page.
+    pub const DATASET_LOGBOOK: &str =
+        include_str!("../../assets/schema/dataset-logbook.json");
+    /// Year-by-year historical calendar `Dataset`, on the Almanac page.
+    pub const DATASET_ALMANAC: &str =
+        include_str!("../../assets/schema/dataset-almanac.json");
+    /// `WebApplication` for Block Heartbeat.
+    pub const HEARTBEAT: &str =
+        include_str!("../../assets/schema/heartbeat.json");
+    /// `CollectionPage` + `Dataset` for The Archives.
+    pub const ARCHIVES: &str =
+        include_str!("../../assets/schema/archives.json");
+    /// `CollectionPage` + `ItemList` for Observatory Learn hub.
+    pub const LEARN: &str = include_str!("../../assets/schema/learn.json");
     /// `Article` for the embedding-protocols guide.
     pub const ARTICLE_PROTOCOLS: &str =
         include_str!("../../assets/schema/article-protocols.json");
@@ -177,30 +215,87 @@ pub mod static_docs {
         include_str!("../../assets/schema/article-methodology.json");
     /// `FAQPage`, on `/faq` and nowhere else.
     pub const FAQ: &str = include_str!("../../assets/schema/faq.json");
+    /// `AboutPage`, on `/about`.
+    pub const ABOUT: &str = include_str!("../../assets/schema/about.json");
+    /// `CollectionPage`, on `/guides`.
+    pub const GUIDES: &str = include_str!("../../assets/schema/guides.json");
 
     /// Every document, for the validation tests.
     pub const ALL: &[(&str, &str)] = &[
         ("site", SITE),
         ("observatory", OBSERVATORY),
+        ("dataset-network", DATASET_NETWORK),
+        ("dataset-fees", DATASET_FEES),
+        ("dataset-mining", DATASET_MINING),
         ("dataset-embedded", DATASET_EMBEDDED),
         ("dataset-signaling", DATASET_SIGNALING),
         ("dataset-post-quantum", DATASET_POST_QUANTUM),
         ("dataset-lookout", DATASET_LOOKOUT),
+        ("dataset-logbook", DATASET_LOGBOOK),
+        ("dataset-almanac", DATASET_ALMANAC),
+        ("heartbeat", HEARTBEAT),
+        ("archives", ARCHIVES),
+        ("learn", LEARN),
         ("article-protocols", ARTICLE_PROTOCOLS),
         ("article-post-quantum", ARTICLE_POST_QUANTUM),
         ("article-methodology", ARTICLE_METHODOLOGY),
         ("faq", FAQ),
+        ("about", ABOUT),
+        ("guides", GUIDES),
     ];
 }
 
 fn publisher() -> Value {
     json!({
         "@type": "Organization",
+        "@id": format!("{SITE}/#org"),
         "name": BRAND,
         "url": SITE,
-        "logo": DEFAULT_OG_IMAGE,
-        "sameAs": ["https://x.com/bayernatoor"],
+        "logo": {
+            "@type": "ImageObject",
+            "url": DEFAULT_OG_IMAGE,
+        },
+        "sameAs": [
+            "https://x.com/bayernatoor",
+            "https://github.com/Bayernatoor/btc_self_custody",
+            "https://primal.net/bayer",
+        ],
     })
+}
+
+/// Breadcrumb trail for Observatory sub-pages: Home -> The Bitcoin Observatory -> ...
+/// Empty hrefs mark the current page (omits `item`).
+pub fn observatory_breadcrumbs(crumbs: &[(&str, &str)]) -> String {
+    let mut items: Vec<Value> = vec![
+        json!({
+            "@type": "ListItem",
+            "position": 1,
+            "name": "Home",
+            "item": format!("{SITE}/"),
+        }),
+        json!({
+            "@type": "ListItem",
+            "position": 2,
+            "name": "The Bitcoin Observatory",
+            "item": format!("{SITE}/observatory"),
+        }),
+    ];
+    for (i, (label, href)) in crumbs.iter().enumerate() {
+        let mut item = json!({
+            "@type": "ListItem",
+            "position": i + 3,
+            "name": label,
+        });
+        if !href.is_empty() {
+            item["item"] = json!(format!("{SITE}{href}"));
+        }
+        items.push(item);
+    }
+    render(json!({
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": items,
+    }))
 }
 
 /// Breadcrumb trail. Takes the same `(label, href)` pairs the visual breadcrumbs
@@ -310,6 +405,7 @@ pub fn article(
         "headline": headline,
         "description": description,
         "url": url,
+        "image": DEFAULT_OG_IMAGE,
         "mainEntityOfPage": { "@type": "WebPage", "@id": url },
         "datePublished": published_iso,
         "dateModified": modified_iso,
@@ -409,30 +505,79 @@ mod tests {
         }
     }
 
-    /// Each document renders on exactly one page, so a node that names a URL must name
-    /// the page it lives on.
+    #[test]
+    fn observatory_breadcrumbs_start_at_home_and_observatory() {
+        let out = observatory_breadcrumbs(&[
+            ("Network Charts", "/observatory/charts/network"),
+            ("Block Size", ""),
+        ]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["@type"], "BreadcrumbList");
+        let items = v["itemListElement"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["position"], 1);
+        assert_eq!(items[0]["item"], format!("{SITE}/"));
+        assert_eq!(items[1]["position"], 2);
+        assert_eq!(items[1]["item"], format!("{SITE}/observatory"));
+        assert_eq!(items[2]["position"], 3);
+        assert_eq!(
+            items[2]["item"],
+            format!("{SITE}/observatory/charts/network")
+        );
+        assert_eq!(items[3]["position"], 4);
+        assert_eq!(items[3]["name"], "Block Size");
+        assert!(items[3].get("item").is_none());
+    }
+
+    /// Each document renders on exactly one page, so every top-level node (or
+    /// `@graph` member) that names a URL must name the page it lives on.
     #[test]
     fn static_documents_point_at_their_own_page() {
         let expected = [
-            ("faq", "/faq"),
-            ("article-protocols", "/observatory/learn/protocols"),
-            ("article-post-quantum", "/observatory/learn/post-quantum"),
-            ("article-methodology", "/observatory/learn/methodology"),
+            ("observatory", "/observatory"),
+            ("dataset-network", "/observatory/charts/network"),
+            ("dataset-fees", "/observatory/charts/fees"),
+            ("dataset-mining", "/observatory/charts/mining"),
             ("dataset-embedded", "/observatory/charts/embedded"),
             ("dataset-signaling", "/observatory/horizon"),
             ("dataset-post-quantum", "/observatory/charts/post-quantum"),
             ("dataset-lookout", "/observatory/lookout"),
+            ("dataset-logbook", "/observatory/logbook"),
+            ("dataset-almanac", "/observatory/almanac"),
+            ("heartbeat", "/observatory/heartbeat"),
+            ("archives", "/observatory/archives"),
+            ("learn", "/observatory/learn"),
+            ("article-protocols", "/observatory/learn/protocols"),
+            ("article-post-quantum", "/observatory/learn/post-quantum"),
+            ("article-methodology", "/observatory/learn/methodology"),
+            ("faq", "/faq"),
+            ("about", "/about"),
+            ("guides", "/guides"),
         ];
+        // Every non-site static doc must be covered above.
+        assert_eq!(
+            expected.len() + 1,
+            static_docs::ALL.len(),
+            "static_documents_point_at_their_own_page must cover every static_docs::ALL entry"
+        );
         for (name, path) in expected {
             let doc =
                 static_docs::ALL.iter().find(|(n, _)| *n == name).unwrap().1;
             let v: Value = serde_json::from_str(doc).unwrap();
-            let url = v["url"].as_str().unwrap_or_default();
-            assert_eq!(
-                url,
-                format!("{SITE}{path}"),
-                "{name}: url does not match its page"
-            );
+            let want = format!("{SITE}{path}");
+            if let Some(graph) = v["@graph"].as_array() {
+                assert!(!graph.is_empty(), "{name}: empty @graph");
+                for node in graph {
+                    let url = node["url"].as_str().unwrap_or_default();
+                    assert_eq!(
+                        url, want,
+                        "{name}: @graph node url does not match its page"
+                    );
+                }
+            } else {
+                let url = v["url"].as_str().unwrap_or_default();
+                assert_eq!(url, want, "{name}: url does not match its page");
+            }
         }
     }
 
@@ -482,9 +627,143 @@ mod tests {
                 panic!("{}: invalid JSON-LD: {e}", chart.slug)
             });
             assert_eq!(v["@type"], "Dataset");
+            let name = v["name"].as_str().unwrap_or_default();
+            assert!(
+                !name.to_ascii_lowercase().contains("bitcoin bitcoin"),
+                "{}: double Bitcoin prefix in dataset name: {name}",
+                chart.slug
+            );
             assert_eq!(
                 v["url"],
                 format!("{SITE}/observatory/chart/{}", chart.slug)
+            );
+            assert_eq!(v["creator"]["url"], SITE);
+            assert_eq!(v["creator"]["@id"], format!("{SITE}/#org"));
+            assert_eq!(
+                v["license"],
+                "https://creativecommons.org/licenses/by/4.0/"
+            );
+        }
+        let stamps = chart_dataset_json_ld(
+            "Bitcoin Stamps & Counterparty",
+            "stamps-counterparty",
+            "Embedded Data",
+            "Counterparty and Bitcoin Stamps counts.",
+        );
+        let sv: Value = serde_json::from_str(&stamps).unwrap();
+        assert_eq!(sv["name"], "Bitcoin Stamps & Counterparty Chart");
+    }
+
+    /// `SocialMeta` owns `og:type` per route so article routes do not receive a
+    /// duplicate static `og:type="website"` from `shell()`.
+    #[test]
+    fn app_shell_does_not_hardcode_og_type() {
+        let app_src = include_str!("../app.rs");
+        let shell_fn = app_src
+            .split("pub fn shell(")
+            .nth(1)
+            .and_then(|s| s.split("pub fn App()").next())
+            .expect("shell() component in app.rs");
+        assert!(
+            !shell_fn.contains(r#"property="og:type""#),
+            "shell() must not hardcode og:type; SocialMeta emits per-route og:type"
+        );
+    }
+
+    /// Keep factual counts in `llms.txt`, static JSON-LD schemas, and Data
+    /// Methodology synchronized with compiled registries and `pools_v2.json`.
+    #[test]
+    fn discovery_and_schema_counts_match_compiled_data() {
+        let llms = include_str!("../../assets/llms.txt");
+        let sitemap = include_str!("../../assets/sitemap.xml");
+        let methodology =
+            include_str!("../routes/observatory/learn/methodology.rs");
+        let pools_raw = include_str!("../stats/pools_v2.json");
+
+        let chart_count = crate::stats::charts::registry::CHARTS.len();
+        let archive_count = crate::stats::hall_of_fame_data::HALL_OF_FAME.len();
+        let proposal_count = crate::stats::horizon_data::PROPOSALS.len();
+
+        let pools: Vec<Value> = serde_json::from_str(pools_raw).unwrap();
+        let pool_count = pools.len();
+        let tag_count: usize = pools
+            .iter()
+            .filter_map(|p| p["tags"].as_array().map(|a| a.len()))
+            .sum();
+        let addr_count: usize = pools
+            .iter()
+            .filter_map(|p| p["addresses"].as_array().map(|a| a.len()))
+            .sum();
+
+        let sitemap_urls = sitemap
+            .lines()
+            .filter(|l| l.trim().starts_with("<loc>"))
+            .count();
+
+        assert!(
+            llms.contains(&format!("{chart_count} interactive charts")),
+            "llms.txt chart count drift (expected {chart_count})"
+        );
+        assert!(
+            static_docs::OBSERVATORY
+                .contains(&format!("{chart_count} interactive charts")),
+            "observatory.json chart count drift (expected {chart_count})"
+        );
+        assert!(
+            llms.contains(&format!("{archive_count} remarkable Bitcoin")),
+            "llms.txt archive count drift (expected {archive_count})"
+        );
+        assert!(
+            static_docs::OBSERVATORY
+                .contains(&format!("{archive_count} searchable curated")),
+            "observatory.json archive count drift (expected {archive_count})"
+        );
+        assert!(
+            static_docs::ARCHIVES
+                .contains(&format!("{archive_count} searchable landmark")),
+            "archives.json archive count drift (expected {archive_count})"
+        );
+        assert!(
+            llms.contains(&format!("{proposal_count} consensus proposals")),
+            "llms.txt proposal count drift (expected {proposal_count})"
+        );
+        assert!(
+            static_docs::DATASET_SIGNALING
+                .contains(&format!("{proposal_count} active Bitcoin consensus")),
+            "dataset-signaling.json proposal count drift (expected {proposal_count})"
+        );
+        assert!(
+            llms.contains(&format!("{pool_count} pools ({tag_count} coinbase tags, {addr_count} payout addresses")),
+            "llms.txt mining pool count drift (expected {pool_count}/{tag_count}/{addr_count})"
+        );
+        assert!(
+            methodology.contains(&format!("{pool_count} Pools"))
+                && methodology.contains(&format!("{tag_count} tags"))
+                && methodology.contains(&format!(
+                    "{pool_count} pools, {tag_count} coinbase tags, {addr_count} payout addresses"
+                )),
+            "methodology.rs mining pool count drift (expected {pool_count}/{tag_count}/{addr_count})"
+        );
+        assert!(
+            static_docs::DATASET_MINING.contains(&format!(
+                "{pool_count} pools ({tag_count} coinbase tags, {addr_count} payout addresses"
+            )),
+            "dataset-mining.json mining pool count drift (expected {pool_count}/{tag_count}/{addr_count})"
+        );
+        assert!(
+            llms.contains(&format!("{sitemap_urls} canonical indexable URLs")),
+            "llms.txt sitemap URL count drift (expected {sitemap_urls})"
+        );
+
+        // No emdash characters in machine-readable discovery or schema files.
+        assert!(
+            !llms.contains('\u{2014}'),
+            "emdash found in assets/llms.txt"
+        );
+        for (name, doc) in static_docs::ALL {
+            assert!(
+                !doc.contains('\u{2014}'),
+                "emdash found in assets/schema/{name}.json"
             );
         }
     }

@@ -4,10 +4,34 @@
  "name": "Bitcoin Embedded Data Analytics",
  "description": "Tracking non-financial data embedded in Bitcoin transactions from genesis to present: OP_RETURN protocols (Runes OP_13 runestones, Omni Layer, cleartext and ARC4-obfuscated Counterparty), multi-envelope Taproot Ordinals inscriptions, BRC-20 tokens, and classic bare-multisig plus SRC-20 Bitcoin Stamps. Includes per-block counts, byte volumes, block share percentages, and protocol dominance over time.",
  "url": "https://www.wehodlbtc.com/observatory/charts/embedded",
+ "inLanguage": "en",
  "license": "https://creativecommons.org/licenses/by/4.0/",
- "temporalCoverage": "2009/..",
+ "isAccessibleForFree": true,
+ "temporalCoverage": "2009-01-03/..",
+ "measurementTechnique": "Byte-level pattern matching and RC4 decryption on raw Bitcoin Core block witness envelopes, OP_RETURN scripts, and bare multisig outputs.",
+ "keywords": [
+  "Bitcoin OP_RETURN",
+  "Ordinals inscriptions",
+  "Bitcoin Runes",
+  "BRC-20",
+  "Bitcoin Stamps",
+  "Counterparty",
+  "Omni Layer"
+ ],
+ "variableMeasured": [
+  "Detected embedded data share of block weight",
+  "Per-block OP_RETURN counts and bytes by protocol (Runes, Omni, Counterparty)",
+  "Taproot Ordinals inscription counts, envelope bytes, and fee share",
+  "Bitcoin Stamps bare-multisig and Counterparty activity"
+ ],
+ "includedInDataCatalog": {
+  "@type": "DataCatalog",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
  "creator": {
   "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
   "name": "We Hodl BTC",
   "url": "https://www.wehodlbtc.com"
  }

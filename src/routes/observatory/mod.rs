@@ -43,7 +43,7 @@ mod overview;
 mod package_inspector;
 mod post_quantum;
 mod signaling;
-mod single_chart;
+pub(crate) mod single_chart;
 mod stats;
 mod whale_watch;
 
@@ -227,11 +227,18 @@ pub fn ObservatoryPage() -> impl IntoView {
                         </div>
                     </div>
                     <div class="order-first lg:order-last relative h-[126px] sm:h-[160px] lg:h-auto bg-[#091526] overflow-hidden">
-                        <img
-                            src="/img/observatory_hero.png"
-                            alt="The Bitcoin Observatory dome"
-                            class="absolute inset-0 w-full h-full object-cover object-[center_45%]"
-                        />
+                        <picture>
+                            <source srcset="/img/observatory_hero.webp" type="image/webp"/>
+                            <img
+                                src="/img/observatory_hero.png"
+                                alt="The Bitcoin Observatory dome"
+                                width="1408"
+                                height="768"
+                                fetchpriority="high"
+                                decoding="async"
+                                class="absolute inset-0 w-full h-full object-cover object-[center_45%]"
+                            />
+                        </picture>
                         <div
                             class="hidden lg:block absolute inset-0 pointer-events-none"
                             style="background: linear-gradient(90deg, #0d2137 0%, rgba(13,33,55,0.58) 20%, rgba(13,33,55,0) 48%)"

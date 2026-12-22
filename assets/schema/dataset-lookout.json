@@ -2,12 +2,35 @@
  "@context": "https://schema.org",
  "@type": "Dataset",
  "name": "The Lookout: Notable Bitcoin Transactions",
- "description": "Full-chain and real-time archive of notable Bitcoin transactions from 2009 to present, sourced directly from an archival Bitcoin Core node. Classifies whale transfers (with exact self-change and peel-chain suppression), dormant coin wakes, script-level post-quantum spends, confirmed non-standard policy transactions, extreme fee outliers, large Ordinals inscriptions, UTXO consolidations, batch fan-outs, and readable OP_RETURN messages with deterministic daily BTC/USD valuation.",
+ "description": "Full-chain and real-time archive of notable Bitcoin transactions from 2009 to present, sourced directly from an archival Bitcoin Core node. Classifies whale transfers (with exact self-change and peel-chain suppression), dormant coin wakes, script-level post-quantum spends, Taproot script-path BitVM verifiers, confirmed non-standard policy transactions, extreme fee outliers, large Ordinals inscriptions, UTXO consolidations, batch fan-outs, and readable OP_RETURN messages with deterministic daily BTC/USD valuation.",
  "url": "https://www.wehodlbtc.com/observatory/lookout",
+ "inLanguage": "en",
  "license": "https://creativecommons.org/licenses/by/4.0/",
- "temporalCoverage": "2009/..",
+ "isAccessibleForFree": true,
+ "temporalCoverage": "2009-01-03/..",
+ "measurementTechnique": "Full-chain transaction forensics with ZMQ mempool detection, deterministic getblock(verbosity=3) reconciliation, self-change subtraction, peel-chain tracking, and canonical script template hashing.",
+ "keywords": [
+  "Bitcoin whale alerts",
+  "dormant Bitcoin coins",
+  "notable Bitcoin transactions",
+  "Bitcoin script templates",
+  "OP_RETURN messages",
+  "Bitcoin fee outliers"
+ ],
+ "variableMeasured": [
+  "Whale transfers (>= $10M effective value after self-change and peel suppression)",
+  "Dormant coin wakes (10y+ coins >= 1 BTC and Satoshi-era P2PK spends)",
+  "Post-quantum script spends, BitVM Tapscript verifiers, and non-standard confirmed transactions",
+  "Extreme fee outliers, large inscriptions, UTXO consolidations, batch fan-outs, and OP_RETURN messages"
+ ],
+ "includedInDataCatalog": {
+  "@type": "DataCatalog",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
  "creator": {
   "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
   "name": "We Hodl BTC",
   "url": "https://www.wehodlbtc.com"
  }

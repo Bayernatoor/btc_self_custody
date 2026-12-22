@@ -513,14 +513,17 @@ pub fn NetworkChartsPage() -> impl IntoView {
     );
 
     view! {
-        <Title text="Bitcoin Network Charts: Blocks, Adoption & Transactions | We Hodl BTC"/>
+        <Title text="Bitcoin Network Charts: Blocks & Adoption | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin network charts: block size, weight utilization, transactions, chain growth, SegWit, Taproot, UTXO value, CoinJoin, and RBF trends."/>
         <crate::extras::schema::SocialMeta
-            title="Bitcoin Network Charts: Blocks, Adoption & Transactions | We Hodl BTC"
+            title="Bitcoin Network Charts: Blocks & Adoption | We Hodl BTC"
             description="Bitcoin network charts: block size, weight utilization, transactions, chain growth, SegWit, Taproot, UTXO value, CoinJoin, and RBF trends."
             url="https://www.wehodlbtc.com/observatory/charts/network"
+            image="https://www.wehodlbtc.com/api/stats/og/page/charts-network.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/network"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_NETWORK/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Network Charts", "")])/>
         <ChartPageLayout
             title="Network"
             description="Block size, weight, intervals, adoption trends, and transaction metrics"

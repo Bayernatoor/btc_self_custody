@@ -670,7 +670,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                     <ObservatoryJumpBar/>
                     <a
                         href="/observatory/heartbeat"
-                        title="Live archival node telemetry — open Block Heartbeat"
+                        title="Live archival node telemetry: open Block Heartbeat"
                         class="inline-flex items-center gap-1 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
                     >
                         <span

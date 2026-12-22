@@ -5,9 +5,29 @@
  "headline": "Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps, Omni, Counterparty",
  "description": "Technical comparison of data embedding protocols on Bitcoin. Covers OP_RETURN-based protocols (Runes, Omni, Counterparty), witness-based protocols (Ordinals, BRC-20), and bare multisig encoding (Stamps). Includes chronological timeline, pruning characteristics, and trade-offs.",
  "url": "https://www.wehodlbtc.com/observatory/learn/protocols",
+ "mainEntityOfPage": {
+  "@type": "WebPage",
+  "@id": "https://www.wehodlbtc.com/observatory/learn/protocols"
+ },
+ "image": "https://www.wehodlbtc.com/api/stats/og/page/learn-protocols.png",
+ "datePublished": "2026-03-24",
+ "dateModified": "2026-12-21",
+ "inLanguage": "en",
  "author": {
   "@type": "Organization",
-  "name": "We Hodl BTC"
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
+ },
+ "publisher": {
+  "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com",
+  "logo": {
+   "@type": "ImageObject",
+   "url": "https://www.wehodlbtc.com/img/og_site_v2.jpg"
+  }
  },
  "about": [
   {

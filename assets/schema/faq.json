@@ -21,6 +21,14 @@
   },
   {
    "@type": "Question",
+   "name": "Who discovered Bitcoin?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "In 2008, an anonymous person or group named Satoshi Nakamoto published the Bitcoin whitepaper, building on decades of cryptography research. The Bitcoin network launched on January 3, 2009 with block #0 (the genesis block), whose coinbase message embedded the Times headline: 'The Times 03/Jan/2009 Chancellor on brink of second bailout for banks.'"
+   }
+  },
+  {
+   "@type": "Question",
    "name": "Why Bitcoin self-custody?",
    "acceptedAnswer": {
     "@type": "Answer",
@@ -137,6 +145,14 @@
    "acceptedAnswer": {
     "@type": "Answer",
     "text": "The Lightning Network is a Layer-2 payment protocol built on Bitcoin that enables instant, sub-penny payments over channels backed by on-chain transactions. Use on-chain Bitcoin for long-term savings and larger settlements, and Lightning for everyday spending and small transfers."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Blockchain or Timechain?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Satoshi Nakamoto originally used the term 'timechain' in early Bitcoin source code comments before 'blockchain' became widespread. Because each Proof-of-Work block requires real-world energy and averages 10 minutes to mine, the chain acts as a decentralized, unforgeable clock that orders events in time without a central timekeeper."
    }
   }
  ]

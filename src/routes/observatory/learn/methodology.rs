@@ -20,15 +20,21 @@ const TOC_ITEMS: &[(&str, &str)] = &[
 #[component]
 pub fn MethodologyPage() -> impl IntoView {
     view! {
-        <Title text="Data Methodology | We Hodl BTC"/>
+        <Title text="Bitcoin Observatory Data Methodology | We Hodl BTC"/>
         <Meta name="description" content="How The Bitcoin Observatory sources, parses, classifies, and aggregates Bitcoin blockchain data directly from an archival Bitcoin Core node."/>
         <crate::extras::schema::SocialMeta
-            title="Data Methodology | The Bitcoin Observatory"
+            title="Bitcoin Observatory Data Methodology | We Hodl BTC"
             description="How The Bitcoin Observatory sources, parses, classifies, and aggregates Bitcoin blockchain data directly from an archival Bitcoin Core node."
             url="https://www.wehodlbtc.com/observatory/learn/methodology"
+            image="https://www.wehodlbtc.com/api/stats/og/page/learn-methodology.png"
+            og_type="article"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/methodology"/>
         <StaticJsonLd doc=static_docs::ARTICLE_METHODOLOGY/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[
+            ("Learn", "/observatory/learn"),
+            ("Data Methodology", ""),
+        ])/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Data Methodology"
@@ -51,8 +57,8 @@ pub fn MethodologyPage() -> impl IntoView {
                 />
                 <SpecStat
                     label="Pool Attribution"
-                    value="172 Pools"
-                    sub="207 tags · 220 addresses · OCEAN"
+                    value="173 Pools"
+                    sub="208 tags · 220 addresses · OCEAN"
                 />
                 <SpecStat
                     label="UTXO Baseline"
@@ -209,9 +215,9 @@ pub fn MethodologyPage() -> impl IntoView {
                             </div>
                             <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-4 space-y-1.5">
                                 <p class="text-xs uppercase tracking-wider text-white/45 font-semibold mb-1.5">"Byte Accounting"</p>
-                                <p class="text-xs text-white/65"><code class="text-white/85">"inscription_bytes"</code> " — content payload only (8–20B envelope opcodes stripped)."</p>
-                                <p class="text-xs text-white/65"><code class="text-white/85">"inscription_envelope_bytes"</code> " — full witness item bytes; comparable to OP_RETURN bytes."</p>
-                                <p class="text-xs text-white/65"><code class="text-white/85">"op_return_bytes"</code> " — full scriptPubKey serialized length (opcode + pushes + payload)."</p>
+                                <p class="text-xs text-white/65"><code class="text-white/85">"inscription_bytes"</code> ": content payload only (8–20B envelope opcodes stripped)."</p>
+                                <p class="text-xs text-white/65"><code class="text-white/85">"inscription_envelope_bytes"</code> ": full witness item bytes; comparable to OP_RETURN bytes."</p>
+                                <p class="text-xs text-white/65"><code class="text-white/85">"op_return_bytes"</code> ": full scriptPubKey serialized length (opcode + pushes + payload)."</p>
                             </div>
                         </div>
 
@@ -361,7 +367,7 @@ pub fn MethodologyPage() -> impl IntoView {
                             <div class="space-y-2">
                                 <h3 class="text-xs font-semibold uppercase tracking-wider text-[#f7931a]">"Mining Pool Identification"</h3>
                                 <p class="text-xs text-white/65 leading-relaxed">
-                                    "Uses a vendored snapshot of " <code class="text-white/80">"mempool/mining-pools"</code> " (" <code class="text-white/80">"pools-v2.json"</code> ", MIT licensed: 172 pools, 207 coinbase tags, 220 payout addresses)."
+                                    "Uses a vendored snapshot of " <code class="text-white/80">"mempool/mining-pools"</code> " (" <code class="text-white/80">"pools-v2.json"</code> ", MIT licensed: 173 pools, 208 coinbase tags, 220 payout addresses)."
                                 </p>
                                 <ul class="text-xs text-white/65 space-y-1.5 list-disc list-inside">
                                     <li><strong class="text-white/85">"Primary:"</strong> " case-insensitive coinbase scriptSig tag match."</li>
@@ -392,7 +398,7 @@ pub fn MethodologyPage() -> impl IntoView {
                             <MetricRow name="Live Spot Price" unit="mempool.space" desc="Cached for 60 seconds with stale-while-revalidate fallback and a 5-second upstream timeout so third-party hiccups never stall live views."/>
                             <MetricRow name="Chart Price Overlay" unit="4-day pad" desc="Queries a 4-day padded window around the visible date range so linear interpolation between surrounding daily closes stays exact at window edges."/>
                             <MetricRow name="Daily Rollups" unit="> 5,000 blocks" desc="Ranges above 5,000 blocks (~35 days) switch automatically from per-block rows to daily_blocks and daily_extended_stats (averaged for rates, summed for totals)."/>
-                            <MetricRow name="UTC Day Refresh" unit="per-block" desc="Every ingested, backfilled, or reorged block atomically refreshes its own UTC day's rollup row — and removes emptied rows if a cross-midnight reorg clears a day."/>
+                            <MetricRow name="UTC Day Refresh" unit="per-block" desc="Every ingested, backfilled, or reorged block atomically refreshes its own UTC day's rollup row, and removes emptied rows if a cross-midnight reorg clears a day."/>
                         </div>
                     </Section>
 

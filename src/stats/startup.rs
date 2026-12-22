@@ -401,6 +401,7 @@ pub(crate) fn build_api_router(state: Arc<StatsState>) -> Router {
         .route("/og/chart/{file}", get(super::og::get_og_chart_card))
         .route("/og/block/{file}", get(super::og::get_og_block_card))
         .route("/og/almanac/{file}", get(super::og::get_og_almanac_card))
+        .route("/og/page/{file}", get(super::og::get_og_page_card))
         .route("/og/{file}", get(super::og::get_og_network_card))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .with_state(state)

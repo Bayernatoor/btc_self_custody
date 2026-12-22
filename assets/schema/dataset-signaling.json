@@ -4,10 +4,34 @@
  "name": "Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History",
  "description": "Live BIP-9 version-bit scanner (excluding BIP-320 ASICBoost rolling bits), per-block BIP-54 coinbase locktime compatibility tracking, node-verified historical soft-fork activation curves from BIP-34 through Taproot and BIP-110, and neutral guides to 11 active Bitcoin consensus proposals (BIP-54 Consensus Cleanup, BIP-119 CTV, BIP-443 OP_CCV, BIP-347 OP_CAT, BIP-348/346 CSFS & TXHASH, BIP-118 ANYPREVOUT, BIP-441/440 Great Script Restoration, BIP-360 P2MR, BIP-361 PQ Migration, Waystone Delving #3789 Cryptography Upgrade, and Hashstone Delving #3835).",
  "url": "https://www.wehodlbtc.com/observatory/horizon",
+ "inLanguage": "en",
  "license": "https://creativecommons.org/licenses/by/4.0/",
- "temporalCoverage": "2009/..",
+ "isAccessibleForFree": true,
+ "temporalCoverage": "2009-01-03/..",
+ "measurementTechnique": "Live inspection of Bitcoin block header nVersion bits 0..=12 across 2,016-block retarget periods and coinbase nLockTime/nSequence fields on an archival Bitcoin Core node.",
+ "keywords": [
+  "Bitcoin soft forks",
+  "BIP-9 signaling",
+  "BIP-54",
+  "BIP-119 CTV",
+  "BIP-360 P2MR",
+  "Waystone",
+  "Hashstone",
+  "Bitcoin consensus proposals"
+ ],
+ "variableMeasured": [
+  "Current 2,016-block window BIP-9 version-bit signaling counts (bits 0 to 12)",
+  "Per-block BIP-54 coinbase locktime and sequence compatibility share",
+  "Historical soft-fork activation curves (BIP-34, BIP-66, BIP-65, CSV, SegWit, SegWit2x, Taproot, BIP-110)"
+ ],
+ "includedInDataCatalog": {
+  "@type": "DataCatalog",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
  "creator": {
   "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
   "name": "We Hodl BTC",
   "url": "https://www.wehodlbtc.com"
  }

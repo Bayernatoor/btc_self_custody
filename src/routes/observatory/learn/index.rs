@@ -29,7 +29,7 @@ const ARTICLES: &[Article] = &[
     },
     Article {
         title: "Protocol Guide",
-        description: "Technical comparison of Bitcoin data embedding protocols: Omni Layer, Counterparty, Ordinals, BRC-20, Bitcoin Stamps / SRC-20, and Runes — encoding rules, weight costs, and UTXO impact.",
+        description: "Technical comparison of Bitcoin data embedding protocols: Omni Layer, Counterparty, Ordinals, BRC-20, Bitcoin Stamps / SRC-20, and Runes, covering encoding rules, weight costs, and UTXO impact.",
         href: "/observatory/learn/protocols",
         icon: r#"<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/>"#,
     },
@@ -38,14 +38,17 @@ const ARTICLES: &[Article] = &[
 #[component]
 pub fn LearnIndexPage() -> impl IntoView {
     view! {
-        <Title text="Learn | We Hodl BTC"/>
+        <Title text="Observatory Learn: Bitcoin Research & Guides | We Hodl BTC"/>
         <Meta name="description" content="Technical Bitcoin guides and interactive references: post-quantum security and SHRINCS, embedding protocol specs, and Observatory methodology."/>
         <crate::extras::schema::SocialMeta
-            title="Observatory Learn: Post-Quantum & SHRINCS, Protocols & Methodology | We Hodl BTC"
+            title="Observatory Learn: Bitcoin Research & Guides | We Hodl BTC"
             description="Educational technical guides on Bitcoin post-quantum signatures (SHRINCS, P2MR), embedding protocols, and Observatory data methodology."
             url="https://www.wehodlbtc.com/observatory/learn"
+            image="https://www.wehodlbtc.com/api/stats/og/page/learn.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::LEARN/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Learn", "")])/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Learn"

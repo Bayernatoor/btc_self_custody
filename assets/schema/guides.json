@@ -1,0 +1,35 @@
+{
+ "@context": "https://schema.org",
+ "@type": "CollectionPage",
+ "name": "Bitcoin Self-Custody Guides",
+ "description": "Free, step-by-step Bitcoin self-custody wallet setup guides for Bitcoin-only, open-source, non-custodial mobile and desktop wallets.",
+ "url": "https://www.wehodlbtc.com/guides",
+ "inLanguage": "en",
+ "isPartOf": {
+  "@type": "WebSite",
+  "@id": "https://www.wehodlbtc.com/#website"
+ },
+ "mainEntity": {
+  "@type": "ItemList",
+  "itemListElement": [
+   {
+    "@type": "ListItem",
+    "position": 1,
+    "name": "Basic Android Self-Custody Guides",
+    "url": "https://www.wehodlbtc.com/guides/basic/android"
+   },
+   {
+    "@type": "ListItem",
+    "position": 2,
+    "name": "Basic iOS Self-Custody Guides",
+    "url": "https://www.wehodlbtc.com/guides/basic/ios"
+   },
+   {
+    "@type": "ListItem",
+    "position": 3,
+    "name": "Basic Desktop Self-Custody Guides (Sparrow Wallet)",
+    "url": "https://www.wehodlbtc.com/guides/basic/desktop"
+   }
+  ]
+ }
+}

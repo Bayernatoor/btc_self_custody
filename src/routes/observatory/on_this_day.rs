@@ -946,10 +946,14 @@ pub fn OnThisDayPage() -> impl IntoView {
                     title=social_title
                     description=social_desc
                     url=social_url
+                    image="https://www.wehodlbtc.com/api/stats/og/page/almanac.png"
                 />
             }.into_any(),
         }}
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/almanac"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_ALMANAC/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Almanac", "")])/>
+        <p class="sr-only">"The Bitcoin Almanac compares any calendar date across every year of Bitcoin history from January 3, 2009 to present. For each year, it reports daily blocks mined, transactions, total fees, UTC close price, circulating supply, block fullness, SegWit and Taproot activity, inscriptions, Runes, Counterparty, Stamps, per-year notable transactions, and curated historical milestones."</p>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Almanac"

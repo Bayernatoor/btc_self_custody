@@ -1,0 +1,38 @@
+{
+ "@context": "https://schema.org",
+ "@type": "Dataset",
+ "name": "Bitcoin Mining Charts: Difficulty & Pool Distribution",
+ "description": "9 interactive Bitcoin mining charts from genesis (2009) to present: network hash rate, mining difficulty history, 2,016-block retarget adjustments, 7-MA difficulty ribbon, mining pool dominance across 173 pools (208 coinbase tags, 220 payout addresses, plus OCEAN sub-miner attribution), merged mining commitments (RSK, CoreDAO, exSat, Hathor, Syscoin), Herfindahl-Hirschman mining diversity index (HHI), and empty block history.",
+ "url": "https://www.wehodlbtc.com/observatory/charts/mining",
+ "inLanguage": "en",
+ "license": "https://creativecommons.org/licenses/by/4.0/",
+ "isAccessibleForFree": true,
+ "temporalCoverage": "2009-01-03/..",
+ "measurementTechnique": "Derived from Bitcoin Core block headers, coinbase scriptSig tags, payout addresses, coinbase OP_RETURN merged-mining commitments, and a 173-pool attribution dataset.",
+ "keywords": [
+  "Bitcoin mining difficulty",
+  "Bitcoin hashrate",
+  "mining pool dominance",
+  "mining diversity HHI",
+  "merged mining",
+  "empty Bitcoin blocks"
+ ],
+ "variableMeasured": [
+  "Estimated network hash rate in EH/s",
+  "Mining difficulty and 2,016-block retarget percentage changes",
+  "Mining pool block share and HHI concentration index",
+  "Merged mining commitments in coinbase OP_RETURN outputs",
+  "Empty coinbase-only blocks by month and by pool"
+ ],
+ "includedInDataCatalog": {
+  "@type": "DataCatalog",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
+ "creator": {
+  "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
+ }
+}

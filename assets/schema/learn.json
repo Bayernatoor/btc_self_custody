@@ -1,0 +1,35 @@
+{
+ "@context": "https://schema.org",
+ "@type": "CollectionPage",
+ "name": "Observatory Learn: Bitcoin Research & Technical Guides",
+ "description": "Technical Bitcoin references and interactive guides from The Bitcoin Observatory covering post-quantum security and BIP-363 SHRINCS, Bitcoin data-embedding protocols, and Observatory data methodology.",
+ "url": "https://www.wehodlbtc.com/observatory/learn",
+ "inLanguage": "en",
+ "isPartOf": {
+  "@type": "WebSite",
+  "@id": "https://www.wehodlbtc.com/#website"
+ },
+ "mainEntity": {
+  "@type": "ItemList",
+  "itemListElement": [
+   {
+    "@type": "ListItem",
+    "position": 1,
+    "name": "Post-Quantum Bitcoin & SHRINCS",
+    "url": "https://www.wehodlbtc.com/observatory/learn/post-quantum"
+   },
+   {
+    "@type": "ListItem",
+    "position": 2,
+    "name": "Data Methodology",
+    "url": "https://www.wehodlbtc.com/observatory/learn/methodology"
+   },
+   {
+    "@type": "ListItem",
+    "position": 3,
+    "name": "Bitcoin Embedding Protocols",
+    "url": "https://www.wehodlbtc.com/observatory/learn/protocols"
+   }
+  ]
+ }
+}

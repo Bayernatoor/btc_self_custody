@@ -132,15 +132,21 @@ const PROTOCOLS: &[Protocol] = &[
 #[component]
 pub fn ProtocolGuidePage() -> impl IntoView {
     view! {
-        <Title text="Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps | We Hodl BTC"/>
+        <Title text="Bitcoin Embedding Protocols Technical Guide | We Hodl BTC"/>
         <Meta name="description" content="Technical guide to Bitcoin data-embedding protocols: Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes."/>
         <crate::extras::schema::SocialMeta
-            title="Bitcoin Embedding Protocols: Runes, Ordinals, BRC-20, Stamps | We Hodl BTC"
+            title="Bitcoin Embedding Protocols Technical Guide | We Hodl BTC"
             description="Technical guide to data embedding protocols on Bitcoin: Omni Layer, Counterparty, Ordinals inscriptions, BRC-20, Stamps, and Runes."
             url="https://www.wehodlbtc.com/observatory/learn/protocols"
+            image="https://www.wehodlbtc.com/api/stats/og/page/learn-protocols.png"
+            og_type="article"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/protocols"/>
         <StaticJsonLd doc=static_docs::ARTICLE_PROTOCOLS/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[
+            ("Learn", "/observatory/learn"),
+            ("Bitcoin Embedding Protocols", ""),
+        ])/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Bitcoin Embedding Protocols"
@@ -267,7 +273,7 @@ pub fn ProtocolGuidePage() -> impl IntoView {
                         <p class="text-[11px] font-mono uppercase tracking-wider text-[#f7931a]/90 mb-1">"01 · At a Glance"</p>
                         <h2 class="text-lg sm:text-xl text-white font-semibold mb-2">"Protocol Comparison Matrix"</h2>
                         <p class="text-sm text-white/70 leading-relaxed mb-4">
-                            "Since 2013, developers have embedded non-payment metadata into Bitcoin transactions across three distinct surfaces — each carrying different weight costs, UTXO-set impact, and pruning behavior."
+                            "Since 2013, developers have embedded non-payment metadata into Bitcoin transactions across three distinct surfaces, each carrying different weight costs, UTXO-set impact, and pruning behavior."
                         </p>
                         <div class="overflow-x-auto -mx-2 px-2">
                             <table class="w-full text-sm">

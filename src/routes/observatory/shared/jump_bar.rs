@@ -686,7 +686,7 @@ pub fn ObservatoryJumpBar() -> impl IntoView {
                                 type="text"
                                 autocomplete="off"
                                 spellcheck="false"
-                                placeholder="Search charts, archives, proposals — or paste a TXID / block height"
+                                placeholder="Search charts, archives, proposals, or paste a TXID / block height"
                                 class="w-full bg-transparent text-sm sm:text-[15px] text-white placeholder-white/40 focus:outline-none"
                                 prop:value=move || query.get()
                                 on:input=move |ev| {

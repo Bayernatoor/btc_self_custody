@@ -4,8 +4,19 @@
  "name": "Bitcoin Public Key Exposure Analytics",
  "description": "Which Bitcoin outputs have published a public key on chain, measured from a full archival Bitcoin Core node. Covers continuous cumulative unspent BTC stock held in key-exposed script types (P2PK, Taproot, bare multisig) from genesis to present, outputs created per block and per day by type, same-transaction address reuse and uncompressed 65-byte public key spends, plus a dumptxoutset snapshot at block 975,464 reconciled to the satoshi against gettxoutsetinfo (55,611,217 unspent exposed outputs holding 1,935,871 BTC). Measures exposure by construction and same-tx reuse only, and says nothing about when or whether any key becomes breakable.",
  "url": "https://www.wehodlbtc.com/observatory/charts/post-quantum",
+ "inLanguage": "en",
  "license": "https://creativecommons.org/licenses/by/4.0/",
+ "isAccessibleForFree": true,
  "temporalCoverage": "2009-01-03/..",
+ "measurementTechnique": "Anchored to a Bitcoin Core dumptxoutset snapshot at block 975,464 reconciled to the satoshi against gettxoutsetinfo, combined with continuous per-block created and spent UTXO deltas from genesis to tip.",
+ "keywords": [
+  "Bitcoin post-quantum",
+  "Bitcoin public key exposure",
+  "P2PK UTXO",
+  "Taproot public key",
+  "address reuse",
+  "uncompressed public keys"
+ ],
  "variableMeasured": [
   "Continuous unspent BTC held in key-exposed script types over time",
   "Share of outputs created that publish a public key",
@@ -15,9 +26,14 @@
   "Bitcoin held in unspent outputs by output type",
   "Exposed bitcoin by the year the output was created"
  ],
- "isAccessibleForFree": true,
+ "includedInDataCatalog": {
+  "@type": "DataCatalog",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
  "creator": {
   "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
   "name": "We Hodl BTC",
   "url": "https://www.wehodlbtc.com"
  }

@@ -413,15 +413,17 @@ pub fn SignalingPage() -> impl IntoView {
     let social_desc = meta_desc.clone();
 
     view! {
-        <Title text="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"/>
+        <Title text="Horizon: Bitcoin Consensus & BIP Signaling | We Hodl BTC"/>
         <Meta name="description" content=meta_desc/>
         <crate::extras::schema::SocialMeta
-            title="Horizon: Bitcoin Consensus Proposals, Signaling & Soft-Fork History | We Hodl BTC"
+            title="Horizon: Bitcoin Consensus & BIP Signaling | We Hodl BTC"
             description=social_desc
             url="https://www.wehodlbtc.com/observatory/horizon"
+            image="https://www.wehodlbtc.com/api/stats/og/page/horizon.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/horizon"/>
         <StaticJsonLd doc=static_docs::DATASET_SIGNALING/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Horizon", "")])/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Horizon"

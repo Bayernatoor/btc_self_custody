@@ -1197,6 +1197,17 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         meta.category.label(),
         &desc_tag,
     );
+    let cat_crumb = match meta.category {
+        registry::Category::Network => "Network Charts",
+        registry::Category::Fees => "Fee Charts",
+        registry::Category::Mining => "Mining Charts",
+        registry::Category::Embedded => "Embedded Data Charts",
+        registry::Category::PostQuantum => "Post-Quantum Charts",
+    };
+    let crumb_ld = crate::extras::schema::observatory_breadcrumbs(&[
+        (cat_crumb, meta.category.page_path()),
+        (meta.title, ""),
+    ]);
 
     let og_image = format!(
         "https://www.wehodlbtc.com/api/stats/og/chart/{}.png",
@@ -1214,6 +1225,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         />
         <Link rel="canonical" href=canonical/>
         <crate::extras::schema::JsonLd data=dataset_ld/>
+        <crate::extras::schema::JsonLd data=crumb_ld/>
 
         // Breadcrumb + Category Quick-Switcher + Prev/Next surfing (left) & Quiet Resolution (right)
         <div class="mb-2.5 lg:mb-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">

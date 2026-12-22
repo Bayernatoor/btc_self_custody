@@ -148,14 +148,17 @@ pub fn FeeChartsPage() -> impl IntoView {
     );
 
     view! {
-        <Title text="Bitcoin Fee Charts: Fee Rates, Miner Revenue & Subsidy | We Hodl BTC"/>
+        <Title text="Bitcoin Fee Charts: Rates & Miner Revenue | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin fee charts from genesis to present: median fee rates, fee percentiles, total fees per block, subsidy vs fee share, and protocol fees."/>
         <crate::extras::schema::SocialMeta
-            title="Bitcoin Fee Charts: Fee Rates, Miner Revenue & Subsidy | We Hodl BTC"
+            title="Bitcoin Fee Charts: Rates & Miner Revenue | We Hodl BTC"
             description="Bitcoin fee charts from genesis to present: median fee rates, fee percentiles, total fees per block, subsidy vs fee share, and protocol fees."
             url="https://www.wehodlbtc.com/observatory/charts/fees"
+            image="https://www.wehodlbtc.com/api/stats/og/page/charts-fees.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/fees"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::DATASET_FEES/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Fee Charts", "")])/>
         <ChartPageLayout
             title="Fees"
             description="Transaction fees earned by miners and the block reward breakdown"

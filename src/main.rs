@@ -75,6 +75,19 @@ async fn security_headers(
 }
 
 #[cfg(feature = "ssr")]
+async fn serve_llms_full_txt() -> impl axum::response::IntoResponse {
+    use axum::http::{header, StatusCode};
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        we_hodl_btc::extras::llms::llms_full_txt(),
+    )
+}
+
+#[cfg(feature = "ssr")]
 #[tokio::main]
 async fn main() {
     use axum::{response::Redirect, routing::get, Router};
@@ -99,6 +112,8 @@ async fn main() {
     let stats = we_hodl_btc::stats::startup::init().await;
 
     let mut app = Router::new()
+        // Auto-generated complete LLM reference built from compiled registries
+        .route("/llms-full.txt", get(serve_llms_full_txt))
         // Legacy /stats redirect (301 for SEO)
         .route(
             "/stats",
@@ -353,5 +368,39 @@ mod tests {
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("base-uri 'self'"));
         assert!(!csp.contains("cdn.jsdelivr.net"));
+    }
+
+    #[tokio::test]
+    async fn llms_full_txt_endpoint_serves_utf8_plain_text_reference() {
+        let app =
+            Router::new().route("/llms-full.txt", get(serve_llms_full_txt));
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/llms-full.txt")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(
+            res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=3600"
+        );
+        let body = axum::body::to_bytes(res.into_body(), 512 * 1024)
+            .await
+            .unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        assert!(text.contains("## Complete Observatory Chart Catalog"));
+        assert!(
+            text.contains("https://www.wehodlbtc.com/observatory/chart/size")
+        );
     }
 }

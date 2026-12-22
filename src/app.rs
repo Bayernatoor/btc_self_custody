@@ -75,22 +75,23 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 
-                // description, keywords, and per-route og:title/description/url/image +
+                // description, keywords, and per-route og:type/title/description/url/image +
                 // twitter:title/description/url/image are set via leptos_meta per page
                 // (SocialMeta) so every route unfurls cleanly without duplicate tags.
                 // Site-constant Open Graph & Twitter Card metadata:
-                <meta property="og:type" content="website"/>
                 <meta property="og:site_name" content="We Hodl BTC"/>
+                <meta property="og:locale" content="en_US"/>
                 <meta name="twitter:card" content="summary_large_image"/>
                 <meta name="twitter:site" content="@bayernatoor"/>
                 <meta name="twitter:creator" content="@bayernatoor"/>
 
                 // Favicons
                 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"/>
+                <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
                 <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png"/>
                 <link rel="icon" type="image/x-icon" href="/favicon.ico"/>
                 <link rel="manifest" href="/site.webmanifest"/>
-                <link rel="mask-icon" href="/safari-pinned-tab.svg"/>
+                <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#f7931a"/>
                 <meta name="msapplication-TileColor" content="#123c64"/>
                 <meta name="theme-color" content="#123c64"/>
                 // PWA standalone launch. The standard `mobile-web-app-capable`
@@ -193,7 +194,6 @@ pub fn App() -> impl IntoView {
 
     view! {
         <Title text="We Hodl BTC - The Bitcoin Observatory & Self-Custody Guides"/>
-        <Meta name="keywords" content="Bitcoin, self-custody, hardware wallet, Sparrow Wallet, multisig, Bitcoin security, blockchain analytics, Bitcoin charts, mining difficulty, SegWit, Taproot, BIP signaling, mempool, Bitcoin node"/>
 
         <Router>
             // min-h-screen, not a fixed height: guide pages are long and a fixed-height flex
@@ -202,21 +202,24 @@ pub fn App() -> impl IntoView {
                 <AdvisoryBanner/>
                 <NavBar/>
                 <main class="flex-1">
-                    <Routes fallback=|| view! {
-                        <Title text="Page Not Found | We Hodl BTC"/>
-                        <Meta name="description" content="The requested page could not be found on We Hodl BTC."/>
-                        <Meta name="robots" content="noindex"/>
-                        <div class="flex flex-col items-center justify-center min-h-[60vh] px-6 opacity-0 animate-fadeinone">
-                            <div class="text-[4rem] lg:text-[5rem] font-title text-white/10 font-bold mb-4">"404"</div>
-                            <h1 class="text-xl lg:text-2xl text-white font-semibold mb-2">"Page not found"</h1>
-                            <p class="text-sm text-white/50 mb-8 text-center max-w-sm">"The page you're looking for doesn't exist or has been moved."</p>
-                            <a href="/" class="inline-flex items-center gap-2 px-5 py-2.5 bg-[#f7931a] text-white text-sm font-medium rounded-xl hover:bg-[#f4a949] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200">
-                                "Go Home"
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-                                </svg>
-                            </a>
-                        </div>
+                    <Routes fallback=|| {
+                        set_not_found_status();
+                        view! {
+                            <Title text="Page Not Found | We Hodl BTC"/>
+                            <Meta name="description" content="The requested page could not be found on We Hodl BTC."/>
+                            <Meta name="robots" content="noindex"/>
+                            <div class="flex flex-col items-center justify-center min-h-[60vh] px-6 opacity-0 animate-fadeinone">
+                                <div class="text-[4rem] lg:text-[5rem] font-title text-white/10 font-bold mb-4">"404"</div>
+                                <h1 class="text-xl lg:text-2xl text-white font-semibold mb-2">"Page not found"</h1>
+                                <p class="text-sm text-white/50 mb-8 text-center max-w-sm">"The page you're looking for doesn't exist or has been moved."</p>
+                                <a href="/" class="inline-flex items-center gap-2 px-5 py-2.5 bg-[#f7931a] text-white text-sm font-medium rounded-xl hover:bg-[#f4a949] hover:scale-[1.02] active:scale-[0.98] transition-all duration-200">
+                                    "Go Home"
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                                    </svg>
+                                </a>
+                            </div>
+                        }
                     }>
                         <Route path=path!("/") view=HomePage/>
                         <Route path=path!("/guides") view=GuideSelector/>
@@ -247,6 +250,7 @@ pub fn App() -> impl IntoView {
                             // an in-app SPA link (all internal links have
                             // been updated to the new paths, so the
                             // client-side case is belt-and-suspenders only).
+                            <Route path=path!("/charts") view=|| redirect_permanent("/observatory/charts/network")/>
                             <Route path=path!("/signaling") view=|| redirect_permanent("/observatory/horizon")/>
                             <Route path=path!("/stats") view=|| redirect_permanent("/observatory/logbook")/>
                             <Route path=path!("/on-this-day") view=|| redirect_permanent("/observatory/almanac")/>
@@ -256,16 +260,19 @@ pub fn App() -> impl IntoView {
                             <Route path=path!("/learn/post-quantum") view=PostQuantumLearnPage/>
                             <Route path=path!("/learn/protocols") view=ProtocolGuidePage/>
                             <Route path=path!("/learn/methodology") view=MethodologyPage/>
-                            <Route path=path!("/*any") view=|| view! {
-                                <Title text="Page Not Found | The Bitcoin Observatory | We Hodl BTC"/>
-                                <Meta name="description" content="This Bitcoin Observatory page could not be found."/>
-                                <Meta name="robots" content="noindex"/>
-                                <div class="flex flex-col items-center justify-center min-h-[40vh] px-6">
-                                    <div class="text-[4rem] font-title text-white/10 font-bold mb-4">"404"</div>
-                                    <h1 class="text-xl text-white font-semibold mb-2">"Page not found"</h1>
-                                    <p class="text-sm text-white/50 mb-8">"This observatory page doesn\u{2019}t exist."</p>
-                                    <a href="/observatory" class="px-5 py-2.5 bg-[#f7931a] text-white text-sm font-medium rounded-xl hover:bg-[#f4a949] transition-all">"Back to Observatory"</a>
-                                </div>
+                            <Route path=path!("/*any") view=|| {
+                                set_not_found_status();
+                                view! {
+                                    <Title text="Page Not Found | The Bitcoin Observatory | We Hodl BTC"/>
+                                    <Meta name="description" content="This Bitcoin Observatory page could not be found."/>
+                                    <Meta name="robots" content="noindex"/>
+                                    <div class="flex flex-col items-center justify-center min-h-[40vh] px-6">
+                                        <div class="text-[4rem] font-title text-white/10 font-bold mb-4">"404"</div>
+                                        <h1 class="text-xl text-white font-semibold mb-2">"Page not found"</h1>
+                                        <p class="text-sm text-white/50 mb-8">"This observatory page doesn\u{2019}t exist."</p>
+                                        <a href="/observatory" class="px-5 py-2.5 bg-[#f7931a] text-white text-sm font-medium rounded-xl hover:bg-[#f4a949] transition-all">"Back to Observatory"</a>
+                                    </div>
+                                }
                             }/>
                         </ParentRoute>
                         // Other routes
@@ -278,6 +285,17 @@ pub fn App() -> impl IntoView {
                 <Footer/>
             </div>
         </Router>
+    }
+}
+
+/// Set HTTP 404 Not Found on the SSR response so missing URLs are real 404s
+/// rather than soft 404s carrying HTTP 200 OK. No-op during WASM hydration.
+pub fn set_not_found_status() {
+    #[cfg(feature = "ssr")]
+    {
+        if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
+            response.set_status(axum::http::StatusCode::NOT_FOUND);
+        }
     }
 }
 

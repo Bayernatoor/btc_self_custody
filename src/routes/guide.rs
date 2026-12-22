@@ -216,7 +216,7 @@ pub fn GuideTwoSegment() -> impl IntoView {
                                 // /guides/basic/desktop → show OS picker
                                 let (selected_level, set_selected_level) = signal(Some(level.id));
                                 let (selected_platform, set_selected_platform) = signal(Some("desktop"));
-                                guide_selector_view(selected_level, set_selected_level, selected_platform, set_selected_platform).into_any()
+                                guide_selector_view(selected_level, set_selected_level, selected_platform, set_selected_platform, false).into_any()
                             } else if PLATFORMS.contains(&seg) {
                                 render_level_page(level, seg).into_any()
                             } else {
@@ -236,6 +236,7 @@ pub fn GuideTwoSegment() -> impl IntoView {
 }
 
 fn render_guide_not_found(msg: &'static str) -> impl IntoView {
+    crate::app::set_not_found_status();
     view! {
         <Title text="Guide Not Found | We Hodl BTC"/>
         <Meta name="description" content="This Bitcoin self-custody guide URL could not be found on We Hodl BTC."/>
@@ -312,12 +313,16 @@ fn render_level_page(
     };
 
     let crumbs = vec![
-        (level.name.to_string(), "/guides".to_string()),
+        (level.name.to_string(), format!("/guides/{}", level.id)),
         (
             platform_display.to_string(),
             format!("/guides/{}/{}", level.id, platform),
         ),
     ];
+    let crumb_ld = schema::breadcrumbs(&[
+        (level.name.to_string(), format!("/guides/{}", level.id)),
+        (platform_display.to_string(), String::new()),
+    ]);
 
     // Umbrella-aware: /guides/basic/desktop needs the desktop framing too.
     let is_desktop = guides::is_desktop_context(platform);
@@ -372,6 +377,7 @@ fn render_level_page(
             url=canonical.clone()
         />
         <Link rel="canonical" href=canonical/>
+        <JsonLd data=crumb_ld/>
         <div class="g2-shell">
             <Breadcrumbs crumbs=crumbs/>
             {has_picker.then(|| view! {
@@ -616,18 +622,26 @@ pub fn GuideWalletPage() -> impl IntoView {
             let platform_id = platform_id();
             match (level_id.as_deref(), wallet_id.as_deref(), platform_id.as_deref()) {
                 (Some(lid), Some(wid), Some(pid)) => {
-                    let level = guides::find_level(lid);
+                    let Some(level) = guides::find_level(lid) else {
+                        return render_guide_not_found("Guide not found.").into_any();
+                    };
                     // Gate first: a gated level must not serve a part page either, and
                     // Intermediate/Advanced are entirely parts. Checking after the part
                     // lookup would leave the Coldcard guides reachable by direct URL.
-                    if let Some(l) = level.filter(|l| l.under_construction) {
-                        return render_under_construction(l).into_any();
+                    if level.under_construction {
+                        return render_under_construction(level).into_any();
+                    }
+                    if !PLATFORMS.contains(&pid) {
+                        return render_guide_not_found("Guide not found.").into_any();
                     }
                     // A multi-part level (Intermediate) uses this slot for its part id.
                     match guides_v2::find_level_part(lid, wid) {
-                        Some(part) => render_part_page(part, pid, lid, level).into_any(),
-                        None => match guides::find_wallet(wid) {
-                            Some(wallet) => render_wallet_page(wallet, pid, lid, level).into_any(),
+                        Some(part) => render_part_page(part, pid, lid, Some(level)).into_any(),
+                        None => match guides::wallets_for(level, pid)
+                            .into_iter()
+                            .find(|w| w.id == wid)
+                        {
+                            Some(wallet) => render_wallet_page(wallet, pid, lid, Some(level)).into_any(),
                             None => render_guide_not_found("Guide not found.").into_any(),
                         },
                     }
@@ -658,7 +672,7 @@ fn render_part_page(
     );
 
     let crumbs = vec![
-        (level_name.to_string(), "/guides".to_string()),
+        (level_name.to_string(), format!("/guides/{}", level_id)),
         (
             platform_display.to_string(),
             format!("/guides/{}/{}", level_id, platform),
@@ -668,6 +682,15 @@ fn render_part_page(
             format!("/guides/{}/{}/{}", level_id, platform, part.id),
         ),
     ];
+    let canonical_plat = guides::canonical_platform(platform);
+    let crumb_ld = schema::breadcrumbs(&[
+        (level_name.to_string(), format!("/guides/{}", level_id)),
+        (
+            guides::platform_display(canonical_plat).to_string(),
+            format!("/guides/{}/{}", level_id, canonical_plat),
+        ),
+        (part.name.to_string(), String::new()),
+    ]);
 
     view! {
         <Title text=page_title.clone()/>
@@ -678,6 +701,7 @@ fn render_part_page(
             url=canonical.clone()
         />
         <Link rel="canonical" href=canonical/>
+        <JsonLd data=crumb_ld/>
         <div class="g2-shell">
             <Breadcrumbs crumbs=crumbs/>
             <StepperV2 guide=part.guide downloads=Vec::new()/>
@@ -697,7 +721,7 @@ fn render_wallet_page(
     let platform_display = guides::platform_display(platform);
 
     let crumbs = vec![
-        (level_name.to_string(), "/guides".to_string()),
+        (level_name.to_string(), format!("/guides/{}", level_id)),
         (
             platform_display.to_string(),
             format!("/guides/{}/{}", level_id, platform),
@@ -706,6 +730,15 @@ fn render_wallet_page(
             wallet.name.to_string(),
             format!("/guides/{}/{}/{}", level_id, platform, wallet.id),
         ),
+    ];
+    let canonical_plat = guides::canonical_platform(platform);
+    let schema_crumbs = vec![
+        (level_name.to_string(), format!("/guides/{}", level_id)),
+        (
+            guides::platform_display(canonical_plat).to_string(),
+            format!("/guides/{}/{}", level_id, canonical_plat),
+        ),
+        (wallet.name.to_string(), String::new()),
     ];
 
     let meta_desc = format!(
@@ -716,14 +749,12 @@ fn render_wallet_page(
     // near-identical Sparrow pages do not compete with each other.
     let canonical = format!(
         "https://www.wehodlbtc.com/guides/{}/{}/{}",
-        level_id,
-        guides::canonical_platform(platform),
-        wallet.id
+        level_id, canonical_plat, wallet.id
     );
 
     // v2 wallets render the refined wizard; everything else keeps the v1 layout.
     let guide_v2 = guides_v2::find_guide_v2(wallet.id);
-    let crumb_ld = schema::breadcrumbs(&crumbs);
+    let crumb_ld = schema::breadcrumbs(&schema_crumbs);
     let howto_ld = guide_v2.map(|g| guide_how_to(g, &canonical));
 
     view! {
@@ -809,12 +840,16 @@ fn render_step_page(
     let level_name = level.map(|l| l.name).unwrap_or("Guide");
 
     let crumbs = vec![
-        (level_name.to_string(), "/guides".to_string()),
+        (level_name.to_string(), format!("/guides/{}", level_id)),
         (
             step.name.to_string(),
             format!("/guides/{}/{}", level_id, step.id),
         ),
     ];
+    let crumb_ld = schema::breadcrumbs(&[
+        (level_name.to_string(), format!("/guides/{}", level_id)),
+        (step.name.to_string(), String::new()),
+    ]);
 
     let meta_desc = format!(
         "{} - Bitcoin self-custody guide. Step-by-step instructions for {}.",
@@ -832,6 +867,7 @@ fn render_step_page(
             url=canonical.clone()
         />
         <Link rel="canonical" href=canonical/>
+        <JsonLd data=crumb_ld/>
         <div class=centered_layout()>
             <Breadcrumbs crumbs=crumbs/>
             <PageHeader title=step.title.to_string()/>

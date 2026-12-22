@@ -26,14 +26,15 @@ pub fn AboutPage() -> impl IntoView {
     let (pn_copied, set_pn_copied) = signal(false);
 
     view! {
-        <Title text="About | We Hodl BTC"/>
+        <Title text="About We Hodl BTC | Bitcoin Observatory & Guides"/>
         <Meta name="description" content="We Hodl BTC is an open-source Bitcoin education project: free self-custody guides and The Bitcoin Observatory powered by an archival node."/>
         <crate::extras::schema::SocialMeta
-            title="About | We Hodl BTC"
+            title="About We Hodl BTC | Bitcoin Observatory & Guides"
             description="We Hodl BTC is an open-source Bitcoin education project: free self-custody guides and The Bitcoin Observatory powered by an archival node."
             url="https://www.wehodlbtc.com/about"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/about"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::ABOUT/>
         <div class="max-w-5xl mx-auto mt-14 mb-24 px-6 opacity-0 animate-fadeinone lg:max-w-6xl lg:px-8 md:my-24">
 
             // Header (matches FAQ / Home styling)

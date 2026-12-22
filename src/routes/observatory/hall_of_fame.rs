@@ -87,12 +87,44 @@ const FILTERS: &[Filter] = &[
     Filter::Category(HofCategory::Oddities),
 ];
 
+fn entry_matches(entry: &HallOfFameEntry, f: Filter, q: &str) -> bool {
+    if q.is_empty() {
+        f.matches(entry)
+    } else {
+        // When searching, match across the current category filter (or all if on Highlights so nothing is hidden)
+        let cat_ok =
+            matches!(f, Filter::Highlights | Filter::All) || f.matches(entry);
+        if !cat_ok {
+            return false;
+        }
+        let block_match = entry
+            .block
+            .map(|h| {
+                h.to_string().contains(q)
+                    || format_number(h).to_lowercase().contains(q)
+            })
+            .unwrap_or(false);
+        let tx_match = entry
+            .txid
+            .map(|t| t.to_lowercase().contains(q))
+            .unwrap_or(false);
+        entry.title.to_lowercase().contains(q)
+            || entry.description.to_lowercase().contains(q)
+            || entry.date.contains(q)
+            || entry.category.label().to_lowercase().contains(q)
+            || block_match
+            || tx_match
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Page component
 // ---------------------------------------------------------------------------
 
 /// Hall of Fame page. Reads initial filter from `?category=` query param, renders
 /// filter pill bar, entry count, and a responsive card grid sorted chronologically.
+/// All archive entries are emitted in SSR HTML and toggled via CSS `hidden` so
+/// search engines and LLMs can index the full catalog beyond the default Highlights.
 #[component]
 pub fn HallOfFamePage() -> impl IntoView {
     let query = use_query_map();
@@ -107,51 +139,22 @@ pub fn HallOfFamePage() -> impl IntoView {
     let (search_query, set_search_query) = signal(String::new());
     let (newest_first, set_newest_first) = signal(false);
 
-    // Filtered + searched + sorted entries
-    let filtered = Signal::derive(move || {
-        let f = active_filter.get();
-        let q = search_query.get().trim().to_lowercase();
-        let desc = newest_first.get();
-        let mut entries: Vec<&HallOfFameEntry> = HALL_OF_FAME
-            .iter()
-            .filter(|e| {
-                if q.is_empty() {
-                    f.matches(e)
-                } else {
-                    // When searching, match across the current category filter (or all if on Highlights so nothing is hidden)
-                    let cat_ok = matches!(f, Filter::Highlights | Filter::All)
-                        || f.matches(e);
-                    if !cat_ok {
-                        return false;
-                    }
-                    let block_match = e
-                        .block
-                        .map(|h| {
-                            h.to_string().contains(&q)
-                                || format_number(h).to_lowercase().contains(&q)
-                        })
-                        .unwrap_or(false);
-                    let tx_match = e
-                        .txid
-                        .map(|t| t.to_lowercase().contains(&q))
-                        .unwrap_or(false);
-                    e.title.to_lowercase().contains(&q)
-                        || e.description.to_lowercase().contains(&q)
-                        || e.date.contains(&q)
-                        || e.category.label().to_lowercase().contains(&q)
-                        || block_match
-                        || tx_match
-                }
-            })
-            .collect();
-        entries.sort_by_key(|e| e.date);
-        if desc {
-            entries.reverse();
-        }
-        entries
-    });
+    let mut chronological: Vec<&'static HallOfFameEntry> =
+        HALL_OF_FAME.iter().collect();
+    chronological.sort_by_key(|e| e.date);
+    let total = chronological.len();
 
-    let total = HALL_OF_FAME.len();
+    let normalized_query =
+        Memo::new(move |_| search_query.get().trim().to_lowercase());
+
+    let visible_count = Signal::derive(move || {
+        let f = active_filter.get();
+        let q = normalized_query.get();
+        HALL_OF_FAME
+            .iter()
+            .filter(|e| entry_matches(e, f, &q))
+            .count()
+    });
 
     // URL sync: update ?category= on filter change (client only), preserving
     // any `#slug` hash fragment so deep links from Block/TX modals can scroll.
@@ -180,38 +183,43 @@ pub fn HallOfFamePage() -> impl IntoView {
     }
 
     // Scroll to hash fragment on initial mount (switching to All if the target
-    // slug isn't in the initial Highlights subset).
+    // slug isn't in the initial Highlights subset). Runs inside a post-hydration
+    // `Effect` so hydration first matches SSR's initial filter cleanly.
     #[cfg(feature = "hydrate")]
     {
-        if let Some(window) = web_sys::window() {
-            if let Ok(hash) = window.location().hash() {
-                let id = hash.trim_start_matches('#');
-                if !id.is_empty()
-                    && !HALL_OF_FAME.iter().any(|e| {
-                        e.slug == id && active_filter.get_untracked().matches(e)
-                    })
-                {
-                    set_active_filter.set(Filter::All);
+        Effect::new(move |_| {
+            if let Some(window) = web_sys::window() {
+                if let Ok(hash) = window.location().hash() {
+                    let id = hash.trim_start_matches('#');
+                    if !id.is_empty()
+                        && !HALL_OF_FAME.iter().any(|e| {
+                            e.slug == id
+                                && active_filter.get_untracked().matches(e)
+                        })
+                    {
+                        set_active_filter.set(Filter::All);
+                    }
                 }
             }
-        }
-        leptos::prelude::set_timeout(
-            move || {
-                if let Some(window) = web_sys::window() {
-                    if let Ok(hash) = window.location().hash() {
-                        let id = hash.trim_start_matches('#');
-                        if !id.is_empty() {
-                            if let Some(doc) = window.document() {
-                                if let Some(el) = doc.get_element_by_id(id) {
-                                    el.scroll_into_view();
+            leptos::prelude::set_timeout(
+                move || {
+                    if let Some(window) = web_sys::window() {
+                        if let Ok(hash) = window.location().hash() {
+                            let id = hash.trim_start_matches('#');
+                            if !id.is_empty() {
+                                if let Some(doc) = window.document() {
+                                    if let Some(el) = doc.get_element_by_id(id)
+                                    {
+                                        el.scroll_into_view();
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            },
-            std::time::Duration::from_millis(300),
-        );
+                },
+                std::time::Duration::from_millis(300),
+            );
+        });
     }
 
     let archive_count = HALL_OF_FAME.len();
@@ -227,8 +235,11 @@ pub fn HallOfFamePage() -> impl IntoView {
             title="The Archives: Remarkable Blocks & Transactions | We Hodl BTC"
             description=social_desc
             url="https://www.wehodlbtc.com/observatory/archives"
+            image="https://www.wehodlbtc.com/api/stats/og/page/archives.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/archives"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::ARCHIVES/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("The Archives", "")])/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="The Archives"
@@ -303,7 +314,7 @@ pub fn HallOfFamePage() -> impl IntoView {
         // Count
         <p class="text-xs text-white/65 mb-4">
             {move || {
-                let count = filtered.get().len();
+                let count = visible_count.get();
                 let q = search_query.get();
                 if q.trim().is_empty() {
                     format!("Showing {} of {} entries", count, total)
@@ -313,33 +324,45 @@ pub fn HallOfFamePage() -> impl IntoView {
             }}
         </p>
 
-        // Card grid (or empty state)
-        {move || {
-            let items = filtered.get();
-            if items.is_empty() {
-                view! {
-                    <div class="bg-[#0d2137] border border-white/10 rounded-xl p-10 text-center">
-                        <p class="text-sm text-white/80 mb-3">"No Archive entries match your search."</p>
-                        <button
-                            type="button"
-                            on:click=move |_| {
-                                set_search_query.set(String::new());
-                                set_active_filter.set(Filter::All);
-                            }
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] border border-[#f7931a]/40 transition-colors cursor-pointer"
-                        >"Clear search & show all"</button>
-                    </div>
-                }.into_any()
-            } else {
-                view! {
-                    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                        {items.into_iter().map(|entry| {
-                            view! { <HofEntryCard entry=entry/> }
-                        }).collect::<Vec<_>>()}
-                    </div>
-                }.into_any()
-            }
-        }}
+        // Empty state (only mounted when a client search matches zero entries,
+        // keeping the "No Archive entries" string out of SSR HTML)
+        <Show when=move || visible_count.get() == 0>
+            <div class="bg-[#0d2137] border border-white/10 rounded-xl p-10 text-center">
+                <p class="text-sm text-white/80 mb-3">"No Archive entries match your search."</p>
+                <button
+                    type="button"
+                    on:click=move |_| {
+                        set_search_query.set(String::new());
+                        set_active_filter.set(Filter::All);
+                    }
+                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] border border-[#f7931a]/40 transition-colors cursor-pointer"
+                >"Clear search & show all"</button>
+            </div>
+        </Show>
+
+        // Card grid: all entries rendered in SSR HTML so crawlers and LLMs see
+        // the complete archive; visibility and sort direction toggle via CSS.
+        <div class=move || if visible_count.get() == 0 {
+            "hidden"
+        } else {
+            "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"
+        }>
+            {chronological.into_iter().enumerate().map(|(idx, entry)| {
+                let visible = Signal::derive(move || {
+                    let f = active_filter.get();
+                    let q = normalized_query.get();
+                    entry_matches(entry, f, &q)
+                });
+                let order = Signal::derive(move || {
+                    if newest_first.get() {
+                        total - idx
+                    } else {
+                        idx
+                    }
+                });
+                view! { <HofEntryCard entry=entry visible=visible order=order/> }
+            }).collect::<Vec<_>>()}
+        </div>
     }
 }
 
@@ -350,7 +373,11 @@ pub fn HallOfFamePage() -> impl IntoView {
 /// Individual Hall of Fame entry card with category badge, date, title, description,
 /// and links (in-app TX modal, block detail modal, Almanac date, source reference).
 #[component]
-fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
+fn HofEntryCard(
+    entry: &'static HallOfFameEntry,
+    visible: Signal<bool>,
+    order: Signal<usize>,
+) -> impl IntoView {
     let cat_color = entry.category.color();
     let cat_label = entry.category.label();
     let dot_style = format!("background: {cat_color}");
@@ -383,7 +410,12 @@ fn HofEntryCard(entry: &'static HallOfFameEntry) -> impl IntoView {
     view! {
         <div
             id=entry.slug
-            class="bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/25 transition-all flex flex-col scroll-mt-24"
+            class=move || if visible.get() {
+                "bg-[#0d2137] border border-white/10 rounded-xl p-4 sm:p-5 hover:border-white/25 transition-all flex flex-col scroll-mt-24"
+            } else {
+                "hidden"
+            }
+            style:order=move || order.get().to_string()
         >
             // Header: badge + date
             <div class="flex items-center justify-between gap-2 mb-2">

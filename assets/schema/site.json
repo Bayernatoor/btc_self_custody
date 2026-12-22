@@ -8,13 +8,17 @@
    "url": "https://www.wehodlbtc.com",
    "logo": "https://www.wehodlbtc.com/img/og_site_v2.jpg",
    "sameAs": [
-    "https://x.com/bayernatoor"
+    "https://x.com/bayernatoor",
+    "https://github.com/Bayernatoor/btc_self_custody",
+    "https://primal.net/bayer"
    ]
   },
   {
    "@type": "WebSite",
+   "@id": "https://www.wehodlbtc.com/#website",
    "name": "We Hodl BTC",
    "url": "https://www.wehodlbtc.com",
+   "inLanguage": "en",
    "description": "The Bitcoin Observatory and free Bitcoin self-custody guides: interactive blockchain charts, live mempool Heartbeat, The Lookout notable transaction archive, Horizon consensus tracker, and full-chain analytics from an archival Bitcoin Core node.",
    "publisher": {
     "@id": "https://www.wehodlbtc.com/#org"

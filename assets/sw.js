@@ -64,8 +64,12 @@ self.addEventListener('fetch', function(event) {
     // Only handle same-origin requests (skip extensions, analytics, CDNs)
     if (url.origin !== self.location.origin) return;
 
-    // Skip API calls and server functions (always need fresh data)
-    if (url.pathname.startsWith('/api/')) return;
+    // Skip API calls and machine-readable discovery files (always fetch fresh)
+    if (
+        url.pathname.startsWith('/api/') ||
+        url.pathname.endsWith('.txt') ||
+        url.pathname.endsWith('.xml')
+    ) return;
 
     // WASM/JS/CSS in /pkg/ and unhashed app scripts in /js/ (excluding immutable
     // /js/vendor/): strict network-first with NO 4s timeout fallback to cache, so

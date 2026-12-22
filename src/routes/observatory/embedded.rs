@@ -21,15 +21,17 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
     let dashboard_data = state.dashboard_data;
 
     view! {
-        <Title text="Bitcoin Embedded Data: OP_RETURN, Inscriptions & Runes | We Hodl BTC"/>
+        <Title text="Bitcoin Embedded Data: OP_RETURN & Ordinals | We Hodl BTC"/>
         <Meta name="description" content="Bitcoin embedded data charts: OP_RETURN protocols (Runes, Omni, Counterparty), Ordinals inscriptions, and BRC-20 counts, volume, and block share."/>
         <crate::extras::schema::SocialMeta
-            title="Bitcoin Embedded Data: OP_RETURN, Inscriptions & Runes | We Hodl BTC"
+            title="Bitcoin Embedded Data: OP_RETURN & Ordinals | We Hodl BTC"
             description="Bitcoin embedded data charts: OP_RETURN protocols (Runes, Omni, Counterparty), Ordinals inscriptions, and BRC-20 counts, volume, and block share."
             url="https://www.wehodlbtc.com/observatory/charts/embedded"
+            image="https://www.wehodlbtc.com/api/stats/og/page/charts-embedded.png"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/charts/embedded"/>
         <StaticJsonLd doc=static_docs::DATASET_EMBEDDED/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Embedded Data Charts", "")])/>
         <ChartPageLayout
             title="Embedded Data"
             description="OP_RETURN protocols, Ordinals inscriptions, protocol fee analysis, and coinbase payout counts"

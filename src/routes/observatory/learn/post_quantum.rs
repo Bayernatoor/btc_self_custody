@@ -1087,18 +1087,24 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
     });
 
     view! {
-        <Title text="Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide | We Hodl BTC"/>
+        <Title text="Post-Quantum Bitcoin & SHRINCS Guide | We Hodl BTC"/>
         <Meta
             name="description"
             content="Interactive technical guide to Bitcoin post-quantum security: key exposure, P2MR, BIP-363 SHRINCS signatures, WOTS+C simulator, and upgrade proposals."
         />
         <crate::extras::schema::SocialMeta
-            title="Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide | We Hodl BTC"
+            title="Post-Quantum Bitcoin & SHRINCS Guide | We Hodl BTC"
             description="Interactive BIP-363 SHRINCS Merkle map, WOTS+C simulator, address-exposure checker, Waystone (#3789) vs. Hashstone (#3835), and 25 primary sources."
             url="https://www.wehodlbtc.com/observatory/learn/post-quantum"
+            image="https://www.wehodlbtc.com/api/stats/og/page/learn-post-quantum.png"
+            og_type="article"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/learn/post-quantum"/>
         <StaticJsonLd doc=static_docs::ARTICLE_POST_QUANTUM/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[
+            ("Learn", "/observatory/learn"),
+            ("Post-Quantum Bitcoin & SHRINCS", ""),
+        ])/>
 
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Post-Quantum Bitcoin & SHRINCS"
@@ -1745,7 +1751,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     <TermTip label="HSM" tip="Hardware Security Module: dedicated enterprise signing hardware used by exchanges and custodians to protect high-volume keys."/>
                                     " and hardware-wallet support first, early adoption will lean heavily on "
                                     <strong class="text-white">"stateless SHRINCS (5,777 B)"</strong>
-                                    "—roughly ~20x–29x heavier than P-521"
+                                    ", roughly ~20x–29x heavier than P-521"
                                     <CiteRef num=4 on_jump=jump_to_ref/>
                                     <CiteRef num=9 on_jump=jump_to_ref/>
                                     ". Prototype libp521 / libsecp521r1 libraries already adapt "
@@ -3402,7 +3408,7 @@ const SCENARIOS: &[ScenarioSpec] = &[
         premise: "Neither classical cryptanalysis nor quantum hardware breaks 256-bit secp256k1 over the next decade.",
         waystone_outcome: "If nothing breaks, Bitcoin pays the upfront cost of adding NIST P-521 Schnorr and 6 prefixed key types to consensus, upgrading wallet and hardware signers, and spending larger everyday witnesses (~59 vB vs. ~16.5 vB Taproot key-path) for every bc1z... spend. Without Tripwire, consensus avoids disabling politics, and migrated users are already off standalone 256-bit curves.",
         waystone_tag: "Higher upfront lift",
-        hashstone_outcome: "Hashstone also adds NIST P-521 verification to consensus, but lets everyday spends stay on 64 B standalone secp256k1 inside P2MR—keeping MuSig2, FROST, L2s, and existing BIP-32 hardware signers frictionless while P-521 and SHRINCS leaves sit ready opt-in. The downside is that without urgency, many wallets may defer building and battle-testing P-521 or SHRINCS.",
+        hashstone_outcome: "Hashstone also adds NIST P-521 verification to consensus, but lets everyday spends stay on 64 B standalone secp256k1 inside P2MR, keeping MuSig2, FROST, L2s, and existing BIP-32 hardware signers frictionless while P-521 and SHRINCS leaves sit ready opt-in. The downside is that without urgency, many wallets may defer building and battle-testing P-521 or SHRINCS.",
         hashstone_tag: "Lower day-1 friction",
         core_tradeoff: "Enforcing an immediate move off standalone 256-bit ECC for every bc1z... spend (Waystone) vs. keeping lean 64 B secp256k1 spends intact inside P2MR while relying on voluntary P-521 and SHRINCS adoption (Hashstone).",
     },

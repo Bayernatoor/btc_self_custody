@@ -1,6 +1,8 @@
 pub mod accordion_menu;
 pub mod advisory;
 pub mod footer;
+#[cfg(feature = "ssr")]
+pub mod llms;
 pub mod navbar;
 pub mod schema;
 pub mod spinner;

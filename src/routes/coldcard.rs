@@ -151,6 +151,7 @@ pub fn ColdcardAdvisoryPage() -> impl IntoView {
             title="COLDCARD Seed Vulnerability: What To Do | We Hodl BTC"
             description="COLDCARD generated wallet seeds from a predictable RNG from March 2021 onward. Assess urgency and migrate safely."
             url="https://www.wehodlbtc.com/coldcard-migration"
+            og_type="article"
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/coldcard-migration"/>
         <JsonLd data=schema::article(

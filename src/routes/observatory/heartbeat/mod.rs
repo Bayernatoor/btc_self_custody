@@ -1365,6 +1365,9 @@ pub fn HeartbeatPage() -> impl IntoView {
             image=social_img
         />
         <Link rel="canonical" href="https://www.wehodlbtc.com/observatory/heartbeat"/>
+        <crate::extras::schema::StaticJsonLd doc=crate::extras::schema::static_docs::HEARTBEAT/>
+        <crate::extras::schema::JsonLd data=crate::extras::schema::observatory_breadcrumbs(&[("Block Heartbeat", "")])/>
+        <p class="sr-only">"Block Heartbeat is a real-time Bitcoin mempool and confirmed block EKG streamed from an archival Bitcoin Core node via ZMQ and Server-Sent Events. Features include a live 4-block (+1 through +4) package-aware upcoming-block projection spotlight, 13-filter Mempool X-Ray, composable fee-band layers, pinned transaction queue tracking, RBF replacement timelines, an interactive CPFP Package Tree Inspector, and a Landmark Blocks browser."</p>
 
         // On large screens (>1800px viewport) the whole heartbeat page breaks out
         // of the 1750px observatory container to ~95vw, centered on the viewport,

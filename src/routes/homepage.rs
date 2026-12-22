@@ -231,11 +231,18 @@ pub fn HomePage() -> impl IntoView {
                             class="absolute inset-y-0 right-0 w-[56%] sm:w-[54%] pointer-events-none overflow-hidden"
                             aria-hidden="true"
                         >
-                            <img
-                                src="/img/observatory_hero.png"
-                                alt=""
-                                class="w-full h-full object-cover object-[center_42%] opacity-55 group-hover:opacity-65 transition-opacity duration-200"
-                            />
+                            <picture>
+                                <source srcset="/img/observatory_hero.webp" type="image/webp"/>
+                                <img
+                                    src="/img/observatory_hero.png"
+                                    alt=""
+                                    width="1408"
+                                    height="768"
+                                    fetchpriority="high"
+                                    decoding="async"
+                                    class="w-full h-full object-cover object-[center_42%] opacity-55 group-hover:opacity-65 transition-opacity duration-200"
+                                />
+                            </picture>
                             <div
                                 class="absolute inset-0"
                                 style="background: linear-gradient(90deg, #0d2137 0%, rgba(13,33,55,0.72) 38%, rgba(13,33,55,0.10) 100%)"

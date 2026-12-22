@@ -1,0 +1,36 @@
+{
+ "@context": "https://schema.org",
+ "@type": "Dataset",
+ "name": "The Bitcoin Almanac: On This Day in Bitcoin History",
+ "description": "Year-by-year comparison of any calendar date across Bitcoin history from January 3, 2009 to present. Compares daily block counts, transactions, total fees, UTC close prices, circulating supply, block fullness, SegWit and Taproot usage, inscriptions, Runes, Counterparty, and Stamps alongside per-year notable transactions and curated historical milestones.",
+ "url": "https://www.wehodlbtc.com/observatory/almanac",
+ "inLanguage": "en",
+ "license": "https://creativecommons.org/licenses/by/4.0/",
+ "isAccessibleForFree": true,
+ "temporalCoverage": "2009-01-03/..",
+ "measurementTechnique": "UTC daily aggregates derived from full archival Bitcoin Core blocks matched with historical daily close prices, notable transaction records, and curated milestone entries.",
+ "keywords": [
+  "Bitcoin history",
+  "On This Day in Bitcoin",
+  "Bitcoin almanac",
+  "Bitcoin historical blocks",
+  "Bitcoin daily price history"
+ ],
+ "variableMeasured": [
+  "Daily blocks mined, transactions, and miner fees per calendar date across years",
+  "UTC closing BTC/USD price and circulating supply by date",
+  "Block fullness, SegWit, Taproot, inscription, and Runes activity by year",
+  "Curated historical Bitcoin milestones and notable transactions"
+ ],
+ "includedInDataCatalog": {
+  "@type": "DataCatalog",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
+ "creator": {
+  "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
+ }
+}

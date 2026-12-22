@@ -1,0 +1,34 @@
+{
+ "@context": "https://schema.org",
+ "@type": "WebApplication",
+ "name": "Block Heartbeat: Live Bitcoin Mempool & Block EKG",
+ "url": "https://www.wehodlbtc.com/observatory/heartbeat",
+ "inLanguage": "en",
+ "applicationCategory": "FinanceApplication",
+ "operatingSystem": "Web",
+ "description": "Real-time EKG and falling-brick visualization of the Bitcoin mempool and confirmed blocks streamed via ZMQ and Server-Sent Events from an archival Bitcoin Core node. Includes a live 4-block (+1 through +4) package-aware upcoming-block projection, 13-filter Mempool X-Ray spotlight, composable fee-band layers, pinned transaction queue tracking, RBF replacement timelines, CPFP Package Tree Inspector, and a Landmark Blocks browser.",
+ "featureList": [
+  "Live 4-block (+1 through +4) upcoming-block projection using sequential ancestor-feerate packing with CPFP rescue and contested fee-floor spans",
+  "13-filter Mempool X-Ray spotlight including CoinJoin, inscriptions, Runes, P2A anchors, and unconfirmed CPFP packages",
+  "Composable multi-select fee-band spotlight and pinned transaction queue position",
+  "Live RBF replacement tracking and fee-bump timelines even after mempool eviction",
+  "Interactive Mempool Package Tree Inspector with topological SVG DAG, Bitcoin Core 25-tx / 101 kvB relay meters, and JSON/CSV/DOT/Mermaid export",
+  "Historical block spikes and Landmark Blocks browser with Transaction Anatomy inspection"
+ ],
+ "offers": {
+  "@type": "Offer",
+  "price": "0",
+  "priceCurrency": "USD"
+ },
+ "isPartOf": {
+  "@type": "WebApplication",
+  "name": "The Bitcoin Observatory",
+  "url": "https://www.wehodlbtc.com/observatory"
+ },
+ "provider": {
+  "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
+ }
+}

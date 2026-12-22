@@ -5,9 +5,29 @@
  "headline": "Post-Quantum Bitcoin, SHRINCS & Cryptography Upgrade Guide",
  "description": "Interactive technical reference on Bitcoin post-quantum security: how BIP-363 SHRINCS hash-based signatures and WOTS+C work, what each Bitcoin address format exposes on chain, SegWit witness-discount block-space math, a side-by-side comparison of Waystone (Delving #3789), Hashstone (Delving #3835), and predecessor Hashcover, and 25 primary reading links across perspectives.",
  "url": "https://www.wehodlbtc.com/observatory/learn/post-quantum",
+ "mainEntityOfPage": {
+  "@type": "WebPage",
+  "@id": "https://www.wehodlbtc.com/observatory/learn/post-quantum"
+ },
+ "image": "https://www.wehodlbtc.com/api/stats/og/page/learn-post-quantum.png",
+ "datePublished": "2026-12-13",
+ "dateModified": "2026-12-21",
+ "inLanguage": "en",
  "author": {
   "@type": "Organization",
-  "name": "We Hodl BTC"
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com"
+ },
+ "publisher": {
+  "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com",
+  "logo": {
+   "@type": "ImageObject",
+   "url": "https://www.wehodlbtc.com/img/og_site_v2.jpg"
+  }
  },
  "about": [
   {

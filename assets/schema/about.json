@@ -1,0 +1,24 @@
+{
+ "@context": "https://schema.org",
+ "@type": "AboutPage",
+ "name": "About We Hodl BTC",
+ "description": "We Hodl BTC is a free, open-source Bitcoin education and analytics project providing step-by-step self-custody guides and The Bitcoin Observatory powered by an archival Bitcoin Core node.",
+ "url": "https://www.wehodlbtc.com/about",
+ "inLanguage": "en",
+ "isPartOf": {
+  "@type": "WebSite",
+  "@id": "https://www.wehodlbtc.com/#website"
+ },
+ "mainEntity": {
+  "@type": "Organization",
+  "@id": "https://www.wehodlbtc.com/#org",
+  "name": "We Hodl BTC",
+  "url": "https://www.wehodlbtc.com",
+  "logo": "https://www.wehodlbtc.com/img/og_site_v2.jpg",
+  "sameAs": [
+   "https://x.com/bayernatoor",
+   "https://github.com/Bayernatoor/btc_self_custody",
+   "https://primal.net/bayer"
+  ]
+ }
+}

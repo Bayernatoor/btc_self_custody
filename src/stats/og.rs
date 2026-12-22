@@ -2000,9 +2000,575 @@ pub async fn get_og_almanac_card(
     Ok(respond_card(bytes, fmt))
 }
 
+/// All supported Observatory section / editorial page OG card slugs served at
+/// `/api/stats/og/page/<slug>.png` (and `.svg`).
+pub const OBSERVATORY_PAGE_OG_SLUGS: &[&str] = &[
+    "charts-network",
+    "charts-fees",
+    "charts-mining",
+    "charts-embedded",
+    "charts-post-quantum",
+    "lookout",
+    "logbook",
+    "almanac",
+    "archives",
+    "horizon",
+    "learn",
+    "learn-post-quantum",
+    "learn-protocols",
+    "learn-methodology",
+];
+
+/// Data assembled for rendering a 1200x630 Observatory section or Learn guide
+/// Open Graph card.
+pub struct PageCardData {
+    pub badge_left: String,
+    pub badge_right: String,
+    pub title: String,
+    pub subtitle: String,
+    pub path: String,
+    pub tiles: [(String, String, &'static str); 4],
+    pub highlights: [(String, String); 4],
+    pub tip_height: Option<u64>,
+    pub date_utc: String,
+}
+
+/// Build the structured data for one of the 14 Observatory page OG cards.
+/// Counts are derived directly from compiled registries and snapshot data so
+/// cards cannot drift from live site content.
+pub fn build_page_card_data(
+    slug: &str,
+    tip_height: Option<u64>,
+    date_utc: String,
+) -> Option<PageCardData> {
+    use super::charts::registry::Category;
+    use super::charts::utxo_snapshot_data as snap;
+    use super::hall_of_fame_data::HALL_OF_FAME;
+    use super::horizon_data::PROPOSALS;
+
+    let count_cat = |cat: Category| {
+        registry::CHARTS
+            .iter()
+            .filter(|c| c.category == cat)
+            .count()
+    };
+
+    let (badge_left, badge_right, title, subtitle, path, tiles, highlights) =
+        match slug {
+            "charts-network" => {
+                let n = count_cat(Category::Network);
+                (
+                    "CHARTS",
+                    "FULL CHAIN",
+                    "Bitcoin Network Charts",
+                    "Block size, weight utilization, SegWit & Taproot adoption, UTXO value, and transaction trends",
+                    "observatory/charts/network",
+                    [
+                        ("CHARTS".into(), format!("{n} Interactive"), "#f7931a"),
+                        ("COVERAGE".into(), "2009 to Tip".into(), "#ffffff"),
+                        ("ADOPTION".into(), "SegWit & P2TR".into(), "#8dc3e6"),
+                        ("UTXO SET".into(), "By Script Type".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Blocks & Capacity".into(), "Weight utilization (4 MWU), block size, TPS, and interval distributions".into()),
+                        ("Script & Adoption".into(), "Legacy P2PKH sunset, SegWit v0 vs. Taproot witness split, and address share".into()),
+                        ("Continuous UTXO Stock".into(), "Block-by-block UTXO set value reconstructed from genesis by script type".into()),
+                        ("Spending & Privacy".into(), "BIP-125 RBF signaling, exchange batching, CoinJoin activity, and timelocks".into()),
+                    ],
+                )
+            }
+            "charts-fees" => {
+                let n = count_cat(Category::Fees);
+                (
+                    "CHARTS",
+                    "MINER REVENUE",
+                    "Bitcoin Fee & Revenue Charts",
+                    "Vbyte-weighted fee percentiles, total fees per block, subsidy transition, and protocol revenue",
+                    "observatory/charts/fees",
+                    [
+                        ("CHARTS".into(), format!("{n} Interactive"), "#f7931a"),
+                        ("PERCENTILES".into(), "p10 to p90".into(), "#ffffff"),
+                        ("WEIGHTING".into(), "Core vByte".into(), "#8dc3e6"),
+                        ("SECURITY".into(), "Subsidy vs Fees".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Fee Rate Distributions".into(), "Bitcoin Core vbyte-weighted and equal-weight fee medians and percentiles".into()),
+                        ("Block Reward Transition".into(), "Long-term miner compensation shift from halving subsidy to transaction fees".into()),
+                        ("Low-Fee & Unclaimed".into(), "Sub-1 sat/vB and zero-fee transactions plus cumulative unclaimed rewards".into()),
+                        ("Protocol Fee Share".into(), "Block space demand broken down across Ordinals inscriptions, Runes, and base txs".into()),
+                    ],
+                )
+            }
+            "charts-mining" => {
+                let n = count_cat(Category::Mining);
+                (
+                    "CHARTS",
+                    "PROOF OF WORK",
+                    "Bitcoin Mining & Pool Charts",
+                    "Network hashrate, difficulty adjustments, 173-pool attribution, merged mining, and empty blocks",
+                    "observatory/charts/mining",
+                    [
+                        ("CHARTS".into(), format!("{n} Interactive"), "#f7931a"),
+                        ("POOLS TRACKED".into(), "173 Pools".into(), "#ffffff"),
+                        ("RETARGET".into(), "2,016 Blocks".into(), "#8dc3e6"),
+                        ("DIVERSITY".into(), "HHI Index".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Difficulty & Hashrate".into(), "Full-chain difficulty history, 7-MA difficulty ribbon, and retarget swings".into()),
+                        ("Pool Attribution".into(), "173 pools via 208 coinbase tags and 220 addresses, plus OCEAN sub-miners".into()),
+                        ("Merged Mining".into(), "Coinbase OP_RETURN commitments for Rootstock, CoreDAO, exSat, Hathor, Syscoin".into()),
+                        ("Empty Block History".into(), "Coinbase-only blocks tracked monthly and by pool from 2009 to present".into()),
+                    ],
+                )
+            }
+            "charts-embedded" => {
+                let n = count_cat(Category::Embedded);
+                (
+                    "CHARTS",
+                    "ON-CHAIN DATA",
+                    "Bitcoin Embedded Data Charts",
+                    "OP_RETURN protocols, Taproot Ordinals inscriptions, BRC-20, Counterparty, and Bitcoin Stamps",
+                    "observatory/charts/embedded",
+                    [
+                        ("CHARTS".into(), format!("{n} Interactive"), "#f7931a"),
+                        ("PROTOCOLS".into(), "6 Tracked".into(), "#ffffff"),
+                        ("SURFACES".into(), "OP_RET / Witness".into(), "#8dc3e6"),
+                        ("DETECTION".into(), "Raw Block Bytes".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Unified Block Share".into(), "Non-overlapping share of block weight and byte volume across all protocols".into()),
+                        ("OP_RETURN Protocols".into(), "Runes OP_13 runestones, Omni Layer, and cleartext plus RC4 Counterparty".into()),
+                        ("Ordinals & BRC-20".into(), "Multi-envelope Tapscript inscription counts, envelope bytes, and fee share".into()),
+                        ("Bitcoin Stamps".into(), "Bare-multisig STAMP: images and SRC-20 tokens parsed directly from scripts".into()),
+                    ],
+                )
+            }
+            "charts-post-quantum" => {
+                let n = count_cat(Category::PostQuantum);
+                let exposed_utxos_m = snap::exposed_utxos() as f64 / 1_000_000.0;
+                let exposed_btc_m = snap::exposed_sats() as f64 / 1e8 / 1e6;
+                (
+                    "CHARTS",
+                    "KEY EXPOSURE",
+                    "Bitcoin Post-Quantum Exposure",
+                    "Which Bitcoin outputs have published a raw public key on chain, verified against Bitcoin Core",
+                    "observatory/charts/post-quantum",
+                    [
+                        ("EXPOSED UTXOS".into(), format!("{exposed_utxos_m:.2}M"), "#f7931a"),
+                        ("EXPOSED BTC".into(), format!("{exposed_btc_m:.2}M BTC"), "#ffffff"),
+                        ("SNAPSHOT".into(), format!("#{}", fmt_int_commas(snap::BASE_HEIGHT)), "#8dc3e6"),
+                        ("SERIES".into(), format!("{n} + 2 Snapshot"), "#7ed4ab"),
+                    ],
+                    [
+                        ("Continuous Exposed Stock".into(), "Live unspent BTC in P2PK, Taproot, and bare multisig reconstructed from genesis".into()),
+                        ("Core UTXO Snapshot".into(), "Full dumptxoutset reconciled to the satoshi against gettxoutsetinfo".into()),
+                        ("Creation Flow".into(), "Share of newly created outputs and BTC value exposing raw keys per block".into()),
+                        ("Key Hygiene Signals".into(), "Same-transaction address reuse and legacy 65-byte uncompressed pubkey spends".into()),
+                    ],
+                )
+            }
+            "lookout" => (
+                "TELEMETRY",
+                "LIVE + ARCHIVE",
+                "The Lookout: Notable Transactions",
+                "Full-chain and real-time Bitcoin transaction forensics from genesis to the live mempool",
+                "observatory/lookout",
+                [
+                    ("WHALES".into(), ">= $10M Eff.".into(), "#f7931a"),
+                    ("DORMANT".into(), "10y+ & Satoshi".into(), "#ffffff"),
+                    ("SCRIPTS".into(), "PQ & BitVM".into(), "#8dc3e6"),
+                    ("VALUATION".into(), "Daily BTC/USD".into(), "#7ed4ab"),
+                ],
+                [
+                    ("Whale & Peel Filtering".into(), "Provable self-change subtraction and rotating HD peel-chain suppression".into()),
+                    ("Dormant Coin Wakes".into(), "10+ year untouched coins (>= 1 BTC) and Satoshi-era P2PK coinbase spends".into()),
+                    ("Script-Level Forensics".into(), "Post-quantum P2WSH spends, Taproot BitVM leaves, and non-standard policy txs".into()),
+                    ("Template DNA Directory".into(), "Canonical opcode skeleton hashing with rare and first-ever script detection".into()),
+                ],
+            ),
+            "logbook" => (
+                "TELEMETRY",
+                "RANGE SUMMARY",
+                "The Logbook: Chain Stats by Range",
+                "Period-over-period Bitcoin network statistics and clickable single-block extremes since 2009",
+                "observatory/logbook",
+                [
+                    ("COVERAGE".into(), "2009 to Tip".into(), "#f7931a"),
+                    ("COMPARISONS".into(), "Period Deltas".into(), "#ffffff"),
+                    ("EXTREMES".into(), "Block Records".into(), "#8dc3e6"),
+                    ("DATA SOURCE".into(), "Archival Node".into(), "#7ed4ab"),
+                ],
+                [
+                    ("Headline KPI Strip".into(), "Blocks, transactions, total fees, fee rates, output volume, and BTC price".into()),
+                    ("Clickable Block Records".into(), "Largest block, highest fees, most Taproot, most Runes, and oldest dormant wake".into()),
+                    ("Privacy & Script Metrics".into(), "CoinJoin volume, same-tx address reuse, uncompressed keys, P2A, and CSV".into()),
+                    ("Flexible Windows".into(), "Preset ranges (24H to ALL) or custom dates with equal-period delta badges".into()),
+                ],
+            ),
+            "almanac" => {
+                let almanac_milestones =
+                    HALL_OF_FAME.iter().filter(|e| e.almanac).count();
+                (
+                    "HISTORY",
+                    "2009 TO TIP",
+                    "The Bitcoin Almanac",
+                    "What happened on any calendar date across every year of Bitcoin history (all times UTC)",
+                    "observatory/almanac",
+                    [
+                        ("TIMESPAN".into(), "2009 to Present".into(), "#f7931a"),
+                        ("CALENDAR".into(), "366 UTC Dates".into(), "#ffffff"),
+                        ("MILESTONES".into(), format!("{almanac_milestones} Curated"), "#8dc3e6"),
+                        ("PER-YEAR".into(), "Price & Blocks".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Year-by-Year Ledger".into(), "Compare blocks, transactions, fees, fullness, and supply on one date across years".into()),
+                        ("Historical Pricing".into(), "UTC closing BTC/USD prices alongside circulating supply and fee pressure".into()),
+                        ("Notable Transactions".into(), "Surface landmark whales, dormant wakes, and OP_RETURN messages per year".into()),
+                        ("Shareable Permalinks".into(), "Jump to Genesis, Halvings, Pizza Day, or any random date with bespoke OG cards".into()),
+                    ],
+                )
+            }
+            "archives" => {
+                let total = HALL_OF_FAME.len();
+                (
+                    "HISTORY",
+                    "CURATED MUSEUM",
+                    "The Archives: Landmark Blocks & TXs",
+                    "Searchable museum of remarkable Bitcoin blocks, transactions, attacks, and protocol moments",
+                    "observatory/archives",
+                    [
+                        ("ENTRIES".into(), format!("{total} Curated"), "#f7931a"),
+                        ("CATEGORIES".into(), "5 Collections".into(), "#ffffff"),
+                        ("INSPECTORS".into(), "Block & TX".into(), "#8dc3e6"),
+                        ("TIMESPAN".into(), "Genesis to Tip".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Milestones & Records".into(), "Genesis block, Pizza Day, halvings, 20M BTC mined, and record fee blocks".into()),
+                        ("Attacks & Stress Tests".into(), "Value overflow bug, BerkeleyDB split, CVE-2018-17144, and major exchange hacks".into()),
+                        ("Protocol Moments".into(), "SegWit, Taproot, BIP activations, first Ordinals inscription, and Runes launch".into()),
+                        ("Live Node Verification".into(), "Inspect any archived block or transaction directly in Transaction Anatomy".into()),
+                    ],
+                )
+            }
+            "horizon" => {
+                let prop_count = PROPOSALS.len();
+                (
+                    "CONSENSUS",
+                    "LIVE SIGNALING",
+                    "Horizon: Consensus & BIP Signaling",
+                    "Live BIP-9 version bits, BIP-54 compatibility, activation curves, and neutral proposal briefs",
+                    "observatory/horizon",
+                    [
+                        ("PROPOSALS".into(), format!("{prop_count} Briefs"), "#f7931a"),
+                        ("LIVE SCANNER".into(), "BIP-9 Bits 0-12".into(), "#ffffff"),
+                        ("BIP-54".into(), "Coinbase Check".into(), "#8dc3e6"),
+                        ("HISTORY".into(), "8 Soft Forks".into(), "#7ed4ab"),
+                    ],
+                    [
+                        ("Live Chain Telemetry".into(), "2,016-block BIP-9 bit scanner (excluding BIP-320 ASICBoost) and BIP-54 locktimes".into()),
+                        ("Activation History".into(), "Node-verified activation curves from BIP-34 through SegWit, Taproot, and BIP-110".into()),
+                        ("Post-Quantum Proposals".into(), "Neutral briefs on BIP-360 P2MR, BIP-361, Waystone (#3789), and Hashstone (#3835)".into()),
+                        ("Covenants & Script".into(), "Plain-English specs for BIP-54, CTV, OP_CCV, OP_CAT, CSFS/TXHASH, APO, and GSR".into()),
+                    ],
+                )
+            }
+            "learn" => (
+                "REFERENCE",
+                "TECHNICAL GUIDES",
+                "Observatory Learn: Technical Guides",
+                "Deep-dive references on post-quantum Bitcoin, embedding protocols, and Observatory methodology",
+                "observatory/learn",
+                [
+                    ("GUIDES".into(), "3 Deep Dives".into(), "#f7931a"),
+                    ("POST-QUANTUM".into(), "9 Topics + Sim".into(), "#ffffff"),
+                    ("PROTOCOLS".into(), "6 Specs".into(), "#8dc3e6"),
+                    ("METHODOLOGY".into(), "8 Sections".into(), "#7ed4ab"),
+                ],
+                [
+                    ("Post-Quantum & SHRINCS".into(), "BIP-363 signatures, WOTS+C simulator, address exposure, and Waystone vs. Hashstone".into()),
+                    ("Data Methodology".into(), "Raw Bitcoin Core parsing, vbyte fees, Lookout v3 forensics, and 173-pool attribution".into()),
+                    ("Embedding Protocols".into(), "Side-by-side encoding, weight discount, and UTXO comparison of 6 protocols".into()),
+                    ("Primary Sources".into(), "Neutral reference tone backed by archival node verification and BIP citations".into()),
+                ],
+            ),
+            "learn-post-quantum" => (
+                "TECH GUIDE",
+                "9 TOPICS",
+                "Post-Quantum Bitcoin & SHRINCS",
+                "Interactive guide to public-key exposure, BIP-360 P2MR, BIP-363 SHRINCS, and upgrade proposals",
+                "observatory/learn/post-quantum",
+                [
+                    ("TOPICS".into(), "9 Interactive".into(), "#f7931a"),
+                    ("SHRINCS FAST".into(), "548 Bytes".into(), "#ffffff"),
+                    ("PROPOSALS".into(), "#3789 vs #3835".into(), "#8dc3e6"),
+                    ("CITATIONS".into(), "25 Primary Links".into(), "#7ed4ab"),
+                ],
+                [
+                    ("Address Exposure Checker".into(), "Inspect what the chain sees across bc1q, bc1p, bc1z (P2MR), 1..., 3..., and P2PK".into()),
+                    ("Waystone vs. Hashstone".into(), "Side-by-side matrix and 5-scenario stress-test comparing Delving #3789 and #3835".into()),
+                    ("SHRINCS & WOTS+C Sim".into(), "Interactive 32x16 WOTS+C key-reuse simulator and Merkle path anatomy".into()),
+                    ("Block-Space Math".into(), "True-to-scale witness sizes and BIP-141 1/4 weight discount throughput impact".into()),
+                ],
+            ),
+            "learn-protocols" => (
+                "TECH GUIDE",
+                "6 PROTOCOLS",
+                "Bitcoin Embedding Protocols Guide",
+                "Technical comparison of Omni, Counterparty, Ordinals, BRC-20, Stamps, and Runes since 2013",
+                "observatory/learn/protocols",
+                [
+                    ("PROTOCOLS".into(), "6 Cataloged".into(), "#f7931a"),
+                    ("SURFACES".into(), "3 Storage Layers".into(), "#ffffff"),
+                    ("PRUNABLE".into(), "5 of 6 UTXO-Safe".into(), "#8dc3e6"),
+                    ("DISCOUNT".into(), "2 of 6 Witness".into(), "#7ed4ab"),
+                ],
+                [
+                    ("OP_RETURN Protocols".into(), "Runes (OP_13), Omni Layer, and cleartext / RC4 Counterparty encoding rules".into()),
+                    ("Witness Envelopes".into(), "Taproot OP_FALSE OP_IF Ordinals inscriptions and BRC-20 JSON payloads".into()),
+                    ("Bare Multisig Stamps".into(), "Why 1-of-3 bare multisig Stamps create permanent unprunable UTXO set entries".into()),
+                    ("Chronological Timeline".into(), "Evolution of Bitcoin data embedding from 2012 Colored Coins to 2024 Runes".into()),
+                ],
+            ),
+            "learn-methodology" => (
+                "SPECIFICATION",
+                "8 SECTIONS",
+                "Observatory Data Methodology",
+                "How The Bitcoin Observatory sources, parses, classifies, and aggregates Bitcoin Core data",
+                "observatory/learn/methodology",
+                [
+                    ("SOURCE".into(), "Bitcoin Core".into(), "#f7931a"),
+                    ("SYNC & REORG".into(), "15s + ZMQ".into(), "#ffffff"),
+                    ("MINING POOLS".into(), "173 Pools".into(), "#8dc3e6"),
+                    ("UTXO BASELINE".into(), "163.37M UTXOs".into(), "#7ed4ab"),
+                ],
+                [
+                    ("Raw Block Pipeline".into(), "Direct verbosity 0 and 3 RPC parsing over WireGuard with 6-block reorg recovery".into()),
+                    ("Fees & Scripts".into(), "Vbyte-weighted percentiles, standard scriptPubKey templates, and protocol heuristics".into()),
+                    ("Lookout v3 Forensics".into(), "Self-change subtraction, 50K-outpoint FIFO peel tracker, and PQ/BitVM tagging".into()),
+                    ("Rollups & Pricing".into(), "Atomic UTC daily rollups, 60s spot cache, and dumptxoutset + live UTXO deltas".into()),
+                ],
+            ),
+            _ => return None,
+        };
+
+    Some(PageCardData {
+        badge_left: badge_left.into(),
+        badge_right: badge_right.into(),
+        title: title.into(),
+        subtitle: subtitle.into(),
+        path: path.into(),
+        tiles,
+        highlights,
+        tip_height,
+        date_utc,
+    })
+}
+
+/// Render a 1200x630 Observatory section or Learn guide Open Graph card.
+pub fn render_page_card_svg(data: &PageCardData) -> String {
+    let badge_left = xml_escape(&data.badge_left);
+    let badge_right = xml_escape(&data.badge_right);
+    let title = xml_escape(&truncate_words(&data.title, 44));
+    let subtitle = xml_escape(&truncate_words(&data.subtitle, 102));
+    let url_footer = xml_escape(&format!("wehodlbtc.com/{}", data.path));
+    let provenance = match data.tip_height {
+        Some(h) if h > 0 => xml_escape(&format!(
+            "Archival Bitcoin Core Node  |  Tip #{}  |  {} UTC",
+            fmt_int_commas(h),
+            data.date_utc
+        )),
+        _ => xml_escape(&format!(
+            "Archival Bitcoin Core Node  |  {} UTC",
+            data.date_utc
+        )),
+    };
+
+    let right_w = (data.badge_right.chars().count() as u32 * 10 + 30).max(108);
+    let left_w = (data.badge_left.chars().count() as u32 * 10 + 30).max(96);
+    let right_x = 1136u32.saturating_sub(right_w);
+    let left_x = right_x.saturating_sub(left_w + 12);
+
+    let tile_xs = [64u32, 336, 608, 880];
+    let mut tiles_svg = String::new();
+    for (idx, (lbl, val, color)) in data.tiles.iter().enumerate() {
+        let tx = tile_xs[idx];
+        let lbl_esc = xml_escape(lbl);
+        let val_trim = truncate_words(val, 18);
+        let val_size = if val_trim.chars().count() > 14 {
+            24
+        } else if val_trim.chars().count() > 11 {
+            27
+        } else {
+            30
+        };
+        let val_esc = xml_escape(&val_trim);
+        tiles_svg.push_str(&format!(
+            r##"<rect x="{tx}" y="190" width="256" height="90" rx="14" fill="#091726" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+<text x="{}" y="216" fill="rgba(255,255,255,0.65)" font-size="13" font-family="Questrial" letter-spacing="0.8">{lbl_esc}</text>
+<text x="{}" y="258" fill="{color}" font-size="{val_size}" font-family="Questrial">{val_esc}</text>"##,
+            tx + 20,
+            tx + 20,
+        ));
+    }
+
+    let hl_positions = [(84u32, 326u32), (612, 326), (84, 426), (612, 426)];
+    let hl_accents = ["#f7931a", "#8dc3e6", "#7ed4ab", "#e5b83b"];
+    let mut highlights_svg = String::new();
+    for (idx, (htitle, hdesc)) in data.highlights.iter().enumerate() {
+        let (hx, hy) = hl_positions[idx];
+        let accent = hl_accents[idx];
+        let ht_esc = xml_escape(&truncate_words(htitle, 34));
+        let hd_esc = xml_escape(&truncate_words(hdesc, 68));
+        highlights_svg.push_str(&format!(
+            r##"<rect x="{hx}" y="{hy}" width="504" height="82" rx="12" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+<rect x="{}" y="{}" width="4" height="48" rx="2" fill="{accent}"/>
+<text x="{}" y="{}" fill="#ffffff" font-size="19" font-family="Questrial">{ht_esc}</text>
+<text x="{}" y="{}" fill="rgba(255,255,255,0.70)" font-size="14" font-family="Questrial">{hd_esc}</text>"##,
+            hx + 16,
+            hy + 17,
+            hx + 32,
+            hy + 36,
+            hx + 32,
+            hy + 61,
+        ));
+    }
+
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<defs>
+  <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#071422"/>
+    <stop offset="100%" stop-color="#0c243d"/>
+  </linearGradient>
+  <linearGradient id="topAccent" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#f7931a"/>
+    <stop offset="65%" stop-color="#f7931a" stop-opacity="0.55"/>
+    <stop offset="100%" stop-color="#3b96c8" stop-opacity="0.35"/>
+  </linearGradient>
+  <clipPath id="cardClip">
+    <rect x="28" y="24" width="1144" height="582" rx="22"/>
+  </clipPath>
+</defs>
+<rect width="1200" height="630" fill="url(#bgGrad)"/>
+<rect x="28" y="24" width="1144" height="582" rx="22" fill="#0d2137"/>
+<rect x="28" y="24" width="1144" height="4" fill="url(#topAccent)" clip-path="url(#cardClip)"/>
+<rect x="28" y="24" width="1144" height="582" rx="22" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+
+<!-- Brand Header -->
+<circle cx="72" cy="70" r="6" fill="#f7931a"/>
+<text x="90" y="76" fill="#f7931a" font-size="18" font-family="Questrial" letter-spacing="2">WE HODL BTC</text>
+<text x="235" y="76" fill="rgba(255,255,255,0.45)" font-size="18" font-family="Questrial">/</text>
+<text x="255" y="76" fill="rgba(255,255,255,0.88)" font-size="18" font-family="Questrial" letter-spacing="1.2">THE OBSERVATORY</text>
+
+<!-- Section Pills -->
+<rect x="{left_x}" y="52" width="{left_w}" height="32" rx="16" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+<text x="{}" y="73" fill="rgba(255,255,255,0.90)" font-size="13" font-family="Questrial" text-anchor="middle">{badge_left}</text>
+<rect x="{right_x}" y="52" width="{right_w}" height="32" rx="16" fill="rgba(247,147,26,0.16)" stroke="rgba(247,147,26,0.50)" stroke-width="1"/>
+<text x="{}" y="73" fill="#f7931a" font-size="13" font-family="Questrial" text-anchor="middle">{badge_right}</text>
+
+<!-- Title & Subtitle -->
+<text x="64" y="134" fill="#ffffff" font-size="40" font-family="Questrial">{title}</text>
+<text x="64" y="164" fill="rgba(255,255,255,0.74)" font-size="17" font-family="Questrial">{subtitle}</text>
+
+<!-- 4 Metric / Spec Tiles -->
+{tiles_svg}
+
+<!-- 2x2 Highlights Panel -->
+<rect x="64" y="304" width="1072" height="224" rx="14" fill="#091726" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
+{highlights_svg}
+
+<!-- Provenance Footer -->
+<line x1="64" y1="548" x2="1136" y2="548" stroke="rgba(255,255,255,0.10)" stroke-width="1"/>
+<text x="64" y="580" fill="#f7931a" font-size="16" font-family="Questrial">{url_footer}</text>
+<text x="1136" y="580" fill="rgba(255,255,255,0.78)" font-size="15" font-family="Questrial" text-anchor="end">{provenance}</text>
+</svg>"##,
+        left_x + left_w / 2,
+        right_x + right_w / 2,
+    )
+}
+
+/// `GET /api/stats/og/page/{file}` where `file` is `<slug>.png` or `<slug>.svg`
+/// for any slug in [`OBSERVATORY_PAGE_OG_SLUGS`].
+pub async fn get_og_page_card(
+    State(state): State<SharedStatsState>,
+    Path(file): Path<String>,
+) -> Result<Response, StatsError> {
+    let Some((slug, fmt)) = split_slug_and_format(&file) else {
+        return Err(StatsError::NotFound("Unknown page OG card format".into()));
+    };
+    if !OBSERVATORY_PAGE_OG_SLUGS.contains(&slug) {
+        return Err(StatsError::NotFound(format!(
+            "Unknown Observatory page OG card: {slug}"
+        )));
+    }
+
+    let cache_key = format!("page:{slug}:{fmt:?}");
+    if let Some(hit) = cache_get(&cache_key) {
+        return Ok(respond_card(hit, fmt));
+    }
+
+    let slug_owned = slug.to_string();
+    let db_pool = state.db.clone();
+    let bytes =
+        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let tip_height = db_pool
+                .get()
+                .ok()
+                .and_then(|conn| db::query_stats(&conn).ok().flatten())
+                .map(|s| s.max_height);
+            let date_utc = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let card = build_page_card_data(&slug_owned, tip_height, date_utc)
+                .ok_or_else(|| format!("Unknown page OG slug: {slug_owned}"))?;
+            let svg = render_page_card_svg(&card);
+            match fmt {
+                CardFormat::Svg => Ok(svg.into_bytes()),
+                CardFormat::Png => rasterize_svg_to_png(&svg),
+            }
+        })
+        .await
+        .map_err(|e| StatsError::Rpc(format!("OG page task failed: {e}")))?
+        .map_err(StatsError::Rpc)?;
+
+    cache_put(cache_key, bytes.clone());
+    Ok(respond_card(bytes, fmt))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_observatory_page_og_card_rasterizes_to_1200x630_png() {
+        for slug in OBSERVATORY_PAGE_OG_SLUGS {
+            let card = build_page_card_data(
+                slug,
+                Some(979_731),
+                "2026-12-22".to_string(),
+            )
+            .unwrap_or_else(|| panic!("missing page OG card for {slug}"));
+            let svg = render_page_card_svg(&card);
+            assert!(
+                !svg.contains('\u{2014}'),
+                "{slug}: emdash found in page OG card SVG"
+            );
+            let png = rasterize_svg_to_png(&svg).unwrap_or_else(|e| {
+                panic!("{slug}: failed to rasterize page OG card: {e}")
+            });
+            assert!(
+                png.len() >= 24 && png.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{slug}: invalid PNG signature"
+            );
+            let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+            let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+            assert_eq!((w, h), (OG_WIDTH, OG_HEIGHT), "{slug}: wrong size");
+        }
+        assert!(build_page_card_data(
+            "nonexistent-page",
+            None,
+            "2026-12-22".to_string()
+        )
+        .is_none());
+    }
 
     #[test]
     fn xml_escape_neutralizes_special_chars_and_control_bytes() {
