@@ -1031,7 +1031,7 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                     var fbh = Math.max(3.0, fb.brickH || fb.height || 6);
                     var fColor = (ftxid === /** @type {PinnedLineage} */ (linObjLod).pinned)
                         ? 'rgba(247, 147, 26, '
-                        : (/** @type {PinnedLineage} */ (linObjLod).descendants && /** @type {PinnedLineage} */ (linObjLod).descendants.has(ftxid) ? 'rgba(52, 179, 122, ' : 'rgba(59, 150, 200, ');
+                        : (/** @type {PinnedLineage} */ (linObjLod).descendants && /** @type {PinnedLineage} */ (linObjLod).descendants.has(ftxid) ? 'rgba(74, 222, 128, ' : 'rgba(56, 217, 245, ');
                     pushColorRect(_poolNotable, fColor, fcx - Math.max(colW, 2.0) * 0.5, baseline - fsy - fbh, Math.max(colW, 2.0), fbh);
                 });
             }
@@ -1080,7 +1080,10 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
         }
 
         if (dimModeLod) {
-            flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
+            var dimAlphaLod = linFamilyLod
+                ? (/** @type {PinnedLineage} */ (linObjLod).focusMode ? 0.06 : 0.08)
+                : 0.10;
+            flushColorPool(ctx, _poolDimmed, (dimAlphaLod * rf).toFixed(2));
             if (nbTrans && !linFamilyLod) {
                 flushNbTransitionPools(ctx, nbTrans, rf, 0.10, 1.00);
             }
@@ -1429,7 +1432,10 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
 
     // 0. Dimmed background bricks when a fee-band, X-Ray, or lineage spotlight is active
     if (spotActive || linFamily) {
-        flushColorPool(ctx, _poolDimmed, (0.10 * rf).toFixed(2));
+        var dimAlphaBatch = linFamily
+            ? (/** @type {PinnedLineage} */ (linObj).focusMode ? 0.06 : 0.08)
+            : 0.10;
+        flushColorPool(ctx, _poolDimmed, (dimAlphaBatch * rf).toFixed(2));
     }
 
     // 0b. Smooth Next-Block spotlight transition pools (evicted / promoted bricks)

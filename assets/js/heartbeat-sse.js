@@ -19,7 +19,8 @@ import {
 } from './heartbeat-placement.js';
 import {
     lookupBlipOnTimeline, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx,
-    hbV2SetPinnedLineage, hbV2FocusBlockHeight, hbV2FocusPendingSlot,
+    hbV2SetPinnedLineage, hbV2FocusLineageChain, hbV2PanToLineageSide,
+    hbV2FocusBlockHeight, hbV2FocusPendingSlot,
     hbV2IsPendingSlotOffscreen, hbV2SetConnectionState
 } from './heartbeat-nav.js';
 import {
@@ -37,6 +38,7 @@ export {
     registerBlipInSeg, restackColumns, buildBlip, updateBlipMetadata,
     rebuildRevealIndex, maybeClearRemovedTxids,
     hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
+    hbV2FocusLineageChain, hbV2PanToLineageSide,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
     hbV2SetConnectionState,
     processLiveBlock, drainHiddenTxsAcrossGap, flushTxBatch

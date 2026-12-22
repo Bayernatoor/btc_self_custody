@@ -8,6 +8,7 @@ import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, 
 import { installNextBlockProjection, normalizeBlockMask, activeSpotlightBlockMask } from './heartbeat-projection.js';
 import {
     hbV2InstallSnapshot, hbV2ApplyEffect, hbV2FocusTx, hbV2StepSpotlight, hbV2SetPinnedTx, hbV2SetPinnedLineage,
+    hbV2FocusLineageChain, hbV2PanToLineageSide,
     hbV2FocusBlockHeight, hbV2FocusPendingSlot, hbV2IsPendingSlotOffscreen,
     hbV2SetConnectionState, withLiveTimeline, compressSealedFlatline, shiftSegmentBlips, shiftSegmentAnchors,
     drainHiddenTxsAcrossGap, ensureSegMaps, restackColumns, reservePendingBlockSlot,
@@ -2803,6 +2804,12 @@ window.hbV2SetPinnedTx = function(txidOrNull) {
 };
 window.hbV2SetPinnedLineage = function(jsonOrNull) {
     return hbV2SetPinnedLineage(jsonOrNull);
+};
+window.hbV2FocusLineageChain = function() {
+    return hbV2FocusLineageChain();
+};
+window.hbV2PanToLineageSide = function(side) {
+    return hbV2PanToLineageSide(side);
 };
 window.hbV2SetSpotlightFilter = function(bandMask, xrayMask, blockMaskOrBool) {
     var _hb = getState();

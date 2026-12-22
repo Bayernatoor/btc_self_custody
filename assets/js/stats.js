@@ -4592,14 +4592,24 @@
         tip.id = 'btc-tooltip';
         document.body.appendChild(tip);
 
-        var isMobile = ('ontouchstart' in window)
-            || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
         var activeEl = null;
         var lastTouchTs = 0;
+        var lastShowTs = 0;
+        var lastShowScrollY = 0;
         var touchStartX = 0;
         var touchStartY = 0;
         var touchMoved = false;
         var touchDownEl = null;
+        var longPressTimer = null;
+        var longPressTriggered = false;
+        var suppressClickUntil = 0;
+
+        function clearLongPress() {
+            if (longPressTimer) {
+                clearTimeout(longPressTimer);
+                longPressTimer = null;
+            }
+        }
 
         function isInteractiveEl(el) {
             if (!el) return false;
@@ -4650,6 +4660,8 @@
             tip.dataset.rawTip = text;
             tip.classList.add('visible');
             activeEl = el;
+            lastShowTs = Date.now();
+            lastShowScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
             position(el);
         }
 
@@ -4708,9 +4720,10 @@
         }
 
         // Event delegation on document
-        // Guard: e.target may be a text node or SVG that lacks .closest()
+        // Guard: e.target may be a Text node (common on iOS Safari) or SVG
         function findTip(e) {
             var t = e.target;
+            if (t && t.nodeType === 3) t = t.parentElement;
             if (!t || !t.closest) return null;
             return t.closest('[data-tip]:not([data-tip=""])');
         }
@@ -4723,6 +4736,7 @@
         }, true);
 
         document.addEventListener('mouseleave', function(e) {
+            if (isRecentTouch(e)) return;
             var el = findTip(e);
             if (el && el === activeEl) hide();
         }, true);
@@ -4731,7 +4745,9 @@
             if (e && e.pointerType === 'touch') return;
             if (!activeEl) return;
             if (!activeEl.isConnected) { hide(); return; }
-            if (e.target && e.target.closest && !e.target.closest('[data-tip]:not([data-tip=""])')) {
+            var t = e.target;
+            if (t && t.nodeType === 3) t = t.parentElement;
+            if (t && t.closest && !t.closest('[data-tip]:not([data-tip=""])')) {
                 hide();
             }
         }, { passive: true });
@@ -4745,6 +4761,7 @@
         }, true);
 
         document.addEventListener('focusout', function(e) {
+            if (isRecentTouch(e)) return;
             var el = findTip(e);
             if (el && el === activeEl) hide();
         }, true);
@@ -4753,72 +4770,108 @@
             if (e && e.key === 'Escape' && activeEl) hide();
         }, true);
 
-        // Mobile touch handling: never pop tooltips on touchstart (which misfires
-        // when swiping/scrolling) and never pop tooltips on interactive buttons/links
-        // (X-Ray, Next Block, Fee Bands, Copy, etc.); only toggle informational
-        // read-only badges on a deliberate stationary tap (<10px movement).
-        if (isMobile) {
-            document.addEventListener('touchstart', function(e) {
-                lastTouchTs = Date.now();
-                if (e.touches && e.touches.length === 1) {
-                    touchStartX = e.touches[0].clientX;
-                    touchStartY = e.touches[0].clientY;
-                    touchMoved = false;
-                    touchDownEl = findTip(e);
-                } else {
-                    touchMoved = true;
-                    touchDownEl = null;
+        // Touch handling (always attached with capture: true so DevTools responsive
+        // mode, hybrid devices, and child stopPropagation never break mobile tooltips):
+        // - Stationary tap (<14px drift) on read-only badges / (i) icons toggles tooltip.
+        // - Quick tap on interactive buttons/links executes the button with no toast.
+        // - Deliberate long-press (~420ms hold) on interactive buttons/links (unless
+        //   marked `data-tip-no-longpress`, e.g. hold-to-zoom buttons) shows their
+        //   tooltip and suppresses the synthetic click + contextmenu on release.
+        document.addEventListener('touchstart', function(e) {
+            lastTouchTs = Date.now();
+            clearLongPress();
+            longPressTriggered = false;
+            if (e.touches && e.touches.length === 1) {
+                touchStartX = e.touches[0].clientX;
+                touchStartY = e.touches[0].clientY;
+                touchMoved = false;
+                touchDownEl = findTip(e);
+                if (touchDownEl && isInteractiveEl(touchDownEl)
+                    && !touchDownEl.hasAttribute('data-tip-no-longpress')) {
+                    var lpEl = touchDownEl;
+                    longPressTimer = setTimeout(function() {
+                        longPressTimer = null;
+                        if (touchMoved || touchDownEl !== lpEl) return;
+                        longPressTriggered = true;
+                        suppressClickUntil = Date.now() + 700;
+                        show(lpEl);
+                    }, 420);
                 }
-                if (activeEl && touchDownEl !== activeEl) {
-                    hide();
-                }
-            }, { passive: true });
+            } else {
+                touchMoved = true;
+                touchDownEl = null;
+            }
+            if (activeEl && touchDownEl !== activeEl) {
+                hide();
+            }
+        }, { passive: true, capture: true });
 
-            document.addEventListener('touchmove', function(e) {
-                lastTouchTs = Date.now();
-                if (e.touches && e.touches.length === 1) {
-                    if (Math.abs(e.touches[0].clientX - touchStartX) > 10
-                        || Math.abs(e.touches[0].clientY - touchStartY) > 10) {
-                        touchMoved = true;
-                        touchDownEl = null;
-                        if (activeEl) hide();
-                    }
-                } else {
+        document.addEventListener('touchmove', function(e) {
+            lastTouchTs = Date.now();
+            if (e.touches && e.touches.length === 1) {
+                if (Math.abs(e.touches[0].clientX - touchStartX) > 14
+                    || Math.abs(e.touches[0].clientY - touchStartY) > 14) {
+                    clearLongPress();
                     touchMoved = true;
                     touchDownEl = null;
                     if (activeEl) hide();
                 }
-            }, { passive: true });
-
-            document.addEventListener('touchend', function(e) {
-                lastTouchTs = Date.now();
-                var el = touchDownEl;
-                var moved = touchMoved;
-                touchDownEl = null;
-                touchMoved = false;
-                if (moved || !el || !e.changedTouches || e.changedTouches.length !== 1) return;
-                var dx = Math.abs(e.changedTouches[0].clientX - touchStartX);
-                var dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
-                if (dx > 10 || dy > 10) return;
-                if (isInteractiveEl(el)) {
-                    hide();
-                    return;
-                }
-                if (activeEl === el) { hide(); return; }
-                show(el);
-            }, { passive: true });
-
-            document.addEventListener('touchcancel', function() {
-                lastTouchTs = Date.now();
-                touchDownEl = null;
+            } else {
+                clearLongPress();
                 touchMoved = true;
+                touchDownEl = null;
                 if (activeEl) hide();
-            }, { passive: true });
-        }
+            }
+        }, { passive: true, capture: true });
 
-        // After any click, hide if triggered by touch on an interactive control,
-        // hide if the hovered element was removed, or refresh its text on desktop.
+        document.addEventListener('touchend', function(e) {
+            lastTouchTs = Date.now();
+            clearLongPress();
+            var el = touchDownEl;
+            var moved = touchMoved;
+            var wasLongPress = longPressTriggered;
+            touchDownEl = null;
+            touchMoved = false;
+            longPressTriggered = false;
+            if (wasLongPress) return;
+            if (moved || !el || !e.changedTouches || e.changedTouches.length !== 1) return;
+            var dx = Math.abs(e.changedTouches[0].clientX - touchStartX);
+            var dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
+            if (dx > 14 || dy > 14) return;
+            if (isInteractiveEl(el)) {
+                hide();
+                return;
+            }
+            if (activeEl === el) { hide(); return; }
+            show(el);
+        }, { passive: true, capture: true });
+
+        document.addEventListener('touchcancel', function() {
+            lastTouchTs = Date.now();
+            clearLongPress();
+            touchDownEl = null;
+            touchMoved = true;
+            longPressTriggered = false;
+            if (activeEl) hide();
+        }, { passive: true, capture: true });
+
+        // Suppress mobile native contextmenu right after a long-press tooltip preview
+        document.addEventListener('contextmenu', function(e) {
+            if (longPressTriggered || (suppressClickUntil > 0 && Date.now() < suppressClickUntil)) {
+                e.preventDefault();
+            }
+        }, true);
+
+        // After any click: block synthetic click following a mobile long-press
+        // tooltip preview, hide if triggered by touch on an interactive control,
+        // hide if the hovered element was removed, or refresh text on desktop.
         document.addEventListener('click', function(e) {
+            if (suppressClickUntil > 0 && Date.now() < suppressClickUntil) {
+                suppressClickUntil = 0;
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
             if (!activeEl) return;
             if (isRecentTouch(e) && isInteractiveEl(activeEl)) {
                 hide();
@@ -4837,10 +4890,15 @@
             }, 0);
         }, true);
 
-        // Reposition or hide on any scroll (capture: true catches inner scrollable panels)
+        // Reposition or hide on any scroll (capture: true catches inner scrollable panels).
+        // Ignore tiny <180ms rubber-band micro-scrolls right after opening a tap tooltip.
         document.addEventListener('scroll', function() {
             if (!activeEl) return;
             if (window.innerWidth <= 640 || (lastTouchTs > 0 && (Date.now() - lastTouchTs) < 1000)) {
+                var curScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
+                if ((Date.now() - lastShowTs) < 180 && Math.abs(curScrollY - lastShowScrollY) < 8) {
+                    return;
+                }
                 hide();
                 return;
             }

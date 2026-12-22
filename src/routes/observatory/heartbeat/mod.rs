@@ -127,6 +127,7 @@ pub fn HeartbeatPage() -> impl IntoView {
     let (coverage_note, set_coverage_note) = signal(Option::<String>::None);
     let (pinned_tx, set_pinned_tx) = signal(Option::<PinnedTxView>::None);
     let (lineage_direct_only, set_lineage_direct_only) = signal(false);
+    let (lineage_focus, set_lineage_focus) = signal(false);
     let pkg_modal =
         expect_context::<super::package_inspector::ObservatoryPackageModal>();
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
@@ -223,14 +224,34 @@ pub fn HeartbeatPage() -> impl IntoView {
         }
     });
     // Sync pinned transaction's unconfirmed parent/child lineage onto the canvas
-    // spotlight overlay (clears automatically when unpinned or confirmed).
+    // spotlight overlay (clears automatically when unpinned or confirmed, while
+    // keeping Focus Chain intact across sibling-hop clicks during deep fetch).
+    let last_lineage_family: StoredValue<std::collections::HashSet<String>> =
+        StoredValue::new(std::collections::HashSet::new());
     Effect::new(move |_| {
         let direct_only = lineage_direct_only.get();
+        let focus_mode = lineage_focus.get();
         match pinned_tx.get() {
             Some(ref p) if matches!(p.status, PinnedTxStatus::Unconfirmed) => {
+                let in_prev_family =
+                    last_lineage_family.with_value(|f| f.contains(&p.txid));
                 if let Some(lin) =
                     p.deep.as_ref().and_then(|d| d.lineage.as_ref())
                 {
+                    let effective_focus = if focus_mode && !in_prev_family {
+                        set_lineage_focus.set(false);
+                        false
+                    } else {
+                        focus_mode
+                    };
+                    last_lineage_family.update_value(|f| {
+                        f.clear();
+                        f.insert(p.txid.clone());
+                        f.extend(lin.parents.iter().cloned());
+                        f.extend(lin.children.iter().cloned());
+                        f.extend(lin.ancestors.iter().cloned());
+                        f.extend(lin.descendants.iter().cloned());
+                    });
                     let payload = serde_json::json!({
                         "pinned": p.txid,
                         "parents": lin.parents,
@@ -239,17 +260,32 @@ pub fn HeartbeatPage() -> impl IntoView {
                         "descendants": lin.descendants,
                         "edges": lin.edges,
                         "directOnly": direct_only,
+                        "focusMode": effective_focus,
                     });
                     if let Ok(s) = serde_json::to_string(&payload) {
                         hb_v2_set_pinned_lineage(Some(&s));
                     } else {
                         hb_v2_set_pinned_lineage(None);
                     }
+                } else if p.deep_loading && in_prev_family {
+                    // Walking a sibling hop inside the same package: keep the
+                    // re-rooted canvas constellation visible until fresh deep
+                    // details arrive so Focus Chain never flickers out.
                 } else {
+                    if focus_mode {
+                        set_lineage_focus.set(false);
+                    }
+                    last_lineage_family.update_value(|f| f.clear());
                     hb_v2_set_pinned_lineage(None);
                 }
             }
-            _ => hb_v2_set_pinned_lineage(None),
+            _ => {
+                if focus_mode {
+                    set_lineage_focus.set(false);
+                }
+                last_lineage_family.update_value(|f| f.clear());
+                hb_v2_set_pinned_lineage(None);
+            }
         }
     });
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
@@ -1230,6 +1266,8 @@ pub fn HeartbeatPage() -> impl IntoView {
         pinned_queue,
         lineage_direct_only,
         set_lineage_direct_only,
+        lineage_focus,
+        set_lineage_focus,
         pkg_modal,
         expecting_lineage_txid,
         set_expecting_lineage_txid,
@@ -1387,7 +1425,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             <button
                                 id="heartbeat-fullscreen-btn-mobile"
                                 class="text-white/40 hover:text-safe-text transition-colors cursor-pointer hidden"
-                                title="Toggle fullscreen"
+                                data-tip="Toggle fullscreen"
                                 on:click=move |_| {
                                     #[cfg(feature = "hydrate")]
                                     {
@@ -1447,7 +1485,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 <button
                                     type="button"
                                     aria-label="Clear search"
-                                    title="Clear search"
+                                    data-tip="Clear search"
                                     class="absolute right-1.5 text-white/45 hover:text-white/85 text-xs px-1 cursor-pointer transition-colors"
                                     on:click=move |_| {
                                         set_search_query.set(String::new());
@@ -1461,7 +1499,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         <button
                             type="button"
                             aria-label="Search"
-                            title="Search transaction or block"
+                            data-tip="Search by txid, #block height, or block hash"
                             class="inline-flex items-center justify-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/30 text-xs font-semibold text-safe-text transition-colors cursor-pointer shrink-0"
                             on:click=move |_| {
                                 #[cfg(feature = "hydrate")]
@@ -1484,7 +1522,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                             type="button"
                             id="heartbeat-landmarks-more-btn"
                             aria-haspopup="dialog"
-                            title="Browse curated historic Landmark Blocks"
+                            data-tip="Browse curated historic Landmark Blocks (halvings, SegWit, Taproot, pizza, and more)"
                             class="inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg bg-[#f7931a]/12 hover:bg-[#f7931a]/22 border border-[#f7931a]/40 hover:border-[#f7931a]/70 text-[11px] sm:text-xs font-semibold text-[#f7931a] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                             on:click=move |_| {
                                 set_landmark_cat.set(None);
@@ -1545,7 +1583,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                         <button
                             id="heartbeat-fullscreen-btn"
                             class="text-white/40 hover:text-safe-text transition-colors cursor-pointer hidden"
-                            title="Toggle fullscreen"
+                            data-tip="Toggle fullscreen"
                             on:click=move |_| {
                                 #[cfg(feature = "hydrate")]
                                 {
@@ -1597,11 +1635,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                 // status/search/control/info bars: on both mobile and desktop the card
                 // is now viewport-height, so flex-1 absorbs the remainder. (Also
                 // how it fills during fullscreen when JS sets the card to 100vh.)
-                <div id="heartbeat-canvas-wrap" class="relative flex-1 min-h-0 sm:min-h-[250px]">
+                <div id="heartbeat-canvas-wrap" class="relative flex-1 min-h-0 sm:min-h-[250px] touch-pan-y">
                     <canvas
                         id="heartbeat-canvas"
                         node_ref=canvas_ref
-                        class="block absolute inset-0 w-full h-full"
+                        class="block absolute inset-0 w-full h-full touch-pan-y"
                     ></canvas>
 
                     // Pending-Block Cue Banner (shown only after 2s grace period in live mode)
@@ -1902,11 +1940,12 @@ pub fn HeartbeatPage() -> impl IntoView {
                             // click readout for logarithmic slider + presets popover)
                             <div id="heartbeat-zoom-cluster" class="relative flex items-center gap-0.5 rounded-lg bg-[#081726]/80 border border-white/12 p-0.5">
                                 <button id="heartbeat-btn-zoom-out" type="button" aria-label="Zoom out (hold to glide)"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white active:bg-white/20 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
+                                    data-tip="Zoom out (- · hold to glide)"
+                                    data-tip-no-longpress=""
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white active:bg-white/20 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.3">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom out (- \u{b7} hold)"</span>
                                 </button>
                                 <button
                                     id="heartbeat-zoom-label"
@@ -1914,17 +1953,18 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     aria-haspopup="true"
                                     aria-expanded="false"
                                     aria-controls="heartbeat-zoom-popover"
-                                    title="Click for zoom slider and presets"
+                                    data-tip="Open zoom slider and quick presets"
                                     class="hidden sm:inline-flex items-center justify-center h-6 sm:h-7 px-1.5 min-w-[2.75rem] rounded text-xs font-semibold text-white/95 hover:text-white hover:bg-white/12 font-mono tabular-nums text-center select-none cursor-pointer transition-colors"
                                 >
                                     "1.6x"
                                 </button>
                                 <button id="heartbeat-btn-zoom-in" type="button" aria-label="Zoom in (hold to glide)"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white active:bg-white/20 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
+                                    data-tip="Zoom in (+ · hold to glide)"
+                                    data-tip-no-longpress=""
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white active:bg-white/20 transition-all cursor-pointer flex items-center justify-center select-none touch-none">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.3">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Zoom in (+ \u{b7} hold)"</span>
                                 </button>
 
                                 // Compact floating zoom popover (logarithmic slider + 4 one-click presets)
@@ -1971,51 +2011,47 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                             // Playback & block step cluster
                             <div class="flex items-center gap-0.5 rounded-lg bg-[#081726]/80 border border-white/12 p-0.5">
-                                <button aria-label="Previous block" onclick="handleControlClick('prev')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                <button aria-label="Previous block" data-tip="Jump to previous block (←)" onclick="handleControlClick('prev')"
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Previous block (\u{2190})"</span>
                                 </button>
-                                <button id="heartbeat-btn-pause" aria-label="Pause or play" aria-pressed="false" onclick="handleControlClick('pause')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded bg-[#f7931a]/20 border border-[#f7931a]/50 text-[#f7931a] hover:bg-[#f7931a]/30 transition-all cursor-pointer flex items-center justify-center">
+                                <button id="heartbeat-btn-pause" aria-label="Pause or play" aria-pressed="false" data-tip="Pause or resume timeline (Space)" onclick="handleControlClick('pause')"
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded bg-[#f7931a]/20 border border-[#f7931a]/50 text-[#f7931a] hover:bg-[#f7931a]/30 transition-all cursor-pointer flex items-center justify-center">
                                     <svg id="heartbeat-pause-svg" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M7 5h3.5v14H7V5zm6.5 0H17v14h-3.5V5z"/>
                                     </svg>
                                     <svg id="heartbeat-play-svg" class="w-3.5 h-3.5 hidden" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M8 5.14v13.72L19 12 8 5.14z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Pause / play (Space)"</span>
                                 </button>
-                                <button aria-label="Next block" onclick="handleControlClick('next')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                <button aria-label="Next block" data-tip="Jump to next block (→)" onclick="handleControlClick('next')"
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Next block (\u{2192})"</span>
                                 </button>
                             </div>
 
                             // Primary LIVE pill + Fit
                             <div class="flex items-center gap-1">
-                                <button id="heartbeat-btn-live" aria-label="Follow the live head" onclick="handleControlClick('live')"
-                                    class="group relative flex items-center gap-1 h-7 px-2.5 shrink-0 rounded-lg border text-[11px] font-bold tracking-wider cursor-pointer transition-all"
+                                <button id="heartbeat-btn-live" aria-label="Follow the live head" data-tip="Follow the live mempool head (L)" onclick="handleControlClick('live')"
+                                    class="relative flex items-center gap-1 h-7 px-2.5 shrink-0 rounded-lg border text-[11px] font-bold tracking-wider cursor-pointer transition-all"
                                     style="color:#9fd0b6;background:rgba(140,196,166,0.16);border-color:rgba(140,196,166,0.45)">
                                     <span id="heartbeat-live-dot" class="w-1.5 h-1.5 rounded-full" style="background:#6eaa8b"></span>
                                     "LIVE"
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] font-normal tracking-normal text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Follow live head (L)"</span>
                                 </button>
-                                <button aria-label="Fit whole mempool" onclick="handleControlClick('fit')"
-                                    class="group relative w-7 h-7 shrink-0 rounded-lg bg-[#081726]/80 border border-white/15 text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                <button aria-label="Fit whole mempool" data-tip="Fit the whole mempool window in view (F)" onclick="handleControlClick('fit')"
+                                    class="relative w-7 h-7 shrink-0 rounded-lg bg-[#081726]/80 border border-white/15 text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Fit view (F)"</span>
                                 </button>
                                 <button
                                     type="button"
                                     aria-label="Toggle X-Ray and Fee Band spotlight"
+                                    data-tip="Open X-Ray, Projected Blocks, and Fee Band spotlight"
                                     aria-expanded=move || if spotlight_drawer_open.get() { "true" } else { "false" }
                                     aria-controls="heartbeat-spotlight-hud"
                                     class=move || {
@@ -2047,9 +2083,9 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     id="heartbeat-btn-sound"
                                     aria-label="Sound on a new block"
                                     aria-pressed="true"
-                                    title="Block sound on (M)"
+                                    data-tip="Block sound on (M)"
                                     onclick="handleControlClick('sound')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center"
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center"
                                     style="color:#9fd0b6;background:rgba(140,196,166,0.16)"
                                 >
                                     <svg id="heartbeat-sound-off-svg" class="w-3.5 h-3.5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
@@ -2058,7 +2094,6 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     <svg id="heartbeat-sound-on-svg" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Block sound (M)"</span>
                                 </button>
                                 <button
                                     id="heartbeat-btn-sound-notable"
@@ -2066,21 +2101,20 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     aria-pressed="false"
                                     data-tip="Switch to sound only on notable txs"
                                     onclick="handleControlClick('sound_notable')"
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center"
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center"
                                 >
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.4 5.2L20 9l-4.1 3.8 1.1 5.7L12 15.8 7 18.5l1.1-5.7L4 9l5.6-.8L12 3z"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Notable-only sound"</span>
                                 </button>
                                 <button aria-label="How to read this and keyboard shortcuts"
+                                    data-tip="How to read Block Heartbeat & keyboard shortcuts"
                                     on:click=move |_| set_show_hint.set(true)
-                                    class="group relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
+                                    class="relative w-6 h-6 sm:w-7 sm:h-7 shrink-0 rounded text-white/90 hover:bg-white/12 hover:text-white transition-all cursor-pointer flex items-center justify-center">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
                                         <circle cx="12" cy="12" r="9"/>
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"/>
                                     </svg>
-                                    <span class="hidden sm:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded-md bg-[#071320] border border-white/15 text-[10px] text-white/90 whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity duration-75 z-20">"Guide & shortcuts"</span>
                                 </button>
                             </div>
                         </div>

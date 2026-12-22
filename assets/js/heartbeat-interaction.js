@@ -3,6 +3,8 @@ import { getState, HEAD_POSITION_FRAC, FLATLINE_PX_PER_SEC } from './heartbeat-s
 import { canvasToVirtual, virtualToCanvas, blockAtCanvasXY, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
 import { brickHeightScale, snapZoomToPhysicalPitch, crispPixelPitchForZoom } from './heartbeat-timeline.js';
 import { isSoundEnabled, getSoundMode, toggleSound, toggleNotableOnly, unlockAudioOnGesture } from './heartbeat-audio.js';
+import { lineageNodeAtCanvasXY, lineageOffscreenPillAtCanvasXY } from './heartbeat-lineage-render.js';
+import { hbV2PanToLineageSide } from './heartbeat-nav.js';
 
 // Clamp vertical pan (viewOffsetY shifts the baseline DOWN when positive).
 // Allows freely panning up/down so that even at 30x+ zoom (where brick stacks
@@ -487,11 +489,20 @@ function handleCanvasTap(mx, my) {
     var vx = canvasToVirtual(mx);
     var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
 
+    // Clickable off-screen lineage edge indicator (`← N older hops` / `N newer hops →`)
+    var tappedEdgePill = lineageOffscreenPillAtCanvasXY(_hb, mx, my);
+    if (tappedEdgePill) {
+        hbV2PanToLineageSide(tappedEdgePill.side);
+        return;
+    }
+
+    // Elevated Focus Chain node or zoomed-out lineage beacon hit-test (works at any zoom)
+    var tappedLinNode = lineageNodeAtCanvasXY(_hb, mx, my, 6);
+    var blip = tappedLinNode ? tappedLinNode.blip : null;
     // Brick (blip) hit-test: strictly 2D against actual rendered brick bounds
     // (with a small finger-tap tolerance) so tapping empty sky above a stack
     // never picks a random brick from that column.
-    var blip = null;
-    if (my < baseline + 4 && _hb.zoom >= 0.8) {
+    if (!blip && my < baseline + 4 && _hb.zoom >= 0.8) {
         blip = blipAtCanvasXY(mx, my, baseline, 0);
         if (!blip) blip = blipAtCanvasXY(mx, my, baseline, 5);
     }
@@ -594,10 +605,14 @@ export function setupInputHandlers(canvas) {
         }
     }, { passive: false });
 
-    // Safari macOS native trackpad pinch (1:1 scale, prevents browser page zoom).
+    // Safari macOS trackpad pinch (1:1 scale) + iOS Safari browser page-zoom block.
+    // On iOS Safari, 2-finger touch pinch fires BOTH `touch*` and `gesture*`; always
+    // preventDefault() so Safari never zooms the whole page, while letting the 2D
+    // touch pinch handler own zoom/pan when `_hb._pinching` is active.
     listen(canvas, 'gesturestart', function(e) {
         if (!_hb) return;
-        e.preventDefault();
+        if (e.cancelable !== false) e.preventDefault();
+        if (_hb._pinching) return;
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
         if (_hb._intro) _hb._intro = null;
         stopZoomAnim();
@@ -611,8 +626,9 @@ export function setupInputHandlers(canvas) {
     }, { passive: false });
 
     listen(canvas, 'gesturechange', function(e) {
-        if (!_hb || !_hb._gestureActive) return;
-        e.preventDefault();
+        if (!_hb) return;
+        if (e.cancelable !== false) e.preventDefault();
+        if (_hb._pinching || !_hb._gestureActive) return;
         var scale = typeof e.scale === 'number' && e.scale > 0 ? e.scale : 1;
         var nextZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, /** @type {number} */ (_hb._gestureStartZoom) * scale));
         _hb.zoom = nextZoom;
@@ -628,11 +644,30 @@ export function setupInputHandlers(canvas) {
 
     listen(canvas, 'gestureend', function(e) {
         if (!_hb) return;
-        if (_hb._gestureActive) {
-            e.preventDefault();
-            _hb._gestureActive = false;
-        }
+        if (e.cancelable !== false) e.preventDefault();
+        _hb._gestureActive = false;
     }, { passive: false });
+
+    // Multi-touch page-zoom shield on `#heartbeat-canvas-wrap`: if one finger starts
+    // on the canvas and the second finger clips an overlay edge inside the wrap
+    // (such as the Pinned TX panel or legend), block browser page pinch-zoom.
+    var canvasWrap = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+        ? document.getElementById('heartbeat-canvas-wrap')
+        : null;
+    if (canvasWrap && canvasWrap !== canvas) {
+        listen(canvasWrap, 'touchstart', function(e) {
+            if (e.touches && e.touches.length >= 2 && e.cancelable) e.preventDefault();
+        }, { passive: false });
+        listen(canvasWrap, 'touchmove', function(e) {
+            if (e.touches && e.touches.length >= 2 && e.cancelable) e.preventDefault();
+        }, { passive: false });
+        listen(canvasWrap, 'gesturestart', function(e) {
+            if (e.cancelable !== false) e.preventDefault();
+        }, { passive: false });
+        listen(canvasWrap, 'gesturechange', function(e) {
+            if (e.cancelable !== false) e.preventDefault();
+        }, { passive: false });
+    }
 
     // Double-click empty canvas space to zoom in 2.5x toward cursor (Alt/Shift zooms out).
     listen(canvas, 'dblclick', function(e) {
@@ -648,6 +683,8 @@ export function setupInputHandlers(canvas) {
             }
         }
         var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
+        if (lineageOffscreenPillAtCanvasXY(_hb, mx, my)) return;
+        if (lineageNodeAtCanvasXY(_hb, mx, my, 3)) return;
         if (my < baseline + 4 && _hb.zoom >= 0.8 && blipAtCanvasXY(mx, my, baseline, 2)) return;
         if (blockAtCanvasXY(canvasToVirtual(mx), my, baseline, 8)) return;
 
@@ -738,13 +775,16 @@ export function setupInputHandlers(canvas) {
                 var vx = canvasToVirtual(mx);
                 var baseline = (_hb.height < 350 ? _hb.height * 0.78 : _hb.height * 0.55) + (_hb.viewOffsetY || 0);
                 _hb._focusedBlock = null;
-                _hb.hoveredBlock = blockAtCanvasXY(vx, my, baseline, 10);
-                _hb.hoveredPendingBlock = (!_hb.hoveredBlock && Math.abs(my - baseline) <= 24)
+                var overEdgePill = lineageOffscreenPillAtCanvasXY(_hb, mx, my);
+                var overLinNode = overEdgePill ? null : lineageNodeAtCanvasXY(_hb, mx, my, 3);
+                _hb._hoverLineageNode = overLinNode || null;
+                _hb.hoveredBlock = (overEdgePill || overLinNode) ? null : blockAtCanvasXY(vx, my, baseline, 10);
+                _hb.hoveredPendingBlock = (!overEdgePill && !overLinNode && !_hb.hoveredBlock && Math.abs(my - baseline) <= 24)
                     ? pendingBlockAtVirtualX(vx) : null;
-                _hb.hoveredBlip = null;
+                _hb.hoveredBlip = overLinNode ? overLinNode.blip : null;
                 _hb.hoveredFlatline = null;
 
-                if (!_hb.hoveredBlock && !_hb.hoveredPendingBlock) {
+                if (!overEdgePill && !_hb.hoveredBlip && !_hb.hoveredBlock && !_hb.hoveredPendingBlock) {
                     // Strict 2D brick hit test across all interactive zoom levels
                     // (>= 0.8x): exact box first, with a 2px tolerance below 4x so
                     // slender bricks stay easy to hover while empty sky above a
@@ -761,8 +801,9 @@ export function setupInputHandlers(canvas) {
                         _hb.hoveredFlatline = flatlineAtVirtualX(vx);
                     }
                 }
-                _hb.hoverCanvasX = mx;
-                canvas.style.cursor = _hb.hoveredBlock ? 'pointer'
+                _hb.hoverCanvasX = overLinNode ? overLinNode.cx : mx;
+                canvas.style.cursor = overEdgePill ? 'pointer'
+                    : _hb.hoveredBlock ? 'pointer'
                     : _hb.hoveredPendingBlock ? 'help'
                     : _hb.hoveredBlip ? 'pointer'
                     : _hb.hoveredFlatline ? 'crosshair' : 'default';
@@ -775,6 +816,7 @@ export function setupInputHandlers(canvas) {
                 }
                 _hb.hoveredPendingBlock = null;
                 _hb.hoveredBlip = null;
+                _hb._hoverLineageNode = null;
                 _hb.hoveredFlatline = null;
             }
         }
@@ -808,6 +850,21 @@ export function setupInputHandlers(canvas) {
         var dragDist = Math.abs(e.clientX - (_hb.dragStartX != null ? _hb.dragStartX : e.clientX))
             + Math.abs(e.clientY - (_hb.dragStartY != null ? _hb.dragStartY : e.clientY));
         if (dragDist > 6) return;
+        var clickRect = canvas.getBoundingClientRect();
+        var clickMx = e.clientX - clickRect.left;
+        var clickMy = e.clientY - clickRect.top;
+        // Clickable off-screen lineage edge indicator (`← N older hops` / `N newer hops →`)
+        var clickedEdgePill = lineageOffscreenPillAtCanvasXY(_hb, clickMx, clickMy);
+        if (clickedEdgePill) {
+            hbV2PanToLineageSide(clickedEdgePill.side);
+            return;
+        }
+        // Elevated Focus Chain tile or zoomed-out lineage beacon takes priority over background bricks
+        var clickedLinNode = lineageNodeAtCanvasXY(_hb, clickMx, clickMy, 3);
+        if (clickedLinNode && clickedLinNode.blip && clickedLinNode.blip.txid) {
+            selectBrick(_hb, clickedLinNode.blip);
+            return;
+        }
         // Click on a brick -> pin it and notify live PinnedTxPanel (or fallback detail modal)
         if (_hb.hoveredBlip && _hb.hoveredBlip.txid) {
             selectBrick(_hb, _hb.hoveredBlip);
@@ -921,7 +978,27 @@ export function setupInputHandlers(canvas) {
         }
     });
 
-    // Touch support: 1 finger = pan with momentum, 2 fingers = pinch-to-zoom
+    // Touch support: 1 finger = pan with momentum (vertical falls through to page scroll),
+    // 2 fingers = canvas pinch-to-zoom (`passive: false` + `touch-pan-y` blocks browser page zoom).
+    function beginPinchGesture(t1, t2) {
+        _hb._pinching = true;
+        _hb._gestureWasPinch = true; // don't fire a tap when fingers lift
+        _hb.isDragging = false;
+        _hb._touchLocked = 'pinch';
+        _hb._touchMaxTravel = 999;
+        _hb.hoveredBlock = null;
+        _hb.hoveredPendingBlock = null;
+        _hb.hoveredBlip = null;
+        _hb._hoverLineageNode = null;
+        _hb.hoveredFlatline = null;
+        _hb._pinchStartDist = touchDistance(t1, t2);
+        _hb._pinchStartZoom = _hb.zoom;
+        var rect = canvas.getBoundingClientRect();
+        _hb._pinchMid = touchMidpoint(t1, t2, rect);
+        _hb._pinchVx = canvasToVirtual(_hb._pinchMid.x);
+        _hb._pinchLastMidY = _hb._pinchMid.y;
+    }
+
     listen(canvas, 'touchstart', function(e) {
         if (!_hb) return;
         _hb._isTouch = true; // enables tap-to-select tooltips + "tap again" hints
@@ -935,23 +1012,10 @@ export function setupInputHandlers(canvas) {
         stopZoomHold();
         stopMomentum();
 
-        if (e.touches.length === 2) {
-            // Pinch start
-            _hb._pinching = true;
-            _hb._gestureWasPinch = true; // don't fire a tap when fingers lift
-            _hb.isDragging = false;
-            _hb._touchLocked = 'pinch';
-            _hb._touchMaxTravel = 999;
-            _hb.hoveredBlock = null;
-            _hb.hoveredPendingBlock = null;
-            _hb.hoveredBlip = null;
-            _hb.hoveredFlatline = null;
-            _hb._pinchStartDist = touchDistance(e.touches[0], e.touches[1]);
-            _hb._pinchStartZoom = _hb.zoom;
-            var rect = canvas.getBoundingClientRect();
-            _hb._pinchMid = touchMidpoint(e.touches[0], e.touches[1], rect);
-            _hb._pinchVx = canvasToVirtual(_hb._pinchMid.x);
-            _hb._pinchLastMidY = _hb._pinchMid.y; // track finger travel for vertical pan
+        if (e.touches.length >= 2) {
+            // Prevent browser page pinch-zoom IMMEDIATELY when the 2nd finger lands
+            if (e.cancelable) e.preventDefault();
+            beginPinchGesture(e.touches[0], e.touches[1]);
         } else if (e.touches.length === 1) {
             // Pan start: don't commit to horizontal drag yet
             _hb._pinching = false;
@@ -969,13 +1033,17 @@ export function setupInputHandlers(canvas) {
             _hb._lastDragTime = Date.now();
             _hb._dragVelocity = 0;
         }
-    }, { passive: true });
+    }, { passive: false });
 
     listen(canvas, 'touchmove', function(e) {
         if (!_hb) return;
 
-        if (_hb._pinching && e.touches.length === 2) {
-            e.preventDefault();
+        if (e.touches.length >= 2) {
+            if (e.cancelable) e.preventDefault();
+            if (!_hb._pinching) {
+                beginPinchGesture(e.touches[0], e.touches[1]);
+                return;
+            }
             // Two-finger gesture = pinch-zoom AND 2D pan in one motion (maps-style).
             var rect = canvas.getBoundingClientRect();
             var dist = touchDistance(e.touches[0], e.touches[1]);
@@ -1001,13 +1069,14 @@ export function setupInputHandlers(canvas) {
             var tdy = Math.abs(e.touches[0].clientY - /** @type {number} */ (_hb._touchStartY));
             var travel = Math.max(tdx, tdy);
             if (travel > (_hb._touchMaxTravel || 0)) _hb._touchMaxTravel = travel;
-            // Decide direction on first significant move (>= 10px Manhattan or >= 8px single-axis)
+            // Decide direction on first significant move (>= 12px Manhattan or >= 10px single-axis)
             if (!_hb._touchLocked) {
-                if (travel < 8 && (tdx + tdy) < 10) return;
+                if (travel < 10 && (tdx + tdy) < 12) return;
                 _hb._touchLocked = tdx > tdy ? 'h' : 'v';
                 _hb.hoveredBlock = null;
                 _hb.hoveredPendingBlock = null;
                 _hb.hoveredBlip = null;
+                _hb._hoverLineageNode = null;
                 _hb.hoveredFlatline = null;
                 if (_hb._touchLocked === 'h') {
                     _hb.isDragging = true;
@@ -1015,7 +1084,7 @@ export function setupInputHandlers(canvas) {
                 }
             }
             if (_hb._touchLocked === 'v') return; // let browser handle vertical scroll
-            e.preventDefault(); // horizontal pan — block scroll
+            if (e.cancelable) e.preventDefault(); // horizontal pan — block scroll
             // Pan
             var dx = e.touches[0].clientX - _hb.dragStartX;
             _hb.viewOffset = _hb.dragStartOffset - dx / _hb.zoom;
@@ -1072,14 +1141,14 @@ export function setupInputHandlers(canvas) {
         }
 
         // Tap detection: only fire on a clean stationary single-finger tap
-        // (never after a pinch, horizontal pan drag, or swipe that drifted >= 10px).
-        if (!_hb._gestureWasPinch && !wasDragging && (_hb._touchMaxTravel || 0) < 10
+        // (never after a pinch, horizontal pan drag, or swipe that drifted >= 12px).
+        if (!_hb._gestureWasPinch && !wasDragging && (_hb._touchMaxTravel || 0) < 12
             && e.changedTouches && e.changedTouches.length === 1) {
             var rect = canvas.getBoundingClientRect();
             var ex = e.changedTouches[0].clientX, ey = e.changedTouches[0].clientY;
             var movedX = Math.abs(ex - (_hb._touchStartX != null ? _hb._touchStartX : ex));
             var movedY = Math.abs(ey - (_hb._touchStartY != null ? _hb._touchStartY : ey));
-            if (movedX < 10 && movedY < 10) {
+            if (movedX < 12 && movedY < 12) {
                 handleCanvasTap(ex - rect.left, ey - rect.top);
                 _hb._touchTapped = true; // suppress the synthetic click that follows
             }

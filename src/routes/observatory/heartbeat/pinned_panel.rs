@@ -13,9 +13,9 @@ use crate::stats::block_projection::{BlockProjectionTier, NextBlockStatus};
 use crate::stats::heartbeat_client::HeartbeatClient;
 use crate::stats::heartbeat_client::{
     fee_band_for_rate, format_fee_rate, format_overpay_badge,
-    hb_v2_focus_block_height, hb_v2_focus_tx, hb_v2_set_pinned_tx,
-    overpay_multiple, primary_notable_label, DeepDetailError, PinnedTxStatus,
-    PinnedTxView,
+    hb_v2_focus_block_height, hb_v2_focus_lineage_chain, hb_v2_focus_tx,
+    hb_v2_set_pinned_tx, overpay_multiple, primary_notable_label,
+    DeepDetailError, PinnedTxStatus, PinnedTxView,
 };
 use crate::stats::heartbeat_sync::{QueuePosition, TxFlags};
 use crate::stats::types::LiveStats;
@@ -28,6 +28,8 @@ pub(super) struct PinnedDrawerProps {
     pub pinned_queue: ReadSignal<Option<QueuePosition>>,
     pub lineage_direct_only: ReadSignal<bool>,
     pub set_lineage_direct_only: WriteSignal<bool>,
+    pub lineage_focus: ReadSignal<bool>,
+    pub set_lineage_focus: WriteSignal<bool>,
     pub pkg_modal: ObservatoryPackageModal,
     pub expecting_lineage_txid: ReadSignal<Option<String>>,
     pub set_expecting_lineage_txid: WriteSignal<Option<String>>,
@@ -60,6 +62,8 @@ pub(super) fn render_pinned_tx_drawer(
         pinned_queue,
         lineage_direct_only,
         set_lineage_direct_only,
+        lineage_focus,
+        set_lineage_focus,
         pkg_modal,
         expecting_lineage_txid,
         set_expecting_lineage_txid,
@@ -379,7 +383,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                     view! {
                                                         <a
                                                             href=href
-                                                            title="Browse this category in The Lookout"
+                                                            data-tip="Browse this category in The Lookout"
                                                             class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wide border hover:brightness-125 transition-all"
                                                             style=format!("color: {color}; border-color: {color}55; background-color: {color}16")
                                                         >
@@ -468,6 +472,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                     PinnedTxStatus::Unconfirmed => view! {
                                                         <button
                                                             type="button"
+                                                            data-tip="Center canvas on this transaction"
                                                             class="px-2 py-0.5 rounded-md bg-safe-tint/10 hover:bg-safe-tint/20 border border-safe-tint/30 text-[10px] sm:text-[11px] font-semibold text-safe-text cursor-pointer transition-colors"
                                                             on:click=move |_| {
                                                                 let focused = hb_v2_focus_tx(&txid_locate);
@@ -485,6 +490,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                     PinnedTxStatus::Confirmed { block_height, .. } if block_height > 0 => view! {
                                                         <button
                                                             type="button"
+                                                            data-tip="Jump to this confirmed block on the timeline"
                                                             class="px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/40 text-[10px] sm:text-[11px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
                                                             on:click=move |_| {
                                                                 #[cfg(feature = "hydrate")]
@@ -502,6 +508,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                         </button>
                                                         <button
                                                             type="button"
+                                                            data-tip="Open full block details"
                                                             class="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-white/[0.05] hover:bg-white/15 border border-white/12 text-[10px] sm:text-[11px] font-medium text-white/75 hover:text-white cursor-pointer transition-colors"
                                                             on:click=move |_| show_block_detail_js(block_height)
                                                         >
@@ -513,6 +520,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                         view! {
                                                             <button
                                                                 type="button"
+                                                                data-tip="Jump to the higher-fee replacement transaction"
                                                                 class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/28 border border-[#f7931a]/45 text-[10px] sm:text-[11px] font-semibold text-[#f7931a] cursor-pointer transition-colors"
                                                                 on:click=move |_| {
                                                                     #[cfg(feature = "hydrate")]
@@ -541,8 +549,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                     view! {
                                                         <button
                                                             type="button"
-                                                            title="Open full Transaction Anatomy inspector (scripts, witness, Raw Hex, audit)"
-                                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 text-[10px] sm:text-[11px] font-medium text-[#f7931a] hover:text-[#f4a949] cursor-pointer transition-colors"
+                                                            data-tip="Open Transaction Anatomy (inputs, outputs, scripts, witness, raw hex)"
+                                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[10px] sm:text-[11px] font-medium text-white/85 hover:text-white cursor-pointer transition-colors"
                                                             on:mouseenter=move |_| {
                                                                 crate::routes::observatory::components::schedule_tx_prefetch(&txid_prefetch);
                                                             }
@@ -553,12 +561,13 @@ pub(super) fn render_pinned_tx_drawer(
                                                                 crate::routes::observatory::components::show_tx_detail(&txid_inspect);
                                                             }
                                                         >
-                                                            <span>"Inspect"</span>
+                                                            <span>"Anatomy"</span>
                                                         </button>
                                                     }
                                                 }
                                                 <button
                                                     type="button"
+                                                    data-tip="Copy a direct shareable link to this transaction"
                                                     class="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-[10px] sm:text-[11px] text-white/85 hover:text-white cursor-pointer transition-colors"
                                                     on:click=move |_| {
                                                         #[cfg(feature = "hydrate")]
@@ -587,7 +596,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 <button
                                                     type="button"
                                                     aria-label=move || if tx_panel_collapsed.get() { "Expand transaction drawer" } else { "Collapse transaction drawer" }
-                                                    title=move || if tx_panel_collapsed.get() { "Expand drawer" } else { "Collapse to ticker" }
+                                                    data-tip=move || if tx_panel_collapsed.get() { "Expand transaction details" } else { "Collapse to compact bar" }
                                                     class="w-6 h-6 shrink-0 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white/90 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
                                                     on:click=move |_| set_tx_panel_collapsed.update(|v| *v = !*v)
                                                 >
@@ -608,7 +617,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                 <button
                                                     type="button"
                                                     aria-label="Close transaction panel"
-                                                    title="Close"
+                                                    data-tip="Unpin transaction and clear overlay"
                                                     class="w-6 h-6 shrink-0 rounded-md bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white/90 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
                                                     on:click=move |_| {
                                                         set_copied_txid.set(false);
@@ -752,7 +761,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                             <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">{time_label}</div>
                                                             <div
                                                                 class="font-mono text-white tabular-nums mt-0.5 truncate"
-                                                                title=time_title
+                                                                data-tip=time_title
                                                             >
                                                                 {time_value}
                                                             </div>
@@ -774,6 +783,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             <button
                                                                                 type="button"
                                                                                 aria-expanded=move || if io_expanded.get() { "true" } else { "false" }
+                                                                                data-tip=move || if io_expanded.get() { "Hide inputs and outputs" } else { "Expand inputs and outputs" }
                                                                                 class=move || if io_expanded.get() {
                                                                                     "inline-flex items-center gap-1.5 px-2 py-0.5 -ml-1 rounded bg-white/12 border border-white/25 font-mono text-white font-semibold tabular-nums cursor-pointer transition-colors"
                                                                                 } else {
@@ -854,12 +864,11 @@ pub(super) fn render_pinned_tx_drawer(
                                                             lin.shape_label.clone()
                                                         };
                                                         let shape_tip = lin.shape_detail.clone();
-                                                        let total_pkg_txs = lin.total_reported_txs();
                                                         let near_limit = lin.near_core_limit();
                                                         let peak_count = lin.ancestor_count.max(lin.descendant_count);
                                                         view! {
-                                                            <div class="space-y-2.5 text-[11px] sm:text-xs">
-                                                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                                            <div class="space-y-2 text-[11px] sm:text-xs">
+                                                                <div class="flex flex-wrap items-center justify-between gap-2">
                                                                     <div class="inline-flex flex-wrap items-center gap-1.5 min-w-0">
                                                                         <span class="text-white/90 font-semibold uppercase tracking-wider text-[11px]">"Package"</span>
                                                                         <span
@@ -884,8 +893,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                                     </div>
                                                                     <button
                                                                         type="button"
-                                                                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#f7931a]/15 hover:bg-[#f7931a]/30 border border-[#f7931a]/50 text-xs font-semibold text-[#f4a949] hover:text-white cursor-pointer transition-colors shrink-0"
-                                                                        title="Open topological package DAG, sortable hop table, and JSON/CSV/DOT/Mermaid export"
+                                                                        class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#f7931a]/15 hover:bg-[#f7931a]/28 border border-[#f7931a]/45 text-[11px] sm:text-xs font-semibold text-[#f4a949] hover:text-white cursor-pointer transition-colors shrink-0"
+                                                                        data-tip="Open interactive Package Tree DAG, hop table, and JSON/CSV/DOT export"
                                                                         on:click=move |_| {
                                                                             if let Some(p) = pinned_tx.get_untracked() {
                                                                                 if let Some(lin) = p.deep.and_then(|d| d.lineage) {
@@ -894,14 +903,14 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             }
                                                                         }
                                                                     >
-                                                                        <span>{format!("Inspect Tree ({total_pkg_txs})")}</span>
-                                                                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                        <span>"Inspect Tree"</span>
+                                                                        <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                                                             <path d="M5 12h14m-6-6 6 6-6 6"/>
                                                                         </svg>
                                                                     </button>
                                                                 </div>
 
-                                                                <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs text-white/90">
+                                                                <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-white/90">
                                                                     <span class="inline-flex flex-wrap items-center gap-1.5">
                                                                         <span
                                                                             tabindex="0"
@@ -937,17 +946,55 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             </span>
                                                                         })}
                                                                     </span>
-                                                                    {has_deep_tree.then(|| view! {
+                                                                    // Unified subtle segmented canvas-overlay controls
+                                                                    <div class="inline-flex items-center rounded-md bg-white/[0.04] border border-white/12 p-0.5 shrink-0">
                                                                         <button
                                                                             type="button"
-                                                                            aria-pressed=move || if lineage_direct_only.get() { "true" } else { "false" }
-                                                                            on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
-                                                                            class="px-2 py-0.5 rounded text-[11px] font-medium bg-white/[0.08] hover:bg-white/15 text-white/90 hover:text-white border border-white/20 cursor-pointer transition-colors"
-                                                                            title="Toggle between direct parents/children only and full ancestor/descendant tree on canvas"
+                                                                            aria-pressed=move || if lineage_focus.get() { "true" } else { "false" }
+                                                                            class=move || {
+                                                                                if lineage_focus.get() {
+                                                                                    "inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-white/15 text-[11px] font-semibold text-white cursor-pointer transition-colors"
+                                                                                } else {
+                                                                                    "inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[11px] font-medium text-white/70 hover:text-white hover:bg-white/[0.08] cursor-pointer transition-colors"
+                                                                                }
+                                                                            }
+                                                                            data-tip="Elevate and fan out this chain above the mempool skyline"
+                                                                            on:click=move |_| {
+                                                                                let next = !lineage_focus.get_untracked();
+                                                                                if next {
+                                                                                    if hb_v2_focus_lineage_chain() {
+                                                                                        set_lineage_focus.set(true);
+                                                                                    }
+                                                                                } else {
+                                                                                    set_lineage_focus.set(false);
+                                                                                }
+                                                                            }
                                                                         >
-                                                                            {move || if lineage_direct_only.get() { "Direct only" } else { "Full tree" }}
+                                                                            <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                                <circle cx="12" cy="12" r="3"/>
+                                                                                <path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+                                                                            </svg>
+                                                                            <span>"Focus"</span>
                                                                         </button>
-                                                                    })}
+                                                                        {has_deep_tree.then(|| view! {
+                                                                            <span class="w-px h-3 bg-white/12 mx-0.5" aria-hidden="true"></span>
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-pressed=move || if lineage_direct_only.get() { "true" } else { "false" }
+                                                                                on:click=move |_| set_lineage_direct_only.update(|v| *v = !*v)
+                                                                                class=move || {
+                                                                                    if lineage_direct_only.get() {
+                                                                                        "px-2 py-0.5 rounded-[4px] bg-white/15 text-[11px] font-semibold text-white cursor-pointer transition-colors"
+                                                                                    } else {
+                                                                                        "px-2 py-0.5 rounded-[4px] text-[11px] font-medium text-white/70 hover:text-white hover:bg-white/[0.08] cursor-pointer transition-colors"
+                                                                                    }
+                                                                                }
+                                                                                data-tip="Switch between full ancestor/descendant tree and direct parents/children only"
+                                                                            >
+                                                                                {move || if lineage_direct_only.get() { "Direct" } else { "Full tree" }}
+                                                                            </button>
+                                                                        })}
+                                                                    </div>
                                                                 </div>
 
                                                                 {(!parents_list.is_empty() || !children_list.is_empty()).then(|| view! {
@@ -958,14 +1005,18 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             view! {
                                                                                 <button
                                                                                     type="button"
-                                                                                    title=format!("Pin parent transaction {ptx}")
+                                                                                    data-tip=format!("Pin parent transaction\n\n{ptx}")
                                                                                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info-tint/12 hover:bg-info-tint/24 border border-info-tint/35 font-mono text-[11px] text-info-text hover:text-white cursor-pointer transition-colors"
                                                                                     on:click=move |_| {
                                                                                         #[cfg(feature = "hydrate")]
                                                                                         {
                                                                                             set_expecting_lineage_txid.set(Some(target.clone()));
                                                                                             if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
-                                                                                                c.search(&target);
+                                                                                                if lineage_focus.get_untracked() {
+                                                                                                    c.select_tx_from_canvas(&target);
+                                                                                                } else {
+                                                                                                    c.search(&target);
+                                                                                                }
                                                                                             }
                                                                                         }
                                                                                         #[cfg(not(feature = "hydrate"))]
@@ -985,14 +1036,18 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             view! {
                                                                                 <button
                                                                                     type="button"
-                                                                                    title=format!("Pin child transaction {ctx}")
+                                                                                    data-tip=format!("Pin child transaction\n\n{ctx}")
                                                                                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-safe-tint/12 hover:bg-safe-tint/24 border border-safe-tint/35 font-mono text-[11px] text-safe-text hover:text-white cursor-pointer transition-colors"
                                                                                     on:click=move |_| {
                                                                                         #[cfg(feature = "hydrate")]
                                                                                         {
                                                                                             set_expecting_lineage_txid.set(Some(target.clone()));
                                                                                             if let Some(c) = hb_client.try_with_value(|v| v.clone()).flatten() {
-                                                                                                c.search(&target);
+                                                                                                if lineage_focus.get_untracked() {
+                                                                                                    c.select_tx_from_canvas(&target);
+                                                                                                } else {
+                                                                                                    c.search(&target);
+                                                                                                }
                                                                                             }
                                                                                         }
                                                                                         #[cfg(not(feature = "hydrate"))]
@@ -1087,7 +1142,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             <button
                                                                                 type="button"
                                                                                 class=row_cls
-                                                                                title=format!("Inspect v{} ({})", idx + 1, hop_txid)
+                                                                                data-tip=format!("Pin RBF v{}\n\n{}", idx + 1, hop_txid)
                                                                                 on:click=move |_| {
                                                                                     if is_viewing {
                                                                                         return;

@@ -339,6 +339,29 @@ type NextBlockClassification =
     | 'later'
     | 'pending';
 
+interface LineageHitNode {
+    txid: string;
+    blip: Blip;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    cx: number;
+    cy: number;
+    lifted: boolean;
+}
+
+interface LineageOffscreenPill {
+    side: 'left' | 'right';
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    count: number;
+    targetTxid: string;
+    targetVx: number;
+}
+
 interface PinnedLineage {
     pinned: string;
     ancestors: Set<string>;
@@ -349,7 +372,10 @@ interface PinnedLineage {
     family: Set<string>;
     edges: Array<[string, string]>;
     directOnly: boolean;
+    focusMode: boolean;
     hasRelatives: boolean;
+    _hitNodes?: LineageHitNode[];
+    _offscreenPills?: LineageOffscreenPill[];
 }
 
 interface HarvestResult {
@@ -466,6 +492,7 @@ interface HeartbeatState {
     _focusedBlock: BlockSegment | null;
     hoveredPendingBlock: PendingBlockSegment | null;
     hoveredBlip: Blip | null;
+    _hoverLineageNode?: LineageHitNode | null;
     _pinnedTxid: string | null;
     _pinnedBlip: Blip | null;
     _pinnedLineage?: PinnedLineage | null;
@@ -613,6 +640,8 @@ interface Window {
     hbV2StepSpotlight?: (dir: number) => any;
     hbV2SetPinnedTx?: (txid: string | null) => void;
     hbV2SetPinnedLineage?: (json: string | null) => void;
+    hbV2FocusLineageChain?: () => boolean;
+    hbV2PanToLineageSide?: (side: 'left' | 'right') => boolean;
     hbV2FocusTx?: (txid: string) => boolean;
     hbV2FocusBlockHeight?: (height: number) => boolean;
     hbV2FocusPendingSlot?: (hash: string) => boolean;

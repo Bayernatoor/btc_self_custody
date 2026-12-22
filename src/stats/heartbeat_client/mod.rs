@@ -29,10 +29,11 @@ pub use helpers::{
 };
 pub use js_bridge::{
     hb_v2_apply_effect, hb_v2_enter_history_mode, hb_v2_exit_history_mode,
-    hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
-    hb_v2_install_snapshot, hb_v2_is_pending_slot_offscreen,
-    hb_v2_set_connection_state, hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx,
-    hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
+    hb_v2_focus_block_height, hb_v2_focus_lineage_chain,
+    hb_v2_focus_pending_slot, hb_v2_focus_tx, hb_v2_install_snapshot,
+    hb_v2_is_pending_slot_offscreen, hb_v2_set_connection_state,
+    hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter,
+    hb_v2_step_spotlight,
 };
 pub use types::{
     classify_deep_detail_failure, parse_history_mode_info, ArrivalRateTracker,

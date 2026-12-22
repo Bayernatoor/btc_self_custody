@@ -405,6 +405,9 @@ export function drawFrame(frameTime) {
     // arcs, rings, and role pills.
     if (!isHistory && _hb._pinnedLineage && _hb._pinnedTxid && _hb._pinnedLineage.pinned === _hb._pinnedTxid && _hb.timeline) {
         drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now);
+    } else if (_hb._pinnedLineage) {
+        if (_hb._pinnedLineage._hitNodes) _hb._pinnedLineage._hitNodes.length = 0;
+        if (_hb._pinnedLineage._offscreenPills) _hb._pinnedLineage._offscreenPills.length = 0;
     }
 
     // ── Draw tooltip if hovering ───────────────────────────
@@ -1222,7 +1225,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     var spotTierZoom = spotActiveZoom ? blipSpotlightTier(blip, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, nextBlockProjZoom) : 0;
                     var spotMatchZoom = spotTierZoom > 0;
                     var dimmedZoom = (!!linFamZoom && !inLinZoom) || (spotActiveZoom && !isPinnedZoom && !inLinZoom && !spotMatchZoom);
-                    var dimZoomA = Math.max(0.06, bOpacity * 0.14);
+                    var dimZoomFactor = linFamZoom
+                        ? (/** @type {PinnedLineage} */ (linObjZoom).focusMode ? 0.06 : 0.09)
+                        : 0.14;
+                    var dimZoomA = Math.max(0.04, bOpacity * dimZoomFactor);
                     var highZoomA = Math.max(bOpacity, 0.96);
                     var drawAlpha = isHoveredBlip
                         ? Math.min(1, bOpacity + 0.18)

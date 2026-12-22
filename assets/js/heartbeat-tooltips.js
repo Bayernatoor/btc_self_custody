@@ -134,6 +134,9 @@ export function drawTooltipBox(ctx, lines, canvasX, anchorY, borderColor, opts) 
     var boxH = fittedLines.length * lineH + padding * 2;
     var boxX = canvasX - boxW / 2;
     var boxY = anchorY - boxH;
+    if (boxY < 6 && opts && typeof opts.belowY === 'number' && isFinite(opts.belowY)) {
+        boxY = opts.belowY;
+    }
 
     // 4-sided clamping within [6, canvasW/H - boxW/H - 6]
     var maxX = Math.max(6, canvasW - boxW - 6);
@@ -267,15 +270,15 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
             if (blip.txid === tipLin.pinned) {
                 lines.push({ text: '\u2605 Selected transaction', color: '#f7931a' });
             } else if (tipLin.directParents && tipLin.directParents.has(blip.txid)) {
-                lines.push({ text: '\u2191 Direct unconfirmed parent (-1) \u00b7 Click to trace', color: '#3b96c8' });
+                lines.push({ text: '\u2191 Direct unconfirmed parent (-1) \u00b7 Click to trace', color: '#38d9f5' });
             } else if (tipLin.directChildren && tipLin.directChildren.has(blip.txid)) {
-                lines.push({ text: '\u2193 Direct unconfirmed child (+1) \u00b7 Click to trace', color: '#34b37a' });
+                lines.push({ text: '\u2193 Direct unconfirmed child (+1) \u00b7 Click to trace', color: '#4ade80' });
             } else if (tipLin.ancestors && tipLin.ancestors.has(blip.txid)) {
                 var aHop = (typeof hop === 'number' && hop < 0) ? ' (' + hop + ' hops)' : '';
-                lines.push({ text: '\u2191 Unconfirmed ancestor' + aHop + ' \u00b7 Click to trace', color: '#8dc3e6' });
+                lines.push({ text: '\u2191 Unconfirmed ancestor' + aHop + ' \u00b7 Click to trace', color: '#a5f3fc' });
             } else if (tipLin.descendants && tipLin.descendants.has(blip.txid)) {
                 var dHop = (typeof hop === 'number' && hop > 0) ? ' (+' + hop + ' hops)' : '';
-                lines.push({ text: '\u2193 Unconfirmed descendant' + dHop + ' \u00b7 Click to trace', color: '#7ed4ab' });
+                lines.push({ text: '\u2193 Unconfirmed descendant' + dHop + ' \u00b7 Click to trace', color: '#bbf7d0' });
             }
         }
     } else {
@@ -408,13 +411,22 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var blipColor = (blip.notableType && tooltipColors[blip.notableType])
         ? tooltipColors[blip.notableType]
         : (blip.color ? blip.color + '0.6)' : 'rgba(52,179,122,0.6)');
-    // Position tooltip above the brick
-    var heightScale = brickHeightScale(_hb.zoom);
-    var tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
-    tipY = Math.max(10, Math.min(tipY, _hb.height - 80));
-    drawTooltipBox(ctx, lines, canvasX, tipY, blipColor, {
-        textColor: 'rgba(255, 255, 255, 0.94)'
-    });
+    // Position tooltip above the lifted Focus Chain tile (flipping below when
+    // near the top edge) or above the timeline brick in normal view.
+    var hoverLin = (_hb._hoverLineageNode && _hb._hoverLineageNode.blip === blip && _hb._hoverLineageNode.lifted)
+        ? _hb._hoverLineageNode : null;
+    var tipY;
+    /** @type {{ textColor: string, belowY?: number }} */
+    var tipOpts = { textColor: 'rgba(255, 255, 255, 0.94)' };
+    if (hoverLin) {
+        tipY = hoverLin.y - 10;
+        tipOpts.belowY = hoverLin.y + hoverLin.h + 10;
+    } else {
+        var heightScale = brickHeightScale(_hb.zoom);
+        tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
+        tipY = Math.max(10, Math.min(tipY, _hb.height - 80));
+    }
+    drawTooltipBox(ctx, lines, canvasX, tipY, blipColor, tipOpts);
 }
 
 // O(1) active-tx count for flatline tooltips (uses _blipsByTxid when maintained,

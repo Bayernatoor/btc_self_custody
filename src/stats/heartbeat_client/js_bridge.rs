@@ -36,6 +36,9 @@ mod imp {
             lineage_json: Option<&str>,
         ) -> Result<(), JsValue>;
 
+        #[wasm_bindgen(js_name = hbV2FocusLineageChain, catch)]
+        fn js_hb_v2_focus_lineage_chain() -> Result<bool, JsValue>;
+
         #[wasm_bindgen(js_name = hbV2SetSpotlightFilter, catch)]
         fn js_hb_v2_set_spotlight_filter(
             band_mask: u32,
@@ -104,6 +107,10 @@ mod imp {
         let _ = js_hb_v2_set_pinned_lineage(lineage_json);
     }
 
+    pub fn hb_v2_focus_lineage_chain() -> bool {
+        js_hb_v2_focus_lineage_chain().unwrap_or(false)
+    }
+
     pub fn hb_v2_set_spotlight_filter(
         band_mask: u16,
         xray_mask: u32,
@@ -170,6 +177,9 @@ mod imp {
     }
     pub fn hb_v2_set_pinned_tx(_txid: Option<&str>) {}
     pub fn hb_v2_set_pinned_lineage(_lineage_json: Option<&str>) {}
+    pub fn hb_v2_focus_lineage_chain() -> bool {
+        false
+    }
     pub fn hb_v2_set_spotlight_filter(
         _band_mask: u16,
         _xray_mask: u32,
@@ -197,10 +207,11 @@ mod imp {
 
 pub use imp::{
     hb_v2_apply_effect, hb_v2_enter_history_mode, hb_v2_exit_history_mode,
-    hb_v2_focus_block_height, hb_v2_focus_pending_slot, hb_v2_focus_tx,
-    hb_v2_install_snapshot, hb_v2_is_pending_slot_offscreen,
-    hb_v2_set_connection_state, hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx,
-    hb_v2_set_spotlight_filter, hb_v2_step_spotlight,
+    hb_v2_focus_block_height, hb_v2_focus_lineage_chain,
+    hb_v2_focus_pending_slot, hb_v2_focus_tx, hb_v2_install_snapshot,
+    hb_v2_is_pending_slot_offscreen, hb_v2_set_connection_state,
+    hb_v2_set_pinned_lineage, hb_v2_set_pinned_tx, hb_v2_set_spotlight_filter,
+    hb_v2_step_spotlight,
 };
 
 #[cfg(feature = "hydrate")]

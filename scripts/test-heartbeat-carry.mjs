@@ -108,6 +108,8 @@ const placement = await import(modUrl('heartbeat-placement.js'));
 const lod = await import(modUrl('heartbeat-lod.js'));
 const render = await import(modUrl('heartbeat-render.js'));
 const vitals = await import(modUrl('heartbeat-vitals.js'));
+const lineageRender = await import(modUrl('heartbeat-lineage-render.js'));
+const nav = await import(modUrl('heartbeat-nav.js'));
 const hbMain = await import(modUrl('heartbeat.js'));
 
 const failures = [];
@@ -5402,7 +5404,36 @@ runScenario('43. High-throughput 55 tx/s mobile momentum (zero virtualX hitching
         // Slide finger back near start before releasing -> maxTravel >= 20 must still suppress tap
         listeners.touchmove({ preventDefault: () => {}, touches: [{ clientX: 202, clientY: 200 }] });
         listeners.touchend({ touches: [], changedTouches: [{ clientX: 202, clientY: 200 }] });
-        assert(s._touchTapped === false, '43b: returning finger after >=10px swipe must NOT trigger handleCanvasTap');
+        assert(s._touchTapped === false, '43b: returning finger after >=12px swipe must NOT trigger handleCanvasTap');
+
+        // 43c. Two-finger pinch must call preventDefault() immediately on touchstart
+        //      (preventing browser page pinch-zoom), handle late 2nd-finger touchmove,
+        //      and prevent Safari gesturechange from double-scaling while touch-pinching.
+        let tsPrevented = false;
+        listeners.touchstart({
+            cancelable: true,
+            preventDefault: () => { tsPrevented = true; },
+            touches: [{ clientX: 100, clientY: 180 }, { clientX: 220, clientY: 180 }],
+        });
+        assert(tsPrevented && s._pinching === true, '43c: 2-finger touchstart must preventDefault() and enter _pinching');
+        const zoomBeforeGesture = s.zoom;
+        let gcPrevented = false;
+        listeners.gesturechange({ cancelable: true, scale: 2.5, preventDefault: () => { gcPrevented = true; } });
+        assert(gcPrevented && s.zoom === zoomBeforeGesture,
+            '43c: Safari gesturechange during active touch pinch must preventDefault() without double-scaling zoom');
+        listeners.touchend({ touches: [], changedTouches: [{ clientX: 100, clientY: 180 }] });
+        assert(s._pinching === false, '43c: touchend clears _pinching');
+
+        // Late 2nd finger landing during touchmove after 1-finger touchstart
+        listeners.touchstart({ cancelable: true, preventDefault: () => {}, touches: [{ clientX: 140, clientY: 180 }] });
+        let tmPrevented = false;
+        listeners.touchmove({
+            cancelable: true,
+            preventDefault: () => { tmPrevented = true; },
+            touches: [{ clientX: 140, clientY: 180 }, { clientX: 240, clientY: 180 }],
+        });
+        assert(tmPrevented && s._pinching === true,
+            '43c: 2-finger touchmove after 1-finger start must preventDefault() and initialize _pinching');
     }
 });
 
@@ -6979,6 +7010,250 @@ runScenario('53. Wave 2+3 review: cold-load recentBlocks/boundary backfill, _abs
         window.destroyHeartbeat(activeCanvas);
         assert(state.getState() === null,
             '53e: destroyHeartbeat(activeCanvas) must tear down matching canvas');
+    }
+});
+
+runScenario('54. Lineage Pass 1 clarity, Pass 2 Focus Chain lift, cluster framing, and off-screen hop pills', () => {
+    const t0 = Math.floor(Date.now() / 1000);
+
+    function makeLineageCtx() {
+        const texts = [];
+        const strokes = [];
+        const dashedCalls = [];
+        let strokeStyle = '';
+        let fillStyle = '';
+        let lineWidth = 1;
+        let currentDash = [];
+        const ctx = {
+            get strokeStyle() { return strokeStyle; }, set strokeStyle(v) { strokeStyle = String(v); },
+            get fillStyle() { return fillStyle; }, set fillStyle(v) { fillStyle = String(v); },
+            get lineWidth() { return lineWidth; }, set lineWidth(v) { lineWidth = Number(v); },
+            globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic',
+            save() {}, restore() {}, translate() {}, rotate() {},
+            beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+            quadraticCurveTo() {}, arc() {}, arcTo() {}, rect() {},
+            setLineDash(arr) { currentDash = Array.isArray(arr) ? arr.slice() : []; },
+            measureText(str) { return { width: String(str).length * 6 }; },
+            stroke() {
+                strokes.push({ style: strokeStyle, width: lineWidth, dashed: currentDash.length > 0 });
+                if (currentDash.length > 0) dashedCalls.push({ style: strokeStyle });
+            },
+            strokeRect() {},
+            fill() {},
+            fillRect() {},
+            fillText(txt, x, y) { texts.push({ txt: String(txt), x, y }); },
+        };
+        return { ctx, texts, strokes, dashedCalls };
+    }
+
+    // 53a: Pass 1 high-contrast secondary arcs (>= 0.54 alpha) + collision-skipped hop pills + zoomed-out beacons
+    {
+        const s = resetState({ zoom: 0.5, width: 1200, height: 600, viewOffset: 0, virtualX: 1600 });
+        const seg = s.timeline[0];
+        const ids = [txid(53001), txid(53002), txid(53003), txid(53004), txid(53005)];
+        const xs = [100, 300, 500, 700, 900];
+        for (let i = 0; i < ids.length; i++) {
+            const b = sse.buildBlip({ txid: ids[i], fee: 400, vsize: 100, value: 10000, first_seen: t0 - 60 + i * 5, flags: 0 }, xs[i], xs[i], 0, t0 - 60, false);
+            sse.registerBlipInSeg(seg, b);
+        }
+        s._pinnedTxid = ids[3];
+        window.hbV2SetPinnedLineage(JSON.stringify({
+            pinned: ids[3],
+            parents: [ids[2]],
+            children: [ids[4]],
+            ancestors: [ids[0], ids[1], ids[2]],
+            descendants: [ids[4]],
+            edges: [[ids[0], ids[1]], [ids[1], ids[2]], [ids[2], ids[3]], [ids[3], ids[4]]],
+            directOnly: false,
+            focusMode: false,
+        }));
+
+        const { ctx, texts, strokes } = makeLineageCtx();
+        lineageRender.drawPinnedLineageOverlay(ctx, s, 1200, 600, 330, t0 + 1);
+        const labels = texts.map(t => t.txt);
+        assert(labels.includes('THIS TX'), `53a: expected THIS TX pill, got ${JSON.stringify(labels)}`);
+        assert(labels.includes('PARENT'), `53a: expected PARENT pill, got ${JSON.stringify(labels)}`);
+        assert(labels.includes('CHILD'), `53a: expected CHILD pill, got ${JSON.stringify(labels)}`);
+        assert(labels.includes('-3'), `53a: expected always-visible chain root pill -3, got ${JSON.stringify(labels)}`);
+        assert(labels.includes('-2'), `53a: expected always-visible intermediate pill -2, got ${JSON.stringify(labels)}`);
+
+        // Secondary arcs must not use the old invisible 0.24 alpha; must use high-contrast cyan >= 0.54
+        const secCyanStrokes = strokes.filter(st => st.style.startsWith('rgba(56, 217, 245,') && st.width >= 1.5 && st.width < 2.0);
+        assert(secCyanStrokes.length >= 2, `53a: expected >= 2 high-contrast secondary cyan arcs, got ${JSON.stringify(secCyanStrokes)}`);
+        for (const st of secCyanStrokes) {
+            const m = st.style.match(/,\s*([0-9.]+)\)/);
+            const a = m ? parseFloat(m[1]) : 0;
+            assert(a >= 0.54, `53a: secondary arc alpha ${a} fell below 0.54`);
+        }
+
+        // Zoomed-out beacons must be clickable/hoverable via lineageNodeAtCanvasXY even below 0.8x zoom
+        const hitRoot = lineageRender.lineageNodeAtCanvasXY(s, (xs[0] - s.viewOffset) * s.zoom, 326, 2);
+        assert(hitRoot && hitRoot.txid === ids[0] && !hitRoot.lifted,
+            `53a: expected zoomed-out beacon hit on root ${ids[0]}, got ${JSON.stringify(hitRoot)}`);
+    }
+
+    // 53b: Pass 2 Focus Chain elevates rapid same-column peel hops into the upper sky
+    //      and fans them horizontally in strict topological hop order with curved tether stems
+    {
+        const s = resetState({ zoom: 1.6, width: 1200, height: 600, viewOffset: 0, virtualX: 800 });
+        const seg = s.timeline[0];
+        const ids = [txid(53101), txid(53102), txid(53103), txid(53104)];
+        // All 4 rapid-fire peel hops land in the exact same 1-second column (gridX = 300)
+        for (let i = 0; i < ids.length; i++) {
+            const b = sse.buildBlip({ txid: ids[i], fee: 300 + i * 200, vsize: 100, value: 10000, first_seen: t0 - 20, flags: 0 }, 300, 300, i * 7, t0 - 20, false);
+            sse.registerBlipInSeg(seg, b);
+        }
+        s._pinnedTxid = ids[3];
+        window.hbV2SetPinnedLineage(JSON.stringify({
+            pinned: ids[3],
+            parents: [ids[2]],
+            children: [],
+            ancestors: [ids[0], ids[1], ids[2]],
+            descendants: [],
+            edges: [[ids[0], ids[1]], [ids[1], ids[2]], [ids[2], ids[3]]],
+            directOnly: false,
+            focusMode: true,
+        }));
+
+        const { ctx, dashedCalls } = makeLineageCtx();
+        lineageRender.drawPinnedLineageOverlay(ctx, s, 1200, 600, 330, t0 + 1);
+        assert(dashedCalls.length >= 4, `53b: expected >= 4 dotted curved tether stems, got ${dashedCalls.length}`);
+        const hitNodes = s._pinnedLineage._hitNodes;
+        assert(hitNodes.length === 4, `53b: expected 4 lifted hit nodes, got ${hitNodes.length}`);
+        assert(hitNodes.every(n => n.lifted), '53b: every visible node in Focus Chain mode must be marked lifted');
+        // Same-column burst fans out horizontally left-to-right in topological hop order (root -> pinned)
+        const byId = new Map(hitNodes.map(n => [n.txid, n]));
+        for (let k = 1; k < ids.length; k++) {
+            const prevN = byId.get(ids[k - 1]);
+            const curN = byId.get(ids[k]);
+            assert(curN.cx - prevN.cx >= 36,
+                `53b: burst hops must fan left-to-right by >= 36px (hop ${k - 1}->${k}: ${prevN.cx.toFixed(1)} -> ${curN.cx.toFixed(1)})`);
+        }
+        // Clicking the lifted coordinates hits the lifted tile
+        const sample = hitNodes[0];
+        const hit = lineageRender.lineageNodeAtCanvasXY(s, sample.cx, sample.cy, 0);
+        assert(hit && hit.txid === sample.txid && hit.lifted,
+            `53b: expected lifted hit on ${sample.txid}, got ${JSON.stringify(hit)}`);
+    }
+
+    // 53c: Smart >= 0.35x cluster framing with distant outlier + clickable off-screen edge pill
+    {
+        const s = resetState({ zoom: 2.0, width: 1000, height: 600, viewOffset: 5000, virtualX: 6000 });
+        const seg = s.timeline[0];
+        // 1 ancient ancestor at vx=200 + 4 dense recent hops around vx=5200..5500
+        const idOld = txid(53200);
+        const recentIds = [txid(53201), txid(53202), txid(53203), txid(53204)];
+        const recentXs = [5200, 5280, 5360, 5440];
+        sse.registerBlipInSeg(seg, sse.buildBlip({ txid: idOld, fee: 200, vsize: 100, value: 10000, first_seen: t0 - 3600, flags: 0 }, 200, 200, 0, t0 - 3600, false));
+        for (let i = 0; i < recentIds.length; i++) {
+            sse.registerBlipInSeg(seg, sse.buildBlip({ txid: recentIds[i], fee: 600, vsize: 100, value: 10000, first_seen: t0 - 30, flags: 0 }, recentXs[i], recentXs[i], 0, t0 - 30, false));
+        }
+        s._pinnedTxid = recentIds[2];
+        window.hbV2SetPinnedLineage(JSON.stringify({
+            pinned: recentIds[2],
+            parents: [recentIds[1]],
+            children: [recentIds[3]],
+            ancestors: [idOld, recentIds[0], recentIds[1]],
+            descendants: [recentIds[3]],
+            edges: [[idOld, recentIds[0]], [recentIds[0], recentIds[1]], [recentIds[1], recentIds[2]], [recentIds[2], recentIds[3]]],
+            directOnly: false,
+            focusMode: false,
+        }));
+
+        const ok = window.hbV2FocusLineageChain();
+        assert(ok === true, '53c: hbV2FocusLineageChain must return true');
+        assert(s._pinnedLineage.focusMode === true, '53c: Focus Chain must activate focusMode');
+        assert(s.zoom >= 0.35, `53c: cluster framing must stay >= 0.35x despite 5000px outlier, got zoom=${s.zoom}`);
+        assert(s.viewOffsetY === 0, '53c: Focus Chain must reset vertical offset to clear Pinned TX drawer');
+
+        // Draw frame and verify clickable left off-screen hop pill appears for the 1 ancient ancestor
+        const { ctx, texts } = makeLineageCtx();
+        lineageRender.drawPinnedLineageOverlay(ctx, s, 1000, 600, 330, t0 + 1);
+        const pills = s._pinnedLineage._offscreenPills;
+        assert(pills.length === 1 && pills[0].side === 'left' && pills[0].count === 1,
+            `53c: expected 1 left off-screen pill for outlier ancestor, got ${JSON.stringify(pills)}`);
+        assert(texts.some(t => t.txt.includes('1 older hop')), `53c: expected '1 older hop' text, got ${JSON.stringify(texts.map(t => t.txt))}`);
+
+        const pillHit = lineageRender.lineageOffscreenPillAtCanvasXY(s, pills[0].x + 8, pills[0].y + 8);
+        assert(pillHit && pillHit.side === 'left', '53c: lineageOffscreenPillAtCanvasXY must hit the left edge pill');
+
+        // Clicking the left off-screen pill pans the camera directly onto the ancient ancestor (vx=200)
+        const panned = window.hbV2PanToLineageSide('left');
+        assert(panned === true, '53c: hbV2PanToLineageSide(left) must succeed');
+        const oldScreenX = (200 - s.viewOffset) * s.zoom;
+        assert(Math.abs(oldScreenX - 500) < 2, `53c: expected outlier ancestor centered near x=500, got ${oldScreenX}`);
+    }
+
+    // 53d: History mode suppresses lineage hit-testing cleanly
+    {
+        const s = state.getState();
+        s._viewMode = 'history';
+        assert(lineageRender.lineageNodeAtCanvasXY(s, 500, 100, 20) === null,
+            '53d: lineageNodeAtCanvasXY must return null in history mode');
+        assert(lineageRender.lineageOffscreenPillAtCanvasXY(s, 20, 150) === null,
+            '53d: lineageOffscreenPillAtCanvasXY must return null in history mode');
+        s._viewMode = 'live';
+        window.hbV2SetPinnedLineage(null);
+    }
+
+    // 53e: Adjacent Pass 1 bricks 6px apart — exact hit on parent is never stolen by pinned's padding
+    {
+        const s = resetState({ zoom: 2.0, width: 1000, height: 600, viewOffset: 0, virtualX: 600 });
+        const seg = s.timeline[0];
+        const idParent = txid(53301);
+        const idPinned = txid(53302);
+        sse.registerBlipInSeg(seg, sse.buildBlip({ txid: idParent, fee: 400, vsize: 100, value: 10000, first_seen: t0 - 10, flags: 0 }, 200, 200, 0, t0 - 10, false));
+        sse.registerBlipInSeg(seg, sse.buildBlip({ txid: idPinned, fee: 500, vsize: 100, value: 10000, first_seen: t0 - 10, flags: 0 }, 200, 200, 7, t0 - 10, false));
+        s._pinnedTxid = idPinned;
+        window.hbV2SetPinnedLineage(JSON.stringify({
+            pinned: idPinned, parents: [idParent], children: [],
+            ancestors: [idParent], descendants: [], edges: [[idParent, idPinned]],
+            directOnly: false, focusMode: false,
+        }));
+        const { ctx } = makeLineageCtx();
+        lineageRender.drawPinnedLineageOverlay(ctx, s, 1000, 600, 330, t0 + 1);
+        const parentNode = s._pinnedLineage._hitNodes.find(n => n.txid === idParent);
+        assert(parentNode, '53e: parent must appear in _hitNodes');
+        const hit = lineageRender.lineageNodeAtCanvasXY(s, parentNode.cx, parentNode.cy, 3);
+        assert(hit && hit.txid === idParent,
+            `53e: clicking parent center must hit parent (not pinned), got ${JSON.stringify(hit && hit.txid)}`);
+    }
+
+    // 53f: Mobile h=280 + 10-hop same-column overflow never collides two lifted tiles on identical (cx, cy)
+    {
+        const s = resetState({ zoom: 1.5, width: 390, height: 280, viewOffset: 0, virtualX: 500 });
+        const seg = s.timeline[0];
+        const ids = [];
+        const edges = [];
+        for (let i = 0; i < 10; i++) {
+            const id = txid(53400 + i);
+            ids.push(id);
+            sse.registerBlipInSeg(seg, sse.buildBlip({ txid: id, fee: 300 + i * 50, vsize: 100, value: 10000, first_seen: t0 - 10, flags: 0 }, 120, 120, i * 6, t0 - 10, false));
+            if (i > 0) edges.push([ids[i - 1], id]);
+        }
+        s._pinnedTxid = ids[9];
+        window.hbV2SetPinnedLineage(JSON.stringify({
+            pinned: ids[9], parents: [ids[8]], children: [],
+            ancestors: ids.slice(0, 9), descendants: [], edges,
+            directOnly: false, focusMode: true,
+        }));
+        const { ctx } = makeLineageCtx();
+        lineageRender.drawPinnedLineageOverlay(ctx, s, 390, 280, 218, t0 + 1);
+        const nodes = s._pinnedLineage._hitNodes;
+        assert(nodes.length === 10, `53f: expected 10 lifted nodes, got ${nodes.length}`);
+        const coords = new Set(nodes.map(n => `${Math.round(n.cx)}:${Math.round(n.cy)}`));
+        assert(coords.size === 10, `53f: all 10 same-column hops must have distinct clickable (cx,cy), got ${coords.size} unique`);
+    }
+
+    // 53g: Clicking a sibling hop re-roots _pinnedLineage in-place (preserving focusMode with zero flicker)
+    {
+        const s = state.getState();
+        const prevIds = [...s._pinnedLineage.family];
+        const sibling = prevIds.find(id => id !== s._pinnedTxid);
+        window.hbV2SetPinnedTx(sibling);
+        assert(s._pinnedLineage && s._pinnedLineage.pinned === sibling && s._pinnedLineage.focusMode === true,
+            '53g: hbV2SetPinnedTx on sibling hop must re-root lineage in-place and preserve focusMode');
+        window.hbV2SetPinnedLineage(null);
     }
 });
 
