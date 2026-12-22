@@ -2,7 +2,7 @@
 // pinned TX/lineage state, and connection-state bridge entry points.
 
 import { getState } from './heartbeat-state.js';
-import { activeSpotlightBandMask, blipMatchesSpotlight, crispPixelPitchForZoom } from './heartbeat-timeline.js';
+import { activeSpotlightBandMask, blipMatchesSpotlight, snapZoomClamped, syncPixelGridLock } from './heartbeat-timeline.js';
 import {
     getNextBlockProjection, activeSpotlightBlockMask
 } from './heartbeat-projection.js';
@@ -27,6 +27,10 @@ function cancelActiveMotion(_hb) {
     if (_hb._zoomHoldRaf) {
         cancelAnimationFrame(_hb._zoomHoldRaf);
         _hb._zoomHoldRaf = null;
+    }
+    if (_hb._zoomSettleTimer) {
+        clearTimeout(_hb._zoomSettleTimer);
+        _hb._zoomSettleTimer = null;
     }
 }
 
@@ -220,7 +224,8 @@ export function hbV2FocusTx(txid) {
     }
     _hb._pendingFocusTxid = null;
 
-    // End any active reveal/intro so the camera doesn't fight the focus target.
+    // End any active reveal/intro/motion so the camera doesn't fight the focus target.
+    cancelActiveMotion(_hb);
     if (_hb._reveal && window._hbEndReveal) {
         window._hbEndReveal();
         blip = lookupBlipOnTimeline(_hb, blip.txid) || blip;
@@ -229,7 +234,9 @@ export function hbV2FocusTx(txid) {
 
     _hb.autoFollow = false;
     _hb.paused = false;
-    _hb.zoom = Math.max(_hb.zoom || 1, 4.2);
+    var rawTxZoom = Math.max(_hb.zoom || 1, 4.2);
+    _hb.zoom = snapZoomClamped(rawTxZoom, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+    syncPixelGridLock(_hb);
     _hb.viewOffset = blip.x - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;
     _hb.hoveredBlock = null;
@@ -567,9 +574,10 @@ export function hbV2FocusLineageChain() {
     if (lin._offscreenPills) lin._offscreenPills.length = 0;
     _hb.autoFollow = false;
     _hb.paused = false;
-    var targetZoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, framed.zoom));
+    var rawLinZoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, framed.zoom));
+    var targetZoom = snapZoomClamped(rawLinZoom, _hb.dpr, 'floor', _hb.minZoom, _hb.maxZoom).zoom;
     _hb.zoom = targetZoom;
-    _hb._pixelGridPitch = crispPixelPitchForZoom(targetZoom, _hb.dpr);
+    syncPixelGridLock(_hb);
     _hb.viewOffset = framed.centerVx - (viewW * 0.5) / targetZoom;
     _hb.viewOffsetY = 0;
     _hb.hoveredBlock = null;
@@ -613,9 +621,9 @@ export function hbV2PanToLineageSide(side) {
     if (lin._offscreenPills) lin._offscreenPills.length = 0;
     _hb.autoFollow = false;
     _hb.paused = false;
-    var z = Math.max(_hb.zoom || 1, 0.35);
-    _hb.zoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, z));
-    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+    var z = Math.max(_hb.zoom || 1, 0.40);
+    _hb.zoom = snapZoomClamped(z, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+    syncPixelGridLock(_hb);
     _hb.viewOffset = targetVx - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb._hoverLineageNode = null;
     return true;
@@ -634,10 +642,13 @@ export function hbV2FocusBlockHeight(height) {
     }
     if (!target) return false;
 
+    cancelActiveMotion(_hb);
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
     _hb.autoFollow = false;
-    _hb.zoom = Math.max(_hb.zoom || 1, 1.5);
+    var rawBlkZ = Math.max(_hb.zoom || 1, 1.6);
+    _hb.zoom = snapZoomClamped(rawBlkZ, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+    syncPixelGridLock(_hb);
     var mid = (target.x_start + target.x_end) / 2;
     _hb.viewOffset = mid - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;
@@ -664,10 +675,13 @@ export function hbV2FocusPendingSlot(hash) {
     }
     if (!target) return false;
 
+    cancelActiveMotion(_hb);
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
     _hb.autoFollow = false;
-    _hb.zoom = Math.max(_hb.zoom || 1, 1.5);
+    var rawBlkZ = Math.max(_hb.zoom || 1, 1.6);
+    _hb.zoom = snapZoomClamped(rawBlkZ, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+    syncPixelGridLock(_hb);
     var mid = (target.x_start + target.x_end) / 2;
     _hb.viewOffset = mid - ((_hb.width || 800) * 0.5) / _hb.zoom;
     _hb.viewOffsetY = 0;

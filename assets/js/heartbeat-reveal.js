@@ -1,7 +1,7 @@
 // heartbeat-reveal.js: Cinematic block-reveal camera, BAM strike, and first-load intro.
 
 import { getState, COLORS, HEAD_POSITION_FRAC } from './heartbeat-state.js';
-import { crispPixelPitchForZoom } from './heartbeat-timeline.js';
+import { snapZoomClamped, syncPixelGridLock } from './heartbeat-timeline.js';
 import { compressSealedFlatline, countRemainingMempool, maybeClearRemovedTxids } from './heartbeat-placement.js';
 
 // ── Cinematic block-reveal camera ─────────────────────────────
@@ -196,7 +196,7 @@ function endBlockReveal(_hb, restoreLiveCamera) {
         _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
     }
     _hb._reveal = null;
-    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+    syncPixelGridLock(_hb);
     _hb._postRevealTrickleUntil = now + 2.5;
     maybeClearRemovedTxids(_hb);
 }
@@ -373,7 +373,7 @@ export function runBlockReveal(_hb, dt, now, w) {
             _hb.zoom = r.entryZoom;
             _hb.viewOffset = headOff(_hb.virtualX, r.entryZoom);
             _hb._reveal = null;
-            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            syncPixelGridLock(_hb);
             _hb._postRevealTrickleUntil = now + 2.5;
             maybeClearRemovedTxids(_hb);
             return false; // back at the head, entry zoom — normal follow resumes
@@ -415,13 +415,14 @@ export function runIntro(_hb, dt, now, w) {
         // wide mobile/desktop ratios (e.g. 0.04x -> 1.6x = 40x) glide smoothly
         // at constant perceptual speed instead of slamming/whipping into the tip.
         var t = smootherstep(elapsed / INTRO_ZOOM_SECS);
-        _hb.zoom = lerpZoomExp(it.fromZoom, INTRO_TARGET_ZOOM, t);
+        var settledIntroZ = snapZoomClamped(INTRO_TARGET_ZOOM, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+        _hb.zoom = lerpZoomExp(it.fromZoom, settledIntroZ, t);
         _hb.viewOffset = _hb.virtualX - (w * HEAD_POSITION_FRAC) / _hb.zoom;
         if (elapsed >= INTRO_ZOOM_SECS) {
-            _hb.zoom = INTRO_TARGET_ZOOM;
-            _hb.viewOffset = _hb.virtualX - (w * HEAD_POSITION_FRAC) / INTRO_TARGET_ZOOM;
+            _hb.zoom = settledIntroZ;
+            _hb.viewOffset = _hb.virtualX - (w * HEAD_POSITION_FRAC) / settledIntroZ;
             _hb._intro = null;
-            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            syncPixelGridLock(_hb);
             return false; // at the head, resting zoom — normal follow resumes
         }
     }

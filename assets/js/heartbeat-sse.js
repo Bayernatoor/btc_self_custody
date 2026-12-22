@@ -2,7 +2,7 @@
 // SSE effect reconciliation (with compatibility re-exports for callers/tests).
 
 import { getState, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC } from './heartbeat-state.js';
-import { resolveInterBlockSeconds, effectiveBlockWallTime } from './heartbeat-timeline.js';
+import { resolveInterBlockSeconds, effectiveBlockWallTime, snapZoomClamped, syncPixelGridLock } from './heartbeat-timeline.js';
 import { installNextBlockProjection } from './heartbeat-projection.js';
 import { playBlockCue, playNotableCue } from './heartbeat-audio.js';
 import {
@@ -741,7 +741,9 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     }
     if (!isResync && !_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width && flatlineSpan > 10) {
         var fit = (_hb.width * 0.8) / flatlineSpan;
-        _hb.zoom = Math.max(_hb.minZoom, Math.min(fit, 1.9));
+        var rawInitFit = Math.max(_hb.minZoom, Math.min(fit, 1.9));
+        _hb.zoom = snapZoomClamped(rawInitFit, _hb.dpr, 'floor', _hb.minZoom, _hb.maxZoom).zoom;
+        syncPixelGridLock(_hb);
         _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
         if (_hb.zoom < 1.5) {
             _hb._intro = { phase: 'hold', start: nowSec, fromZoom: _hb.zoom };

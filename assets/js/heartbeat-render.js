@@ -29,7 +29,7 @@ import {
     _poolSpotHalos, pushRect, blipSpotlightTier, flushSpotlightHalos,
     shouldSuppressSpotlightHalos,
     LOD_MIN_BLIPS_DESKTOP, LOD_MIN_BLIPS_MOBILE, SEPARATED_SETTLED_ALPHA,
-    drawFlatlineBlipsLOD, drawFlatlineBricksBatched,
+    drawFlatlineBlipsLOD, drawFlatlineBricksBatched, drawFlatlineMacroBricks,
     releaseRenderPools
 } from './heartbeat-lod.js';
 import { drawPinnedLineageOverlay } from './heartbeat-lineage-render.js';
@@ -38,7 +38,7 @@ import { drawPinnedLineageOverlay } from './heartbeat-lineage-render.js';
 export {
     drawTooltipBox, drawTooltip, drawPendingBlockTooltip, drawBlipTooltip,
     drawFlatlineTooltip, drawControlBar, runBlockReveal,
-    drawFlatlineBlipsLOD, releaseRenderPools
+    drawFlatlineBlipsLOD, drawFlatlineMacroBricks, releaseRenderPools
 };
 
 // ── Main draw loop ─────────────────────────────────────────
@@ -986,7 +986,23 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         // the choice is stable from the first frame; otherwise the real blips count.
         var lodCount = seg._loadFillCount || seg.blips.length;
         var lodMinBlips = (_hb.width && _hb.width < 640) ? LOD_MIN_BLIPS_MOBILE : LOD_MIN_BLIPS_DESKTOP;
-        if (_hb._lodEnabled !== false && 5 * zoom < 1.2 && lodCount > lodMinBlips) {
+        var effDprSeg = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
+        var settledMacroGroup = _hb._pixelGridGroup || 0;
+        var settledMacroPitch = _hb._pixelGridPitch || 0;
+        // Crisp power-of-2 macro-bricks (`M >= 2`, `K in {2, 3}`) are the
+        // primary integer brick renderer below the 1:1 Nyquist floor, so they
+        // always engage when settled regardless of legacy `_lodEnabled` (which
+        // only gates the transient density-bar fallback `drawFlatlineBlipsLOD`).
+        var settledMacro = !!(seg._colBlips && seg._colBlips.size > 0)
+            && settledMacroGroup >= 2
+            && settledMacroPitch >= 2
+            && !_hb._zoomAnimRaf && !_hb._zoomHoldRaf
+            && !_hb._pinching && !_hb._gestureActive
+            && !_hb._zoomSliderDragging && !_hb._intro && !_hb._reveal
+            && Math.abs(5 * zoom * effDprSeg * settledMacroGroup - settledMacroPitch) < 1e-4;
+        if (settledMacro) {
+            drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, settledMacroGroup, settledMacroPitch);
+        } else if (_hb._lodEnabled !== false && 5 * zoom < 1.2 && lodCount > lodMinBlips) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else if (zoom <= 4) {
             drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec);
@@ -1019,6 +1035,29 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         // (recomputing these ~40k times/frame at a full zoomed-out mempool is waste).
         var heightScale = brickHeightScale(zoom);
         var lw = zoom > 10 ? 1.5 : zoom > 6 ? 1 : 0.5;
+        var effDprZ = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
+        var effDprYZ = (_hb._dprY && _hb._dprY > 0) ? _hb._dprY : effDprZ;
+        var invDprZ = 1 / effDprZ;
+        var invDprYZ = 1 / effDprYZ;
+        var zLockGroup = _hb._pixelGridGroup || 1;
+        var zLockK = (_hb._pixelGridPitch >= 2
+            && zLockGroup === 1
+            && !_hb._zoomAnimRaf && !_hb._zoomHoldRaf
+            && !_hb._pinching && !_hb._gestureActive
+            && !_hb._zoomSliderDragging && !_hb._intro && !_hb._reveal
+            && Math.abs(5 * zoom * effDprZ - _hb._pixelGridPitch) < 1e-4)
+            ? _hb._pixelGridPitch : 0;
+        var zIsLiveCrawl = _hb._viewMode !== 'history'
+            && !_hb.paused
+            && !_hb.isDragging
+            && !_hb._momentumId
+            && !!(_hb._smoothedLiveRate && _hb._smoothedLiveRate > 0);
+        var zRefCol = zLockK > 0 ? Math.floor(viewLeft * 0.2) : 0;
+        var zRefScreenPhys = zLockK > 0 ? ((zRefCol * 5 - _hb.viewOffset) * zoom * effDprZ) : 0;
+        var zOriginPhys = zLockK > 0
+            ? ((zLockK >= 3 && zIsLiveCrawl) ? zRefScreenPhys : Math.round(zRefScreenPhys))
+            : 0;
+        var zBasePhys = zLockK > 0 ? Math.round(baseline * effDprYZ) : 0;
         var spotBandZoom = activeSpotlightBandMask(_hb);
         var spotXrayZoom = (typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0) ? (_hb._spotlightXray | 0) : 0;
         var spotBlockMaskZoom = activeSpotlightBlockMask(_hb);
@@ -1211,6 +1250,23 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     var rh = Math.max(bh - vGapZ * 2, 0.5);
                     var rx = bx - rw * 0.5;
                     var ry = baseline - sy - bh + (bh - rh) * 0.5 - dropOffset;
+                    if (zLockK > 0) {
+                        var zVirtX = blip.gridX !== undefined ? blip.gridX : blipX;
+                        var zColIdx = Math.round(zVirtX * 0.2);
+                        var zBxPhys = Math.abs(zVirtX - zColIdx * 5) < 0.01
+                            ? (zOriginPhys + (zColIdx - zRefCol) * zLockK)
+                            : ((zLockK >= 3 && zIsLiveCrawl) ? (bx * effDprZ) : Math.round(bx * effDprZ));
+                        var zRwPhys = Math.max(1, Math.round(rw * effDprZ));
+                        rx = (zBxPhys - (zRwPhys >> 1)) * invDprZ;
+                        rw = zRwPhys * invDprZ;
+                        var zY0Phys = Math.round(sy * effDprYZ);
+                        var zY1Phys = Math.round((sy + bh) * effDprYZ);
+                        var zSpanPhys = Math.max(1, zY1Phys - zY0Phys);
+                        var zVGapPhys = Math.max(1, Math.round(vGapZ * 2 * effDprYZ));
+                        var zHPhys = Math.max(1, zSpanPhys - Math.min(zVGapPhys, zSpanPhys - 1));
+                        ry = (zBasePhys - zY0Phys - zHPhys) * invDprYZ - dropOffset;
+                        rh = zHPhys * invDprYZ;
+                    }
 
                     var useRound = zoom >= 5 && rw > 4 && rh > 4;
                     var cornerR = useRound ? Math.min(3.5, rw * 0.14, rh * 0.18) : 0;

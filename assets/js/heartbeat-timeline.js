@@ -531,54 +531,279 @@ export function brickHeightScale(zoom) {
     return zoom > 4 ? 1 + (zoom - 4) * 0.38 : 1;
 }
 
-// ── Crisp physical-pixel column grid helpers ──────────────────
-// Each brick column is 5 virtual px wide, so its physical screen period is
-// `P = 5 * zoom * dpr`. Locking settled zoom stops to integer `K` in [3..12]
-// physical pixels eliminates Nyquist Moiré waves and horizontal edge blur while
-// keeping below-floor zooms (P <= 2.55) silky seamless and high zooms (> 12.5)
-// completely free.
-export var MIN_CRISP_PHYS_COL = 3;
-export var MAX_CRISP_PHYS_COL = 12;
-export var CRISP_SNAP_MIN_PHYS_COL = 2.55;
-export var CRISP_SNAP_MAX_PHYS_COL = 12.5;
+// ── Crisp physical-pixel (M, K) brick lattice helpers ─────────
+// Each 1:1 brick column is 5 virtual px wide, so its physical screen period is
+// `P = 5 * zoom * dpr`. Locking settled zoom stops across the entire range to
+// an exact integer physical pitch `K` on a power-of-2 column grouping `M`:
+//   - `M = 1`, `K >= 2` (`P >= 2.0` phys px): 1:1 columns (at `K = 2`, a 1px
+//     opaque brick pairs with a 1px tinted mortar strip to prevent dimming).
+//   - `M = 2, 4, 8, ...`, `K in {2, 3}` (`P < 2.0` phys px): power-of-2
+//     macro-brick mipmap octaves where `M * 5 * zoom * dpr === K`.
+// Eliminates Nyquist Moire waves and horizontal edge blur from full Fit (0.012x)
+// all the way through high-zoom inspection (50x) on 1x, 1.25x, 1.5x, 2x, 3x DPR.
+export var MIN_CRISP_PHYS_COL = 2;
+export var MAX_MACRO_GROUP = 128;
 
-// Snap `zoom` to the nearest integer physical column pitch `K / (5 * dpr)`
-// when inside the crisp pixel-grid band [2.55, 12.5] physical px.
-// `mode` may be 'nearest' (default), 'floor' (for Fit), or 'ceil'.
-// Returns `{ zoom, pitch }` or `null` when outside the snap band.
+/**
+ * Snap `zoom` to an exact `(M, K)` integer physical-pixel lattice stop where
+ * `M * 5 * zoom * dpr === K`.
+ * `mode` may be `'nearest'` (default, log-zoom midpoint), `'floor'` (never
+ * zooms in, ideal for Fit/Focus), or `'ceil'` (never zooms out).
+ * Returns `{ zoom, pitch, group }` or `null` for non-positive/non-finite inputs.
+ * @param {number} zoom
+ * @param {number} [dpr]
+ * @param {'nearest' | 'floor' | 'ceil'} [mode]
+ * @returns {{ zoom: number, pitch: number, group: number } | null}
+ */
 export function snapZoomToPhysicalPitch(zoom, dpr, mode) {
     if (!(zoom > 0) || !isFinite(zoom)) return null;
     var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
     var physCol = 5 * zoom * effDpr;
-    if (physCol < CRISP_SNAP_MIN_PHYS_COL || physCol > CRISP_SNAP_MAX_PHYS_COL) {
-        return null;
+    var eps = 1e-6;
+
+    // 1:1 column regime (M = 1, K >= 2)
+    if (physCol >= 2 - eps) {
+        var k;
+        if (mode === 'floor') {
+            k = Math.floor(physCol + eps);
+            if (k < 2) k = 2;
+        } else if (mode === 'ceil') {
+            k = Math.ceil(physCol - eps);
+            if (k < 2) k = 2;
+        } else {
+            var kLo = Math.max(2, Math.floor(physCol));
+            var kHi = kLo + 1;
+            k = (Math.abs(Math.log(physCol / kLo)) <= Math.abs(Math.log(kHi / physCol))) ? kLo : kHi;
+        }
+        return { zoom: k / (5 * effDpr), pitch: k, group: 1 };
     }
-    var k;
-    if (mode === 'floor') {
-        k = Math.floor(physCol + 1e-6);
-        if (k < MIN_CRISP_PHYS_COL) return null;
-        if (k > MAX_CRISP_PHYS_COL) k = MAX_CRISP_PHYS_COL;
-    } else if (mode === 'ceil') {
-        k = Math.ceil(physCol - 1e-6);
-        if (k > MAX_CRISP_PHYS_COL) return null;
-        if (k < MIN_CRISP_PHYS_COL) k = MIN_CRISP_PHYS_COL;
+
+    // Macro-brick octave regime (physCol < 2): M = 2^n in [2..MAX_MACRO_GROUP], K in {2, 3}.
+    var m = 2;
+    while (m < MAX_MACRO_GROUP && physCol * m < 2 - eps) {
+        m *= 2;
+    }
+    var scaled = physCol * m;
+    var loPitch, loGroup, hiPitch, hiGroup;
+    if (scaled >= 3 - eps) {
+        loPitch = 3;
+        loGroup = m;
+        hiPitch = 2;
+        hiGroup = m >> 1;
+    } else if (scaled >= 2 - eps) {
+        loPitch = 2;
+        loGroup = m;
+        hiPitch = 3;
+        hiGroup = m;
     } else {
-        k = Math.round(physCol);
-        if (k < MIN_CRISP_PHYS_COL) k = MIN_CRISP_PHYS_COL;
-        if (k > MAX_CRISP_PHYS_COL) k = MAX_CRISP_PHYS_COL;
+        loPitch = 2;
+        loGroup = MAX_MACRO_GROUP;
+        hiPitch = 2;
+        hiGroup = MAX_MACRO_GROUP;
     }
-    return { zoom: k / (5 * effDpr), pitch: k };
+    var loZoom = loPitch / (5 * loGroup * effDpr);
+    var hiZoom = hiPitch / (5 * hiGroup * effDpr);
+    if (Math.abs(zoom - loZoom) / Math.max(loZoom, 1e-9) < 1e-5) {
+        return { zoom: loZoom, pitch: loPitch, group: loGroup };
+    }
+    if (Math.abs(zoom - hiZoom) / Math.max(hiZoom, 1e-9) < 1e-5) {
+        return { zoom: hiZoom, pitch: hiPitch, group: hiGroup };
+    }
+    if (mode === 'floor') {
+        return { zoom: loZoom, pitch: loPitch, group: loGroup };
+    }
+    if (mode === 'ceil') {
+        return { zoom: hiZoom, pitch: hiPitch, group: hiGroup };
+    }
+    return Math.abs(Math.log(zoom / loZoom)) <= Math.abs(Math.log(hiZoom / zoom))
+        ? { zoom: loZoom, pitch: loPitch, group: loGroup }
+        : { zoom: hiZoom, pitch: hiPitch, group: hiGroup };
 }
 
-// Return the exact integer physical pitch `K` in [3..12] when `5 * zoom * dpr`
-// sits within 1e-4 physical px of `K`, or `0` otherwise.
-export function crispPixelPitchForZoom(zoom, dpr) {
-    if (!(zoom > 0) || !isFinite(zoom)) return 0;
+/**
+ * Return `{ pitch: K, group: M }` when `zoom` sits within `1e-4` physical px
+ * of an exact `(M, K)` lattice stop (`M = 1, K >= 2` or `M = 2^n >= 2, K in {2, 3}`),
+ * or `null` otherwise.
+ * @param {number} zoom
+ * @param {number} [dpr]
+ * @returns {{ pitch: number, group: number } | null}
+ */
+export function crispLatticeForZoom(zoom, dpr) {
+    if (!(zoom > 0) || !isFinite(zoom)) return null;
     var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
     var physCol = 5 * zoom * effDpr;
-    var k = Math.round(physCol);
-    if (k < MIN_CRISP_PHYS_COL || k > MAX_CRISP_PHYS_COL) return 0;
-    return Math.abs(physCol - k) < 1e-4 ? k : 0;
+    if (physCol >= 2 - 1e-4) {
+        var k = Math.round(physCol);
+        if (k >= 2 && Math.abs(physCol - k) < 1e-4) {
+            return { pitch: k, group: 1 };
+        }
+        return null;
+    }
+    var m = 2;
+    while (m <= MAX_MACRO_GROUP) {
+        var scaled = physCol * m;
+        if (scaled >= 2 - 1e-4) {
+            var km = Math.round(scaled);
+            if ((km === 2 || km === 3) && Math.abs(scaled - km) < 1e-4) {
+                return { pitch: km, group: m };
+            }
+            return null;
+        }
+        m *= 2;
+    }
+    return null;
+}
+
+/**
+ * Return the exact integer physical pitch `K >= 2` when `zoom` sits on an
+ * exact 1:1 (`M = 1`) lattice stop (`|5 * zoom * dpr - K| < 1e-4`), or `0`.
+ * @param {number} zoom
+ * @param {number} [dpr]
+ * @returns {number}
+ */
+export function crispPixelPitchForZoom(zoom, dpr) {
+    var lat = crispLatticeForZoom(zoom, dpr);
+    return (lat && lat.group === 1) ? lat.pitch : 0;
+}
+
+/**
+ * Synchronize `_pixelGridPitch` and `_pixelGridGroup` on state from its
+ * current `zoom` and `dpr`.
+ * @param {HeartbeatState | null | undefined} s
+ */
+export function syncPixelGridLock(s) {
+    if (!s) return;
+    var lat = crispLatticeForZoom(s.zoom, s.dpr);
+    s._pixelGridPitch = lat ? lat.pitch : 0;
+    s._pixelGridGroup = lat ? lat.group : 0;
+}
+
+/**
+ * Format a zoom multiplier cleanly for the dock pill and popover readout:
+ * - `>= 1.0x`: 1 decimal (`1.0x`, `1.6x`, `25.0x`)
+ * - `0.10x..0.99x`: 2 decimals (`0.80x`, `0.60x`, `0.40x`, `0.30x`, `0.10x`)
+ * - `< 0.10x`: up to 3 decimals (`0.075x`, `0.05x`, `0.038x`, `0.025x`, `0.019x`, `0.013x`)
+ *   so every macro-brick lattice stop renders accurately with zero duplicate labels.
+ * @param {number} zoom
+ * @returns {string}
+ */
+export function formatZoomLabel(zoom) {
+    if (!(zoom > 0) || !isFinite(zoom)) return '1.0x';
+    if (zoom >= 0.995) return zoom.toFixed(1) + 'x';
+    if (zoom >= 0.0995) return zoom.toFixed(2) + 'x';
+    var s3 = (Math.round(zoom * 1000) / 1000).toFixed(3);
+    if (s3.charCodeAt(s3.length - 1) === 48) s3 = s3.slice(0, -1);
+    return s3 + 'x';
+}
+
+/**
+ * Snap `zoom` to an exact `(M, K)` lattice stop strictly inside `[minZoom, maxZoom]`.
+ * Uses `ceil(minZoom)` / `floor(maxZoom)` when snapping at extremes so boundary
+ * clamps (e.g. `minZoom = 0.012` or `maxZoom = 50` on fractional DPR) stay locked
+ * on-lattice instead of falling off-grid.
+ * @param {number} zoom
+ * @param {number | undefined} dpr
+ * @param {'nearest' | 'floor' | 'ceil'} [mode]
+ * @param {number} [minZoom]
+ * @param {number} [maxZoom]
+ * @returns {{ zoom: number, pitch: number, group: number }}
+ */
+export function snapZoomClamped(zoom, dpr, mode, minZoom, maxZoom) {
+    var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
+    var lo = (typeof minZoom === 'number' && isFinite(minZoom) && minZoom > 0) ? minZoom : 0.012;
+    var hi = (typeof maxZoom === 'number' && isFinite(maxZoom) && maxZoom > lo) ? maxZoom : 50.0;
+    var clampedIn = Math.max(lo, Math.min(hi, (zoom > 0 && isFinite(zoom)) ? zoom : lo));
+    var snap = snapZoomToPhysicalPitch(clampedIn, effDpr, mode || 'nearest');
+    if (!snap) return { zoom: clampedIn, pitch: 0, group: 0 };
+    if (snap.zoom < lo) {
+        var loSnap = snapZoomToPhysicalPitch(lo, effDpr, 'ceil');
+        return (loSnap && loSnap.zoom <= hi) ? loSnap : { zoom: lo, pitch: 0, group: 0 };
+    }
+    if (snap.zoom > hi) {
+        var hiSnap = snapZoomToPhysicalPitch(hi, effDpr, 'floor');
+        return (hiSnap && hiSnap.zoom >= lo) ? hiSnap : { zoom: hi, pitch: 0, group: 0 };
+    }
+    return snap;
+}
+
+/**
+ * Step one detent (or by optional `factorHint`, e.g. `1.5` for +/- buttons)
+ * along the unified `(M, K)` physical-pixel lattice in direction `dir`
+ * (`> 0` zoom in, `< 0` zoom out), clamped to `[minZoom, maxZoom]`.
+ * @param {number} zoom
+ * @param {number | undefined} dpr
+ * @param {number} dir
+ * @param {number} [minZoom]
+ * @param {number} [maxZoom]
+ * @param {number} [factorHint]
+ * @returns {{ zoom: number, pitch: number, group: number }}
+ */
+export function stepBrickLattice(zoom, dpr, dir, minZoom, maxZoom, factorHint) {
+    var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
+    var lo = (typeof minZoom === 'number' && isFinite(minZoom) && minZoom > 0) ? minZoom : 0.012;
+    var hi = (typeof maxZoom === 'number' && isFinite(maxZoom) && maxZoom > lo) ? maxZoom : 50.0;
+    var curZ = Math.max(lo, Math.min(hi, (zoom > 0 && isFinite(zoom)) ? zoom : 1));
+    var up = dir > 0;
+
+    var curLat = crispLatticeForZoom(curZ, effDpr);
+    var target = null;
+
+    if (typeof factorHint === 'number' && isFinite(factorHint) && factorHint > 1.01) {
+        var raw = up ? Math.min(hi, curZ * factorHint) : Math.max(lo, curZ / factorHint);
+        target = snapZoomToPhysicalPitch(raw, effDpr, 'nearest');
+        if (target && (up ? target.zoom <= curZ * (1 + 1e-4) : target.zoom >= curZ * (1 - 1e-4))) {
+            target = null;
+        }
+    }
+
+    if (!target) {
+        if (!curLat) {
+            target = snapZoomToPhysicalPitch(curZ, effDpr, up ? 'ceil' : 'floor');
+        } else if (curLat.group > 1) {
+            if (up) {
+                if (curLat.pitch === 2) {
+                    target = { pitch: 3, group: curLat.group, zoom: 3 / (5 * curLat.group * effDpr) };
+                } else {
+                    var nextGUp = curLat.group >> 1;
+                    target = { pitch: 2, group: nextGUp, zoom: 2 / (5 * nextGUp * effDpr) };
+                }
+            } else {
+                if (curLat.pitch === 3) {
+                    target = { pitch: 2, group: curLat.group, zoom: 2 / (5 * curLat.group * effDpr) };
+                } else if (curLat.group >= MAX_MACRO_GROUP) {
+                    target = { pitch: 2, group: MAX_MACRO_GROUP, zoom: 2 / (5 * MAX_MACRO_GROUP * effDpr) };
+                } else {
+                    var nextGDown = curLat.group * 2;
+                    target = { pitch: 3, group: nextGDown, zoom: 3 / (5 * nextGDown * effDpr) };
+                }
+            }
+        } else {
+            var k = curLat.pitch;
+            if (up) {
+                var nextKUp = k < 10 ? (k + 1) : Math.max(k + 1, Math.round(k * 1.18));
+                target = { pitch: nextKUp, group: 1, zoom: nextKUp / (5 * effDpr) };
+            } else if (k > 2) {
+                var nextKDown = k <= 10 ? (k - 1) : Math.min(k - 1, Math.max(10, Math.round(k / 1.18)));
+                target = { pitch: nextKDown, group: 1, zoom: nextKDown / (5 * effDpr) };
+            } else {
+                target = { pitch: 3, group: 2, zoom: 3 / (5 * 2 * effDpr) };
+            }
+        }
+    }
+
+    if (!target) {
+        target = snapZoomToPhysicalPitch(curZ, effDpr, 'nearest') || { zoom: curZ, pitch: 0, group: 0 };
+    }
+
+    if (target.zoom < lo) {
+        var loSnap = snapZoomToPhysicalPitch(lo, effDpr, 'ceil');
+        return (loSnap && loSnap.zoom <= hi) ? loSnap : { zoom: lo, pitch: 0, group: 0 };
+    }
+    if (target.zoom > hi) {
+        var hiSnap = snapZoomToPhysicalPitch(hi, effDpr, 'floor');
+        return (hiSnap && hiSnap.zoom >= lo) ? hiSnap : { zoom: hi, pitch: 0, group: 0 };
+    }
+    return target;
 }
 
 // Progressive flatline width in virtual pixels for a completed (history/sealed) flatline.

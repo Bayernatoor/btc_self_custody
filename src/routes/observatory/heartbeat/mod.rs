@@ -1972,7 +1972,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     aria-expanded="false"
                                     aria-controls="heartbeat-zoom-popover"
                                     data-tip="Open zoom slider and quick presets"
-                                    class="hidden sm:inline-flex items-center justify-center h-6 sm:h-7 px-1.5 min-w-[2.75rem] rounded text-xs font-semibold text-white/95 hover:text-white hover:bg-white/12 font-mono tabular-nums text-center select-none cursor-pointer transition-colors"
+                                    class="hidden sm:inline-flex items-center justify-center h-6 sm:h-7 px-1.5 min-w-[3.35rem] rounded text-xs font-semibold text-white/95 hover:text-white hover:bg-white/12 font-mono tabular-nums text-center select-none cursor-pointer transition-colors"
                                 >
                                     "1.6x"
                                 </button>

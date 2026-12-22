@@ -3,7 +3,7 @@
 // that the Leptos component calls via wasm_bindgen.
 
 import { getState, setState, COLORS, BG_COLOR, POINT_WIDTH, FLATLINE_PX_PER_SEC, HEAD_POSITION_FRAC, RETARGET_PERIOD } from './heartbeat-state.js';
-import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, crispPixelPitchForZoom, defaultBaselineY } from './heartbeat-timeline.js';
+import { drawGrid, createBlockSegment, createFlatlineSegment, computeColor, historyFlatlineWidth, resolveInterBlockSeconds, waitColor, UNKNOWN_INTERVAL_COLOR, effectiveBlockWallTime, snapZoomClamped, crispLatticeForZoom, syncPixelGridLock, formatZoomLabel, defaultBaselineY } from './heartbeat-timeline.js';
 import { setupInputHandlers, handleControlClick, initSoundButton, stopMomentum, stopZoomAnim, stopZoomHold, syncZoomPopover, clampViewOffsetY, checkAutoFollow } from './heartbeat-interaction.js';
 import { installNextBlockProjection, normalizeBlockMask, activeSpotlightBlockMask } from './heartbeat-projection.js';
 import {
@@ -30,6 +30,50 @@ import {
 // (metrics_updated refreshes _lastSseEventTs every ~15s on a live node).
 var HEARTBEAT_STALL_SECS = 90;
 
+// Compute exact hardware backing pixels for the Heartbeat canvas.
+// Prefers ResizeObserver `devicePixelContentBoxSize` when available and not
+// down-capped below native DPR, eliminating 1px compositor stretch beats on
+// 125%/150% scaled laptops and browser zoom, and derives exact effective X/Y
+// scale ratios (`bw / cssW`, `bh / cssH`) so locked bricks map 1:1 to physical pixels.
+function computeCanvasBacking(container, canvas, entry) {
+    var r = (container || canvas).getBoundingClientRect();
+    var cssW = r.width;
+    var cssH = r.height;
+    if (!(cssW > 0) || !(cssH > 0)) return null;
+
+    var maxDpr = cssW <= 640 ? 3 : 2;
+    var maxBackingPx = cssW <= 640 ? 4000000 : 8000000;
+    var rawDpr = window.devicePixelRatio || 1;
+    var targetDpr = Math.min(rawDpr, maxDpr);
+    var cssArea = Math.max(1, cssW * cssH);
+    if (cssArea * targetDpr * targetDpr > maxBackingPx) {
+        targetDpr = Math.max(1, Math.sqrt(maxBackingPx / cssArea));
+    }
+
+    var bw, bh;
+    var dpcb = entry && entry.devicePixelContentBoxSize && entry.devicePixelContentBoxSize[0];
+    if (dpcb && dpcb.inlineSize > 0 && dpcb.blockSize > 0 && Math.abs(targetDpr - rawDpr) < 1e-4) {
+        bw = Math.max(1, Math.round(dpcb.inlineSize));
+        bh = Math.max(1, Math.round(dpcb.blockSize));
+        if (bw * bh > maxBackingPx) {
+            var down = Math.sqrt(maxBackingPx / (bw * bh));
+            bw = Math.max(1, Math.round(bw * down));
+            bh = Math.max(1, Math.round(bh * down));
+        }
+    } else {
+        bw = Math.max(1, Math.round(cssW * targetDpr));
+        bh = Math.max(1, Math.round(cssH * targetDpr));
+    }
+    return {
+        cssW: cssW,
+        cssH: cssH,
+        bw: bw,
+        bh: bh,
+        dprX: bw / cssW,
+        dprY: bh / cssH
+    };
+}
+
 // ── Public API ─────────────────────────────────────────────
 
 window.initHeartbeat = function(canvasId) {
@@ -49,31 +93,30 @@ window.initHeartbeat = function(canvasId) {
         canvas.style.height = '100%';
         canvas.style.display = 'block';
     }
+    var backing = computeCanvasBacking(container, canvas, null);
     var rect = (container || canvas).getBoundingClientRect();
-    // Preserve native 3x pixel sharpness on compact mobile screens (e.g. 390px
-    // phones stay <= 1,170px wide at 3x), while capping wide desktop canvases at 2x
-    // and bounding total GPU backing-store pixels (<= 8 MP desktop / 4 MP mobile).
-    var maxDpr = rect.width <= 640 ? 3 : 2;
-    var maxBackingPx = rect.width <= 640 ? 4000000 : 8000000;
-    var dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-    var cssArea = Math.max(1, rect.width * rect.height);
-    if (cssArea * dpr * dpr > maxBackingPx) {
-        dpr = Math.max(1, Math.sqrt(maxBackingPx / cssArea));
-    }
+    var dpr = backing ? backing.dprX : Math.min(window.devicePixelRatio || 1, rect.width <= 640 ? 3 : 2);
+    var dprY = backing ? backing.dprY : dpr;
+    var w = backing ? backing.cssW : rect.width;
+    var h = backing ? backing.cssH : rect.height;
 
-    canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    canvas.width = backing ? backing.bw : Math.max(1, Math.round(w * dpr));
+    canvas.height = backing ? backing.bh : Math.max(1, Math.round(h * dprY));
 
     var ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
-    ctx.scale(dpr, dpr);
-
-    var w = rect.width;
-    var h = rect.height;
+    if (typeof ctx.setTransform === 'function') {
+        ctx.setTransform(dpr, 0, 0, dprY, 0, 0);
+    } else {
+        ctx.scale(dpr, dprY);
+    }
 
     // Fill background and draw grid
     ctx.fillStyle = BG_COLOR;
     ctx.fillRect(0, 0, w, h);
     drawGrid(ctx, w, h);
+
+    var initSnap = snapZoomClamped(1.6, dpr, 'nearest', 0.012, 50.0);
+    var initZoom = initSnap.zoom;
 
     setState({
         canvas: canvas,
@@ -81,6 +124,7 @@ window.initHeartbeat = function(canvasId) {
         width: w,
         height: h,
         dpr: dpr,
+        _dprY: dprY,
 
         // Virtual timeline
         timeline: [],
@@ -89,8 +133,8 @@ window.initHeartbeat = function(canvasId) {
         viewOffsetY: 0,
         autoFollow: true,
         paused: false,
-        // Level-of-detail: when zoomed out to sub-pixel columns (5*zoom < 1.2)
-        // with a dense mempool (>15k bricks), draw column-cached multi-band bars.
+        // Level-of-detail: when zoomed out below 1:1 Nyquist floor, renders crisp
+        // power-of-2 macro-bricks (or density columns during transient gestures).
         // Toggle at runtime with window._hbToggleLod() (persisted in localStorage).
         _lodEnabled: (function() { try { return localStorage.getItem('hb_lod') !== 'off'; } catch (e) { return true; } })(),
         // Cinematic block reveal (form->harvest->unfurl->hold->return). Off = instant
@@ -109,8 +153,11 @@ window.initHeartbeat = function(canvasId) {
             }
             return true;
         })(),
-        zoom: 1.6,
-        _pixelGridPitch: crispPixelPitchForZoom(1.6, dpr),
+        zoom: initZoom,
+        _pixelGridPitch: initSnap ? initSnap.pitch : 0,
+        _pixelGridGroup: initSnap ? initSnap.group : 0,
+        _wheelZoomAccum: 0,
+        _zoomSettleTimer: null,
         // minZoom must go low enough to fit the whole mempool ribbon + spikes on
         // one screen even during 150k-200k congestion (~75k-100k virtual px).
         minZoom: 0.012,
@@ -276,39 +323,62 @@ window.initHeartbeat = function(canvasId) {
     document.addEventListener('webkitfullscreenchange', _hbFullscreenChange);
     _hb._fullscreenHandler = _hbFullscreenChange;
 
-    // ResizeObserver for responsive canvas
+    // ResizeObserver for responsive canvas (uses `devicePixelContentBoxSize` when
+    // supported so fractional OS scales & browser zoom map 1:1 to hardware pixels).
     if (typeof ResizeObserver !== 'undefined') {
-        _hb.resizeObs = new ResizeObserver(function() {
+        _hb.resizeObs = new ResizeObserver(function(entries) {
             var s = getState();
             if (!s) return;
-            var r = (container || canvas).getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return;
-            var maxCurDpr = r.width <= 640 ? 3 : 2;
-            var maxCurPx = r.width <= 640 ? 4000000 : 8000000;
-            var curDpr = Math.min(window.devicePixelRatio || 1, maxCurDpr);
-            var curArea = Math.max(1, r.width * r.height);
-            if (curArea * curDpr * curDpr > maxCurPx) {
-                curDpr = Math.max(1, Math.sqrt(maxCurPx / curArea));
-            }
+            var entry = (entries && entries.length > 0) ? entries[0] : null;
+            var nextBacking = computeCanvasBacking(container, canvas, entry);
+            if (!nextBacking) return;
             var prevW = s.width;
-            canvas.width = Math.max(1, Math.round(r.width * curDpr));
-            canvas.height = Math.max(1, Math.round(r.height * curDpr));
+            var prevZoom = s.zoom;
+            var prevDpr = s.dpr || 1;
+            var prevPitch = s._pixelGridPitch || 0;
+            var prevGroup = s._pixelGridGroup || 0;
+            var curDpr = nextBacking.dprX;
+            var curDprY = nextBacking.dprY;
+            canvas.width = nextBacking.bw;
+            canvas.height = nextBacking.bh;
             s.dpr = curDpr;
-            s._pixelGridPitch = crispPixelPitchForZoom(s.zoom, curDpr);
+            s._dprY = curDprY;
+            // Preserve crisp hardware pixel lock across any fractional width
+            // adjustment or monitor DPR change (when not mid-gesture).
+            if (prevPitch >= 2 && !s._zoomAnimRaf && !s._zoomHoldRaf
+                && !s._pinching && !s._gestureActive && !s._zoomSliderDragging
+                && !s._intro && !s._reveal) {
+                var dprDelta = Math.abs(curDpr - prevDpr);
+                if (dprDelta > 0 && dprDelta < 0.05 && prevGroup >= 1) {
+                    var exactZ = prevPitch / (5 * prevGroup * curDpr);
+                    if (exactZ >= s.minZoom && exactZ <= s.maxZoom) {
+                        s.zoom = exactZ;
+                    } else {
+                        s.zoom = snapZoomClamped(exactZ, curDpr, 'nearest', s.minZoom, s.maxZoom).zoom;
+                    }
+                } else if (dprDelta >= 0.05 || !crispLatticeForZoom(s.zoom, curDpr)) {
+                    s.zoom = snapZoomClamped(s.zoom, curDpr, 'nearest', s.minZoom, s.maxZoom).zoom;
+                }
+            }
+            syncPixelGridLock(s);
+            if (s.zoom !== prevZoom && prevZoom > 0 && prevW > 0 && (!s.autoFollow || s._viewMode === 'history')) {
+                var centerVxRes = s.viewOffset + (prevW * 0.5) / prevZoom;
+                s.viewOffset = centerVxRes - (nextBacking.cssW * 0.5) / s.zoom;
+            }
             s.ctx = canvas.getContext('2d');
             if (s.ctx) {
                 if (typeof s.ctx.setTransform === 'function') {
-                    s.ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
+                    s.ctx.setTransform(curDpr, 0, 0, curDprY, 0, 0);
                 } else {
-                    s.ctx.scale(curDpr, curDpr);
+                    s.ctx.scale(curDpr, curDprY);
                 }
             }
-            s.width = r.width;
-            s.height = r.height;
+            s.width = nextBacking.cssW;
+            s.height = nextBacking.cssH;
             // On fullscreen-enter the canvas gets much taller; drop the baseline to
             // ~0.60h so the timeline sits centered (default 0.55h read top-heavy,
             // 0.66h too low: 0.60 is the midpoint). Tunable knob.
-            if (s._recenterPending && r.height > 0) {
+            if (s._recenterPending && nextBacking.cssH > 0) {
                 s._recenterPending = false;
                 var base = defaultBaselineY(s.height);
                 // Only nudge downward on tall canvases (0.55h -> 0.60h); compact docked
@@ -319,7 +389,7 @@ window.initHeartbeat = function(canvasId) {
             }
             // Keep the live head locked cleanly when viewport width changes (mobile
             // orientation change or address-bar resize) instead of drifting across frames.
-            if (Math.abs(r.width - prevW) > 0.5) {
+            if (Math.abs(nextBacking.cssW - prevW) > 0.5) {
                 s._histPanRightPx = 0;
                 if (s._viewMode !== 'history' && s.autoFollow && !s._reveal && !s._pinnedTxid && s.zoom > 0) {
                     var headFrac = s._liveHeadFrac || HEAD_POSITION_FRAC;
@@ -327,7 +397,11 @@ window.initHeartbeat = function(canvasId) {
                 }
             }
         });
-        _hb.resizeObs.observe(/** @type {Element} */ (container));
+        try {
+            _hb.resizeObs.observe(/** @type {Element} */ (container), { box: 'device-pixel-content-box' });
+        } catch (obsErr) {
+            _hb.resizeObs.observe(/** @type {Element} */ (container));
+        }
     }
 
     // Start animation loop
@@ -340,7 +414,7 @@ window.initHeartbeat = function(canvasId) {
     _hb._syncControls = function() {
         var s = getState();
         if (!s) return;
-        var zoomText = s.zoom.toFixed(s.zoom < 1 ? 2 : 1) + 'x';
+        var zoomText = formatZoomLabel(s.zoom);
         if (zoomText !== _ctrlCache.zoomText) {
             _ctrlCache.zoomText = zoomText;
             var zl = document.getElementById('heartbeat-zoom-label');
@@ -1098,8 +1172,8 @@ window.pushHeartbeatBlocks = function(json, replay) {
                 var advancePx = elapsed * FLATLINE_PX_PER_SEC;
                 _hb.virtualX += advancePx;
                 if (_hb.autoFollow && !_hb._pinnedTxid && !_hb._suppressLiveVisuals) {
-                    _hb.zoom = 1.6;
-                    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+                    _hb.zoom = snapZoomClamped(1.6, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+                    syncPixelGridLock(_hb);
                     _hb.viewOffsetY = 0;
                     _hb.viewOffset = _hb.virtualX - (_hb.width * HEAD_POSITION_FRAC) / _hb.zoom;
                 }
@@ -1432,9 +1506,9 @@ window._hbToggleLod = function() {
     if (!s) return;
     s._lodEnabled = !s._lodEnabled;
     try { localStorage.setItem('hb_lod', s._lodEnabled ? 'on' : 'off'); } catch (e) {}
-    console.log('[heartbeat] LOD ' + (s._lodEnabled
-        ? 'ENABLED (density columns when zoomed out <0.3x and >100k bricks)'
-        : 'DISABLED — individual bricks always'));
+    console.log('[heartbeat] transient density-bar LOD ' + (s._lodEnabled
+        ? 'ENABLED (crisp macro-bricks still run when settled)'
+        : 'DISABLED (crisp macro-bricks still run when settled)'));
     return s._lodEnabled;
 };
 
@@ -2757,8 +2831,8 @@ window.hbV2EnterHistoryMode = function(payloadJson) {
     _hb.hoveredFlatline = null;
     _hb._announcement = null;
 
-    _hb.zoom = 1.2;
-    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+    _hb.zoom = snapZoomClamped(1.2, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+    syncPixelGridLock(_hb);
     var focusSeg = targetSeg || histTimeline[Math.floor(histTimeline.length / 2)];
     if (focusSeg) {
         var mid = (focusSeg.x_start + /** @type {number} */ (focusSeg.x_end)) / 2;
@@ -2782,7 +2856,6 @@ window.hbV2ExitHistoryMode = function(opts) {
     var prevOffset = _hb.viewOffset;
     var prevZoom = _hb.zoom;
     var prevOffsetY = _hb.viewOffsetY || 0;
-    var prevPixelGridPitch = _hb._pixelGridPitch || 0;
     var prevHistTimeline = preserveCamera ? _hb.timeline : null;
     var anchorHeight = (opts && typeof opts.histAnchorHeight === 'number') ? opts.histAnchorHeight : -1;
     var anchorScreenX = (opts && typeof opts.histAnchorScreenX === 'number' && isFinite(opts.histAnchorScreenX))
@@ -2812,10 +2885,10 @@ window.hbV2ExitHistoryMode = function(opts) {
         _hb.virtualX = backup.virtualX;
         if (preserveCamera && prevZoom > 0) {
             _hb.zoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, prevZoom));
-            _hb._pixelGridPitch = prevPixelGridPitch > 0 ? prevPixelGridPitch : crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            syncPixelGridLock(_hb);
         } else {
-            _hb.zoom = backup.zoom || 1.6;
-            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            _hb.zoom = snapZoomClamped(backup.zoom || 1.6, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom).zoom;
+            syncPixelGridLock(_hb);
         }
     }
     _hb.autoFollow = !preserveCamera;
@@ -2873,7 +2946,7 @@ window.hbV2ExitHistoryMode = function(opts) {
         window.__hbResyncCanvasFromMirror();
         if (preserveCamera && prevZoom > 0) {
             _hb.zoom = Math.max(_hb.minZoom || 0.012, Math.min(_hb.maxZoom || 50, prevZoom));
-            _hb._pixelGridPitch = prevPixelGridPitch > 0 ? prevPixelGridPitch : crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            syncPixelGridLock(_hb);
             _hb.viewOffsetY = prevOffsetY;
             clampViewOffsetY(_hb);
         }

@@ -419,6 +419,7 @@ interface HeartbeatState {
     width: number;
     height: number;
     dpr: number;
+    _dprY?: number;
 
     // Virtual timeline & camera
     timeline: TimelineSegment[];
@@ -431,6 +432,10 @@ interface HeartbeatState {
     minZoom: number;
     maxZoom: number;
     _pixelGridPitch: number;
+    _pixelGridGroup?: number;
+    _wheelZoomAccum?: number;
+    _zoomSettleTimer?: ReturnType<typeof setTimeout> | null;
+    _zoomSettleAnchorX?: number;
     _lodEnabled: boolean;
     _revealEnabled: boolean;
 

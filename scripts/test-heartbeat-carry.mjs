@@ -5146,44 +5146,53 @@ runScenario('41. Next-Block Projection exact integer parity, AND spotlight compo
 runScenario('42. Crisp integer physical-pixel pitch snapping, zero-Moire settled grid lock, and gesture yield', () => {
     const nowSec = Math.floor(Date.now() / 1000);
 
-    // 42a. Pure pitch snapping across 1x, 1.25x, 2x, 3x displays + floor/ceil modes
+    // 42a. Unified (M, K) pitch snapping across 1x, 1.25x, 2x, 3x displays + macro octaves + floor/ceil modes
     {
         const s055 = timeline.snapZoomToPhysicalPitch(0.55, 1, 'nearest');
-        assert(s055 && s055.pitch === 3 && Math.abs(s055.zoom - 0.60) < 1e-9,
-            `1x 0.55x should snap to K=3 (0.60x), got ${JSON.stringify(s055)}`);
+        assert(s055 && s055.group === 1 && s055.pitch === 3 && Math.abs(s055.zoom - 0.60) < 1e-9,
+            `1x 0.55x should snap to (M=1, K=3, 0.60x), got ${JSON.stringify(s055)}`);
         const s072 = timeline.snapZoomToPhysicalPitch(0.72, 1, 'nearest');
-        assert(s072 && s072.pitch === 4 && Math.abs(s072.zoom - 0.80) < 1e-9,
-            `1x 0.72x should snap to K=4 (0.80x), got ${JSON.stringify(s072)}`);
-        assert(timeline.snapZoomToPhysicalPitch(0.45, 1, 'nearest') === null,
-            '1x 0.45x (physCol=2.25) must stay in seamless zone without snapping');
-        assert(timeline.snapZoomToPhysicalPitch(3.0, 1, 'nearest') === null,
-            '1x 3.0x (physCol=15) must stay continuous above MAX_CRISP_PHYS_COL');
+        assert(s072 && s072.group === 1 && s072.pitch === 4 && Math.abs(s072.zoom - 0.80) < 1e-9,
+            `1x 0.72x should snap to (M=1, K=4, 0.80x), got ${JSON.stringify(s072)}`);
+        const s045 = timeline.snapZoomToPhysicalPitch(0.45, 1, 'nearest');
+        assert(s045 && s045.group === 1 && s045.pitch === 2 && Math.abs(s045.zoom - 0.40) < 1e-9,
+            `1x 0.45x (physCol=2.25) should snap to (M=1, K=2, 0.40x), got ${JSON.stringify(s045)}`);
+        const s300 = timeline.snapZoomToPhysicalPitch(3.0, 1, 'nearest');
+        assert(s300 && s300.group === 1 && s300.pitch === 15 && Math.abs(s300.zoom - 3.0) < 1e-9,
+            `1x 3.0x (physCol=15) should snap uncapped to K=15, got ${JSON.stringify(s300)}`);
+        const s031 = timeline.snapZoomToPhysicalPitch(0.31, 1, 'nearest');
+        assert(s031 && s031.group === 2 && s031.pitch === 3 && Math.abs(s031.zoom - 0.30) < 1e-9,
+            `1x 0.31x should snap to macro octave (M=2, K=3, 0.30x), got ${JSON.stringify(s031)}`);
 
         const sFloor = timeline.snapZoomToPhysicalPitch(0.78, 1, 'floor');
-        assert(sFloor && sFloor.pitch === 3 && Math.abs(sFloor.zoom - 0.60) < 1e-9,
+        assert(sFloor && sFloor.group === 1 && sFloor.pitch === 3 && Math.abs(sFloor.zoom - 0.60) < 1e-9,
             `1x floor(0.78x) should pick K=3 (0.60x) so Fit never clips, got ${JSON.stringify(sFloor)}`);
         const sCeil = timeline.snapZoomToPhysicalPitch(0.61, 1, 'ceil');
-        assert(sCeil && sCeil.pitch === 4 && Math.abs(sCeil.zoom - 0.80) < 1e-9,
+        assert(sCeil && sCeil.group === 1 && sCeil.pitch === 4 && Math.abs(sCeil.zoom - 0.80) < 1e-9,
             `1x ceil(0.61x) should pick K=4 (0.80x), got ${JSON.stringify(sCeil)}`);
 
         // 2x Retina & 3x Mobile & 1.25x scaled desktop
         const s2x = timeline.snapZoomToPhysicalPitch(0.38, 2, 'nearest');
-        assert(s2x && s2x.pitch === 4 && Math.abs(s2x.zoom - 0.40) < 1e-9,
+        assert(s2x && s2x.group === 1 && s2x.pitch === 4 && Math.abs(s2x.zoom - 0.40) < 1e-9,
             `2x 0.38x should snap to K=4 (0.40x), got ${JSON.stringify(s2x)}`);
-        assert(timeline.snapZoomToPhysicalPitch(0.24, 2, 'nearest') === null,
-            '2x 0.24x (physCol=2.40) must stay seamless');
+        const s2xLow = timeline.snapZoomToPhysicalPitch(0.24, 2, 'nearest');
+        assert(s2xLow && s2xLow.group === 1 && s2xLow.pitch === 2 && Math.abs(s2xLow.zoom - 0.20) < 1e-9,
+            `2x 0.24x (physCol=2.40) should snap to (M=1, K=2, 0.20x), got ${JSON.stringify(s2xLow)}`);
         const s3x = timeline.snapZoomToPhysicalPitch(0.34, 3, 'nearest');
-        assert(s3x && s3x.pitch === 5 && Math.abs(s3x.zoom - (5 / 15)) < 1e-9,
+        assert(s3x && s3x.group === 1 && s3x.pitch === 5 && Math.abs(s3x.zoom - (5 / 15)) < 1e-9,
             `3x 0.34x should snap to K=5 (0.333x), got ${JSON.stringify(s3x)}`);
         const s125 = timeline.snapZoomToPhysicalPitch(0.62, 1.25, 'nearest');
-        assert(s125 && s125.pitch === 4 && Math.abs(s125.zoom - 0.64) < 1e-9,
+        assert(s125 && s125.group === 1 && s125.pitch === 4 && Math.abs(s125.zoom - 0.64) < 1e-9,
             `1.25x 0.62x should snap to K=4 (0.64x), got ${JSON.stringify(s125)}`);
 
+        assert(timeline.crispPixelPitchForZoom(0.40, 1) === 2, '0.40x @ 1x -> K=2');
         assert(timeline.crispPixelPitchForZoom(0.60, 1) === 3, '0.60x @ 1x -> K=3');
         assert(timeline.crispPixelPitchForZoom(0.55, 1) === 0, '0.55x @ 1x -> 0 (not exact pitch)');
         assert(timeline.crispPixelPitchForZoom(1.60, 1) === 8, '1.60x @ 1x -> K=8');
-        assert(timeline.crispPixelPitchForZoom(1.60, 2) === 0, '1.60x @ 2x -> 0 (physCol=16 > 12)');
+        assert(timeline.crispPixelPitchForZoom(1.60, 2) === 16, '1.60x @ 2x -> K=16 (uncapped Retina lock)');
         assert(timeline.crispPixelPitchForZoom(0.40, 2) === 4, '0.40x @ 2x -> K=4');
+        const latMac = timeline.crispLatticeForZoom(0.30, 1);
+        assert(latMac && latMac.group === 2 && latMac.pitch === 3, '0.30x @ 1x -> macro (M=2, K=3)');
     }
 
     // 42b. Settled physical-pixel grid lock draws exact integer physical coords,
@@ -5281,22 +5290,30 @@ runScenario('42. Crisp integer physical-pixel pitch snapping, zero-Moire settled
             assert(Math.abs(relocked[0].w - 2) < 1e-6,
                 `42b: pixel-lock must re-engage once zoom animation stops, got w=${relocked[0].w}`);
 
-            // While live-scrolling (_smoothedLiveRate > 0, !paused), horizontal origin must glide
-            // continuously (no 1px quantized ticking at 1.6x/1.8x/0.6x) while preserving exact K spacing.
+            // While live-scrolling (_smoothedLiveRate > 0, !paused) at K >= 3, horizontal
+            // origin glides smoothly at sub-pixel precision (eliminating 780ms 1px stop-start
+            // ticking) while EVERY column keeps exact integer K spacing (0% spatial Moire!).
+            // Pausing or dragging immediately re-locks to exact integer physical pixels.
             s.paused = false;
             s._smoothedLiveRate = 2.4;
             s.viewOffset = 13.00;
             const scrollA = captureBrickRects(s, seg, 300.4);
-            s.viewOffset = 13.08; // 0.048 physical px shift -> must move smoothly, not stay frozen at 0!
+            s.viewOffset = 13.50; // 0.30-phys-px shift at 0.60x -> smooth sub-pixel advance (no freeze!)
             const scrollB = captureBrickRects(s, seg, 300.4);
-            const dxScroll = scrollA[0].x - scrollB[0].x;
-            assert(Math.abs(dxScroll - (0.08 * cfg.zoom)) < 1e-6,
-                `42b: live scroll at locked pitch must glide continuously without 1px ticking, got dx=${dxScroll}`);
-            const uniqScrollX = Array.from(new Set(scrollB.map((r) => r.x))).sort((a, b) => a - b);
-            for (let si = 1; si < uniqScrollX.length; si++) {
-                assert(Math.abs((uniqScrollX[si] - uniqScrollX[si - 1]) * cfg.dpr - cfg.expectK) < 1e-6,
-                    `42b: live scroll must keep exact K=${cfg.expectK} spacing (zero Moire)`);
+            const subDx = (scrollA[0].x - scrollB[0].x) * cfg.dpr;
+            assert(Math.abs(subDx - 0.50 * cfg.zoom * cfg.dpr) < 1e-4,
+                `42b: K>=3 live crawl must glide smoothly by exact sub-pixel delta, got dx=${subDx}`);
+            const uniqScrollB = Array.from(new Set(scrollB.map((r) => Number((r.x * cfg.dpr).toFixed(4))))).sort((a, b) => a - b);
+            for (let si = 1; si < uniqScrollB.length; si++) {
+                assert(Math.abs((uniqScrollB[si] - uniqScrollB[si - 1]) - cfg.expectK) < 1e-4,
+                    `42b: live crawl must keep exact K=${cfg.expectK} spacing (zero Moire), got ${uniqScrollB[si] - uniqScrollB[si - 1]}`);
             }
+            // Pausing re-locks immediately onto exact integer physical pixels
+            s.paused = true;
+            const scrollPaused = captureBrickRects(s, seg, 300.4);
+            assert(Math.abs(scrollPaused[0].x * cfg.dpr - Math.round(scrollPaused[0].x * cfg.dpr)) < 1e-6,
+                `42b: paused view must snap to exact integer physical X, got x=${scrollPaused[0].x}`);
+            s.paused = false;
             s._smoothedLiveRate = 0;
         }
     }
@@ -5710,16 +5727,19 @@ runScenario('45. Adversarial v1 hardening: refCol pixel-lock, exact set diff, ol
     assert(trOverlap && trOverlap.olderPrev && trOverlap.olderW0 > trOverlap.olderW1 && trOverlap.olderW1 > trOverlap.olderW2,
         `45c: older carryout must preserve 3 staggered wave eases, got ${JSON.stringify(trOverlap && { w0: trOverlap.olderW0, w1: trOverlap.olderW1, w2: trOverlap.olderW2 })}`);
 
-    // 45d (P0-8): snapZoomToPhysicalPitch('floor') / ('ceil') must return null instead of clamping wrong way.
-    //             physCol = 5 * 0.54 * 1 = 2.70 in [2.55, 3.0) -> floor=2 < 3 -> must return null!
-    assert(timeline.snapZoomToPhysicalPitch(0.54, 1, 'floor') === null,
-        '45d: floor mode at physCol=2.70 must return null instead of zooming IN to k=3');
-    //             physCol = 5 * 2.46 * 1 = 12.30 in (12.0, 12.5] -> ceil=13 > 12 -> must return null!
-    assert(timeline.snapZoomToPhysicalPitch(2.46, 1, 'ceil') === null,
-        '45d: ceil mode at physCol=12.30 must return null instead of zooming OUT to k=12');
-    //             Nearest mode inside band still snaps cleanly.
+    // 45d (P0-8): snapZoomToPhysicalPitch('floor') must never zoom IN and ('ceil') must never zoom OUT,
+    //             including across the K=2 floor, macro-brick octaves, and uncapped high-K stops.
+    const fl270 = timeline.snapZoomToPhysicalPitch(0.54, 1, 'floor');
+    assert(fl270 && fl270.group === 1 && fl270.pitch === 2 && fl270.zoom <= 0.54 + 1e-9,
+        `45d: floor mode at physCol=2.70 must pick K=2 (0.40x) and never zoom IN, got ${JSON.stringify(fl270)}`);
+    const fl180 = timeline.snapZoomToPhysicalPitch(0.36, 1, 'floor');
+    assert(fl180 && fl180.group === 2 && fl180.pitch === 3 && fl180.zoom <= 0.36 + 1e-9,
+        `45d: floor mode at physCol=1.80 must pick macro (M=2, K=3, 0.30x), got ${JSON.stringify(fl180)}`);
+    const ce123 = timeline.snapZoomToPhysicalPitch(2.46, 1, 'ceil');
+    assert(ce123 && ce123.group === 1 && ce123.pitch === 13 && ce123.zoom >= 2.46 - 1e-9,
+        `45d: ceil mode at physCol=12.30 must pick K=13 (2.60x) and never zoom OUT, got ${JSON.stringify(ce123)}`);
     const near3 = timeline.snapZoomToPhysicalPitch(0.54, 1, 'nearest');
-    assert(near3 && near3.pitch === 3, '45d: nearest mode at physCol=2.70 still snaps to k=3');
+    assert(near3 && near3.group === 1 && near3.pitch === 3, '45d: nearest mode at physCol=2.70 still snaps to k=3');
 
     // 45e (P0-12 + P1-2): Tooltip colors match Pinned TX Drawer, tail-skip shows truthful copy,
     //                     getBlipNbKey caches _nbKey, and releaseRenderPools() cleans up safely.
@@ -7527,6 +7547,379 @@ runScenario('55. Seamless History -> LIVE right-edge auto-return (zero-jump anch
         assert(s._viewMode === 'live', '53h: explicit exit must return to live');
         assert(Math.abs(s.zoom - 1.8) < 1e-6, `53h: explicit exit must restore backup.zoom 1.8, got ${s.zoom}`);
         assert(s.autoFollow === true && s.viewOffsetY === 0, '53h: explicit exit must re-engage autoFollow & reset viewOffsetY');
+    }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Scenario 56: Unified (M, K) Crisp Lattice, K=2 Tinted Mortar, M>=2 Data-Honest
+//              Macro-Bricks, Instant Wheel Detents, zoom>4 Snapping, DPR
+// ═════════════════════════════════════════════════════════════════════════════
+runScenario('56. Unified (M, K) lattice: K=2 tinted mortar, M>=2 data-honest macro-bricks, instant wheel detents, zoom>4 snap', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    function captureStyledRects(s, seg, baseline) {
+        const drawn = [];
+        let curRects = [];
+        let pathBox = null;
+        function addPt(px, py) {
+            if (!pathBox) pathBox = { minX: px, maxX: px, minY: py, maxY: py };
+            else {
+                if (px < pathBox.minX) pathBox.minX = px;
+                if (px > pathBox.maxX) pathBox.maxX = px;
+                if (py < pathBox.minY) pathBox.minY = py;
+                if (py > pathBox.maxY) pathBox.maxY = py;
+            }
+        }
+        const spyCtx = {
+            save() {}, restore() {}, closePath() {}, setLineDash() {},
+            moveTo(x, y) { addPt(x, y); },
+            lineTo(x, y) { addPt(x, y); },
+            arcTo(x1, y1, x2, y2) { addPt(x1, y1); addPt(x2, y2); },
+            quadraticCurveTo(x1, y1, x2, y2) { addPt(x1, y1); addPt(x2, y2); },
+            roundRect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            createLinearGradient() { return { addColorStop() {} }; },
+            beginPath() { curRects = []; pathBox = null; },
+            rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            fillRect(x, y, w, h) { drawn.push({ x, y, w, h, fill: this.fillStyle, op: 'fillRect' }); },
+            strokeRect() {},
+            fill() {
+                if (curRects.length > 0) {
+                    for (const r of curRects) drawn.push({ ...r, fill: this.fillStyle, op: 'fill' });
+                } else if (pathBox) {
+                    drawn.push({
+                        x: pathBox.minX, y: pathBox.minY,
+                        w: pathBox.maxX - pathBox.minX, h: pathBox.maxY - pathBox.minY,
+                        fill: this.fillStyle, op: 'path',
+                    });
+                }
+                curRects = [];
+                pathBox = null;
+            },
+            stroke() { curRects = []; pathBox = null; },
+            fillStyle: '', strokeStyle: '', lineWidth: 1, shadowBlur: 0, shadowColor: '',
+        };
+        render.drawFlatlineSegment(spyCtx, seg, 400, 0, 400, baseline, '#2dd4bf', true, nowSec, 60, true);
+        return drawn;
+    }
+
+    // 56a. K = 2 tinted mortar (0.40x @ 1x and 0.20x @ 2x): exact 1px opaque brick +
+    //      exact 1px 0.34-alpha mortar neighbor, and dimmed spotlight bricks suppress mortar.
+    for (const cfg of [{ zoom: 0.40, dpr: 1 }, { zoom: 0.20, dpr: 2 }]) {
+        const s = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: cfg.zoom, dpr: cfg.dpr, viewOffset: 11.25,
+            _pixelGridPitch: 2, _pixelGridGroup: 1,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        for (let c = 0; c < 4; c++) {
+            const gx = 100 + c * 5;
+            const b = sse.buildBlip({
+                txid: txid(56000 + c), fee: 500, vsize: 200,
+                value: 50000, first_seen: nowSec - 60, flags: 0,
+            }, gx, gx, 0, nowSec - 60, false);
+            b.brickH = 4.0;
+            sse.registerBlipInSeg(seg, b);
+        }
+        const drawn = captureStyledRects(s, seg, 300.4);
+        const opaque = drawn.filter((r) => r.fill.endsWith('1.00)'));
+        const mortar = drawn.filter((r) => r.fill.endsWith('0.34)'));
+        assert(opaque.length === 4 && mortar.length === 4,
+            `56a(${cfg.zoom}@${cfg.dpr}x): expected 4 opaque + 4 tinted mortar rects, got ${opaque.length}/${mortar.length}`);
+        for (let i = 0; i < 4; i++) {
+            const opX = Math.round(opaque[i].x * cfg.dpr);
+            const opW = Math.round(opaque[i].w * cfg.dpr);
+            const mX = Math.round(mortar[i].x * cfg.dpr);
+            const mW = Math.round(mortar[i].w * cfg.dpr);
+            assert(opW === 1 && mW === 1 && mX === opX + 1,
+                `56a(${cfg.zoom}@${cfg.dpr}x): mortar must sit adjacent at +1 phys px (opX=${opX}, mX=${mX}, w=${opW}/${mW})`);
+        }
+        // Dimmed bricks under an unmatched fee-band spotlight must NOT emit 0.34 mortar
+        s._spotlightBandMask = (1 << 7); // 300+ sat/vB (none match 2.5 sat/vB)
+        const dimmedDrawn = captureStyledRects(s, seg, 300.4);
+        const dimmedMortar = dimmedDrawn.filter((r) => r.fill.endsWith('0.34)'));
+        assert(dimmedMortar.length === 0,
+            `56a(${cfg.zoom}@${cfg.dpr}x): dimmed spotlight bricks must not emit 0.34 mortar, got ${dimmedMortar.length}`);
+        s._spotlightBandMask = 0;
+
+        // At K = 2 (Nyquist period), even during active LIVE crawl, horizontal origin MUST stay
+        // integer-snapped so f = 0.5 never collapses 1px brick + 1px mortar into 0%-contrast mush!
+        s.paused = false;
+        s._smoothedLiveRate = 2.4;
+        s.viewOffset = 11.25 + (0.5 / (cfg.zoom * cfg.dpr));
+        const liveK2 = captureStyledRects(s, seg, 300.4).filter((r) => r.fill.endsWith('1.00)'));
+        assert(liveK2.length === 4 && Math.abs(liveK2[0].x * cfg.dpr - Math.round(liveK2[0].x * cfg.dpr)) < 1e-6,
+            `56a(${cfg.zoom}@${cfg.dpr}x): K=2 LIVE crawl must stay exact integer-locked to avoid Nyquist contrast null, got x=${liveK2[0] && liveK2[0].x}`);
+        s._smoothedLiveRate = 0;
+    }
+
+    // 56b. M = 2 macro-brick mipmaps (0.30x @ 1x -> K=3, 0.20x @ 1x -> K=2 tinted):
+    //      engages even below LOD_MIN_BLIPS_DESKTOP, keeps integer K spacing, and
+    //      preserves notables, X-Ray, and +1 Next-Block matches sitting in shorter sibling columns!
+    {
+        const s = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: 0.30, dpr: 1, viewOffset: 0,
+            _pixelGridPitch: 3, _pixelGridGroup: 2,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        // Group g=10 covers col 20 (gx=100) and col 21 (gx=105):
+        //   col 20 (taller): 4 normal 2 sat/vB bricks
+        //   col 21 (shorter): 1 Whale + OP_RETURN + 50 sat/vB (+1 Next Block) brick!
+        for (let r = 0; r < 4; r++) {
+            const b = sse.buildBlip({
+                txid: txid(56100 + r), fee: 400, vsize: 200,
+                value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 100, 100, r * 4, nowSec - 60, false);
+            b.brickH = 4;
+            sse.registerBlipInSeg(seg, b);
+        }
+        const whaleTxid = txid(56199);
+        const whaleBlip = sse.buildBlip({
+            txid: whaleTxid, fee: 10000, vsize: 200, // 50 sat/vB
+            value: 5000000000, first_seen: nowSec - 60, flags: (1 << 0) | (1 << 14), // TX_WHALE | TX_OP_RETURN
+        }, 105, 105, 0, nowSec - 60, false);
+        whaleBlip.brickH = 12;
+        whaleBlip.notableType = 'whale';
+        whaleBlip.color = 'rgba(224, 90, 43, ';
+        sse.registerBlipInSeg(seg, whaleBlip);
+
+        // Group g=11 covers col 22 (gx=110) and col 23 (gx=115): 2 normal bricks
+        for (let r = 0; r < 2; r++) {
+            const b2 = sse.buildBlip({
+                txid: txid(56200 + r), fee: 400, vsize: 200,
+                value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 110, 110, r * 4, nowSec - 60, false);
+            b2.brickH = 4;
+            sse.registerBlipInSeg(seg, b2);
+        }
+
+        // Unfiltered macro render: exact 2px bricks, exact K=3px group spacing, AND shorter col 21's whale preserved!
+        // Must engage EVEN when legacy `_lodEnabled === false` (stale `localStorage.hb_lod === 'off'`)!
+        s._lodEnabled = false;
+        const macDrawn = captureStyledRects(s, seg, 300).filter((r) => r.op === 'fill');
+        s._lodEnabled = true;
+        const uniqMacX = Array.from(new Set(macDrawn.map((r) => Math.round(r.x)))).sort((a, b) => a - b);
+        assert(uniqMacX.length === 2 && uniqMacX[1] - uniqMacX[0] === 3,
+            `56b(M=2,K=3): expected 2 macro groups spaced by exact K=3px even with _lodEnabled=false, got ${JSON.stringify(uniqMacX)}`);
+        assert(macDrawn.every((r) => Math.abs(r.w - 2) < 1e-6 && Math.abs(r.x - Math.round(r.x)) < 1e-6),
+            `56b(M=2,K=3): every macro brick must be exact 2px wide on integer X`);
+        const whalePreserved = macDrawn.some((r) => r.fill.startsWith('rgba(224, 90, 43,') && r.h >= 9);
+        assert(whalePreserved,
+            `56b(M=2,K=3): Whale notable in shorter sibling col 21 must be preserved via OR-union`);
+
+        // M=2, K=3 macro stops stay exact integer-locked even during LIVE crawl (eliminates multi-second
+        // gamma-dimming / blur breathing at 0.075x..0.30x where crawl is only 0.16..0.65 px/sec).
+        s.paused = false;
+        s._smoothedLiveRate = 2.4;
+        s.viewOffset = 1.6667; // 0.5px shift at 0.30x
+        const macLiveK3 = captureStyledRects(s, seg, 300).filter((r) => r.op === 'fill');
+        const uniqMacLive = Array.from(new Set(macLiveK3.map((r) => Math.round(r.x)))).sort((a, b) => a - b);
+        assert(uniqMacLive.length === 2 && uniqMacLive[1] - uniqMacLive[0] === 3
+            && macLiveK3.every((r) => Math.abs(r.x - Math.round(r.x)) < 1e-6),
+            `56b(M=2,K=3 LIVE): macro stops must remain integer-locked during LIVE crawl, got ${JSON.stringify(uniqMacLive)}`);
+        s._smoothedLiveRate = 0;
+        s.viewOffset = 0;
+
+        // Next-Block +1 spotlight: shorter col 21's 50 sat/vB brick must still light up at alpha 1.00!
+        s._spotlightBlockMask = 1;
+        projection.installNextBlockProjection(s, {
+            generation: 1, computed_at: nowSec, package_aware: true, is_full_block: true,
+            cutoff_fee: 1000, cutoff_vsize: 100, // 10 sat/vB cutoff
+            cutoff_contested: false, projected_tx_count: 100, projected_vbytes: 900000,
+            projected_weight: 3600000, projected_total_fees: 500000, median_fee_rate_x100: 2000,
+            cpfp_rescued_count: 0, parent_blocked_count: 0,
+            included_exceptions: [], included_tail_exceptions: [],
+            excluded_exceptions: [], excluded_tail_exceptions: [],
+            later_parent_blocked_exceptions: [], exceptions_truncated: false,
+        }, { animate: false, nowSec });
+        const nbDrawn = captureStyledRects(s, seg, 300).filter((r) => r.op === 'fill');
+        const nbLit = nbDrawn.filter((r) => r.fill.endsWith('1.00)'));
+        assert(nbLit.length > 0 && nbLit.every((r) => Math.round(r.x) === uniqMacX[0]),
+            `56b(M=2,NextBlock): +1 brick in shorter sibling col 21 must stay lit in group 0, got ${nbLit.length}`);
+        s._spotlightBlockMask = 0;
+
+        // X-Ray spotlight (OP_RETURN pill bit 6): shorter col 21's OP_RETURN brick must stay lit in group 0!
+        s._spotlightXray = (1 << 6); // OP_RETURN X-Ray pill
+        const xrDrawn = captureStyledRects(s, seg, 300).filter((r) => r.op === 'fill');
+        const xrLit = xrDrawn.filter((r) => r.fill.endsWith('1.00)'));
+        assert(xrLit.length > 0 && xrLit.every((r) => Math.round(r.x) === uniqMacX[0]),
+            `56b(M=2,X-Ray): OP_RETURN match in shorter sibling col 21 must stay lit in group 0, got ${xrLit.length}`);
+        s._spotlightXray = 0;
+
+        // M=2, K=2 tinted mortar macro mode (0.20x @ 1x) stays integer-locked even during LIVE crawl
+        s.zoom = 0.20;
+        s._pixelGridPitch = 2;
+        s._pixelGridGroup = 2;
+        s.paused = false;
+        s._smoothedLiveRate = 2.4;
+        s.viewOffset = 2.5; // 0.5px shift at 0.20x
+        const macK2 = captureStyledRects(s, seg, 300).filter((r) => r.op === 'fill');
+        const macK2Mortar = macK2.filter((r) => r.fill.endsWith('0.34)'));
+        assert(macK2Mortar.length > 0, '56b(M=2,K=2): macro-bricks at K=2 must emit 0.34 tinted mortar');
+        assert(macK2.every((r) => Math.abs(r.x - Math.round(r.x)) < 1e-6),
+            '56b(M=2,K=2): K=2 macro-bricks must remain integer-locked during LIVE crawl');
+        s._smoothedLiveRate = 0;
+        s.viewOffset = 0;
+    }
+
+    // 56c. stepBrickLattice strict monotonicity & exact round-trip reversibility on 1x & 2x DPR,
+    //      plus K=6/K=7 2px mortar gap invariant (0% contrast swing during LIVE crawl at 1.2x/1.4x).
+    for (const dpr of [1, 2]) {
+        let z = 0.05;
+        const ladder = [timeline.snapZoomToPhysicalPitch(z, dpr, 'nearest').zoom];
+        for (let i = 0; i < 22; i++) {
+            const next = timeline.stepBrickLattice(ladder[ladder.length - 1], dpr, 1, 0.012, 50);
+            assert(next.zoom > ladder[ladder.length - 1] * (1 + 1e-4),
+                `56c(${dpr}x): stepBrickLattice(+1) must strictly increase zoom`);
+            assert(timeline.crispLatticeForZoom(next.zoom, dpr) !== null,
+                `56c(${dpr}x): stepped zoom ${next.zoom} must sit on exact (M,K) lattice`);
+            ladder.push(next.zoom);
+        }
+        // Step back down and verify exact reversibility all the way back to the starting stop
+        for (let i = ladder.length - 1; i > 0; i--) {
+            const prev = timeline.stepBrickLattice(ladder[i], dpr, -1, 0.012, 50);
+            assert(Math.abs(prev.zoom - ladder[i - 1]) / ladder[i - 1] < 1e-6,
+                `56c(${dpr}x): step(-1) from ${ladder[i]} expected ${ladder[i - 1]}, got ${prev.zoom}`);
+        }
+    }
+
+    // K = 6 (1.2x) and K = 7 (1.4x) maintain a full 2px mortar gap (W = 4 / 5) so LIVE crawl has 0% contrast swing
+    for (const cfg of [{ zoom: 1.20, k: 6, expectW: 4 }, { zoom: 1.40, k: 7, expectW: 5 }]) {
+        const s = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: cfg.zoom, dpr: 1, viewOffset: 0,
+            _pixelGridPitch: cfg.k, _pixelGridGroup: 1,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const b = sse.buildBlip({
+            txid: txid(56300 + cfg.k), fee: 500, vsize: 200,
+            value: 50000, first_seen: nowSec - 60, flags: 0,
+        }, 100, 100, 0, nowSec - 60, false);
+        b.brickH = 4.0;
+        sse.registerBlipInSeg(seg, b);
+        const drawnK = captureStyledRects(s, seg, 300.4).filter((r) => r.op === 'fill');
+        assert(drawnK.length === 1 && Math.abs(drawnK[0].w - cfg.expectW) < 1e-6,
+            `56c(K=${cfg.k}): expected W=${cfg.expectW} (G=2px), got w=${drawnK[0] && drawnK[0].w}`);
+    }
+
+    // 56d. zoom > 4 detailed tiles snap to exact integer physical pixels when settled
+    {
+        const s = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: 6.0, dpr: 1, viewOffset: 90.37,
+            _pixelGridPitch: 30, _pixelGridGroup: 1,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        for (let c = 0; c < 3; c++) {
+            const gx = 100 + c * 5;
+            const b = sse.buildBlip({
+                txid: txid(56400 + c), fee: 500, vsize: 200,
+                value: 50000, first_seen: nowSec - 60, flags: 0,
+            }, gx, gx, 0, nowSec - 60, false);
+            b.brickH = 4.0;
+            sse.registerBlipInSeg(seg, b);
+        }
+        const zDrawn = captureStyledRects(s, seg, 300.4);
+        // Filter main tile fills (op === 'path' from roundRect, width >= 15px at 6x zoom)
+        const tiles = zDrawn.filter((r) => r.op === 'path' && r.w >= 15 && r.h >= 4);
+        assert(tiles.length === 3, `56d(zoom=6): expected 3 main tile fills, got ${tiles.length}`);
+        const uniqTileX = Array.from(new Set(tiles.map((r) => Math.round(r.x)))).sort((a, b) => a - b);
+        assert(uniqTileX.length === 3 && uniqTileX[1] - uniqTileX[0] === 30 && uniqTileX[2] - uniqTileX[1] === 30,
+            `56d(zoom=6): detailed tiles must preserve exact K=30 pitch, got ${JSON.stringify(uniqTileX)}`);
+        for (const t of tiles) {
+            assert(Math.abs(t.x - Math.round(t.x)) < 1e-6 && Math.abs(t.y - Math.round(t.y)) < 1e-6
+                && Math.abs(t.w - Math.round(t.w)) < 1e-6 && Math.abs(t.h - Math.round(t.h)) < 1e-6,
+                `56d(zoom=6): detailed tile X/Y/W/H must be exact integer physical pixels, got (${t.x}, ${t.y}, ${t.w}, ${t.h})`);
+        }
+        // Active LIVE crawl at zoom > 4 glides smoothly with continuous X while keeping exact K=30 pitch
+        s.paused = false;
+        s._smoothedLiveRate = 2.4;
+        s.viewOffset = 90.41; // 0.24px shift at 6x
+        const zLive = captureStyledRects(s, seg, 300.4).filter((r) => r.op === 'path' && r.w >= 15 && r.h >= 4);
+        const uniqLiveTileX = Array.from(new Set(zLive.map((r) => Number(r.x.toFixed(4))))).sort((a, b) => a - b);
+        assert(uniqLiveTileX.length === 3
+            && Math.abs((uniqLiveTileX[1] - uniqLiveTileX[0]) - 30) < 1e-4
+            && Math.abs((uniqLiveTileX[2] - uniqLiveTileX[1]) - 30) < 1e-4
+            && Math.abs(uniqLiveTileX[0] - Math.round(uniqLiveTileX[0])) > 0.05,
+            `56d(zoom=6 LIVE): detailed tiles must glide smoothly with exact K=30 pitch, got ${JSON.stringify(uniqLiveTileX)}`);
+        s._smoothedLiveRate = 0;
+    }
+
+    // 56e. Wheel event listener: Instant Detent lattice stepping & mid-preset direction reversal
+    {
+        const listeners = {};
+        const mockCanvas = {
+            style: {},
+            addEventListener(evt, fn) { listeners[evt] = fn; },
+            removeEventListener() {},
+            getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 500 }; },
+        };
+        const s = resetState({
+            canvas: mockCanvas, width: 1000, height: 500, zoom: 0.80, dpr: 1,
+            minZoom: 0.012, maxZoom: 50, _pixelGridPitch: 4, _pixelGridGroup: 1,
+            _wheelZoomAccum: 0,
+        });
+        interaction.setupInputHandlers(mockCanvas);
+        const wheelFn = listeners.wheel;
+        assert(typeof wheelFn === 'function', '56e: wheel listener must register');
+
+        // Instant Detent (0ms): 1 notch out steps 0.80x -> 0.60x synchronously with lock active!
+        wheelFn({ deltaY: 100, deltaX: 0, deltaMode: 0, clientX: 500, ctrlKey: false, shiftKey: false, preventDefault() {} });
+        assert(Math.abs(s.zoom - 0.60) < 1e-6 && s._pixelGridPitch === 3 && s._pixelGridGroup === 1 && !s._zoomAnimRaf,
+            `56e(Instant): 1 wheel notch out from 0.80x must land instantaneously on 0.60x (K=3), got z=${s.zoom}, K=${s._pixelGridPitch}`);
+
+        // 2 more notches out cross cleanly from K=2 (0.40x) into macro M=2,K=3 (0.30x)!
+        wheelFn({ deltaY: 100, deltaX: 0, deltaMode: 0, clientX: 500, ctrlKey: false, shiftKey: false, preventDefault() {} });
+        assert(Math.abs(s.zoom - 0.40) < 1e-6 && s._pixelGridPitch === 2 && s._pixelGridGroup === 1,
+            `56e(Instant): notch 2 must land on 0.40x (M=1,K=2), got z=${s.zoom}`);
+        wheelFn({ deltaY: 100, deltaX: 0, deltaMode: 0, clientX: 500, ctrlKey: false, shiftKey: false, preventDefault() {} });
+        assert(Math.abs(s.zoom - 0.30) < 1e-6 && s._pixelGridPitch === 3 && s._pixelGridGroup === 2,
+            `56e(Instant): notch 3 must land on macro 0.30x (M=2,K=3), got z=${s.zoom}, M=${s._pixelGridGroup}, K=${s._pixelGridPitch}`);
+
+        // Fine trackpad scroll accumulates cleanly without premature jitter and steps 1 detent at threshold
+        wheelFn({ deltaY: -8, deltaX: 0, deltaMode: 0, clientX: 500, ctrlKey: false, shiftKey: false, preventDefault() {} });
+        assert(Math.abs(s.zoom - 0.30) < 1e-6, '56e(Instant): sub-threshold fine tick must not step yet');
+        wheelFn({ deltaY: -30, deltaX: 0, deltaMode: 0, clientX: 500, ctrlKey: false, shiftKey: false, preventDefault() {} });
+        assert(Math.abs(s.zoom - 0.40) < 1e-6 && s._pixelGridPitch === 2 && s._pixelGridGroup === 1,
+            `56e(Instant): accumulated fine scroll must step cleanly to 0.40x, got z=${s.zoom}`);
+
+        // Reversing direction mid-way through a 20x preset while zoom is 2.0 must step OUT (< 2.0), never IN!
+        s.zoom = 2.0;
+        s._zoomAnimTarget = 20.0;
+        wheelFn({ deltaY: 100, deltaX: 0, deltaMode: 0, clientX: 500, ctrlKey: false, shiftKey: false, preventDefault() {} });
+        assert(s.zoom < 2.0 && !s._zoomAnimRaf,
+            `56e(Instant): scrolling OUT mid-20x preset must step instantaneously below 2.0, got z=${s.zoom}`);
+        interaction.stopZoomAnim();
+
+        // 56f. Hostile-review invariants: snapZoomClamped stays on-lattice at minZoom/maxZoom extremes
+        //      on every DPR, and stepBrickLattice(-1) at MAX_MACRO_GROUP never zooms IN.
+        for (const d of [1, 1.25, 1.5, 2, 3, 1.2504]) {
+            const loS = timeline.snapZoomClamped(0.012, d, 'floor', 0.012, 50);
+            assert(loS.zoom >= 0.012 && loS.zoom <= 50 && timeline.crispLatticeForZoom(loS.zoom, d) !== null,
+                `56f(${d}x): snapZoomClamped at minZoom=0.012 must stay in-bounds & on-lattice, got ${JSON.stringify(loS)}`);
+            const hiS = timeline.snapZoomClamped(50, d, 'ceil', 0.012, 50);
+            assert(hiS.zoom >= 0.012 && hiS.zoom <= 50 && timeline.crispLatticeForZoom(hiS.zoom, d) !== null,
+                `56f(${d}x): snapZoomClamped at maxZoom=50 must stay in-bounds & on-lattice, got ${JSON.stringify(hiS)}`);
+        }
+        const floorCapZ = 2 / (5 * timeline.MAX_MACRO_GROUP);
+        const stepAtFloor = timeline.stepBrickLattice(floorCapZ, 1, -1, 0.001, 50);
+        assert(stepAtFloor.zoom <= floorCapZ + 1e-9,
+            `56f: stepBrickLattice(-1) at MAX_MACRO_GROUP must never zoom IN, got ${stepAtFloor.zoom} vs ${floorCapZ}`);
+
+        // formatZoomLabel renders every macro & 1:1 stop cleanly without IEEE-754 down-rounding or duplicate labels
+        assert(timeline.formatZoomLabel(0.075) === '0.075x', `56f: 0.075 -> ${timeline.formatZoomLabel(0.075)}`);
+        assert(timeline.formatZoomLabel(0.05) === '0.05x', `56f: 0.05 -> ${timeline.formatZoomLabel(0.05)}`);
+        assert(timeline.formatZoomLabel(0.0375) === '0.038x', `56f: 0.0375 -> ${timeline.formatZoomLabel(0.0375)}`);
+        assert(timeline.formatZoomLabel(0.025) === '0.025x', `56f: 0.025 -> ${timeline.formatZoomLabel(0.025)}`);
+        assert(timeline.formatZoomLabel(0.01875) === '0.019x', `56f: 0.01875 -> ${timeline.formatZoomLabel(0.01875)}`);
+        assert(timeline.formatZoomLabel(0.09998) === '0.10x', `56f: 0.09998 -> ${timeline.formatZoomLabel(0.09998)}`);
+        assert(timeline.formatZoomLabel(0.60) === '0.60x', `56f: 0.60 -> ${timeline.formatZoomLabel(0.60)}`);
+        assert(timeline.formatZoomLabel(0.9998) === '1.0x', `56f: 0.9998 -> ${timeline.formatZoomLabel(0.9998)}`);
+        assert(timeline.formatZoomLabel(1.6) === '1.6x', `56f: 1.6 -> ${timeline.formatZoomLabel(1.6)}`);
     }
 });
 

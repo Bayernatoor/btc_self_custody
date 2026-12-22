@@ -1,7 +1,10 @@
 // heartbeat-interaction.js: User input handling, momentum scrolling, control buttons
 import { getState, HEAD_POSITION_FRAC, FLATLINE_PX_PER_SEC } from './heartbeat-state.js';
 import { canvasToVirtual, virtualToCanvas, blockAtCanvasXY, pendingBlockAtVirtualX, flatlineAtVirtualX, blipAtCanvasXY } from './heartbeat-blips.js';
-import { brickHeightScale, defaultBaselineY, snapZoomToPhysicalPitch, crispPixelPitchForZoom } from './heartbeat-timeline.js';
+import {
+    brickHeightScale, defaultBaselineY, snapZoomClamped,
+    syncPixelGridLock, stepBrickLattice, formatZoomLabel
+} from './heartbeat-timeline.js';
 import { isSoundEnabled, getSoundMode, toggleSound, toggleNotableOnly, unlockAudioOnGesture } from './heartbeat-audio.js';
 import { lineageNodeAtCanvasXY, lineageOffscreenPillAtCanvasXY } from './heartbeat-lineage-render.js';
 import { hbV2PanToLineageSide } from './heartbeat-nav.js';
@@ -78,6 +81,9 @@ export function startMomentum(velocity) {
         if (!s || Math.abs(/** @type {number} */ (s._momentumVel)) < 0.5) {
             if (s) s._momentumId = null;
             checkAutoFollow();
+            if (s && !(s._pixelGridPitch > 0)) {
+                scheduleLatticeSettle((s.width || 0) / 2, 40);
+            }
             return;
         }
         var nowTs = typeof ts === 'number'
@@ -143,9 +149,48 @@ export function computeWheelAction(e) {
     return { kind: 'zoom', factor: Math.max(0.5, Math.min(2.0, wheelDelta)) };
 }
 
+export function cancelZoomSettle() {
+    var _hb = getState();
+    if (_hb && _hb._zoomSettleTimer) {
+        clearTimeout(_hb._zoomSettleTimer);
+        _hb._zoomSettleTimer = null;
+    }
+}
+
+export function scheduleLatticeSettle(anchorX, delayMs) {
+    var _hb = getState();
+    if (!_hb || !(_hb.zoom > 0)) return;
+    cancelZoomSettle();
+    _hb._zoomSettleAnchorX = (typeof anchorX === 'number' && isFinite(anchorX))
+        ? anchorX
+        : ((_hb.width || 0) / 2);
+    var waitMs = (typeof delayMs === 'number' && delayMs >= 0) ? delayMs : 120;
+    _hb._zoomSettleTimer = setTimeout(function() {
+        var s = getState();
+        if (!s) return;
+        s._zoomSettleTimer = null;
+        if (s.isDragging || s._momentumId || s._pinching || s._gestureActive
+            || s._zoomSliderDragging || s._zoomHoldRaf || s._zoomAnimRaf
+            || s._reveal || s._intro) {
+            return;
+        }
+        var snap = snapZoomClamped(s.zoom, s.dpr, 'nearest', s.minZoom, s.maxZoom);
+        var clamped = snap.zoom;
+        var ax = typeof s._zoomSettleAnchorX === 'number' ? s._zoomSettleAnchorX : ((s.width || 0) / 2);
+        if (Math.abs(clamped - s.zoom) / Math.max(s.zoom, 1e-6) < 1e-4) {
+            s.zoom = clamped;
+            syncPixelGridLock(s);
+            syncZoomPopover(s);
+            return;
+        }
+        animateZoomTo(clamped, ax, 75);
+    }, waitMs);
+}
+
 export function stopZoomAnim() {
     var _hb = getState();
     if (!_hb) return;
+    cancelZoomSettle();
     if (_hb._zoomAnimRaf) {
         cancelAnimationFrame(_hb._zoomAnimRaf);
         _hb._zoomAnimRaf = null;
@@ -172,6 +217,7 @@ function applyZoomAt(_hb, nextZoom, anchorX) {
     var vx = canvasToVirtual(ax);
     _hb.zoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, nextZoom));
     _hb._pixelGridPitch = 0;
+    _hb._pixelGridGroup = 0;
     _hb.viewOffset = vx - ax / _hb.zoom;
     _hb._histPanRightPx = 0;
     clampViewOffsetY(_hb);
@@ -190,6 +236,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
     _hb._pixelGridPitch = 0;
+    _hb._pixelGridGroup = 0;
 
     var clamped = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, targetZoom));
     var ax = typeof anchorX === 'number' ? anchorX : ((_hb.width || 0) / 2);
@@ -198,7 +245,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!(durationMs > 0) || reduced || typeof requestAnimationFrame !== 'function') {
         applyZoomAt(_hb, clamped, ax);
-        _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        syncPixelGridLock(_hb);
         syncZoomPopover(_hb);
         return;
     }
@@ -206,7 +253,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
     var startZoom = _hb.zoom;
     if (Math.abs(clamped - startZoom) / Math.max(startZoom, 0.001) < 0.002) {
         applyZoomAt(_hb, clamped, ax);
-        _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+        syncPixelGridLock(_hb);
         syncZoomPopover(_hb);
         return;
     }
@@ -239,7 +286,7 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
         if (t >= 1) {
             s._zoomAnimRaf = null;
             s._zoomAnimTarget = null;
-            s._pixelGridPitch = crispPixelPitchForZoom(s.zoom, s.dpr);
+            syncPixelGridLock(s);
             syncZoomPopover(s);
             return;
         }
@@ -272,7 +319,7 @@ export function syncZoomPopover(_hb) {
     }
     var readout = document.getElementById('heartbeat-zoom-popover-val');
     if (readout) {
-        readout.textContent = _hb.zoom.toFixed(_hb.zoom < 1 ? 2 : 1) + 'x';
+        readout.textContent = formatZoomLabel(_hb.zoom);
     }
     var presets = pop.querySelectorAll('[data-hb-zoom-preset]');
     for (var i = 0; i < presets.length; i++) {
@@ -333,6 +380,8 @@ function bindHoldZoomButton(btn, dir) {
         if (held) {
             held = false;
             suppressClickUntil = Date.now() + 350;
+            var s = getState();
+            if (s) scheduleLatticeSettle((s.width || 0) / 2, 0);
         }
     }
 
@@ -398,11 +447,16 @@ function setupZoomControls() {
         });
         var clearDrag = function() {
             var s = getState();
-            if (s) s._zoomSliderDragging = false;
+            if (s && s._zoomSliderDragging) {
+                s._zoomSliderDragging = false;
+                scheduleLatticeSettle((s.width || 0) / 2, 0);
+            }
         };
         listen(slider, 'change', clearDrag);
         listen(slider, 'pointerup', clearDrag);
         listen(slider, 'blur', clearDrag);
+        listen(window, 'pointerup', clearDrag);
+        listen(window, 'pointercancel', clearDrag);
     }
 
     if (pop) {
@@ -418,7 +472,8 @@ function setupZoomControls() {
                     } else {
                         var target = parseFloat(/** @type {string} */ (raw));
                         if (isFinite(target) && target > 0) {
-                            animateZoomTo(target, (s.width || 0) / 2, 160);
+                            var snapP = snapZoomClamped(target, s.dpr, 'nearest', s.minZoom, s.maxZoom);
+                            animateZoomTo(snapP.zoom, (s.width || 0) / 2, 160);
                         }
                     }
                     setZoomPopoverOpen(false);
@@ -597,30 +652,84 @@ export function setupInputHandlers(canvas) {
     // Track listeners for cleanup in destroyHeartbeat
     _hb._listeners = [];
 
-    // Mouse wheel & trackpad: vertical scroll or ctrlKey pinch zooms on cursor;
-    // Shift+wheel or two-finger horizontal trackpad swipe pans horizontally.
+    // Mouse wheel & trackpad: vertical scroll steps cleanly along the (M, K)
+    // physical-pixel brick lattice (instant cursor-anchored detents);
+    // ctrlKey trackpad pinch stays fluid and settles onto the nearest lattice stop
+    // 120ms after input pauses; Shift+wheel or horizontal two-finger swipe pans.
     listen(canvas, 'wheel', function(e) {
         if (!_hb) return;
-        // End an in-progress block reveal, intro, or button zoom animation so wheel owns the camera.
-        if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
-        if (_hb._intro) _hb._intro = null;
-        stopZoomAnim();
-        stopZoomHold();
-        stopMomentum();
         e.preventDefault();
 
         var action = computeWheelAction(e);
         if (action.kind === 'pan') {
+            if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
+            if (_hb._intro) _hb._intro = null;
+            var wasZoomingPan = !!(_hb._zoomAnimRaf || _hb._zoomHoldRaf);
+            stopZoomAnim();
+            stopZoomHold();
+            stopMomentum();
             var wheelPanDx = /** @type {number} */ (action.dx);
             _hb.viewOffset += wheelPanDx / _hb.zoom;
             recordHistoryPanDelta(_hb, wheelPanDx);
             _hb.autoFollow = false;
             checkAutoFollow();
-        } else {
-            var rect = canvas.getBoundingClientRect();
-            var mx = e.clientX - rect.left;
-            applyZoomAt(_hb, _hb.zoom * /** @type {number} */ (action.factor), mx);
+            if (wasZoomingPan || !(_hb._pixelGridPitch > 0)) {
+                scheduleLatticeSettle((_hb.width || 0) / 2, 120);
+            }
+            return;
         }
+
+        var rect = canvas.getBoundingClientRect();
+        var mx = e.clientX - rect.left;
+        if (e.ctrlKey) {
+            if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
+            if (_hb._intro) _hb._intro = null;
+            stopZoomAnim();
+            stopZoomHold();
+            stopMomentum();
+            // Trackpad pinch: stay 100% fluid while fingers move, then
+            // gently ease onto the nearest crisp (M, K) lattice stop.
+            _hb._wheelZoomAccum = 0;
+            applyZoomAt(_hb, _hb.zoom * /** @type {number} */ (action.factor), mx);
+            scheduleLatticeSettle(mx, 120);
+            return;
+        }
+
+        var wScale = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+        var wDy = (e.deltaY || 0) * wScale;
+        if (wDy === 0) return;
+        var dir = 0;
+        if (e.deltaMode !== 0 || Math.abs(wDy) >= 24) {
+            // Discrete mouse-wheel notch -> immediate 1-detent step
+            _hb._wheelZoomAccum = 0;
+            dir = wDy < 0 ? 1 : -1;
+        } else {
+            // Fine/free-spin wheel or smooth two-finger vertical scroll ->
+            // accumulate until one detent threshold without aborting an in-flight preset jump.
+            var prevAcc = _hb._wheelZoomAccum || 0;
+            if (prevAcc !== 0 && ((prevAcc > 0) !== (wDy > 0))) prevAcc = 0;
+            var nextAcc = prevAcc + wDy;
+            if (Math.abs(nextAcc) < 32) {
+                _hb._wheelZoomAccum = nextAcc;
+                return;
+            }
+            dir = nextAcc < 0 ? 1 : -1;
+            _hb._wheelZoomAccum = 0;
+        }
+
+        if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
+        if (_hb._intro) _hb._intro = null;
+        // Only chain off an in-flight target moving in the SAME direction as `dir`
+        // so scrolling OUT mid-way through a 20x zoom-in preset never jumps IN.
+        var prevAnimTarget = _hb._zoomAnimTarget;
+        var sameDirTarget = (typeof prevAnimTarget === 'number' && prevAnimTarget > 0)
+            && (dir > 0 ? prevAnimTarget >= _hb.zoom : prevAnimTarget <= _hb.zoom);
+        var baseZ = sameDirTarget ? /** @type {number} */ (prevAnimTarget) : _hb.zoom;
+        stopZoomAnim();
+        stopZoomHold();
+        stopMomentum();
+        var stepped = stepBrickLattice(baseZ, _hb.dpr, dir, _hb.minZoom, _hb.maxZoom);
+        animateZoomTo(stepped.zoom, mx, 0);
     }, { passive: false });
 
     // Safari macOS trackpad pinch (1:1 scale) + iOS Safari browser page-zoom block.
@@ -651,6 +760,7 @@ export function setupInputHandlers(canvas) {
         var nextZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, /** @type {number} */ (_hb._gestureStartZoom) * scale));
         _hb.zoom = nextZoom;
         _hb._pixelGridPitch = 0;
+        _hb._pixelGridGroup = 0;
         _hb.viewOffset = /** @type {number} */ (_hb._gestureAnchorVx) - /** @type {number} */ (_hb._gestureAnchorX) / nextZoom;
         _hb._histPanRightPx = 0;
         clampViewOffsetY(_hb);
@@ -664,7 +774,11 @@ export function setupInputHandlers(canvas) {
     listen(canvas, 'gestureend', function(e) {
         if (!_hb) return;
         if (e.cancelable !== false) e.preventDefault();
+        var wasGesture = !!_hb._gestureActive;
         _hb._gestureActive = false;
+        if (wasGesture) {
+            scheduleLatticeSettle(_hb._gestureAnchorX, 40);
+        }
     }, { passive: false });
 
     // Multi-touch page-zoom shield on `#heartbeat-stage` (falling back to
@@ -710,9 +824,8 @@ export function setupInputHandlers(canvas) {
 
         var baseZoom = _hb._zoomAnimTarget || _hb.zoom;
         var target = (e.altKey || e.shiftKey) ? (baseZoom / 2.5) : (baseZoom * 2.5);
-        var snappedDbl = snapZoomToPhysicalPitch(target, _hb.dpr, 'nearest');
-        if (snappedDbl) target = snappedDbl.zoom;
-        animateZoomTo(target, mx, 180);
+        var snappedDbl = snapZoomClamped(target, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom);
+        animateZoomTo(snappedDbl.zoom, mx, 180);
     });
 
     // Wire press-and-hold on HTML - / + zoom buttons (mouse, trackpad, & touch)
@@ -744,13 +857,17 @@ export function setupInputHandlers(canvas) {
 
     listen(window, 'blur', function() {
         if (!_hb) return;
-        if (_hb.isDragging || _hb._pinching) {
+        if (_hb.isDragging || _hb._pinching || _hb._gestureActive) {
             _hb.isDragging = false;
             _hb._pinching = false;
+            _hb._gestureActive = false;
             _hb._touchLocked = null;
             _hb._dragVelocity = 0;
             canvas.style.cursor = 'default';
             stopMomentum();
+            if (!(_hb._pixelGridPitch > 0)) {
+                scheduleLatticeSettle((_hb.width || 0) / 2, 60);
+            }
         }
     });
 
@@ -856,6 +973,9 @@ export function setupInputHandlers(canvas) {
                 startMomentum(vel);
             } else {
                 checkAutoFollow();
+                if (!(_hb._pixelGridPitch > 0)) {
+                    scheduleLatticeSettle((_hb.width || 0) / 2, 60);
+                }
             }
         }
     });
@@ -1076,6 +1196,7 @@ export function setupInputHandlers(canvas) {
             var newZoom = Math.max(_hb.minZoom, Math.min(_hb.maxZoom, /** @type {number} */ (_hb._pinchStartZoom) * scale));
             _hb.zoom = newZoom;
             _hb._pixelGridPitch = 0;
+            _hb._pixelGridGroup = 0;
             _hb._pinchMid = mid;
             // Horizontal: keep the virtual point grabbed at gesture start glued under
             // the CURRENT finger midpoint, so the gesture zooms and pans left/right.
@@ -1137,6 +1258,7 @@ export function setupInputHandlers(canvas) {
 
         if (_hb._pinching) {
             _hb._pinching = false;
+            var settlePinchX = _hb._pinchMid ? _hb._pinchMid.x : ((_hb.width || 0) / 2);
             // Re-anchor remaining single finger so lifting one pinch finger
             // never teleports the viewport back to the stale pre-pinch offset.
             if (e.touches && e.touches.length === 1) {
@@ -1149,6 +1271,8 @@ export function setupInputHandlers(canvas) {
                 _hb._lastDragX = e.touches[0].clientX;
                 _hb._lastDragTime = Date.now();
                 _hb._dragVelocity = 0;
+            } else {
+                scheduleLatticeSettle(settlePinchX, 60);
             }
             checkAutoFollow();
             return;
@@ -1163,6 +1287,9 @@ export function setupInputHandlers(canvas) {
                 startMomentum(vel);
             } else {
                 checkAutoFollow();
+                if (!(_hb._pixelGridPitch > 0)) {
+                    scheduleLatticeSettle((_hb.width || 0) / 2, 60);
+                }
             }
         }
 
@@ -1185,10 +1312,14 @@ export function setupInputHandlers(canvas) {
         if (!_hb) return;
         _hb._pinching = false;
         _hb._gestureWasPinch = false;
+        _hb._gestureActive = false;
         _hb.isDragging = false;
         _hb._touchLocked = null;
         _hb._dragVelocity = 0;
         stopMomentum();
+        if (!(_hb._pixelGridPitch > 0)) {
+            scheduleLatticeSettle((_hb.width || 0) / 2, 60);
+        }
     });
 }
 
@@ -1262,11 +1393,19 @@ export function handleControlClick(id) {
     if (!_hb) return;
     // Any explicit control press ends an in-progress block reveal (finalizing the
     // leftover placement) or first-load intro so neither fights the user's view.
+    var wasInterruptedIntroOrZoom = !!(_hb._intro || _hb._zoomAnimRaf || _hb._zoomHoldRaf);
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
     if (id !== 'zoomIn' && id !== 'zoomOut') {
         stopZoomAnim();
         stopZoomHold();
+        if (id !== 'fit' && wasInterruptedIntroOrZoom && !(_hb._pixelGridPitch > 0)) {
+            var cSnap = snapZoomClamped(_hb.zoom, _hb.dpr, 'nearest', _hb.minZoom, _hb.maxZoom);
+            var cCenterVx = canvasToVirtual((_hb.width || 0) / 2);
+            _hb.zoom = cSnap.zoom;
+            syncPixelGridLock(_hb);
+            _hb.viewOffset = cCenterVx - ((_hb.width || 0) / 2) / _hb.zoom;
+        }
     }
     switch (id) {
         case 'pause':
@@ -1317,31 +1456,15 @@ export function handleControlClick(id) {
             var cx = _hb.width / 2;
             var baseIn = _hb._zoomAnimTarget || _hb.zoom;
             var effDprIn = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
-            var nextIn = Math.min(_hb.maxZoom, baseIn * 1.5);
-            var snapIn = snapZoomToPhysicalPitch(nextIn, effDprIn, 'nearest');
-            if (snapIn) nextIn = snapIn.zoom;
-            if (nextIn <= baseIn + 1e-4) {
-                var stepUp = 1 / (5 * effDprIn);
-                nextIn = Math.min(_hb.maxZoom, baseIn + Math.max(stepUp, 0.05));
-                var snapUp = snapZoomToPhysicalPitch(nextIn, effDprIn, 'ceil');
-                if (snapUp) nextIn = snapUp.zoom;
-            }
-            animateZoomTo(nextIn, cx, 110);
+            var nextInStop = stepBrickLattice(baseIn, effDprIn, 1, _hb.minZoom, _hb.maxZoom, 1.5);
+            animateZoomTo(nextInStop.zoom, cx, 0);
             break;
         case 'zoomOut':
             var cx2 = _hb.width / 2;
             var baseOut = _hb._zoomAnimTarget || _hb.zoom;
             var effDprOut = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
-            var nextOut = Math.max(_hb.minZoom, baseOut / 1.5);
-            var snapOut = snapZoomToPhysicalPitch(nextOut, effDprOut, 'nearest');
-            if (snapOut) nextOut = snapOut.zoom;
-            if (nextOut >= baseOut - 1e-4) {
-                var stepDown = 1 / (5 * effDprOut);
-                nextOut = Math.max(_hb.minZoom, baseOut - Math.max(stepDown, 0.05));
-                var snapDown = snapZoomToPhysicalPitch(nextOut, effDprOut, 'floor');
-                if (snapDown) nextOut = snapDown.zoom;
-            }
-            animateZoomTo(nextOut, cx2, 110);
+            var nextOutStop = stepBrickLattice(baseOut, effDprOut, -1, _hb.minZoom, _hb.maxZoom, 1.5);
+            animateZoomTo(nextOutStop.zoom, cx2, 0);
             break;
         case 'center':
             if (_hb._viewMode === 'history') {
@@ -1379,9 +1502,9 @@ export function handleControlClick(id) {
                     var hfEnd = hfLast.x_end !== null ? hfLast.x_end : _hb.virtualX;
                     var hfSpan = Math.max(50, hfEnd - hfStart);
                     var hfRawZoom = Math.max(_hb.minZoom, Math.min((_hb.width * 0.9) / hfSpan, _hb.maxZoom));
-                    var hfSnap = snapZoomToPhysicalPitch(hfRawZoom, _hb.dpr, 'floor');
-                    _hb.zoom = hfSnap ? Math.max(_hb.minZoom, Math.min(_hb.maxZoom, hfSnap.zoom)) : hfRawZoom;
-                    _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+                    var hfSnap = snapZoomClamped(hfRawZoom, _hb.dpr, 'floor', _hb.minZoom, _hb.maxZoom);
+                    _hb.zoom = hfSnap.zoom;
+                    syncPixelGridLock(_hb);
                     _hb.viewOffset = (hfStart + hfEnd) / 2 - (_hb.width * 0.5) / _hb.zoom;
                 }
                 _hb.autoFollow = false;
@@ -1402,9 +1525,9 @@ export function handleControlClick(id) {
             _hb._liveHeadFrac = null;
             var fitFrac = Math.max(0.4, HEAD_POSITION_FRAC - 0.04);
             var fitRawZoom = Math.max(_hb.minZoom, Math.min((_hb.width * fitFrac) / fspan, _hb.maxZoom));
-            var fitSnap = snapZoomToPhysicalPitch(fitRawZoom, _hb.dpr, 'floor');
-            _hb.zoom = fitSnap ? Math.max(_hb.minZoom, Math.min(_hb.maxZoom, fitSnap.zoom)) : fitRawZoom;
-            _hb._pixelGridPitch = crispPixelPitchForZoom(_hb.zoom, _hb.dpr);
+            var fitSnap = snapZoomClamped(fitRawZoom, _hb.dpr, 'floor', _hb.minZoom, _hb.maxZoom);
+            _hb.zoom = fitSnap.zoom;
+            syncPixelGridLock(_hb);
             _hb.autoFollow = true;
             _hb.paused = false;
             _hb.viewOffsetY = 0;
