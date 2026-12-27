@@ -29,6 +29,7 @@ import {
     _poolSpotHalos, pushRect, blipSpotlightTier, flushSpotlightHalos,
     shouldSuppressSpotlightHalos,
     LOD_MIN_BLIPS_DESKTOP, LOD_MIN_BLIPS_MOBILE, SEPARATED_SETTLED_ALPHA,
+    verticalMortarPhys,
     drawFlatlineBlipsLOD, drawFlatlineBricksBatched, drawFlatlineMacroBricks,
     releaseRenderPools
 } from './heartbeat-lod.js';
@@ -1002,7 +1003,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             && Math.abs(5 * zoom * effDprSeg * settledMacroGroup - settledMacroPitch) < 1e-4;
         if (settledMacro) {
             drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, settledMacroGroup, settledMacroPitch);
-        } else if (_hb._lodEnabled !== false && 5 * zoom < 1.2 && lodCount > lodMinBlips) {
+        } else if (_hb._lodEnabled !== false && 5 * zoom * effDprSeg < 2.0 - 1e-4 && lodCount > lodMinBlips) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else if (zoom <= 4) {
             drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec);
@@ -1242,7 +1243,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                     ? PENDING_FEE_COLOR
                     : blipColor;
                     var hGapZ = bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0;
-                    var vGapZ = Math.min(Math.max(bh * 0.095, 0.34), 0.95);
+                    var vGapZ = Math.min(0.95, 0.375 * heightScale);
                     if (bh < 2.6) {
                         vGapZ *= bh > 1.5 ? (bh - 1.5) / 1.1 : 0;
                     }
@@ -1262,8 +1263,8 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         var zY0Phys = Math.round(sy * effDprYZ);
                         var zY1Phys = Math.round((sy + bh) * effDprYZ);
                         var zSpanPhys = Math.max(1, zY1Phys - zY0Phys);
-                        var zVGapPhys = Math.max(1, Math.round(vGapZ * 2 * effDprYZ));
-                        var zHPhys = Math.max(1, zSpanPhys - Math.min(zVGapPhys, zSpanPhys - 1));
+                        var zVGapPhys = verticalMortarPhys(zSpanPhys, heightScale, effDprYZ);
+                        var zHPhys = Math.max(1, zSpanPhys - zVGapPhys);
                         ry = (zBasePhys - zY0Phys - zHPhys) * invDprYZ - dropOffset;
                         rh = zHPhys * invDprYZ;
                     }

@@ -7923,6 +7923,259 @@ runScenario('56. Unified (M, K) lattice: K=2 tinted mortar, M>=2 data-honest mac
     }
 });
 
+// ═════════════════════════════════════════════════════════════════════════════
+// Scenario 57: Post-(M,K)-Refactor Fixes — Macro OR-Union, Tight/Counted Halos,
+//              HiDPI LOD Dispatch & Per-Brick LOD, Uniform Vertical Mortar
+// ═════════════════════════════════════════════════════════════════════════════
+runScenario('57. Post-lattice fixes: macro OR-union, tight/counted halos, HiDPI LOD dispatch, per-brick LOD, uniform mortar', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    function captureCanvasOps(fn) {
+        const fills = [];
+        const strokes = [];
+        let curRects = [];
+        const spyCtx = {
+            save() {}, restore() {}, closePath() {}, setLineDash() {},
+            moveTo() {}, lineTo() {}, arcTo() {}, quadraticCurveTo() {},
+            roundRect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            createLinearGradient() { return { addColorStop() {} }; },
+            beginPath() { curRects = []; },
+            rect(x, y, w, h) { curRects.push({ x, y, w, h }); },
+            fillRect(x, y, w, h) { fills.push({ x, y, w, h, fill: this.fillStyle }); },
+            strokeRect(x, y, w, h) { strokes.push({ x, y, w, h, stroke: this.strokeStyle, lw: this.lineWidth }); },
+            fill() {
+                for (const r of curRects) fills.push({ ...r, fill: this.fillStyle });
+                curRects = [];
+            },
+            stroke() {
+                for (const r of curRects) strokes.push({ ...r, stroke: this.strokeStyle, lw: this.lineWidth });
+                curRects = [];
+            },
+            fillStyle: '', strokeStyle: '', lineWidth: 1, shadowBlur: 0, shadowColor: '',
+        };
+        fn(spyCtx);
+        return { fills, strokes };
+    }
+
+    // 57a. Macro-brick OR-union preserves sibling spotlight matches even when tallCol
+    //      already has a tier-4 match at the bottom, and avoids double-drawing +2 courses.
+    {
+        const s = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: 0.10, dpr: 1, viewOffset: 0,
+            _pixelGridPitch: 2, _pixelGridGroup: 4,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const PQ_FLAGS = (1 << 22); // TX_QUANTUM_SAFE (Notable + PQ Script)
+        // Group g=5 covers cols 20..23 (gx = 100, 105, 110, 115).
+        // Col 20 (tallCol, h=120): 1 PQ brick at bottom (y=0..4) + 29 normal bricks (y=4..120).
+        const pqBottom = sse.buildBlip({
+            txid: txid(57000), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: PQ_FLAGS,
+        }, 100, 100, 0, nowSec - 60, false);
+        pqBottom.brickH = 4;
+        sse.registerBlipInSeg(seg, pqBottom);
+        for (let r = 1; r < 30; r++) {
+            const norm = sse.buildBlip({
+                txid: txid(57000 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 100, 100, r * 4, nowSec - 60, false);
+            norm.brickH = 4;
+            sse.registerBlipInSeg(seg, norm);
+        }
+        // Col 21 (sibling, h=100): 25 PQ bricks stacked y=0..100!
+        for (let r = 0; r < 25; r++) {
+            const pqSib = sse.buildBlip({
+                txid: txid(57100 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: PQ_FLAGS,
+            }, 105, 105, r * 4, nowSec - 60, false);
+            pqSib.brickH = 4;
+            sse.registerBlipInSeg(seg, pqSib);
+        }
+
+        // Spotlight Notables + PQ Script (1<<10 | 1<<16)
+        s._spotlightXray = (1 << 10) | (1 << 16);
+        const { fills, strokes } = captureCanvasOps((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 400, 0, 400, 300, '#2dd4bf', true, nowSec, 60, true);
+        });
+        const lit = fills.filter((f) => f.fill.endsWith('1.00)'));
+        const minLitY = Math.min(...lit.map((r) => r.y));
+        const maxLitBottom = Math.max(...lit.map((r) => r.y + r.h));
+        // Sibling col 21's PQ stack reaches y = 300 - 100 = 200 (must NOT be dropped when tallCol matched at y=296..300!)
+        assert(lit.length >= 20 && minLitY <= 205 && maxLitBottom >= 298,
+            `57a: sibling PQ stack (y=0..100) must be OR-unioned even when tallCol matched at y=0..4 (lit=${lit.length}, minY=${minLitY})`);
+        // Sparse count is 26 <= 40 -> halo must wrap ONLY matched y=0..100 (height ~100), NOT full tallCol h=120!
+        assert(strokes.length > 0 && strokes.every((st) => st.h <= 106),
+            `57a: sparse halo must tightly wrap matched span (~100px), not full column h=120, got heights=${JSON.stringify(strokes.map((st) => st.h))}`);
+
+        // 57b. Dense clustered spotlight (> 40 txs in just 1 macro group) MUST suppress halos
+        for (let r = 0; r < 30; r++) {
+            const pqExtra = sse.buildBlip({
+                txid: txid(57200 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: PQ_FLAGS,
+            }, 110, 110, r * 4, nowSec - 60, false);
+            pqExtra.brickH = 4;
+            sse.registerBlipInSeg(seg, pqExtra);
+        }
+        const denseOut = captureCanvasOps((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 400, 0, 400, 300, '#2dd4bf', true, nowSec, 60, true);
+        });
+        assert(denseOut.strokes.length === 0,
+            `57b: 56 matched PQ txs clustered in 1 macro group (>40 txs) must emit 0 halos, got ${denseOut.strokes.length}`);
+        s._spotlightXray = 0;
+
+        // Single sparse match at bottom of tallCol (h=120): halo height must stay tiny (<= 10px), never 120px!
+        const sSparse = resetState({
+            virtualX: 400, width: 1000, height: 500,
+            zoom: 0.10, dpr: 1, viewOffset: 0,
+            _pixelGridPitch: 2, _pixelGridGroup: 4,
+        });
+        const segSp = sSparse.timeline[0];
+        segSp.x_start = 0;
+        const onePq = sse.buildBlip({
+            txid: txid(57300), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: PQ_FLAGS,
+        }, 100, 100, 0, nowSec - 60, false);
+        onePq.brickH = 4;
+        sse.registerBlipInSeg(segSp, onePq);
+        for (let r = 1; r < 30; r++) {
+            const norm = sse.buildBlip({
+                txid: txid(57300 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 100, 100, r * 4, nowSec - 60, false);
+            norm.brickH = 4;
+            sse.registerBlipInSeg(segSp, norm);
+        }
+        sSparse._spotlightXray = (1 << 10) | (1 << 16);
+        const spOut = captureCanvasOps((ctx) => {
+            render.drawFlatlineSegment(ctx, segSp, 400, 0, 400, 300, '#2dd4bf', true, nowSec, 60, true);
+        });
+        assert(spOut.strokes.length > 0 && spOut.strokes.every((st) => st.h <= 10),
+            `57b(sparse): 1 bottom brick in 120px macro column must get tight <=10px halo, got ${JSON.stringify(spOut.strokes.map((st) => st.h))}`);
+        sSparse._spotlightXray = 0;
+    }
+
+    // 57c. HiDPI/mobile settled M=1, K=2/3 stops route to drawFlatlineBricksBatched (never hijacked
+    //      by drawFlatlineBlipsLOD), and transient drawFlatlineBlipsLOD uses per-brick X-Ray spotlighting
+    //      without whole-column brightening or sub-pixel dimmed alpha-stacking.
+    for (const cfg of [
+        { dpr: 2, zoom: 0.20, k: 2, width: 1000, loadFill: 35000 },
+        { dpr: 3, zoom: 2 / 15, k: 2, width: 390, loadFill: 25000 },
+        { dpr: 3, zoom: 0.20, k: 3, width: 390, loadFill: 25000 },
+    ]) {
+        const s = resetState({
+            virtualX: 400, width: cfg.width, height: 600,
+            zoom: cfg.zoom, dpr: cfg.dpr, viewOffset: 0,
+            _pixelGridPitch: cfg.k, _pixelGridGroup: 1,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        seg._loadFillCount = cfg.loadFill; // exceeds LOD_MIN_BLIPS_MOBILE/DESKTOP
+        // Col 100: bottom brick has Packages+Chain, top 4 bricks have flags=0
+        const ch = sse.buildBlip({
+            txid: txid(57400), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60,
+            flags: (1 << 18) | (1 << 24), // TX_PACKAGE | TX_PACKAGE_CHAIN
+        }, 100, 100, 0, nowSec - 60, false);
+        ch.brickH = 4;
+        sse.registerBlipInSeg(seg, ch);
+        for (let r = 1; r <= 4; r++) {
+            const plain = sse.buildBlip({
+                txid: txid(57400 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 100, 100, r * 4, nowSec - 60, false);
+            plain.brickH = 4;
+            sse.registerBlipInSeg(seg, plain);
+        }
+        s._spotlightXray = (1 << 11) | (1 << 15); // Packages: Chains
+        const out = captureCanvasOps((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 400, 0, 400, 300, '#2dd4bf', true, nowSec, 60, true);
+        });
+        const litRects = out.fills.filter((f) => f.fill.endsWith('1.00)'));
+        const dimRects = out.fills.filter((f) => f.fill.endsWith('0.10)'));
+        // Must have rendered via drawFlatlineBricksBatched: 1 lit brick + 4 dimmed individual bricks!
+        assert(litRects.length === 1 && dimRects.length === 4,
+            `57c(${cfg.dpr}x K=${cfg.k}): settled M=1 must use drawFlatlineBricksBatched (1 lit + 4 dimmed), got ${litRects.length}/${dimRects.length}`);
+        s._spotlightXray = 0;
+    }
+
+    // Transient drawFlatlineBlipsLOD with X-Ray Chains spotlight must NOT light up non-matching bricks
+    // in the same column, AND must merge two overlapping columns on the same pxInt without double-dimming.
+    {
+        const s = resetState({
+            virtualX: 400, width: 390, height: 600,
+            zoom: 0.05, dpr: 1, viewOffset: 0,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        // Both col 100 (cx=5.0) and col 105 (cx=5.25) fall into pxInt = 5!
+        const ch = sse.buildBlip({
+            txid: txid(57500), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60,
+            flags: (1 << 18) | (1 << 24),
+        }, 100, 100, 0, nowSec - 60, false);
+        ch.brickH = 4;
+        sse.registerBlipInSeg(seg, ch);
+        for (let r = 1; r <= 5; r++) {
+            const plain1 = sse.buildBlip({
+                txid: txid(57500 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 100, 100, r * 4, nowSec - 60, false);
+            plain1.brickH = 4;
+            sse.registerBlipInSeg(seg, plain1);
+        }
+        for (let r = 0; r <= 5; r++) {
+            const plain2 = sse.buildBlip({
+                txid: txid(57550 + r), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 105, 105, r * 4, nowSec - 60, false);
+            plain2.brickH = 4;
+            sse.registerBlipInSeg(seg, plain2);
+        }
+        s._spotlightXray = (1 << 11) | (1 << 15);
+        const lodOut = captureCanvasOps((ctx) => {
+            render.drawFlatlineBlipsLOD(ctx, seg, 0, 400, 300, 0.05, nowSec);
+        });
+        const litLod = lodOut.fills.filter((f) => f.fill.endsWith('1.00)'));
+        const dimLod = lodOut.fills.filter((f) => f.fill.endsWith('0.10)'));
+        assert(litLod.length === 1 && litLod[0].h <= 5,
+            `57c(LOD X-Ray): only the 4px matching brick must light up (not the 24px column), got ${JSON.stringify(litLod)}`);
+        assert(dimLod.length === 1 && Math.abs(dimLod[0].h - 20) <= 1,
+            `57c(LOD merge): overlapping pxInt columns must emit ONE merged 20px dimmed span (zero alpha-stacking), got ${JSON.stringify(dimLod)}`);
+        s._spotlightXray = 0;
+    }
+
+    // 57d. Uniform height-independent vertical mortar gap: 45px tall brick and 4px normal brick
+    //      get identical capped vertical mortar (never 16% = 7px void) across batched, macro, and zoom>4.
+    for (const dpr of [1, 2, 3]) {
+        const z = 3.0;
+        const snap = timeline.snapZoomClamped(z, dpr, 'nearest', 0.012, 50);
+        const s = resetState({
+            virtualX: 400, width: 400, height: 600,
+            zoom: snap.zoom, dpr: dpr, viewOffset: 0,
+            _pixelGridPitch: snap.pitch, _pixelGridGroup: snap.group,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const bTall = sse.buildBlip({
+            txid: txid(57600 + dpr), fee: 400, vsize: 50000, value: 10000, first_seen: nowSec - 60, flags: 0,
+        }, 100, 100, 0, nowSec - 60, false);
+        bTall.brickH = 45.0;
+        sse.registerBlipInSeg(seg, bTall);
+        const bNorm = sse.buildBlip({
+            txid: txid(57610 + dpr), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+        }, 100, 100, 45.0, nowSec - 60, false);
+        bNorm.brickH = 4.0;
+        sse.registerBlipInSeg(seg, bNorm);
+        const bTop = sse.buildBlip({
+            txid: txid(57620 + dpr), fee: 400, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+        }, 100, 100, 49.0, nowSec - 60, false);
+        bTop.brickH = 4.0;
+        sse.registerBlipInSeg(seg, bTop);
+
+        const out = captureCanvasOps((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 400, 0, 400, 300, '#2dd4bf', true, nowSec, 60, true);
+        });
+        const rects = out.fills.filter((f) => f.fill.includes('rgba(')).sort((a, b) => b.y - a.y);
+        assert(rects.length === 3, `57d(${dpr}x): expected 3 stacked bricks, got ${rects.length}`);
+        // rects[0] = bTall (bottom), rects[1] = bNorm (mid), rects[2] = bTop (top)
+        const gapAboveTall = rects[0].y - (rects[1].y + rects[1].h);
+        const gapAboveNorm = rects[1].y - (rects[2].y + rects[2].h);
+        assert(gapAboveTall > 0 && gapAboveTall <= 1.1 && Math.abs(gapAboveTall - gapAboveNorm) < 0.05,
+            `57d(${dpr}x): gap above 45px brick (${gapAboveTall.toFixed(3)} CSS px) must match 4px brick (${gapAboveNorm.toFixed(3)} CSS px), never 7px void`);
+    }
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

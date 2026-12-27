@@ -90,6 +90,7 @@ interface ColumnSpotlightCache {
     xrayMask: number;
     blockMask: number;
     maxTier: number;
+    matchCount: number;
     runs: any[];
 }
 
@@ -102,6 +103,7 @@ interface ColumnTransitionCache {
     xrayMask: number;
     blockMask: number;
     anyMatch: boolean;
+    matchCount: number;
     runs: any[];
 }
 
