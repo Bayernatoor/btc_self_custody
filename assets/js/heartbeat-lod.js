@@ -769,12 +769,12 @@ export var LOD_MIN_BLIPS_DESKTOP = 30000;
 export var LOD_MIN_BLIPS_MOBILE = 20000;
 
 // Smooth brick-separation & luminance-compensation constants for transient
-// unlocked states (active pinch, slider drag, 65ms zoom glide, block reveal).
+// unlocked states (active pinch, slider drag, zoom glide, intro, block reveal).
 // Settled views lock directly onto exact integer `(M, K)` physical pitches
 // (`K >= 2`, with `K = 2` using a 34% tinted 1-phys-px mortar strip so bricks
 // stay bright with 0% Nyquist Moire). During transient unlocked motion below
-// 3.2 phys px/col, mortar stays softly seamless so mid-gesture frames never
-// flash vertical Moire curtains before snapping crisp on settle.
+// 1.4 phys px/col, mortar stays softly seamless while 1.4..4.0 phys px/col
+// opens smoothly so crossing the 2.0 macro-to-1:1 boundary never melts solid.
 var SEAMLESS_SETTLED_ALPHA = 0.74;
 export var SEPARATED_SETTLED_ALPHA = 0.96;
 var K2_TINTED_MORTAR_ALPHA = 0.34;
@@ -782,9 +782,9 @@ var K2_TINTED_MORTAR_ALPHA = 0.34;
 function brickSeparationFactor(zoom, dpr) {
     var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
     var physCol = 5 * zoom * effDpr;
-    if (physCol <= 3.2) return 0;
-    if (physCol >= 6.0) return 1;
-    var u = (physCol - 3.2) / 2.8;
+    if (physCol <= 1.4) return 0;
+    if (physCol >= 4.0) return 1;
+    var u = (physCol - 1.4) / 2.6;
     return u * u * (3 - 2 * u);
 }
 
@@ -1117,7 +1117,8 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                             var rBounce = rFade > 0.80
                                 ? Math.sin((rFade - 0.80) * (Math.PI / 0.20)) * 0.07 * 0.05
                                 : 0;
-                            runDropY = (rEase + rBounce) * dropHeightCol;
+                            var rSky = Math.max(24, baseline - ey1 - 10);
+                            runDropY = (rEase + rBounce) * Math.min(dropHeightCol, rSky);
                             if (dimModeLod) {
                                 runPool = colTransPool || poolForSpotlightTier(colSpotTier);
                             } else if (rFade < 0.16) {
@@ -1151,7 +1152,8 @@ export function drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zo
                             if (nAge < 1.45) {
                                 var nFade = nAge / 1.45;
                                 var nInv = 1 - nFade;
-                                nDropY = Math.pow(nInv, 2.2) * dropHeightCol * 1.15;
+                                var nSkyLod = Math.max(24, baseline - eny1 - 10);
+                                nDropY = Math.pow(nInv, 2.2) * Math.min(dropHeightCol * 1.15, nSkyLod);
                             }
                             var enrh = Math.max(2.0, eny1 - eny0);
                             pushColorRect(_poolNotable, enRuns[eni + 2], cx - colW * 0.5, baseline - eny1 - nDropY, colW, enrh);
@@ -1325,13 +1327,15 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
     var effDpr = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
     var effDprY = (_hb._dprY && _hb._dprY > 0) ? _hb._dprY : effDpr;
     var colStep = 5 * zoom;
+    var physCol = colStep * effDpr;
+    var introZooming = !!(_hb._intro && _hb._intro.phase === 'zoom');
     var lockGroup = _hb._pixelGridGroup || 1;
     var lockK = (_hb._pixelGridPitch >= 2
         && lockGroup === 1
         && !_hb._zoomAnimRaf && !_hb._zoomHoldRaf
         && !_hb._pinching && !_hb._gestureActive
-        && !_hb._zoomSliderDragging && !_hb._intro && !_hb._reveal
-        && Math.abs(colStep * effDpr - _hb._pixelGridPitch) < 1e-4)
+        && !_hb._zoomSliderDragging && !introZooming && !_hb._reveal
+        && Math.abs(physCol - _hb._pixelGridPitch) < 1e-4)
         ? _hb._pixelGridPitch : 0;
     var sepT = lockK > 0 ? 1 : brickSeparationFactor(zoom, effDpr);
     var settledAlpha = lockK > 0
@@ -1358,7 +1362,7 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
     var originPhys = lockK > 0
         ? ((lockK >= 3 && isLiveCrawl) ? refScreenPhys : Math.round(refScreenPhys))
         : 0;
-    var basePhys = lockK > 0 ? Math.round(baseline * effDprY) : 0;
+    var basePhys = Math.round(baseline * effDprY);
     var lockWPhys = lockK > 0
         ? (lockK <= 5 ? (lockK - 1) : Math.max(2, lockK - Math.max(2, Math.round(lockK * 0.2))))
         : 0;
@@ -1465,7 +1469,8 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
             var fadeIn = age / fadeTime;
             var baseDrop = isNotable ? baseDropNotable : baseDropNorm;
             var heightVar = 0.70 + ((blip.bobPhase || 0) / 6.2831853) * 0.60;
-            var dropHeight = baseDrop * heightVar;
+            var skyRoomB = Math.max(24, baseline - sy - bh - 10);
+            var dropHeight = Math.min(baseDrop * heightVar, skyRoomB);
             var inv = 1 - fadeIn;
             var dropEase = Math.pow(inv, 2.2);
             var bounceAmt = isNotable ? 0.16 : 0.07;
@@ -1500,6 +1505,31 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
             rh = bh + 0.15 > 1.0 ? bh + 0.15 : 1.0;
             rx = bx - rw * 0.5;
             ry = baseline - sy - bh - (rh - bh) * 0.5 - dropOffset;
+        } else if (effDprY >= 1.25) {
+            // HiDPI unlocked smooth zoom: keep horizontal motion fluid while
+            // targeting exact physical-pixel vertical mortar (`verticalMortarPhys`)
+            // across the full `0 < sepT <= 1` ramp so crossing `sepT = 1` on
+            // 1.5x/2x/3x displays has zero vertical height or coverage step.
+            var hGapU = (bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0) * sepT;
+            var targetWU = bw - hGapU * 2 > 0.5 ? bw - hGapU * 2 : 0.5;
+            rw = sepT >= 1 ? targetWU : (seamWBase + (targetWU - seamWBase) * sepT);
+            rx = bx - rw * 0.5;
+            var uy0Phys = Math.round(sy * effDprY);
+            var uy1Phys = Math.round((sy + bh) * effDprY);
+            var uSpanPhys = uy1Phys - uy0Phys;
+            if (uSpanPhys < 1) uSpanPhys = 1;
+            var uVGapPhys = verticalMortarPhys(uSpanPhys, 1, effDprY);
+            var uHPhys = uSpanPhys - uVGapPhys;
+            if (uHPhys < 1) uHPhys = 1;
+            var targetHU = uHPhys * invDprY;
+            if (sepT >= 1) {
+                rh = targetHU;
+                ry = (basePhys - uy0Phys - uHPhys) * invDprY - dropOffset;
+            } else {
+                var seamHU = bh + 0.15 > 1.0 ? bh + 0.15 : 1.0;
+                rh = seamHU + (targetHU - seamHU) * sepT;
+                ry = (basePhys - uy0Phys) * invDprY - rh - dropOffset;
+            }
         } else {
             // Inlined scalar gap calculation (zero per-brick `{h, v}` allocation).
             var hGapB = (bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0) * sepT;
@@ -1684,7 +1714,23 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
 // Helper: push a vertical [y0, y1] span snapped to exact physical pixels into a
 // color pool, optionally slicing tall multi-brick runs into crisp integer brick
 // courses (`~4 CSS px` pitch) so macro-bricks never collapse into flat bars.
-function pushMacroSpan(pool, colorKey, rx, lockRw, basePhys, y0, y1, effDprY, invDprY, useK2Mortar, invDpr, sliceCourses) {
+/**
+ * @param {any} pool
+ * @param {string} colorKey
+ * @param {number} rx
+ * @param {number} lockRw
+ * @param {number} basePhys
+ * @param {number} y0
+ * @param {number} y1
+ * @param {number} effDprY
+ * @param {number} invDprY
+ * @param {boolean} useK2Mortar
+ * @param {number} invDpr
+ * @param {boolean} sliceCourses
+ * @param {number} [dropOffset]
+ */
+function pushMacroSpan(pool, colorKey, rx, lockRw, basePhys, y0, y1, effDprY, invDprY, useK2Mortar, invDpr, sliceCourses, dropOffset) {
+    var dOff = dropOffset || 0;
     var y0p = Math.round(y0 * effDprY);
     var y1p = Math.round(y1 * effDprY);
     if (y1p <= y0p) y1p = y0p + 1;
@@ -1693,7 +1739,7 @@ function pushMacroSpan(pool, colorKey, rx, lockRw, basePhys, y0, y1, effDprY, in
         var vGapP = verticalMortarPhys(spanP, 1, effDprY);
         var hP = spanP - vGapP;
         if (hP < 1) hP = 1;
-        var ry = (basePhys - y0p - hP) * invDprY;
+        var ry = (basePhys - y0p - hP) * invDprY - dOff;
         var rh = hP * invDprY;
         pushColorRect(pool, colorKey, rx, ry, lockRw, rh);
         if (useK2Mortar) {
@@ -1710,7 +1756,7 @@ function pushMacroSpan(pool, colorKey, rx, lockRw, basePhys, y0, y1, effDprY, in
         var cGap = cSpan >= 2 ? Math.min(gapP, cSpan - 1) : 0;
         var cH = cSpan - cGap;
         if (cH < 1) cH = 1;
-        var cRy = (basePhys - curY - cH) * invDprY;
+        var cRy = (basePhys - curY - cH) * invDprY - dOff;
         var cRh = cH * invDprY;
         pushColorRect(pool, colorKey, rx, cRy, lockRw, cRh);
         if (useK2Mortar) {
@@ -1771,10 +1817,32 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
     var invDpr = 1 / effDpr;
     var invDprY = 1 / effDprY;
     var basePhys = Math.round(baseline * effDprY);
-    var lockWPhys = lockK <= 5 ? (lockK - 1) : Math.max(2, lockK - Math.max(1, Math.round(lockK * 0.2)));
-    var lockHalfWPhys = lockWPhys >> 1;
-    var lockRw = lockWPhys * invDpr;
-    var useK2Mortar = lockK === 2;
+    var isContinuous = !(lockK >= 2);
+    var groupPhys = lockM * 5 * zoom * effDpr;
+    var lockWPhys, lockHalfWPhys, lockRw, useK2Mortar, k2MortarAlpha, mortarRw;
+    if (isContinuous) {
+        // World-anchored continuous macro-brick mode during transient smooth
+        // zoom (`_intro.phase === 'zoom'`, pinch, slider drag, reveal): keeps
+        // brick courses crisp and prevents screen-space `pxInt` skyline boiling.
+        var contGapPhys = groupPhys <= 5.0 ? 1.0 : Math.max(1.0, groupPhys * 0.2);
+        var contWPhys = Math.max(1.0, groupPhys - contGapPhys);
+        var availGapPhys = Math.max(0, groupPhys - contWPhys);
+        lockWPhys = contWPhys;
+        lockHalfWPhys = contWPhys * 0.5;
+        lockRw = contWPhys * invDpr;
+        mortarRw = Math.min(invDpr, availGapPhys * invDpr);
+        var mortarBlend = (groupPhys >= 1.9 && groupPhys < 2.6 && mortarRw > 0.05)
+            ? Math.max(0, Math.min(1, (2.6 - groupPhys) / 0.6)) : 0;
+        useK2Mortar = mortarBlend > 0.02;
+        k2MortarAlpha = K2_TINTED_MORTAR_ALPHA * mortarBlend;
+    } else {
+        lockWPhys = lockK <= 5 ? (lockK - 1) : Math.max(2, lockK - Math.max(1, Math.round(lockK * 0.2)));
+        lockHalfWPhys = lockWPhys >> 1;
+        lockRw = lockWPhys * invDpr;
+        mortarRw = invDpr;
+        useK2Mortar = lockK === 2;
+        k2MortarAlpha = K2_TINTED_MORTAR_ALPHA;
+    }
     var baseDropNotable = Math.min(200, Math.max(150, baseline * 0.50));
     var baseDropNorm = Math.min(145, Math.max(105, baseline * 0.36));
 
@@ -1785,12 +1853,12 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
     var lastGroup = Math.floor(lastColIdx / lockM);
     // Anchor to `firstGroup` midpoint so `refGroup + 1` shifts `refMacPhys`
     // by exact integer `lockK` (`lockM * 5 * zoom * effDpr === lockK`).
-    // Always snap `originPhys` to integer physical pixels on macro stops
+    // Always snap `originPhys` to integer physical pixels on settled macro stops
     // (`0.013x..0.30x` only crawl 0.03..0.65 px/s, so sub-pixel phase would sit
     // in the softer f=0.5 gamma-dimmed state for 1-6 seconds at a time).
     var refGroup = firstGroup;
     var refMidVirt = (refGroup * lockM + (lockM - 1) * 0.5) * 5;
-    var originPhys = Math.round((refMidVirt - viewOffset) * zoom * effDpr);
+    var originPhys = isContinuous ? 0 : Math.round((refMidVirt - viewOffset) * zoom * effDpr);
 
     var MAX_HALO_FLOATS = 164; // cap at 41 rects (flushSpotlightHalos skips > 40)
     var totalMatchedTxsMac = 0;
@@ -1801,6 +1869,9 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
             var tallCol = null;
             var tallSummary = null;
 
+            // Pick `tallCol` strictly by settled column height `sum0.h` (ignoring
+            // `minDropTs`) so a group's representative never swaps mid-rain as
+            // the left-to-right drop wave crosses its `lockM` sibling columns.
             for (var m0 = 0; m0 < lockM; m0++) {
                 var vgx0 = (baseColIdx + m0) * 5;
                 if (vgx0 > revealEnd) break;
@@ -1808,7 +1879,6 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                 if (!c0 || c0.length === 0) continue;
                 var sum0 = getColumnLodSummary(c0);
                 if (sum0.h <= 0) continue;
-                if (!sum0.hasSettled && sum0.minDropTs > 0 && nowSec < sum0.minDropTs) continue;
                 if (!tallSummary || sum0.h > tallSummary.h) {
                     tallCol = c0;
                     tallSummary = sum0;
@@ -1816,8 +1886,15 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
             }
             if (!tallCol || !tallSummary) continue;
 
-            var gxPhys = originPhys + (g - refGroup) * lockK - lockHalfWPhys;
-            var rx = gxPhys * invDpr;
+            var rx;
+            if (isContinuous) {
+                var gMidVirt = (baseColIdx + (lockM - 1) * 0.5) * 5;
+                rx = (gMidVirt - viewOffset) * zoom - lockRw * 0.5;
+            } else {
+                var gxPhys = originPhys + (g - refGroup) * lockK - lockHalfWPhys;
+                rx = gxPhys * invDpr;
+            }
+            var skipTallDrop = !tallSummary.hasSettled && tallSummary.minDropTs > 0 && nowSec < tallSummary.minDropTs;
 
             // Spotlight path (Fee Band / X-Ray / Next Block, without lineage focus):
             // True zero-overdraw OR-union across ALL `lockM` columns via the shared
@@ -1854,6 +1931,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                 }
 
                 if (!anyGroupSpot) {
+                    if (skipTallDrop) continue;
                     var dimRunsMac = tallSummary.runs;
                     for (var dri0 = 0; dri0 < dimRunsMac.length; dri0 += 3) {
                         pushMacroSpan(
@@ -1863,7 +1941,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                         );
                     }
                 } else {
-                    writeDimRunsToSpotSlots(tallSummary.runs);
+                    if (!skipTallDrop) writeDimRunsToSpotSlots(tallSummary.runs);
                     var hiM = _spotSlotHi;
                     var sm = 0;
                     while (sm < hiM) {
@@ -1879,7 +1957,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                         pushMacroSpan(
                             resolveTransitionPoolKey(pkM), ckM, rx, lockRw, basePhys,
                             startSm, sm, effDprY, invDprY,
-                            spanMortar, invDpr, true
+                            spanMortar, mortarRw, true
                         );
                     }
                     if (totalMatchedTxsMac <= 40 && _poolSpotHalos.len < MAX_HALO_FLOATS) {
@@ -1897,7 +1975,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
             //   draw family members cleanly in their accent color without fighting
             //   bucket insertion order.
             // - Bounded at <= 80 blips/col for O(1) worst-case frame time.
-            if (tallCol.length <= 80) {
+            if (!skipTallDrop && tallCol.length <= 80) {
                 for (var bi = 0; bi < tallCol.length; bi++) {
                     var blip = tallCol[bi];
                     if (!blip || blip._removed || blip.fadeStart > 0) continue;
@@ -1917,11 +1995,12 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                         var fadeIn = age / fadeTime;
                         var baseDrop = isNotable ? baseDropNotable : baseDropNorm;
                         var heightVar = 0.70 + ((blip.bobPhase || 0) / 6.2831853) * 0.60;
+                        var skyRoomM = Math.max(24, baseline - sy - bh - 10);
                         var inv = 1 - fadeIn;
                         var dropEase = Math.pow(inv, 2.2);
                         var bounceAmt = isNotable ? 0.16 : 0.07;
                         var bounce = fadeIn > 0.80 ? Math.sin((fadeIn - 0.80) * (Math.PI / 0.20)) * bounceAmt * 0.05 : 0;
-                        dropOffset = (dropEase + bounce) * baseDrop * heightVar;
+                        dropOffset = (dropEase + bounce) * Math.min(baseDrop * heightVar, skyRoomM);
                         if (fadeIn < 0.16) enterTier = 1;
                         else if (fadeIn < 0.38) enterTier = 2;
                     }
@@ -1945,7 +2024,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                     if (isNotable || isPinnedHere) {
                         pushColorRect(_poolNotable, baseColor, rx, ry, lockRw, rh);
                         if (useK2Mortar && enterTier === 0) {
-                            pushColorRect(_poolMortar, baseColor, rx + lockRw, ry, invDpr, rh);
+                            pushColorRect(_poolMortar, baseColor, rx + lockRw, ry, mortarRw, rh);
                         }
                     } else if (enterTier === 1) {
                         pushColorRect(_poolLow, baseColor, rx, ry, lockRw, rh);
@@ -1954,11 +2033,11 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                     } else {
                         pushColorRect(_poolSettled, baseColor, rx, ry, lockRw, rh);
                         if (useK2Mortar) {
-                            pushColorRect(_poolMortar, baseColor, rx + lockRw, ry, invDpr, rh);
+                            pushColorRect(_poolMortar, baseColor, rx + lockRw, ry, mortarRw, rh);
                         }
                     }
                 }
-            } else {
+            } else if (!skipTallDrop) {
                 // Pathological >80-brick stack fallback: slice cached runs cleanly.
                 var tallRuns = tallSummary.runs;
                 var basePoolTall = dimMode ? _poolDimmed : _poolSettled;
@@ -1966,13 +2045,14 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                     pushMacroSpan(
                         basePoolTall, tallRuns[tri0 + 2], rx, lockRw, basePhys,
                         tallRuns[tri0], tallRuns[tri0 + 1], effDprY, invDprY,
-                        !dimMode && useK2Mortar, invDpr, true
+                        !dimMode && useK2Mortar, mortarRw, true
                     );
                 }
             }
 
             // Pass B (normal mode): overlay opaque `notableRuns` from siblings
-            // so no Whale/CoinJoin/Consolidation is hidden behind `tallCol`.
+            // so no Whale/CoinJoin/Consolidation is hidden behind `tallCol`,
+            // keeping sibling notables synchronized with the sky-drop cascade.
             if (!dimMode) {
                 for (var m1 = 0; m1 < lockM; m1++) {
                     var vgx1 = (baseColIdx + m1) * 5;
@@ -1982,16 +2062,33 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                     if (c1 === tallCol && tallCol.length <= 80) continue;
                     var sum1 = getColumnLodSummary(c1);
                     if (sum1.h <= 0 || sum1.notableRuns.length === 0) continue;
-                    if (!sum1.hasSettled && sum1.minDropTs > 0 && nowSec < sum1.minDropTs) continue;
+                    var sibEntering = !sum1.hasSettled && sum1.minDropTs > 0 && nowSec < sum1.minDropTs + 1.85;
+                    if (sibEntering && nowSec < sum1.minDropTs) continue;
                     var nRuns1 = sum1.notableRuns;
+                    var invSum1H = 1 / Math.max(1, sum1.h);
+                    var sibHash = (Math.imul(vgx1 | 0, 0x9E3779B1) >>> 0);
+                    var sibJitter = (sibHash % 100) * 0.0018;
+                    var sibHeightVar = 0.72 + ((sibHash >>> 8) % 100) * 0.0056;
                     for (var ni1 = 0; ni1 < nRuns1.length; ni1 += 3) {
                         var ny0 = nRuns1[ni1];
                         var ny1 = nRuns1[ni1 + 1];
-                        var needMortar = useK2Mortar && ny1 > tallSummary.h;
+                        var nDropOff = 0;
+                        if (sibEntering) {
+                            var nDelay1 = (ny0 * invSum1H) * 0.42 + sibJitter;
+                            var nAge1 = nowSec - (sum1.minDropTs + nDelay1);
+                            if (nAge1 < 0) continue;
+                            if (nAge1 < 1.45) {
+                                var nFade1 = nAge1 / 1.45;
+                                var nInv1 = 1 - nFade1;
+                                var nSky = Math.max(24, baseline - ny1 - 10);
+                                nDropOff = Math.min(baseDropNotable * sibHeightVar, nSky) * Math.pow(nInv1, 2.2);
+                            }
+                        }
+                        var needMortar = useK2Mortar && nDropOff === 0 && ny1 > tallSummary.h;
                         pushMacroSpan(
                             _poolNotable, nRuns1[ni1 + 2], rx, lockRw, basePhys,
                             ny0, ny1, effDprY, invDprY,
-                            needMortar, invDpr, false
+                            needMortar, mortarRw, false, nDropOff
                         );
                     }
                 }
@@ -2006,7 +2103,9 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
             var pFillVx = pFill.gridX !== undefined ? pFill.gridX : pFill.x;
             if (pFillVx >= viewLeft && pFillVx <= viewRight && pFillVx <= revealEnd) {
                 var pFillG = Math.floor(Math.round(pFillVx * 0.2) / lockM);
-                var pFillRx = (originPhys + (pFillG - refGroup) * lockK - lockHalfWPhys) * invDpr;
+                var pFillRx = isContinuous
+                    ? (((pFillG * lockM + (lockM - 1) * 0.5) * 5 - viewOffset) * zoom - lockRw * 0.5)
+                    : ((originPhys + (pFillG - refGroup) * lockK - lockHalfWPhys) * invDpr);
                 var pFillSy = pFill.stackY || 0;
                 var pFillBh = pFill.brickH || pFill.height || 4;
                 var pFillBase = pFill.feePending ? PENDING_FEE_COLOR : (pFill.color || PENDING_FEE_COLOR);
@@ -2017,7 +2116,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                 pushMacroSpan(
                     _poolNotable, pFillColor, pFillRx, lockRw, basePhys,
                     pFillSy, pFillSy + pFillBh, effDprY, invDprY,
-                    useK2Mortar, invDpr, false
+                    useK2Mortar, mortarRw, false
                 );
             }
         }
@@ -2030,8 +2129,9 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
                 var fvx = fb.gridX !== undefined ? fb.gridX : fb.x;
                 if (fvx < viewLeft || fvx > viewRight || fvx > revealEnd) return;
                 var fg = Math.floor(Math.round(fvx * 0.2) / lockM);
-                var fgxPhys = originPhys + (fg - refGroup) * lockK - lockHalfWPhys;
-                var fRx = fgxPhys * invDpr;
+                var fRx = isContinuous
+                    ? (((fg * lockM + (lockM - 1) * 0.5) * 5 - viewOffset) * zoom - lockRw * 0.5)
+                    : ((originPhys + (fg - refGroup) * lockK - lockHalfWPhys) * invDpr);
                 var fsy = fb.stackY || 0;
                 var fbh = Math.max(3.0, fb.brickH || fb.height || 6);
                 var fColor = (ftxid === /** @type {PinnedLineage} */ (linObj).pinned)
@@ -2045,7 +2145,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
             });
         }
 
-        // Flush layers in strict priority order: dimmed -> transitions -> K=2 mortar -> +4 -> +3 -> +2 -> settled -> +1/notables
+        // Flush layers in strict priority order: dimmed -> transitions -> +4 -> +3 -> +2 -> settled -> +1/notables -> K=2 mortar (disjoint pixels)
         if (dimMode) {
             var dimAlphaMac = linFamily
                 ? (/** @type {PinnedLineage} */ (linObj).focusMode ? 0.06 : 0.08)
@@ -2055,15 +2155,15 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
         if (nbTrans && !linFamily) {
             flushNbTransitionPools(ctx, nbTrans, rf, 0.10, 1.00);
         }
-        if (useK2Mortar) {
-            flushColorPool(ctx, _poolMortar, (K2_TINTED_MORTAR_ALPHA * rf).toFixed(2));
-        }
         flushColorPool(ctx, _poolLow, (0.20 * rf).toFixed(2));
         flushColorPool(ctx, _poolBlock4, (PROJECTED_BLOCK_DEPTH_ALPHA[3] * rf).toFixed(2));
         flushColorPool(ctx, _poolMid, (PROJECTED_BLOCK_DEPTH_ALPHA[2] * rf).toFixed(2));
         flushColorPool(ctx, _poolBlock2, (PROJECTED_BLOCK_DEPTH_ALPHA[1] * rf).toFixed(2));
         flushColorPool(ctx, _poolSettled, (1.0 * rf).toFixed(2));
         flushColorPool(ctx, _poolNotable, (1.0 * rf).toFixed(2));
+        if (useK2Mortar) {
+            flushColorPool(ctx, _poolMortar, (k2MortarAlpha * rf).toFixed(2));
+        }
         if (spotActive && !linFamily && totalMatchedTxsMac <= 40 && !shouldSuppressSpotlightHalos(_hb, spotBandMask, spotXray, spotBlockMask, nextBlockProj)) {
             flushSpotlightHalos(ctx, _poolSpotHalos, spotBandMask, spotXray, spotBlockMask, rf, 40);
         }
@@ -2092,8 +2192,9 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
         var pvxM = pbM.gridX !== undefined ? pbM.gridX : pbM.x;
         if (pvxM >= viewLeft && pvxM <= viewRight && pvxM <= revealEnd) {
             var pgM = Math.floor(Math.round(pvxM * 0.2) / lockM);
-            var pgxPhysM = originPhys + (pgM - refGroup) * lockK - lockHalfWPhys;
-            var pxM = pgxPhysM * invDpr;
+            var pxM = isContinuous
+                ? (((pgM * lockM + (lockM - 1) * 0.5) * 5 - viewOffset) * zoom - lockRw * 0.5)
+                : ((originPhys + (pgM - refGroup) * lockK - lockHalfWPhys) * invDpr);
             var pwM = Math.max(lockRw, 4);
             var psyM = pbM.stackY || 0;
             var phM = Math.max(4, pbM.brickH || pbM.height || 6);

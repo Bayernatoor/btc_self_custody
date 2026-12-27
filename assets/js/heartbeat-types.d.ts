@@ -587,6 +587,7 @@ interface HeartbeatState {
     _miningTimeout?: ReturnType<typeof setTimeout> | null;
     _intro?: any;
     _introMinZoomStart?: number;
+    _introSweepEnd?: number;
     _announcement?: any;
     _suppressAnnounce?: boolean;
 

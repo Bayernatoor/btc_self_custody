@@ -6,7 +6,8 @@ import {
     PENDING_FEE_COLOR, UNKNOWN_INTERVAL_COLOR, activeSpotlightBandMask,
     overpayMultiple, formatOverpayBadge, formatFeeRate,
     TX_PACKAGE_1P1C, brickHeightScale, defaultBaselineY,
-    buildFlatlineGradient, waitColor, resolveInterBlockSeconds
+    buildFlatlineGradient, waitColor, resolveInterBlockSeconds,
+    MAX_MACRO_GROUP
 } from './heartbeat-timeline.js';
 import {
     getNextBlockProjection,
@@ -988,21 +989,34 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         var lodCount = seg._loadFillCount || seg.blips.length;
         var lodMinBlips = (_hb.width && _hb.width < 640) ? LOD_MIN_BLIPS_MOBILE : LOD_MIN_BLIPS_DESKTOP;
         var effDprSeg = (_hb.dpr && _hb.dpr > 0) ? _hb.dpr : 1;
+        var introZoomingSeg = !!(_hb._intro && _hb._intro.phase === 'zoom');
+        var isTransientZoom = introZoomingSeg
+            || !!_hb._zoomAnimRaf || !!_hb._zoomHoldRaf
+            || !!_hb._pinching || !!_hb._gestureActive
+            || !!_hb._zoomSliderDragging || !!_hb._reveal;
         var settledMacroGroup = _hb._pixelGridGroup || 0;
         var settledMacroPitch = _hb._pixelGridPitch || 0;
         // Crisp power-of-2 macro-bricks (`M >= 2`, `K in {2, 3}`) are the
         // primary integer brick renderer below the 1:1 Nyquist floor, so they
-        // always engage when settled regardless of legacy `_lodEnabled` (which
-        // only gates the transient density-bar fallback `drawFlatlineBlipsLOD`).
+        // always engage when settled (including the stationary first-load hold)
+        // and stay in continuous macro-brick octaves across active zoom
+        // gestures for all mempool sizes, regardless of legacy `_lodEnabled`.
         var settledMacro = !!(seg._colBlips && seg._colBlips.size > 0)
             && settledMacroGroup >= 2
             && settledMacroPitch >= 2
-            && !_hb._zoomAnimRaf && !_hb._zoomHoldRaf
-            && !_hb._pinching && !_hb._gestureActive
-            && !_hb._zoomSliderDragging && !_hb._intro && !_hb._reveal
+            && !isTransientZoom
             && Math.abs(5 * zoom * effDprSeg * settledMacroGroup - settledMacroPitch) < 1e-4;
         if (settledMacro) {
             drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, settledMacroGroup, settledMacroPitch);
+        } else if (seg._colBlips && seg._colBlips.size > 0
+            && 5 * zoom * effDprSeg < 2.0 - 1e-4
+            && (isTransientZoom || (_hb._lodEnabled !== false && lodCount > lodMinBlips))) {
+            var physColDyn = 5 * zoom * effDprSeg;
+            var dynM = 2;
+            while (dynM < MAX_MACRO_GROUP && physColDyn * dynM < 2.0 - 1e-6) {
+                dynM *= 2;
+            }
+            drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM, 0);
         } else if (_hb._lodEnabled !== false && 5 * zoom * effDprSeg < 2.0 - 1e-4 && lodCount > lodMinBlips) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else if (zoom <= 4) {
@@ -1045,7 +1059,7 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             && zLockGroup === 1
             && !_hb._zoomAnimRaf && !_hb._zoomHoldRaf
             && !_hb._pinching && !_hb._gestureActive
-            && !_hb._zoomSliderDragging && !_hb._intro && !_hb._reveal
+            && !_hb._zoomSliderDragging && !introZoomingSeg && !_hb._reveal
             && Math.abs(5 * zoom * effDprZ - _hb._pixelGridPitch) < 1e-4)
             ? _hb._pixelGridPitch : 0;
         var zIsLiveCrawl = _hb._viewMode !== 'history'
@@ -1090,6 +1104,10 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             zoomStart = 0;
             zoomSorted = false;
         }
+        /** @type {{ rx: number, ry: number, rw: number, rh: number, useRound: boolean, cornerR: number, colorPrefix: string } | null} */
+        var deferredHover = null;
+        /** @type {{ rx: number, ry: number, rw: number, rh: number, useRound: boolean, cornerR: number } | null} */
+        var deferredPinned = null;
         for (var bi = zoomStart; bi < zoomBlips.length; bi++) {
             var blip = zoomBlips[bi];
             if (!blip || blip._removed) continue;
@@ -1506,21 +1524,14 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         ctx.restore();
                     }
 
-                    // Tactile hover border + soft fee-color glow on the hovered brick
+                    // Defer hover border until after all bricks paint so the
+                    // next brick stacked above never overwrites its top edge.
                     if (isHoveredBlip && (!_hb._pinnedTxid || blip.txid !== _hb._pinnedTxid)) {
-                        ctx.save();
-                        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-                        ctx.lineWidth = Math.max(1.5, Math.min(2.2, zoom * 0.2));
-                        ctx.shadowColor = drawColorZoom + '0.85)';
-                        ctx.shadowBlur = 10;
-                        if (useRound) {
-                            ctx.beginPath();
-                            roundRect(ctx, rx - 0.75, ry - 0.75, rw + 1.5, rh + 1.5, cornerR + 0.75);
-                            ctx.stroke();
-                        } else {
-                            ctx.strokeRect(rx - 0.75, ry - 0.75, rw + 1.5, rh + 1.5);
-                        }
-                        ctx.restore();
+                        deferredHover = {
+                            rx: rx, ry: ry, rw: rw, rh: rh,
+                            useRound: useRound, cornerR: cornerR,
+                            colorPrefix: drawColorZoom
+                        };
                     }
 
                     // At zoom >= 5: show fee rate + value on brick face (sized to fit +
@@ -1611,35 +1622,13 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
                         }
                     }
 
-                    // Persistent highlight outline/ring around the currently pinned brick
-                    // so it stays unmistakably identified even after the 5s search pulse fades.
+                    // Defer persistent pinned highlight ring until after the
+                    // brick loop so upper bricks never clip its top border.
                     if (_hb._pinnedTxid && blip.txid === _hb._pinnedTxid) {
-                        ctx.save();
-                        var pPad = Math.max(2, Math.min(4, zoom * 0.35));
-                        var pLw = Math.max(2, Math.min(3.5, zoom * 0.3));
-                        ctx.strokeStyle = '#ffffff';
-                        ctx.lineWidth = pLw;
-                        ctx.shadowColor = '#34b37a';
-                        ctx.shadowBlur = 10;
-                        if (useRound) {
-                            ctx.beginPath();
-                            roundRect(ctx, rx - pPad, ry - pPad, rw + pPad * 2, rh + pPad * 2, cornerR + pPad * 0.5);
-                            ctx.stroke();
-                        } else {
-                            ctx.strokeRect(rx - pPad, ry - pPad, rw + pPad * 2, rh + pPad * 2);
-                        }
-                        ctx.strokeStyle = '#34b37a';
-                        ctx.lineWidth = Math.max(1, pLw * 0.5);
-                        ctx.shadowBlur = 0;
-                        var outerPad = pPad + 1.5;
-                        if (useRound) {
-                            ctx.beginPath();
-                            roundRect(ctx, rx - outerPad, ry - outerPad, rw + outerPad * 2, rh + outerPad * 2, cornerR + outerPad * 0.5);
-                            ctx.stroke();
-                        } else {
-                            ctx.strokeRect(rx - outerPad, ry - outerPad, rw + outerPad * 2, rh + outerPad * 2);
-                        }
-                        ctx.restore();
+                        deferredPinned = {
+                            rx: rx, ry: ry, rw: rw, rh: rh,
+                            useRound: useRound, cornerR: cornerR
+                        };
                     }
             }
             ctx.shadowBlur = 0;
@@ -1647,6 +1636,49 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
         if (spotActiveZoom && !linFamZoom && !shouldSuppressSpotlightHalos(_hb, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, nextBlockProjZoom)) {
             var zoomRf = seg._revealFade !== undefined ? seg._revealFade : 1;
             flushSpotlightHalos(ctx, _poolSpotHalos, spotBandZoom, spotXrayZoom, spotBlockMaskZoom, zoomRf, 40);
+        }
+        if (deferredHover) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+            ctx.lineWidth = Math.max(1.5, Math.min(2.2, zoom * 0.2));
+            ctx.shadowColor = deferredHover.colorPrefix + '0.85)';
+            ctx.shadowBlur = 10;
+            if (deferredHover.useRound) {
+                ctx.beginPath();
+                roundRect(ctx, deferredHover.rx - 0.75, deferredHover.ry - 0.75, deferredHover.rw + 1.5, deferredHover.rh + 1.5, deferredHover.cornerR + 0.75);
+                ctx.stroke();
+            } else {
+                ctx.strokeRect(deferredHover.rx - 0.75, deferredHover.ry - 0.75, deferredHover.rw + 1.5, deferredHover.rh + 1.5);
+            }
+            ctx.restore();
+        }
+        if (deferredPinned) {
+            ctx.save();
+            var pPad = Math.max(2, Math.min(4, zoom * 0.35));
+            var pLw = Math.max(2, Math.min(3.5, zoom * 0.3));
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = pLw;
+            ctx.shadowColor = '#34b37a';
+            ctx.shadowBlur = 10;
+            if (deferredPinned.useRound) {
+                ctx.beginPath();
+                roundRect(ctx, deferredPinned.rx - pPad, deferredPinned.ry - pPad, deferredPinned.rw + pPad * 2, deferredPinned.rh + pPad * 2, deferredPinned.cornerR + pPad * 0.5);
+                ctx.stroke();
+            } else {
+                ctx.strokeRect(deferredPinned.rx - pPad, deferredPinned.ry - pPad, deferredPinned.rw + pPad * 2, deferredPinned.rh + pPad * 2);
+            }
+            ctx.strokeStyle = '#34b37a';
+            ctx.lineWidth = Math.max(1, pLw * 0.5);
+            ctx.shadowBlur = 0;
+            var outerPad = pPad + 1.5;
+            if (deferredPinned.useRound) {
+                ctx.beginPath();
+                roundRect(ctx, deferredPinned.rx - outerPad, deferredPinned.ry - outerPad, deferredPinned.rw + outerPad * 2, deferredPinned.rh + outerPad * 2, deferredPinned.cornerR + outerPad * 0.5);
+                ctx.stroke();
+            } else {
+                ctx.strokeRect(deferredPinned.rx - outerPad, deferredPinned.ry - outerPad, deferredPinned.rw + outerPad * 2, deferredPinned.rh + outerPad * 2);
+            }
+            ctx.restore();
         }
         } // end else (non-LOD per-blip draw)
 

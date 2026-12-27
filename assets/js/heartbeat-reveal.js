@@ -396,6 +396,7 @@ export function runIntro(_hb, dt, now, w) {
     var it = _hb._intro;
     if (!_hb.autoFollow || _hb.isDragging || _hb.paused || _hb._pinching) {
         _hb._intro = null;
+        _hb._introSweepEnd = 0;
         return false; // user took over
     }
     var elapsed = now - it.start;
@@ -409,6 +410,7 @@ export function runIntro(_hb, dt, now, w) {
             it.phase = 'zoom';
             it.start = now;
             it.fromZoom = _hb.zoom;
+            _hb._introSweepEnd = 0;
         }
     } else { // zoom
         // Use exponential zoom interpolation (`lerpZoomExp`) + `smootherstep` so
@@ -422,6 +424,7 @@ export function runIntro(_hb, dt, now, w) {
             _hb.zoom = settledIntroZ;
             _hb.viewOffset = _hb.virtualX - (w * HEAD_POSITION_FRAC) / settledIntroZ;
             _hb._intro = null;
+            _hb._introSweepEnd = 0;
             syncPixelGridLock(_hb);
             return false; // at the head, resting zoom — normal follow resumes
         }

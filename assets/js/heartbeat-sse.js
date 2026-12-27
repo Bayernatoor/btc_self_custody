@@ -734,9 +734,10 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     }
 
     // Auto-fit zoom ONLY on initial load when auto-following and not pinned (never in history mode).
-    // Re-arm the load fade veil so dismissing the loading overlay fades cleanly
-    // into the already-framed mempool with zero zoomed-in spike flash.
-    if (!isResync && !_hb._suppressLiveVisuals) {
+    // Only arm the load fade veil if initHeartbeat didn't already start one;
+    // re-arming it after SYNCING has already faded in causes an abrupt blackout
+    // flash and obscures the first half of the brick-rain cascade.
+    if (!isResync && !_hb._suppressLiveVisuals && !_hb._loadFadeStart) {
         _hb._loadFadeStart = nowSec;
     }
     if (!isResync && !_hb._suppressLiveVisuals && _hb.autoFollow && !_hb._pinnedTxid && _hb.width && flatlineSpan > 10) {
@@ -759,6 +760,7 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
     // canonical `_orderSeq` so post-block carries remember sub-second order.
     var DROP_DURATION = (isResync || _hb._suppressLiveVisuals) ? 0 : 2.0;
     var dropOrigin = nowSec + ((isResync || _hb._suppressLiveVisuals) ? 0 : 0.05);
+    _hb._introSweepEnd = DROP_DURATION > 0 ? (dropOrigin + DROP_DURATION) : 0;
     var softMaxStack = Math.min(maxStack, 160);
     var hardMaxStack = Math.min(maxStack, 185);
     var plannedCols = planOrderedSkylineColumns(parsedTxs, parsedHeights, parsedCount, usableCols, softMaxStack);
@@ -1081,6 +1083,10 @@ function _hbV2InstallSnapshotInner(_hb, payload, isResync) {
                 var targetEnd = Math.min(dropOrigin + DROP_DURATION + 2.2, baseDropTs + 1.25);
                 if (targetEnd > (s._introMinZoomStart || 0)) {
                     s._introMinZoomStart = targetEnd;
+                }
+                var sweepTarget = Math.min(dropOrigin + DROP_DURATION + 1.0, baseDropTs);
+                if (sweepTarget > (s._introSweepEnd || 0)) {
+                    s._introSweepEnd = sweepTarget;
                 }
             }
             var dropTs = baseDropTs + stackDelay;

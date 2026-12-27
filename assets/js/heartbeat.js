@@ -333,6 +333,7 @@ window.initHeartbeat = function(canvasId) {
             var nextBacking = computeCanvasBacking(container, canvas, entry);
             if (!nextBacking) return;
             var prevW = s.width;
+            var prevH = s.height;
             var prevZoom = s.zoom;
             var prevDpr = s.dpr || 1;
             var prevPitch = s._pixelGridPitch || 0;
@@ -344,10 +345,12 @@ window.initHeartbeat = function(canvasId) {
             s.dpr = curDpr;
             s._dprY = curDprY;
             // Preserve crisp hardware pixel lock across any fractional width
-            // adjustment or monitor DPR change (when not mid-gesture).
+            // adjustment or monitor DPR change (when not mid-gesture, including
+            // the stationary first-load hold phase).
+            var introZoomingRes = !!(s._intro && s._intro.phase === 'zoom');
             if (prevPitch >= 2 && !s._zoomAnimRaf && !s._zoomHoldRaf
                 && !s._pinching && !s._gestureActive && !s._zoomSliderDragging
-                && !s._intro && !s._reveal) {
+                && !introZoomingRes && !s._reveal) {
                 var dprDelta = Math.abs(curDpr - prevDpr);
                 if (dprDelta > 0 && dprDelta < 0.05 && prevGroup >= 1) {
                     var exactZ = prevPitch / (5 * prevGroup * curDpr);
@@ -375,6 +378,18 @@ window.initHeartbeat = function(canvasId) {
             }
             s.width = nextBacking.cssW;
             s.height = nextBacking.cssH;
+            // Clear stale hover state when canvas geometry changes (e.g. Pinned
+            // TX Drawer opening/closing shifts `baseline`) so ghost outlines or
+            // tooltips never linger over bricks no longer under the cursor.
+            if (Math.abs(nextBacking.cssW - prevW) > 0.5 || Math.abs(nextBacking.cssH - prevH) > 0.5) {
+                s.hoveredBlip = null;
+                s.hoveredPendingBlock = null;
+                s.hoveredFlatline = null;
+                s._hoverLineageNode = null;
+                if (!s._focusedBlock || s.hoveredBlock !== s._focusedBlock) {
+                    s.hoveredBlock = null;
+                }
+            }
             // On fullscreen-enter the canvas gets much taller; drop the baseline to
             // ~0.60h so the timeline sits centered (default 0.55h read top-heavy,
             // 0.66h too low: 0.60 is the midpoint). Tunable knob.

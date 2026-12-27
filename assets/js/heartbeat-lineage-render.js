@@ -461,8 +461,21 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
         }
 
         // 4. Assign final lifted (cx, cy) coordinates for every visible node.
-        var soloY = topSafe + availSkyH * 0.68;
+        // Keep solo hops aligned with the single-row constellation baseline and
+        // apply one gentle unified arch across all single-row chains so long
+        // peel chains read as one smooth ribbon instead of per-cluster humps
+        // with jagged downward dips on isolated hops.
         var singleRowBaseY = topSafe + availSkyH * 0.44;
+        var allSingleRow = true;
+        for (var ciRow = 0; ciRow < clusters.length; ciRow++) {
+            if (clusters[ciRow].rows > 1) { allSingleRow = false; break; }
+        }
+        var chainMinX = clusters.length > 0 ? clusters[0].left : leftSafe;
+        var chainMaxX = clusters.length > 0 ? clusters[clusters.length - 1].right : rightSafe;
+        var chainSpanX = Math.max(1, chainMaxX - chainMinX);
+        var unifiedArchAmp = (allSingleRow && visibleNodes.length >= 4)
+            ? Math.min(18, availSkyH * 0.16)
+            : 0;
         for (var ci6 = 0; ci6 < clusters.length; ci6++) {
             var cFin = clusters[ci6];
             var cNodes = cFin.nodes;
@@ -470,7 +483,9 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
             if (nLen === 1) {
                 var soloN = cNodes[0];
                 var sCx = Math.max(soloN.w * 0.5 + 8, Math.min(w - soloN.w * 0.5 - 8, (cFin.left + cFin.right) * 0.5));
-                var sTop = Math.max(topSafe, Math.min(maxRibbonBottom - soloN.h, soloY));
+                var sFrac = Math.max(0, Math.min(1, (sCx - chainMinX) / chainSpanX));
+                var sArch = unifiedArchAmp > 0 ? (Math.sin(sFrac * Math.PI) * unifiedArchAmp) : 0;
+                var sTop = Math.max(topSafe, Math.min(maxRibbonBottom - soloN.h, singleRowBaseY - sArch));
                 soloN.x = sCx - soloN.w * 0.5;
                 soloN.y = sTop;
                 soloN.cx = sCx;
@@ -504,11 +519,16 @@ export function drawPinnedLineageOverlay(ctx, _hb, w, h, baseline, now) {
 
                 var fTop;
                 if (rCount === 1) {
-                    // Subtle airy constellation arch across a single fanned row
-                    var frac = nLen > 1 ? (ni2 / (nLen - 1)) : 0.5;
-                    var archLift = nLen >= 4
-                        ? Math.sin(frac * Math.PI) * Math.min(24, availSkyH * 0.24)
-                        : 0;
+                    var archLift;
+                    if (unifiedArchAmp > 0) {
+                        var uFrac = Math.max(0, Math.min(1, (fCx - chainMinX) / chainSpanX));
+                        archLift = Math.sin(uFrac * Math.PI) * unifiedArchAmp;
+                    } else if (nLen >= 4) {
+                        var frac = nLen > 1 ? (ni2 / (nLen - 1)) : 0.5;
+                        archLift = Math.sin(frac * Math.PI) * Math.min(18, availSkyH * 0.16);
+                    } else {
+                        archLift = 0;
+                    }
                     fTop = singleRowBaseY - archLift;
                 } else {
                     fTop = multiStartY + rowIdx * rowStep;

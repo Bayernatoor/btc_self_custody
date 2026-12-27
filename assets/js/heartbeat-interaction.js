@@ -221,10 +221,7 @@ function applyZoomAt(_hb, nextZoom, anchorX) {
     _hb.viewOffset = vx - ax / _hb.zoom;
     _hb._histPanRightPx = 0;
     clampViewOffsetY(_hb);
-    if (_hb._focusedBlock) {
-        _hb._focusedBlock = null;
-        _hb.hoveredBlock = null;
-    }
+    clearHoverState(_hb);
     checkAutoFollow();
 }
 
@@ -235,6 +232,8 @@ export function animateZoomTo(targetZoom, anchorX, durationMs) {
     stopMomentum();
     if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
     _hb._intro = null;
+    _hb._introSweepEnd = 0;
+    clearHoverState(_hb);
     _hb._pixelGridPitch = 0;
     _hb._pixelGridGroup = 0;
 
@@ -647,6 +646,16 @@ function handleCanvasTap(mx, my) {
     }
 }
 
+function clearHoverState(s) {
+    if (!s) return;
+    s.hoveredBlip = null;
+    s.hoveredBlock = null;
+    s._focusedBlock = null;
+    s.hoveredPendingBlock = null;
+    s.hoveredFlatline = null;
+    s._hoverLineageNode = null;
+}
+
 export function setupInputHandlers(canvas) {
     var _hb = /** @type {HeartbeatState} */ (getState());
     // Track listeners for cleanup in destroyHeartbeat
@@ -663,7 +672,9 @@ export function setupInputHandlers(canvas) {
         var action = computeWheelAction(e);
         if (action.kind === 'pan') {
             if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
-            if (_hb._intro) _hb._intro = null;
+            if (_hb._intro) { _hb._intro = null; _hb._introSweepEnd = 0; }
+            clearHoverState(_hb);
+            canvas.style.cursor = 'default';
             var wasZoomingPan = !!(_hb._zoomAnimRaf || _hb._zoomHoldRaf);
             stopZoomAnim();
             stopZoomHold();
@@ -683,7 +694,9 @@ export function setupInputHandlers(canvas) {
         var mx = e.clientX - rect.left;
         if (e.ctrlKey) {
             if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
-            if (_hb._intro) _hb._intro = null;
+            if (_hb._intro) { _hb._intro = null; _hb._introSweepEnd = 0; }
+            clearHoverState(_hb);
+            canvas.style.cursor = 'default';
             stopZoomAnim();
             stopZoomHold();
             stopMomentum();
@@ -718,7 +731,9 @@ export function setupInputHandlers(canvas) {
         }
 
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
-        if (_hb._intro) _hb._intro = null;
+        if (_hb._intro) { _hb._intro = null; _hb._introSweepEnd = 0; }
+        clearHoverState(_hb);
+        canvas.style.cursor = 'default';
         // Only chain off an in-flight target moving in the SAME direction as `dir`
         // so scrolling OUT mid-way through a 20x zoom-in preset never jumps IN.
         var prevAnimTarget = _hb._zoomAnimTarget;
@@ -741,7 +756,9 @@ export function setupInputHandlers(canvas) {
         if (e.cancelable !== false) e.preventDefault();
         if (_hb._pinching) return;
         if (_hb._reveal && window._hbEndReveal) window._hbEndReveal();
-        if (_hb._intro) _hb._intro = null;
+        if (_hb._intro) { _hb._intro = null; _hb._introSweepEnd = 0; }
+        clearHoverState(_hb);
+        canvas.style.cursor = 'default';
         stopZoomAnim();
         stopZoomHold();
         stopMomentum();
@@ -877,6 +894,11 @@ export function setupInputHandlers(canvas) {
         if (_hb.isDragging) {
             var dx = e.clientX - _hb.dragStartX;
             var dy = e.clientY - (_hb.dragStartY || e.clientY);
+            // Match `click`'s `dragDist > 6` tolerance so 4-6px trackpad
+            // click jitter never clears `hoveredBlip` before `click` runs.
+            if (Math.abs(dx) + Math.abs(dy) > 6) {
+                clearHoverState(_hb);
+            }
             var stepMouseRight = (_hb._lastDragX != null ? _hb._lastDragX : e.clientX) - e.clientX;
             _hb.viewOffset = _hb.dragStartOffset - dx / _hb.zoom;
             _hb.viewOffsetY = (_hb.dragStartOffsetY || 0) + dy;
@@ -1426,8 +1448,7 @@ export function handleControlClick(id) {
                 if (seg.type === 'block' && seg.x_end < centerVX - 10) {
                     _hb.autoFollow = false;
                     _hb.paused = true;
-                    _hb.hoveredBlock = null;
-                    _hb._focusedBlock = null;
+                    clearHoverState(_hb);
                     var mid = (seg.x_start + seg.x_end) / 2;
                     _hb.viewOffset = mid - _hb.width / 2 / _hb.zoom;
                     _hb._histPanRightPx = 0;
@@ -1443,8 +1464,7 @@ export function handleControlClick(id) {
                 if (nSeg.type === 'block' && nSeg.x_start > centerVXNext + 10) {
                     _hb.autoFollow = false;
                     _hb.paused = true;
-                    _hb.hoveredBlock = null;
-                    _hb._focusedBlock = null;
+                    clearHoverState(_hb);
                     var nMid = (nSeg.x_start + nSeg.x_end) / 2;
                     _hb.viewOffset = nMid - _hb.width / 2 / _hb.zoom;
                     _hb._histPanRightPx = 0;
@@ -1467,6 +1487,7 @@ export function handleControlClick(id) {
             animateZoomTo(nextOutStop.zoom, cx2, 0);
             break;
         case 'center':
+            clearHoverState(_hb);
             if (_hb._viewMode === 'history') {
                 // Re-center on the requested historical target block (or window midpoint)
                 /** @type {BlockSegment | null} */

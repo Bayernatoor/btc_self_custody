@@ -626,7 +626,14 @@ export function flushTxBatch(nowMsOverride) {
             burstFreshIdx++;
             preferForward = true;
         }
+        // Sync live arrivals' drop start with the end of the initial-load
+        // left-to-right rain sweep so an orphaned spire does not pop in at the
+        // far right edge before the wave arrives.
         var dropStamp = nowSec;
+        if (animateDrop && (!_hb._intro || _hb._intro.phase === 'hold')
+            && typeof _hb._introSweepEnd === 'number' && _hb._introSweepEnd > dropStamp) {
+            dropStamp = _hb._introSweepEnd;
+        }
         var blip = buildBlip(tx, gridX, gridX, 0, dropStamp, animateDrop);
         var fSlot;
         var headH = (liveSeg._colHeights && liveSeg._colHeights[gridX]) || 0;
@@ -672,11 +679,11 @@ export function flushTxBatch(nowMsOverride) {
             if (existingCol && existingCol.length > 0) {
                 var prevTop = existingCol[existingCol.length - 1];
                 if (prevTop && prevTop.isDrop !== false && typeof prevTop.timestamp === 'number') {
-                    var stepSec = (prevTop.timestamp - nowSec) >= 0.30 ? 0.025 : 0.065;
+                    var stepSec = (prevTop.timestamp - dropStamp) >= 0.30 ? 0.025 : 0.065;
                     var minNextTs = prevTop.timestamp + stepSec;
-                    var maxCascadeTs = nowSec + 0.50;
+                    var maxCascadeTs = dropStamp + 0.50;
                     if (blip.timestamp < minNextTs) {
-                        blip.timestamp = Math.min(minNextTs, maxCascadeTs);
+                        blip.timestamp = Math.max(dropStamp, Math.min(minNextTs, maxCascadeTs));
                     }
                 }
             }

@@ -8176,6 +8176,352 @@ runScenario('57. Post-lattice fixes: macro OR-union, tight/counted halos, HiDPI 
     }
 });
 
+// ---------------------------------------------------------------------------
+// Scenario 58: First-Load Intro Macro-Bricks & Laptop Polish (continuous macro
+//              zoom, no double blackout fade, synced live sweep, deferred zoom>4
+//              rings, stale hover clear, non-overlapping tooltips, smooth Focus Chain)
+// ---------------------------------------------------------------------------
+runScenario('58. First-load intro macro-bricks, no blackout fade, deferred zoom>4 rings, hover clear, tooltips & Focus Chain', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const captureRects = (fn) => {
+        const fills = [];
+        let curFill = '';
+        let pathRects = [];
+        const ctx = {
+            save() {}, restore() {},
+            beginPath() { pathRects = []; },
+            moveTo() {}, lineTo() {}, arcTo() {}, arc() {}, quadraticCurveTo() {}, closePath() {},
+            setLineDash() {},
+            rect(x, y, w, h) { pathRects.push({ x, y, w, h }); },
+            fill() {
+                for (const r of pathRects) fills.push({ ...r, fill: curFill });
+                pathRects = [];
+            },
+            fillRect(x, y, w, h) { fills.push({ x, y, w, h, fill: curFill }); },
+            stroke() { pathRects = []; },
+            strokeRect() {},
+            fillText() {},
+            measureText(t) { return { width: String(t).length * 7 }; },
+            createLinearGradient() { return { addColorStop() {} }; },
+            get fillStyle() { return curFill; },
+            set fillStyle(v) { curFill = v; },
+            set strokeStyle(_) {},
+            set lineWidth(_) {}, set font(_) {}, set textAlign(_) {}, set textBaseline(_) {},
+            set shadowBlur(_) {}, set shadowColor(_) {}, set shadowOffsetY(_) {},
+            get globalAlpha() { return 1; }, set globalAlpha(_) {},
+        };
+        fn(ctx);
+        return fills;
+    };
+
+    // 58a. On 1.5x laptop DPR with 130k mempool:
+    //      - `_intro.phase === 'hold'` uses crisp settled macro-bricks (3 separate bricks, NOT 1 LOD needle)
+    //      - Falling bricks on compact laptop sky (`baseline = 240`) stay inside canvas (`y >= 0`)
+    //      - `_intro.phase === 'zoom'` below physCol < 2.0 uses continuous world-anchored macro-bricks
+    //        (still 3 separate bricks, NOT 1 merged LOD vertical bar)
+    {
+        const dpr = 1.5;
+        const holdSnap = timeline.snapZoomClamped(0.08, dpr, 'floor', 0.012, 50);
+        assert(holdSnap.group >= 2 && holdSnap.pitch >= 2, `58a: expected macro stop at 0.08@1.5x, got ${JSON.stringify(holdSnap)}`);
+        const s = resetState({
+            virtualX: 5000, width: 1600, height: 480,
+            zoom: holdSnap.zoom, dpr: dpr, _dprY: dpr, viewOffset: 0,
+            _pixelGridPitch: holdSnap.pitch, _pixelGridGroup: holdSnap.group,
+        });
+        s._intro = { phase: 'hold', start: nowSec, fromZoom: holdSnap.zoom };
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        seg._loadFillCount = 130000;
+        // Stack 3 identical-fee bricks in col 100 (`sy = 0, 5, 10`) plus a tall stack at `sy = 160` falling
+        for (let k = 0; k < 3; k++) {
+            const b = sse.buildBlip({
+                txid: txid(58000 + k), fee: 100, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0,
+            }, 100, 100, k * 5, nowSec - 60, false);
+            b.brickH = 4.5;
+            sse.registerBlipInSeg(seg, b);
+        }
+        const bHighDrop = sse.buildBlip({
+            txid: txid(58010), fee: 100, vsize: 200, value: 10000, first_seen: nowSec, flags: 0,
+        }, 300, 300, 165, nowSec - 0.05, true);
+        bHighDrop.brickH = 6.0;
+        sse.registerBlipInSeg(seg, bHighDrop);
+
+        const holdFills = captureRects((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
+        }).filter((f) => f.fill.includes('rgba(') && !f.fill.endsWith('0.34)'));
+        const col100X = (100 - s.viewOffset) * holdSnap.zoom;
+        const holdCol100 = holdFills.filter((f) => Math.abs(f.x - col100X) < 3);
+        assert(holdCol100.length === 3,
+            `58a(hold): expected 3 distinct macro-bricks in col 100 during _intro.hold (not 1 smeared LOD bar), got ${holdCol100.length}`);
+        const minHoldY = Math.min(...holdFills.map((f) => f.y));
+        assert(minHoldY >= 0,
+            `58a(sky cap): falling high-stack brick sheared above canvas top edge (minY=${minHoldY.toFixed(1)})`);
+
+        // Switch to `_intro.phase === 'zoom'` at a non-lattice sub-Nyquist zoom (5 * 0.11 * 1.5 = 0.825 < 2.0)
+        // AND verify mid-sized (< 30k) mempools with legacy `_lodEnabled = false` stay in continuous macro-bricks!
+        s._intro.phase = 'zoom';
+        s.zoom = 0.11;
+        seg._loadFillCount = 15000;
+        s._lodEnabled = false;
+        const zoomFills = captureRects((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
+        }).filter((f) => f.fill.includes('rgba(') && !f.fill.endsWith('0.34)'));
+        const zoomCol100X = (100 - s.viewOffset) * s.zoom;
+        const zoomCol100 = zoomFills.filter((f) => Math.abs(f.x - zoomCol100X) < 3);
+        assert(zoomCol100.length === 3,
+            `58a(zoom sub-30k): expected 3 distinct continuous macro-bricks during _intro.zoom even at 15k/_lodEnabled=false, got ${zoomCol100.length}`);
+
+        // Continuous K=2 tinted mortar blend (`groupPhys = 2.2` at 0.0733x@1.5x, dynM=4 -> 4*5*0.0733*1.5 = 2.20)
+        s.zoom = 0.0733;
+        const k2ContFills = captureRects((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
+        }).filter((f) => f.fill.includes('rgba('));
+        const hasBlendedMortar = k2ContFills.some((f) => {
+            const m = f.fill.match(/,\s*([0-9.]+)\)$/);
+            const a = m ? parseFloat(m[1]) : 1;
+            return a > 0.10 && a < 0.34;
+        });
+        assert(hasBlendedMortar, '58a(k2 blend): continuous macro-bricks at groupPhys=2.2 must emit smoothly blended mortar');
+        s._lodEnabled = true;
+    }
+
+    // 58b. Initial snapshot preserves already-started `_loadFadeStart` (no blackout flash)
+    //      and syncs live SSE arrivals' drop timestamp to `_introSweepEnd` (no right-edge spire)
+    {
+        const preFadeStart = nowSec - 6.0;
+        const s = resetState({
+            virtualX: 50, zoom: 1.5, width: 1440, height: 800,
+            autoFollow: true, _revealEnabled: false, lastBlockTime: nowSec - 120,
+            _loadFadeStart: preFadeStart,
+        });
+        const snapTups = [];
+        for (let i = 0; i < 2400; i++) {
+            snapTups.push([txid(58100 + i), nowSec - 200 + Math.floor(i / 12), 250, 200, 50000, 0, '', i + 1]);
+        }
+        sse.hbV2InstallSnapshot(JSON.stringify({
+            transactions: snapTups, recent_blocks: [], pending_blocks: [],
+            recent_confirmations: [], coverage: { status: 'complete' },
+        }), false);
+        drainRafs();
+        assert(s._loadFadeStart === preFadeStart,
+            `58b: snapshot install clobbered existing _loadFadeStart (${preFadeStart} -> ${s._loadFadeStart}), causing blackout flash`);
+        assert(s._intro && s._intro.phase === 'hold' && s._introSweepEnd > nowSec,
+            `58b: expected active _intro hold with future _introSweepEnd, got intro=${JSON.stringify(s._intro)} sweepEnd=${s._introSweepEnd}`);
+
+        const liveTxId = txid(589990);
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'membership_add', txid: liveTxId, first_seen: nowSec }));
+        sse.hbV2ApplyEffect(JSON.stringify({ type: 'tx_details', tx: [liveTxId, nowSec, 300, 200, 50000, 0, '', 0] }));
+        sse.flushTxBatch();
+        const seg = s.timeline[s.timeline.length - 1];
+        const liveB = seg._blipsByTxid.get(liveTxId);
+        assert(liveB && liveB.timestamp >= s._introSweepEnd,
+            `58b: live arrival during initial rain sweep must wait until _introSweepEnd (${s._introSweepEnd}), got ts=${liveB && liveB.timestamp}`);
+    }
+
+    // 58c. zoom > 4 defers hovered & pinned highlight rings until AFTER upper stacked bricks paint
+    {
+        const s = resetState({
+            virtualX: 400, width: 800, height: 600,
+            zoom: 6.0, dpr: 1, viewOffset: 0,
+            _pixelGridPitch: 30, _pixelGridGroup: 1,
+        });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const bLow = sse.buildBlip({ txid: txid(58201), fee: 300, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0 }, 100, 100, 0, nowSec - 60, false);
+        const bMid = sse.buildBlip({ txid: txid(58202), fee: 300, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0 }, 100, 100, 10, nowSec - 60, false);
+        const bTop = sse.buildBlip({ txid: txid(58203), fee: 300, vsize: 200, value: 10000, first_seen: nowSec - 60, flags: 0 }, 100, 100, 20, nowSec - 60, false);
+        bLow.brickH = 9; bMid.brickH = 9; bTop.brickH = 9;
+        sse.registerBlipInSeg(seg, bLow);
+        sse.registerBlipInSeg(seg, bMid);
+        sse.registerBlipInSeg(seg, bTop);
+        s._pinnedTxid = bLow.txid;
+        s._pinnedBlip = bLow;
+        s.hoveredBlip = bMid;
+
+        const ops = [];
+        let curFill = '', curStroke = '';
+        let pathMinY = Infinity;
+        const spy = {
+            save() {}, restore() {},
+            beginPath() { pathMinY = Infinity; },
+            moveTo(_, y) { if (y < pathMinY) pathMinY = y; },
+            lineTo(_, y) { if (y < pathMinY) pathMinY = y; },
+            arcTo(_, y1, _2, y2) { if (y1 < pathMinY) pathMinY = y1; if (y2 < pathMinY) pathMinY = y2; },
+            rect(_, y) { if (y < pathMinY) pathMinY = y; },
+            fill() { ops.push({ kind: 'fill', style: curFill, minY: pathMinY }); },
+            fillRect(_, y) { ops.push({ kind: 'fill', style: curFill, minY: y }); },
+            stroke() { ops.push({ kind: 'stroke', style: curStroke, minY: pathMinY }); },
+            strokeRect(_, y) { ops.push({ kind: 'stroke', style: curStroke, minY: y }); },
+            fillText() {},
+            measureText() { return { width: 10 }; },
+            createLinearGradient() { return { addColorStop() {} }; },
+            get fillStyle() { return curFill; }, set fillStyle(v) { curFill = v; },
+            get strokeStyle() { return curStroke; }, set strokeStyle(v) { curStroke = v; },
+            set lineWidth(_) {}, set font(_) {}, set textAlign(_) {}, set textBaseline(_) {},
+            set shadowBlur(_) {}, set shadowColor(_) {},
+            get globalAlpha() { return 1; }, set globalAlpha(_) {},
+        };
+        render.drawFlatlineSegment(spy, seg, 400, 0, 400, 300, '#34b37a', true, nowSec, 60, true);
+        const topBrickFillIdx = ops.findIndex((o) => o.kind === 'fill' && o.style.startsWith(bTop.color) && o.minY < 265);
+        const hoverStrokeIdx = ops.findIndex((o) => o.kind === 'stroke' && o.style === 'rgba(255, 255, 255, 0.92)');
+        const pinnedStrokeIdx = ops.findIndex((o) => o.kind === 'stroke' && o.style === '#ffffff');
+        assert(topBrickFillIdx >= 0 && hoverStrokeIdx > topBrickFillIdx && pinnedStrokeIdx > topBrickFillIdx,
+            `58c: zoom>4 hover (${hoverStrokeIdx}) and pinned (${pinnedStrokeIdx}) rings must paint AFTER top brick fill (${topBrickFillIdx})`);
+    }
+
+    // 58d. Wheel zoom & real mouse drag (>3px) clear stale hover state; tiny <=3px click jitter keeps it
+    {
+        const canvasListeners = {};
+        const winListeners = {};
+        const mockCanvas = {
+            style: {},
+            getBoundingClientRect() { return { left: 0, top: 0, width: 1200, height: 600 }; },
+            addEventListener(ev, fn) { (canvasListeners[ev] = canvasListeners[ev] || []).push(fn); },
+            removeEventListener() {},
+        };
+        const origWinAdd = globalThis.window.addEventListener;
+        globalThis.window.addEventListener = (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); };
+        const s = resetState({ virtualX: 500, width: 1200, height: 600, zoom: 2.0, dpr: 1, viewOffset: 0 });
+        interaction.setupInputHandlers(mockCanvas);
+        globalThis.window.addEventListener = origWinAdd;
+
+        const fakeBlip = { txid: txid(58301), x: 100 };
+        s.hoveredBlip = fakeBlip;
+        s.hoveredFlatline = { segment: s.timeline[0] };
+        canvasListeners.wheel[0]({ preventDefault() {}, deltaMode: 0, deltaX: 0, deltaY: 120, clientX: 200, clientY: 200, ctrlKey: false, shiftKey: false });
+        assert(s.hoveredBlip === null && s.hoveredFlatline === null,
+            '58d: wheel zoom must clear stale hoveredBlip & hoveredFlatline');
+
+        // Stationary mousedown + 5px trackpad click jitter (<= 6px) preserves hoveredBlip so single-click still selects brick
+        s.hoveredBlip = fakeBlip;
+        canvasListeners.mousedown[0]({ button: 0, clientX: 200, clientY: 200 });
+        winListeners.mousemove[0]({ clientX: 203, clientY: 202, target: mockCanvas });
+        assert(s.hoveredBlip === fakeBlip, '58d: <=6px click jitter must preserve hoveredBlip for click handler');
+        // Real drag (>6px) clears stale hoveredBlip
+        winListeners.mousemove[0]({ clientX: 220, clientY: 200, target: mockCanvas });
+        assert(s.hoveredBlip === null, '58d: active drag (>6px) must clear stale hoveredBlip');
+        winListeners.mouseup[0]({});
+    }
+
+    // 58e. Blip tooltip flips below/beside a top-of-stack brick instead of covering it,
+    //      and flatline tooltip reports "txs in mempool" (not "new txs in mempool").
+    {
+        const s = resetState({ virtualX: 500, width: 1000, height: 340, zoom: 2.0, dpr: 1, viewOffset: 0 });
+        const seg = s.timeline[0];
+        const bHigh = sse.buildBlip({ txid: txid(58401), fee: 500, vsize: 250, value: 50000, first_seen: nowSec - 60, flags: 0 }, 200, 200, 185, nowSec - 60, false);
+        bHigh.brickH = 12;
+        sse.registerBlipInSeg(seg, bHigh);
+        const baseline = 260;
+        const brickTop = baseline - 185 - 12; // 63
+        const brickBot = baseline - 185;      // 75
+
+        let boxBounds = null;
+        let fillCalls = 0;
+        const tipCtx = {
+            save() {}, restore() {}, beginPath() {},
+            moveTo(x, y) { if (fillCalls === 0) boxBounds = { minX: x, minY: y, maxX: x, maxY: y }; },
+            lineTo(x, y) {
+                if (fillCalls === 0 && boxBounds) {
+                    boxBounds.minX = Math.min(boxBounds.minX, x);
+                    boxBounds.minY = Math.min(boxBounds.minY, y);
+                    boxBounds.maxX = Math.max(boxBounds.maxX, x);
+                    boxBounds.maxY = Math.max(boxBounds.maxY, y);
+                }
+            },
+            arcTo(x1, y1, x2, y2) {
+                if (fillCalls === 0 && boxBounds) {
+                    boxBounds.minX = Math.min(boxBounds.minX, x1, x2);
+                    boxBounds.minY = Math.min(boxBounds.minY, y1, y2);
+                    boxBounds.maxX = Math.max(boxBounds.maxX, x1, x2);
+                    boxBounds.maxY = Math.max(boxBounds.maxY, y1, y2);
+                }
+            },
+            fill() { fillCalls++; },
+            stroke() {},
+            fillText() {},
+            measureText(t) { return { width: String(t).length * 7.2 }; },
+            set fillStyle(_) {}, set strokeStyle(_) {}, set lineWidth(_) {},
+            set font(_) {}, set textAlign(_) {}, set textBaseline(_) {},
+            set shadowBlur(_) {}, set shadowColor(_) {}, set shadowOffsetY(_) {},
+        };
+        render.drawBlipTooltip(tipCtx, bHigh, 400, baseline);
+        assert(boxBounds !== null, '58e: drawBlipTooltip should draw tooltip box');
+        const overlapsY = boxBounds.minY < brickBot && boxBounds.maxY > brickTop;
+        const overlapsX = boxBounds.minX < 408 && boxBounds.maxX > 392;
+        assert(!(overlapsY && overlapsX),
+            `58e: tooltip box ${JSON.stringify(boxBounds)} overlapped hovered brick at x=400 y=[${brickTop},${brickBot}]`);
+
+        // Step 3 horizontal side-flip when neither above nor below fits (short 190px canvas)
+        s.height = 190;
+        boxBounds = null;
+        fillCalls = 0;
+        render.drawBlipTooltip(tipCtx, bHigh, 400, 260);
+        assert(boxBounds !== null, '58e(side): drawBlipTooltip should draw side-flipped tooltip box');
+        const sideOverlapsX = boxBounds.minX < 408 && boxBounds.maxX > 392;
+        assert(!sideOverlapsX,
+            `58e(side): short-canvas tooltip must flip beside brick at x=400 instead of overlapping it, got ${JSON.stringify(boxBounds)}`);
+
+        // Flatline tooltip copy accuracy
+        const flatTexts = [];
+        const flatCtx = {
+            ...tipCtx,
+            fillText(t) { flatTexts.push(String(t)); },
+        };
+        render.drawFlatlineTooltip(flatCtx, {
+            segment: seg,
+            prevBlock: { height: 981868, timestamp: nowSec - 130 },
+            nextBlock: null,
+            pendingNext: null,
+        }, 400, baseline);
+        assert(flatTexts.some((t) => t.includes('txs in mempool') && !t.includes('new txs in mempool')),
+            `58e: flatline tooltip must say "txs in mempool" (not "new txs in mempool"), got ${JSON.stringify(flatTexts)}`);
+    }
+
+    // 58f. Focus Chain elevated constellation keeps solo hops vertically aligned with the ribbon
+    {
+        const s = resetState({ zoom: 1.0, width: 1200, height: 600, viewOffset: 0, virtualX: 1000 });
+        const seg = s.timeline[0];
+        seg.x_start = 0;
+        const xs = [200, 200, 200, 200, 460, 720, 720, 720, 720, 720]; // hop 4 is a >44px solo hop
+        const ids = xs.map((_, i) => txid(58500 + i));
+        for (let i = 0; i < ids.length; i++) {
+            const b = sse.buildBlip({ txid: ids[i], fee: 300, vsize: 125, value: 10000, first_seen: nowSec - 60 + i, flags: 0 }, xs[i], xs[i], (i % 4) * 6, nowSec - 60, false);
+            sse.registerBlipInSeg(seg, b);
+        }
+        const edges = [];
+        for (let i = 0; i < ids.length - 1; i++) edges.push([ids[i], ids[i + 1]]);
+        s._pinnedTxid = ids[4];
+        window.hbV2SetPinnedLineage(JSON.stringify({
+            pinned: ids[4],
+            parents: [ids[3]],
+            children: [ids[5]],
+            ancestors: ids.slice(0, 4),
+            descendants: ids.slice(5),
+            edges,
+            directOnly: false,
+            focusMode: true,
+        }));
+        const noopCtx = {
+            save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, arcTo() {},
+            arc() {}, quadraticCurveTo() {}, closePath() {}, setLineDash() {},
+            translate() {}, rotate() {}, fill() {}, stroke() {}, fillRect() {}, strokeRect() {},
+            fillText() {}, measureText(t) { return { width: String(t).length * 6 }; },
+            set fillStyle(_) {}, set strokeStyle(_) {}, set lineWidth(_) {}, set font(_) {},
+            set textAlign(_) {}, set textBaseline(_) {}, set globalAlpha(_) {},
+        };
+        lineageRender.drawPinnedLineageOverlay(noopCtx, s, 1200, 600, 330, nowSec);
+        const byId = new Map(s._pinnedLineage._hitNodes.map((n) => [n.txid, n]));
+        const soloN = byId.get(ids[4]);
+        const prevN = byId.get(ids[3]);
+        const nextN = byId.get(ids[5]);
+        assert(soloN && prevN && nextN, '58f: expected lifted solo node and neighbors');
+        assert(Math.abs(soloN.y - prevN.y) <= 18 && Math.abs(soloN.y - nextN.y) <= 18,
+            `58f: solo hop dipped out of constellation ribbon (prev=${prevN.y.toFixed(1)}, solo=${soloN.y.toFixed(1)}, next=${nextN.y.toFixed(1)})`);
+        window.hbV2SetPinnedLineage(null);
+    }
+});
+
 if (failures.length > 0) {
     console.error(`\nFAIL (${failures.length} of ${passed + failures.length} scenarios failed)`);
     process.exit(1);

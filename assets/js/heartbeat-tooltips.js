@@ -134,8 +134,36 @@ export function drawTooltipBox(ctx, lines, canvasX, anchorY, borderColor, opts) 
     var boxH = fittedLines.length * lineH + padding * 2;
     var boxX = canvasX - boxW / 2;
     var boxY = anchorY - boxH;
-    if (boxY < 6 && opts && typeof opts.belowY === 'number' && isFinite(opts.belowY)) {
-        boxY = opts.belowY;
+    var hasBelow = !!(opts && typeof opts.belowY === 'number' && isFinite(opts.belowY));
+    var hasAvoid = !!(opts && typeof opts.avoidTop === 'number' && isFinite(opts.avoidTop)
+        && typeof opts.avoidBottom === 'number' && isFinite(opts.avoidBottom));
+    if (boxY < 6) {
+        if (hasBelow && /** @type {number} */ (opts.belowY) + boxH <= canvasH - 6) {
+            boxY = /** @type {number} */ (opts.belowY);
+        } else if (hasAvoid) {
+            // Neither above nor below fits cleanly without overlapping the target
+            // brick on a compact canvas: flip to whichever horizontal side has room.
+            var avoidCenterX = (opts && typeof opts.avoidCenterX === 'number' && isFinite(opts.avoidCenterX))
+                ? opts.avoidCenterX : canvasX;
+            var avoidHalfW = (opts && typeof opts.avoidHalfW === 'number' && isFinite(opts.avoidHalfW))
+                ? Math.max(4, opts.avoidHalfW) : 10;
+            var rightX = avoidCenterX + avoidHalfW + 12;
+            var leftX = avoidCenterX - avoidHalfW - 12 - boxW;
+            var rightFits = rightX + boxW <= canvasW - 6;
+            var leftFits = leftX >= 6;
+            if (rightFits || leftFits) {
+                if (leftFits && (!rightFits || (avoidCenterX >= canvasW * 0.5))) {
+                    boxX = leftX;
+                } else {
+                    boxX = rightX;
+                }
+                boxY = (/** @type {number} */ (opts.avoidTop) + /** @type {number} */ (opts.avoidBottom)) * 0.5 - boxH * 0.5;
+            } else if (hasBelow && (canvasH - 6 - /** @type {number} */ (opts.belowY)) >= (anchorY - 6)) {
+                boxY = /** @type {number} */ (opts.belowY);
+            }
+        } else if (hasBelow) {
+            boxY = /** @type {number} */ (opts.belowY);
+        }
     }
 
     // 4-sided clamping within [6, canvasW/H - boxW/H - 6]
@@ -411,20 +439,36 @@ export function drawBlipTooltip(ctx, blip, canvasX, baseline) {
     var blipColor = (blip.notableType && tooltipColors[blip.notableType])
         ? tooltipColors[blip.notableType]
         : (blip.color ? blip.color + '0.6)' : 'rgba(52,179,122,0.6)');
-    // Position tooltip above the lifted Focus Chain tile (flipping below when
-    // near the top edge) or above the timeline brick in normal view.
+    // Position tooltip above the lifted Focus Chain tile or timeline brick,
+    // flipping cleanly below or to the side when near the top edge so the box
+    // never drops directly onto the hovered brick on compact laptop canvases.
     var hoverLin = (_hb._hoverLineageNode && _hb._hoverLineageNode.blip === blip && _hb._hoverLineageNode.lifted)
         ? _hb._hoverLineageNode : null;
     var tipY;
-    /** @type {{ textColor: string, belowY?: number }} */
+    /** @type {{ textColor: string, belowY?: number, avoidTop?: number, avoidBottom?: number, avoidHalfW?: number, avoidCenterX?: number }} */
     var tipOpts = { textColor: 'rgba(255, 255, 255, 0.94)' };
     if (hoverLin) {
         tipY = hoverLin.y - 10;
         tipOpts.belowY = hoverLin.y + hoverLin.h + 10;
+        tipOpts.avoidTop = hoverLin.y;
+        tipOpts.avoidBottom = hoverLin.y + hoverLin.h;
+        tipOpts.avoidHalfW = Math.max(10, hoverLin.w * 0.5);
+        tipOpts.avoidCenterX = hoverLin.cx;
     } else {
         var heightScale = brickHeightScale(_hb.zoom);
-        tipY = baseline - ((blip.stackY || 0) + (blip.brickH || blip.height)) * heightScale - 12;
-        tipY = Math.max(10, Math.min(tipY, _hb.height - 80));
+        var bSyPx = (blip.stackY || 0) * heightScale;
+        var bHPx = (blip.brickH || blip.height || 6) * heightScale;
+        var brickTopY = baseline - bSyPx - bHPx;
+        var brickBotY = baseline - bSyPx;
+        var bVirtX = blip.gridX !== undefined ? blip.gridX : blip.x;
+        tipY = brickTopY - 12;
+        tipOpts.belowY = brickBotY + 12;
+        tipOpts.avoidTop = brickTopY;
+        tipOpts.avoidBottom = brickBotY;
+        tipOpts.avoidHalfW = Math.max(8, (blip.brickW || 4) * (_hb.zoom || 1) * 0.5);
+        if (typeof bVirtX === 'number' && isFinite(bVirtX)) {
+            tipOpts.avoidCenterX = (bVirtX - _hb.viewOffset) * (_hb.zoom || 1);
+        }
     }
     drawTooltipBox(ctx, lines, canvasX, tipY, blipColor, tipOpts);
 }
@@ -477,7 +521,7 @@ export function drawFlatlineTooltip(ctx, info, canvasX, baseline) {
         var totalTxs = activeFlatlineTxCount(info.segment);
         lines.push('After block #' + info.prevBlock.height);
         lines.push('Waiting: ' + formatDuration(elapsed));
-        if (totalTxs > 0) lines.push('~' + totalTxs.toLocaleString() + ' new txs in mempool');
+        if (totalTxs > 0) lines.push('~' + totalTxs.toLocaleString() + ' txs in mempool');
     } else {
         var segInter = resolveInterBlockSeconds(info.segment);
         if (info.nextBlock && segInter !== null) {
