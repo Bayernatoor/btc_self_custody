@@ -166,7 +166,13 @@ pub fn RangeSelector(
                     </svg>
                 </div>
                 {(!hide_cadence).then(|| view! {
-                    <span class="text-xs text-white/65 whitespace-nowrap">{range_label}</span>
+                    <span class="inline-flex items-center gap-1.5 text-xs text-white/65 whitespace-nowrap">
+                        <span>{range_label}</span>
+                        <crate::routes::observatory::metric_tips::MetricTip
+                            tip=crate::routes::observatory::metric_tips::CHART_RESOLUTION
+                            label="Chart resolution"
+                        />
+                    </span>
                 })}
             </div>
             // Desktop: button grid + label
@@ -210,7 +216,13 @@ pub fn RangeSelector(
                     </button>
                 </div>
                 {(!hide_cadence).then(|| view! {
-                    <span class="ml-3 text-xs text-white/65 self-center">{range_label}</span>
+                    <span class="ml-3 inline-flex items-center gap-1.5 text-xs text-white/65 self-center whitespace-nowrap">
+                        <span>{range_label}</span>
+                        <crate::routes::observatory::metric_tips::MetricTip
+                            tip=crate::routes::observatory::metric_tips::CHART_RESOLUTION
+                            label="Chart resolution"
+                        />
+                    </span>
                 })}
             </div>
             // Date picker (shown when Custom is active/clicked). `self-start`

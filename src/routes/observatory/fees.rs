@@ -9,6 +9,7 @@ use leptos_meta::*;
 
 use super::components::*;
 use super::helpers::{chart_desc, extended_chart_option, use_extended_series};
+use super::metric_tips::CHARTS_FEES_PAGE;
 use super::shared::*;
 use crate::chart_memo;
 
@@ -162,6 +163,7 @@ pub fn FeeChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Fees"
             description="Transaction fees earned by miners and the block reward breakdown"
+            tip=CHARTS_FEES_PAGE
             seo_text="Track how Bitcoin miners are compensated. Total fees per block show the demand for block space in real time, while the subsidy versus fees breakdown reveals the long-term transition from block reward to fee-based security as each halving cuts the subsidy in half."
         >
             // Error overlay (only for the active window)

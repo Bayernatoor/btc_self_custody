@@ -10,6 +10,10 @@ use super::components::*;
 use super::helpers::{
     chart_desc, extended_chart_option, use_extended_series, WindowStamp,
 };
+use super::metric_tips::{
+    CHARTS_NETWORK_PAGE, CHARTS_SEC_ADOPTION, CHARTS_SEC_BLOCKS,
+    CHARTS_SEC_TRANSACTIONS,
+};
 use super::shared::*;
 use crate::chart_memo;
 #[cfg(feature = "hydrate")]
@@ -527,6 +531,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Network"
             description="Block size, weight, intervals, adoption trends, and transaction metrics"
+            tip=CHARTS_NETWORK_PAGE
             seo_text="Explore Bitcoin's network fundamentals from the genesis block to the latest tip. Block size and weight utilization show how full blocks are relative to the 4 million weight unit consensus limit. Transaction counts and block intervals reveal network throughput and how widely block intervals scatter around their ten-minute average. Chain size growth charts the cumulative blockchain footprint since 2009. Adoption and transaction charts track the shift from legacy P2PKH to SegWit and Taproot, continuous UTXO set value across every script type, SegWit v0 versus Taproot witness bytes, CoinJoin activity, timelocks, and RBF signaling."
         >
             // Error overlay (only on actual errors for the active window, not during refetch)
@@ -554,7 +559,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
 
             <div class="space-y-10">
                 // ── Blocks ───────────────────────────────
-                <SectionHeading id="section-blocks" title="Blocks"/>
+                <SectionHeading id="section-blocks" title="Blocks" tip=CHARTS_SEC_BLOCKS/>
                 <ChartCard title="Transaction Count" description=chart_desc(range, "Number of transactions included in each block", "Average number of transactions per block each day") chart_id="chart-txcount" option=tx_option/>
                 <ChartCard title="Transactions per Second" description=chart_desc(range, "Transactions in each block over the seconds since the previous one", "Each day's transactions over the 86,400 seconds in a day") chart_id="chart-tps" option=tps_option/>
                 <ChartCard title="Block Size" description=chart_desc(range, "How large each block is in megabytes", "Average block size per day in megabytes") chart_id="chart-size" option=size_option/>
@@ -565,6 +570,10 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 <ChartCard title="Weekday Activity" description="Average transaction count and fees per block, grouped by UTC day of the week" chart_id="chart-weekday" option=weekday_option/>
                 <ChartCard title="Block Fullness Distribution" description="Distribution of blocks by weight utilization percentage, from near-empty to full" chart_id="chart-fullness-dist" option=fullness_toggled>
                     <button
+                        type="button"
+                        aria-pressed=move || if fullness_pct_mode.get() { "true" } else { "false" }
+                        aria-label=move || if fullness_pct_mode.get() { "Showing percentage of blocks; click for raw count" } else { "Showing raw block count; click for percentage" }
+                        data-tip="Switch between percentage of blocks (%) and raw block count (#)"
                         class=move || if fullness_pct_mode.get() { "text-xs px-2 py-1 rounded-md cursor-pointer transition-colors bg-[#f7931a]/20 text-[#f7931a]" } else { "text-xs px-2 py-1 rounded-md cursor-pointer transition-colors bg-white/10 text-white/50" }
                         on:click=move |_| set_fullness_pct_mode.update(|v| *v = !*v)
                     >
@@ -573,6 +582,10 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 </ChartCard>
                 <ChartCard title="Block Time Distribution" description="How long each block waited for the one before it. Ten minutes is the average, not the typical gap" chart_id="chart-time-dist" option=time_toggled>
                     <button
+                        type="button"
+                        aria-pressed=move || if time_pct_mode.get() { "true" } else { "false" }
+                        aria-label=move || if time_pct_mode.get() { "Showing percentage of blocks; click for raw count" } else { "Showing raw block count; click for percentage" }
+                        data-tip="Switch between percentage of blocks (%) and raw block count (#)"
                         class=move || if time_pct_mode.get() { "text-xs px-2 py-1 rounded-md cursor-pointer transition-colors bg-[#f7931a]/20 text-[#f7931a]" } else { "text-xs px-2 py-1 rounded-md cursor-pointer transition-colors bg-white/10 text-white/50" }
                         on:click=move |_| set_time_pct_mode.update(|v| *v = !*v)
                     >
@@ -581,7 +594,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 </ChartCard>
 
                 // ── Adoption ─────────────────────────────
-                <SectionHeading id="section-adoption" title="Adoption"/>
+                <SectionHeading id="section-adoption" title="Adoption" tip=CHARTS_SEC_ADOPTION/>
                 <ChartCard title="SegWit Adoption" description=chart_desc(range, "Percentage of transactions using Segregated Witness", "Daily share of transactions using Segregated Witness") chart_id="chart-segwit" option=segwit_option/>
                 <ChartCard title="Taproot Outputs" description=chart_desc(range, "New Taproot (P2TR) outputs created per block", "Average Taproot (P2TR) outputs created per block each day") chart_id="chart-taproot" option=taproot_option/>
                 <ChartCard title="Address Type Count" description=chart_desc(range, "Counts of outputs by script type in each block, one band per type", "Daily totals of outputs by script type, one band per type") chart_id="chart-address-types" option=address_type_option/>
@@ -596,7 +609,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 <ChartCard title="P2PKH Sunset Tracker" description=chart_desc(range, "Share of outputs paying the legacy '1...' address type, with reference lines at 10% and 5%", "Share of outputs paying the legacy '1...' address type, with a 90-day average and reference lines at 10% and 5%") chart_id="chart-p2pkh-sunset" option=sunset_option/>
 
                 // ── Transactions ─────────────────────────
-                <SectionHeading id="section-tx-metrics" title="Transactions"/>
+                <SectionHeading id="section-tx-metrics" title="Transactions" tip=CHARTS_SEC_TRANSACTIONS/>
                 <ChartCard title="Explicit RBF Signaling" description=chart_desc(range, "Share of each block's transactions whose inputs signal replaceability under BIP 125", "Daily share of transactions signaling replaceability under BIP 125") chart_id="chart-rbf" option=rbf_option/>
                 <ChartCard title="UTXO Flow" description=chart_desc(range, "Inputs spent against outputs created per block. The gap includes unspendable outputs like OP_RETURN", "Daily average inputs spent against outputs created per block. The gap includes unspendable outputs like OP_RETURN") chart_id="chart-utxo-flow" option=utxo_flow_option/>
                 <ChartCard title="Transaction Batching" description=chart_desc(range, "Average inputs and outputs per transaction in each block", "Daily average inputs and outputs per transaction") chart_id="chart-batching" option=batching_option/>

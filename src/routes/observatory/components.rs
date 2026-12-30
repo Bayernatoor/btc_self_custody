@@ -223,12 +223,21 @@ pub fn SectionHeading(
     /// drawn by something sitting between it and the previous one.
     #[prop(optional)]
     flush: bool,
+    /// Optional canonical `?` tooltip explaining the section.
+    #[prop(optional)]
+    tip: Option<super::metric_tips::MetricTipDef>,
 ) -> impl IntoView {
+    let tip_label = title.clone();
     // Plain grey label unless the caller gives it something to say. Four
     // pages use the bare form and are left exactly as they were.
     if lede.is_none() && stamp.is_none() {
         return view! {
-            <h2 id=id class="scroll-mt-32 lg:scroll-mt-28 text-base text-white/60 font-semibold pt-4 first:pt-0">{title}</h2>
+            <h2 id=id class="scroll-mt-32 lg:scroll-mt-28 text-base text-white/60 font-semibold pt-4 first:pt-0 flex items-center gap-2">
+                <span>{title}</span>
+                {tip.map(|t| view! {
+                    <super::metric_tips::MetricTip tip=t label=tip_label/>
+                })}
+            </h2>
         }
         .into_any();
     }
@@ -239,7 +248,12 @@ pub fn SectionHeading(
                     {s}
                 </div>
             })}
-            <h2 class="text-2xl sm:text-3xl text-white font-semibold tracking-tight">{title}</h2>
+            <h2 class="text-2xl sm:text-3xl text-white font-semibold tracking-tight flex items-center gap-2">
+                <span>{title}</span>
+                {tip.map(|t| view! {
+                    <super::metric_tips::MetricTip tip=t label=tip_label/>
+                })}
+            </h2>
             {lede.map(|l| view! {
                 <p class="text-sm text-white/55 mt-1 max-w-3xl leading-relaxed">{l}</p>
             })}
@@ -305,7 +319,6 @@ pub fn ChartCard(
                         <a
                             href=format!("/observatory/chart/{page_slug}")
                             class="hover:text-[#f7931a] transition-colors"
-                            title="Open this chart's own page"
                         >
                             {title.clone()}
                         </a>
@@ -314,8 +327,11 @@ pub fn ChartCard(
                         <p class="text-sm text-white/85 text-pretty">{move || description.get()}</p>
                         {about.map(|_| view! {
                             <button
+                                type="button"
                                 class="text-white/60 hover:text-[#f7931a] transition-colors cursor-pointer shrink-0"
-                                title="How to read this chart"
+                                aria-label="How to read this chart"
+                                aria-expanded=move || if info_open.get() { "true" } else { "false" }
+                                data-tip="Toggle definition and measurement notes for this chart"
                                 on:click=move |_| set_info_open.update(|v| *v = !*v)
                             >
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
@@ -335,8 +351,10 @@ pub fn ChartCard(
                 <div class="flex items-center gap-1 shrink-0">
                     {children.map(|c| c())}
                     <button
+                        type="button"
                         class="hidden sm:inline-flex text-white/50 hover:text-[#f7931a] transition-colors cursor-pointer p-1.5 rounded-lg hover:bg-white/5"
-                        title="Download CSV"
+                        aria-label="Download CSV"
+                        data-tip="Download CSV"
                         on:click={
                             let id = download_id.clone();
                             let t = download_title.clone();
@@ -350,8 +368,10 @@ pub fn ChartCard(
                         </svg>
                     </button>
                     <button
+                        type="button"
                         class="hidden sm:inline-flex text-white/50 hover:text-[#f7931a] transition-colors cursor-pointer p-1.5 rounded-lg hover:bg-white/5"
-                        title="Download PNG"
+                        aria-label="Download PNG"
+                        data-tip="Download PNG"
                         on:click={
                             let id = png_id.clone();
                             let t = png_title.clone();
@@ -367,8 +387,10 @@ pub fn ChartCard(
                         </svg>
                     </button>
                     <button
+                        type="button"
                         class="hidden sm:inline-flex text-white/50 hover:text-[#f7931a] transition-colors cursor-pointer p-1.5 rounded-lg hover:bg-white/5"
-                        title="Copy a link to this chart"
+                        aria-label="Copy a link to this chart"
+                        data-tip="Copy a direct link to this chart"
                         on:click={
                             let _slug = share_slug.clone();
                             move |_| {
@@ -415,7 +437,8 @@ pub fn ChartCard(
                     <a
                         href=format!("/observatory/chart/{expand_slug}")
                         class="text-white/50 hover:text-[#f7931a] transition-colors cursor-pointer p-1.5 rounded-lg hover:bg-white/5 inline-flex"
-                        title="Open full size, with key figures and downloads"
+                        aria-label="Open full chart page"
+                        data-tip="Open full size, with key facts and downloads"
                     >
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/>

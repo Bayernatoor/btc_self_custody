@@ -250,8 +250,8 @@ pub fn ChartSettingsPanel() -> impl IntoView {
                     // pop. Same treatment as the left-side drawer so the
                     // two floating affordances read as a matched pair.
                     <button
+                        type="button"
                         class="group bg-[#0d2137] border sm:border-[3px] border-[#f7931a]/70 hover:border-[#f4a949] text-[#f7931a]/80 hover:text-[#f4a949] rounded-full p-2.5 sm:p-3 shadow-lg shadow-black/30 cursor-pointer transition-all hover:scale-105 animate-fadeinone"
-                        title="Chart settings"
                         aria-label="Open chart settings"
                         on:click=move |_| state.set_chart_settings_open.set(true)
                     >
@@ -317,12 +317,16 @@ pub fn ChartSettingsPanel() -> impl IntoView {
 /// for it to move.
 #[component]
 fn ScaleSettings() -> impl IntoView {
+    use super::metric_tips::{MetricTip, CHART_LOG_SCALE};
     let state = expect_context::<ObservatoryState>();
     view! {
         <div class="border-t border-white/10 pt-3 mt-3">
-            <p class="text-[0.6rem] uppercase tracking-widest text-white/30 mb-2">
-                "Scale"
-            </p>
+            <div class="flex items-center gap-1.5 mb-2">
+                <p class="text-[0.6rem] uppercase tracking-widest text-white/30">
+                    "Scale"
+                </p>
+                <MetricTip tip=CHART_LOG_SCALE label="Linear vs logarithmic scale"/>
+            </div>
             <label class="flex items-center gap-2 cursor-pointer group">
                 <input
                     type="checkbox"
@@ -388,77 +392,88 @@ fn ChartSettingsTabButton(
 /// that panel. Both drive one signal, so they cannot disagree.
 #[component]
 fn ScaleToggle() -> impl IntoView {
+    use super::metric_tips::{MetricTip, CHART_LOG_SCALE};
     let state = expect_context::<ObservatoryState>();
     let on = state.overlay_log_scale;
     let set_on = state.set_overlay_log_scale;
     view! {
-        <div
-            class="inline-flex items-center gap-0.5 bg-[#0a1a2e] rounded-lg p-0.5 sm:p-1 border border-white/15"
-            role="group"
-            aria-label="Y-axis scale"
-        >
-            <button
-                type="button"
-                aria-pressed=move || if on.get() { "false" } else { "true" }
-                class=move || if on.get() {
-                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md font-medium text-white/70 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
-                } else {
-                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
-                }
-                title="Linear value axis"
-                on:click=move |_| set_on.set(false)
+        <div class="inline-flex items-center gap-2.5">
+            <div
+                class="inline-flex items-center gap-0.5 bg-[#0a1a2e] rounded-lg p-0.5 sm:p-1 border border-white/15"
+                role="group"
+                aria-label="Y-axis scale"
             >
-                "Linear"
-            </button>
-            <button
-                type="button"
-                aria-pressed=move || if on.get() { "true" } else { "false" }
-                class=move || if on.get() {
-                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
-                } else {
-                    "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md font-medium text-white/70 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
-                }
-                title="Logarithmic value axis, at any range. Zero and negative points cannot be plotted on it; the chart says how many were left out"
-                on:click=move |_| set_on.set(true)
-            >
-                "Log"
-            </button>
+                <button
+                    type="button"
+                    aria-pressed=move || if on.get() { "false" } else { "true" }
+                    class=move || if on.get() {
+                        "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md font-medium text-white/70 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
+                    } else {
+                        "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                    }
+                    data-tip="Linear value axis (equal vertical steps = equal differences)"
+                    on:click=move |_| set_on.set(false)
+                >
+                    "Linear"
+                </button>
+                <button
+                    type="button"
+                    aria-pressed=move || if on.get() { "true" } else { "false" }
+                    class=move || if on.get() {
+                        "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md bg-[#f7931a] text-black font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                    } else {
+                        "px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-md font-medium text-white/70 hover:text-white hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
+                    }
+                    data-tip="Logarithmic value axis (equal vertical steps = equal multiples; positive values only)"
+                    on:click=move |_| set_on.set(true)
+                >
+                    "Log"
+                </button>
+            </div>
+            <MetricTip tip=CHART_LOG_SCALE label="Linear vs logarithmic scale"/>
         </div>
     }
 }
 
 #[component]
 fn OverlaysTabContent() -> impl IntoView {
+    use super::metric_tips::{
+        DynamicMetricTip, CHART_OVERLAY_BIPS, CHART_OVERLAY_CHAIN_SIZE,
+        CHART_OVERLAY_CORE, CHART_OVERLAY_EVENTS, CHART_OVERLAY_HALVINGS,
+        CHART_OVERLAY_PRICE,
+    };
     let state = expect_context::<ObservatoryState>();
+    let price_tip = Signal::derive(move || {
+        if state.price_sparse.get() {
+            "Price is sampled every 4 days, so this range is too short to draw it.\n\nChoose a range of at least 4 days to enable the BTC/USD overlay".to_string()
+        } else {
+            CHART_OVERLAY_PRICE.tip_text()
+        }
+    });
     view! {
         <div class="space-y-2.5">
-            <OverlayCheckbox label="Halvings" color="#f7931a" icon="- -" checked=state.overlay_halvings on_toggle=state.set_overlay_halvings/>
-            <OverlayCheckbox label="BIP Activations" color="#3b96c8" icon="\u{2026}" checked=state.overlay_bips on_toggle=state.set_overlay_bips/>
-            <OverlayCheckbox label="Core Releases" color="#9b6de0" icon="\u{2026}" checked=state.overlay_core on_toggle=state.set_overlay_core/>
-            <OverlayCheckbox label="Events" color="#d96363" icon="\u{2605}" checked=state.overlay_events on_toggle=state.set_overlay_events/>
-            <label class="flex items-center gap-2 cursor-pointer group">
-                // Disabled, with the reason in the title, when the window is
-                // shorter than the price sampling interval. Offering a control
-                // that silently draws nothing is worse than not offering it.
-                <input
-                    type="checkbox"
-                    class="accent-[#edc474] w-4 h-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                    prop:checked=move || state.overlay_price.get()
-                    prop:disabled=move || state.price_sparse.get()
-                    on:change=move |_| state.set_overlay_price.update(|v| *v = !*v)
-                />
-                <span
-                    class=move || if state.price_sparse.get() {
-                        "text-[0.9rem] text-white/35"
-                    } else {
-                        "text-[0.9rem] text-white/60 group-hover:text-white/80 transition-colors"
-                    }
-                    title=move || if state.price_sparse.get() {
-                        "Price is sampled every 4 days, so this range is too short to draw it"
-                    } else {
-                        "The BTC price in US dollars, on its own axis"
-                    }
-                >"Price (USD)"</span>
+            <OverlayCheckbox label="Halvings" color="#f7931a" icon="- -" tip=CHART_OVERLAY_HALVINGS checked=state.overlay_halvings on_toggle=state.set_overlay_halvings/>
+            <OverlayCheckbox label="BIP Activations" color="#3b96c8" icon="\u{2026}" tip=CHART_OVERLAY_BIPS checked=state.overlay_bips on_toggle=state.set_overlay_bips/>
+            <OverlayCheckbox label="Core Releases" color="#9b6de0" icon="\u{2026}" tip=CHART_OVERLAY_CORE checked=state.overlay_core on_toggle=state.set_overlay_core/>
+            <OverlayCheckbox label="Events" color="#d96363" icon="\u{2605}" tip=CHART_OVERLAY_EVENTS checked=state.overlay_events on_toggle=state.set_overlay_events/>
+            <div class="flex items-center gap-2">
+                <label class="flex items-center gap-2 cursor-pointer group min-w-0">
+                    <input
+                        type="checkbox"
+                        class="accent-[#edc474] w-4 h-4 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        prop:checked=move || state.overlay_price.get()
+                        prop:disabled=move || state.price_sparse.get()
+                        on:change=move |_| state.set_overlay_price.update(|v| *v = !*v)
+                    />
+                    <span
+                        class=move || if state.price_sparse.get() {
+                            "text-[0.9rem] text-white/35"
+                        } else {
+                            "text-[0.9rem] text-white/60 group-hover:text-white/80 transition-colors"
+                        }
+                    >"Price (USD)"</span>
+                </label>
+                <DynamicMetricTip tip=price_tip label="Price (USD) overlay"/>
                 {move || if state.price_loading.get() {
                     view! {
                         <svg class="w-4 h-4 ml-auto animate-spin text-caution-text/60" fill="none" viewBox="0 0 24 24">
@@ -469,8 +484,8 @@ fn OverlaysTabContent() -> impl IntoView {
                 } else {
                     view! { <span class="text-sm text-caution-text/70 ml-auto">"$"</span> }.into_any()
                 }}
-            </label>
-            <OverlayCheckbox label="Chain Size" color="#34b37a" icon="GB" checked=state.overlay_chain_size on_toggle=state.set_overlay_chain_size/>
+            </div>
+            <OverlayCheckbox label="Chain Size" color="#34b37a" icon="GB" tip=CHART_OVERLAY_CHAIN_SIZE checked=state.overlay_chain_size on_toggle=state.set_overlay_chain_size/>
         </div>
     }
 }
@@ -480,21 +495,25 @@ fn OverlayCheckbox(
     #[prop(into)] label: &'static str,
     #[prop(into)] color: &'static str,
     #[prop(into)] icon: &'static str,
+    tip: super::metric_tips::MetricTipDef,
     checked: ReadSignal<bool>,
     on_toggle: WriteSignal<bool>,
 ) -> impl IntoView {
     view! {
-        <label class="flex items-center gap-2 cursor-pointer group">
-            <input
-                type="checkbox"
-                class="w-4 h-4 cursor-pointer"
-                style=format!("accent-color: {color}")
-                prop:checked=move || checked.get()
-                on:change=move |_| on_toggle.update(|v| *v = !*v)
-            />
-            <span class="text-[0.9rem] text-white/60 group-hover:text-white/80 transition-colors">{label}</span>
+        <div class="flex items-center gap-2">
+            <label class="flex items-center gap-2 cursor-pointer group min-w-0">
+                <input
+                    type="checkbox"
+                    class="w-4 h-4 cursor-pointer"
+                    style=format!("accent-color: {color}")
+                    prop:checked=move || checked.get()
+                    on:change=move |_| on_toggle.update(|v| *v = !*v)
+                />
+                <span class="text-[0.9rem] text-white/60 group-hover:text-white/80 transition-colors">{label}</span>
+            </label>
+            <super::metric_tips::MetricTip tip=tip label=label/>
             <span class="text-sm ml-auto" style=format!("color: {}60", color)>{icon}</span>
-        </label>
+        </div>
     }
 }
 
@@ -1151,6 +1170,7 @@ fn scroll_to_anchor_when_ready(target_id: String, attempt: u8) {
 pub fn ChartPageLayout(
     #[prop(into)] title: &'static str,
     #[prop(into)] description: &'static str,
+    #[prop(optional)] tip: Option<super::metric_tips::MetricTipDef>,
     #[prop(optional, into)] seo_text: Option<&'static str>,
     #[prop(optional, into)] header: Option<ViewFn>,
     /// Content between the header and the range toolbar.
@@ -1192,7 +1212,14 @@ pub fn ChartPageLayout(
         });
     }
     view! {
-        <ObservatoryPageHeader title=title description=description/>
+        {match tip {
+            Some(t) => view! {
+                <ObservatoryPageHeader title=title description=description tip=t/>
+            }.into_any(),
+            None => view! {
+                <ObservatoryPageHeader title=title description=description/>
+            }.into_any(),
+        }}
         // SEO: crawlable description for search engines (visually hidden, accessible)
         {seo_text.map(|text| view! {
             <p class="sr-only">{text}</p>

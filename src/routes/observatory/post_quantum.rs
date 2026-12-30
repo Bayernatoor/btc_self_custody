@@ -22,6 +22,10 @@ use leptos_meta::*;
 
 use super::components::*;
 use super::helpers::{chart_desc, extended_chart_option, use_extended_series};
+use super::metric_tips::{
+    DynamicMetricTip, MetricTip, CHARTS_POST_QUANTUM_PAGE,
+    CHART_PQ_SPEND_DETECTOR, POST_QUANTUM_GUIDE_HREF, POST_QUANTUM_GUIDE_LABEL,
+};
 use super::shared::*;
 use crate::chart_memo;
 use crate::extras::schema::{static_docs, StaticJsonLd};
@@ -240,45 +244,46 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Post-Quantum"
             description="Public key exposure across unspent holdings, creation flows, and address reuse"
+            tip=CHARTS_POST_QUANTUM_PAGE
             hide_methodology=true
             seo_text="Quantum risk in Bitcoin is a question about public keys rather than addresses. An algorithm that recovers a private key from a public key only matters for coins whose public key has appeared on chain. Three output types publish one the moment they are created: P2PK and bare multisig carry keys in the output script, and a Taproot output is itself a tweaked public key. P2PKH, P2SH, P2WPKH and P2WSH publish only a hash, and reveal a key when they are spent. The holdings view tracks live unspent BTC in key-exposing outputs block by block from genesis alongside a full dumptxoutset snapshot taken at block 975,464 and reconciled to the satoshi against Bitcoin Core's own accounting: 55,611,217 unspent outputs carry a public key and hold 1,935,871 BTC between them, 88% of it placed there before 2013. The creation and key hygiene view tracks ongoing output creation shares by value and count alongside same-transaction address reuse and legacy 65-byte uncompressed public keys. Everything here is measured from my own Bitcoin node and says nothing about when or whether any of it becomes exploitable."
             intro=move || {
                 let snapshot_explainer = format!(
-                    "Full UTXO set snapshot taken on {} at block #{} ({} unspent outputs reconciled to the satoshi from my own node). The chart below tracks live holdings up to the latest block.",
+                    "Full UTXO set snapshot taken on {} at block #{} ({} unspent outputs reconciled to the satoshi from my own node). The chart below tracks live holdings up to the latest block.\n\nIncludes P2PK, bare multisig, and Taproot outputs whose public keys are published at creation",
                     snap::TAKEN,
                     thousands(snap::BASE_HEIGHT),
                     thousands(snap::TOTAL_UTXOS),
                 );
-                let snapshot_explainer_right = snapshot_explainer.clone();
+                let snapshot_tip_left = Signal::derive({
+                    let s = snapshot_explainer.clone();
+                    move || s.clone()
+                });
+                let snapshot_tip_right = Signal::derive(move || snapshot_explainer.clone());
                 view! {
                 // Unified headline summary + collapsible methodology card (compact on mobile)
                 <div class="rounded-2xl border border-white/10 bg-[#0d2137] mb-4">
                     <div class="grid grid-cols-2 divide-x divide-white/[0.08]">
                         <div class="px-3.5 py-3 sm:px-5 sm:py-3.5 min-w-0">
-                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <div class="text-base sm:text-xl font-bold font-mono tabular-nums text-[#f7931a]">
-                                    <span class="sm:hidden">{format!("{:.2}M BTC", exposed_btc / 1_000_000.0)}</span>
-                                    <span class="hidden sm:inline">{format!("{} BTC", thousands(exposed_btc as u64))}</span>
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                                    <div class="text-base sm:text-xl font-bold font-mono tabular-nums text-[#f7931a]">
+                                        <span class="sm:hidden">{format!("{:.2}M BTC", exposed_btc / 1_000_000.0)}</span>
+                                        <span class="hidden sm:inline">{format!("{} BTC", thousands(exposed_btc as u64))}</span>
+                                    </div>
+                                    <span class="text-xs font-mono tabular-nums text-white/65">
+                                        {format!("({pct_value:.1}%)")}
+                                    </span>
                                 </div>
-                                <span class="text-xs font-mono tabular-nums text-white/65">
-                                    {format!("({pct_value:.1}%)")}
-                                </span>
-                                <span
-                                    tabindex="0"
-                                    class="group/snap relative hidden sm:inline-flex items-center gap-1 ml-auto shrink-0 text-[11px] uppercase tracking-wider text-white/55 hover:text-white/85 focus-visible:text-white/90 focus-visible:outline-none cursor-help transition-colors"
-                                >
-                                    <span class="border-b border-dotted border-white/30 group-hover/snap:border-[#f7931a]/70">
+                                <span class="inline-flex items-center gap-1.5 shrink-0 text-[11px] uppercase tracking-wider text-white/55">
+                                    <span class="hidden sm:inline">
                                         "Snapshot \u{00b7} " {snap::taken_short()}
                                     </span>
-                                    <svg class="w-3 h-3 text-white/45 group-hover/snap:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                                    </svg>
-                                    <span
-                                        role="tooltip"
-                                        class="pointer-events-none opacity-0 translate-y-0.5 group-hover/snap:opacity-100 group-hover/snap:translate-y-0 group-focus-visible/snap:opacity-100 group-focus-visible/snap:translate-y-0 transition-all duration-150 absolute right-0 top-full mt-2 z-30 w-72 rounded-xl bg-[#091829] border border-white/15 px-3 py-2.5 text-[11.5px] normal-case tracking-normal font-normal leading-relaxed text-white/80 shadow-2xl ring-1 ring-black/30 text-left"
-                                    >
-                                        {snapshot_explainer.clone()}
-                                    </span>
+                                    <DynamicMetricTip
+                                        tip=snapshot_tip_left
+                                        label="UTXO snapshot exposed BTC"
+                                        href=POST_QUANTUM_GUIDE_HREF
+                                        link_label=POST_QUANTUM_GUIDE_LABEL
+                                    />
                                 </span>
                             </div>
                             <div class="text-xs text-white/70 mt-0.5">
@@ -287,30 +292,26 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                             </div>
                         </div>
                         <div class="px-3.5 py-3 sm:px-5 sm:py-3.5 min-w-0">
-                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <div class="text-base sm:text-xl font-bold font-mono tabular-nums text-white">
-                                    <span class="sm:hidden">{format!("{:.1}M", exposed_utxos as f64 / 1_000_000.0)}</span>
-                                    <span class="hidden sm:inline">{thousands(exposed_utxos)}</span>
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                                    <div class="text-base sm:text-xl font-bold font-mono tabular-nums text-white">
+                                        <span class="sm:hidden">{format!("{:.1}M", exposed_utxos as f64 / 1_000_000.0)}</span>
+                                        <span class="hidden sm:inline">{thousands(exposed_utxos)}</span>
+                                    </div>
+                                    <span class="text-xs font-mono tabular-nums text-white/65">
+                                        {format!("({pct_utxos:.1}%)")}
+                                    </span>
                                 </div>
-                                <span class="text-xs font-mono tabular-nums text-white/65">
-                                    {format!("({pct_utxos:.1}%)")}
-                                </span>
-                                <span
-                                    tabindex="0"
-                                    class="group/snap relative hidden sm:inline-flex items-center gap-1 ml-auto shrink-0 text-[11px] uppercase tracking-wider text-white/55 hover:text-white/85 focus-visible:text-white/90 focus-visible:outline-none cursor-help transition-colors"
-                                >
-                                    <span class="border-b border-dotted border-white/30 group-hover/snap:border-[#f7931a]/70">
+                                <span class="inline-flex items-center gap-1.5 shrink-0 text-[11px] uppercase tracking-wider text-white/55">
+                                    <span class="hidden sm:inline">
                                         "Snapshot \u{00b7} " {snap::taken_short()}
                                     </span>
-                                    <svg class="w-3 h-3 text-white/45 group-hover/snap:text-[#f7931a] shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                                    </svg>
-                                    <span
-                                        role="tooltip"
-                                        class="pointer-events-none opacity-0 translate-y-0.5 group-hover/snap:opacity-100 group-hover/snap:translate-y-0 group-focus-visible/snap:opacity-100 group-focus-visible/snap:translate-y-0 transition-all duration-150 absolute right-0 top-full mt-2 z-30 w-72 rounded-xl bg-[#091829] border border-white/15 px-3 py-2.5 text-[11.5px] normal-case tracking-normal font-normal leading-relaxed text-white/80 shadow-2xl ring-1 ring-black/30 text-left"
-                                    >
-                                        {snapshot_explainer_right.clone()}
-                                    </span>
+                                    <DynamicMetricTip
+                                        tip=snapshot_tip_right
+                                        label="UTXO snapshot exposed output count"
+                                        href=POST_QUANTUM_GUIDE_HREF
+                                        link_label=POST_QUANTUM_GUIDE_LABEL
+                                    />
                                 </span>
                             </div>
                             <div class="text-xs text-white/70 mt-0.5">
@@ -324,6 +325,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                         <div class="flex items-center gap-2 text-xs text-white/75 min-w-0">
                             <span class="inline-block w-2 h-2 rounded-full bg-info shrink-0" aria-hidden="true"></span>
                             <span class="text-white/90 font-medium">"Experimental PQ script spends:"</span>
+                            <MetricTip tip=CHART_PQ_SPEND_DETECTOR label="Experimental PQ script spends"/>
                             <span class="font-mono tabular-nums text-info-text">
                                 {move || match pq_spend_count.get() {
                                     Some(Ok(n)) if n > 0 => format!("{} detected on chain", thousands(n)),

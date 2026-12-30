@@ -16,6 +16,15 @@ use super::components::{show_block_detail, Chart, DataLoadError};
 use super::helpers::{
     range_to_blocks, use_extended_series, use_merged_mining_series,
 };
+use super::metric_tips::{
+    chart_fact_tip, MetricTip, MetricTipDef, CHART_COMPARE,
+    CHART_DISTRIBUTION_MODE, CHART_FEE_UNIT, CHART_FEE_WEIGHTING,
+    CHART_KEY_FACTS, CHART_LOG_SCALE, CHART_METHOD_COLUMN,
+    CHART_MOVING_AVERAGE, CHART_OVERLAYS_SECTION, CHART_OVERLAY_BIPS,
+    CHART_OVERLAY_CHAIN_SIZE, CHART_OVERLAY_CORE, CHART_OVERLAY_EVENTS,
+    CHART_OVERLAY_HALVINGS, CHART_OVERLAY_PRICE, CHART_PERCENTILE,
+    CHART_RELATED_SECTION, CHART_RESOLUTION,
+};
 use super::shared::{DashboardData, ObservatoryState};
 use crate::stats::charts::kpi::{self, Kpis};
 use crate::stats::charts::registry::{
@@ -1293,7 +1302,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         {prev_chart.map(|p| view! {
                             <a
                                 href=format!("/observatory/chart/{}", p.slug)
-                                title=format!("Previous: {}", p.title)
+                                aria-label=format!("Previous chart: {}", p.title)
+                                data-tip=format!("Previous: {}", p.title)
                                 class="px-2.5 py-1 text-white/90 hover:text-[#f7931a] hover:bg-white/[0.07] transition-colors"
                             >
                                 "\u{2190} Prev"
@@ -1302,7 +1312,8 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         {next_chart.map(|n| view! {
                             <a
                                 href=format!("/observatory/chart/{}", n.slug)
-                                title=format!("Next: {}", n.title)
+                                aria-label=format!("Next chart: {}", n.title)
+                                data-tip=format!("Next: {}", n.title)
                                 class="px-2.5 py-1 border-l border-white/15 text-white/90 hover:text-[#f7931a] hover:bg-white/[0.07] transition-colors"
                             >
                                 "Next \u{2192}"
@@ -1313,11 +1324,9 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             </div>
 
             {show_resolution_badge.then(|| view! {
-                <span class="hidden sm:inline-flex items-center text-xs font-mono text-white/85 shrink-0">
-                    <DefinedTerm
-                        label=Signal::derive(mode)
-                        text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
-                    />
+                <span class="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-white/85 shrink-0">
+                    <span>{mode}</span>
+                    <MetricTip tip=CHART_RESOLUTION label="Chart resolution"/>
                 </span>
             })}
         </div>
@@ -1343,8 +1352,10 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 }}</p>
                             </div>
                             <button
+                                type="button"
                                 class="hidden lg:inline-flex 2xl:hidden items-center text-white/80 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/10 shrink-0"
-                                title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
+                                aria-label=move || if rail_open.get() { "Hide side panel" } else { "Show side panel" }
+                                data-tip=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
                                 on:click=move |_| set_rail_open.update(|v| *v = !*v)
                             >
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
@@ -1367,7 +1378,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                     } else {
                                         String::new()
                                     })
-                                    title_log="Logarithmic value axis, at any range. Zero and negative points cannot be plotted on it; the chart says how many were left out"
+                                    title_log="Logarithmic value axis (equal steps = equal multiples; positive values only)"
                                 />
                             })}
                             <Show when=move || has_right_axis.get()>
@@ -1375,7 +1386,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                     on=right_log_scale
                                     set_on=set_right_log_scale
                                     axis_label=Signal::derive(move || right_axis_label(&overlay_flags.get(), compare_meta.get()))
-                                    title_log="Logarithmic axis for whatever is on the right: the price overlay, chain size, or a compared chart. Only positive values can be drawn on it"
+                                    title_log="Logarithmic right axis for the price overlay, chain size, or compared chart (positive values only)"
                                     explain=false
                                 />
                             </Show>
@@ -1385,8 +1396,10 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 show_resolution_badge=false
                             />
                             <button
+                                type="button"
                                 class="hidden 2xl:inline-flex items-center text-white/80 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/10"
-                                title=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
+                                aria-label=move || if rail_open.get() { "Hide side panel" } else { "Show side panel" }
+                                data-tip=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
                                 on:click=move |_| set_rail_open.update(|v| *v = !*v)
                             >
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
@@ -1458,35 +1471,44 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         {meta.supports_ma_toggle().then(|| view! {
                             <Show when=move || !daily_gap.get()>
                                 <div class="flex items-center gap-2">
-                                    <span class="text-xs font-semibold text-white/90">"MA"</span>
+                                    <span class="inline-flex items-center gap-1 text-xs font-semibold text-white/90">
+                                        <span>"MA"</span>
+                                        <MetricTip tip=CHART_MOVING_AVERAGE label="Moving average"/>
+                                    </span>
                                     <div class=SEGMENTED_GROUP>
                                         <button
+                                            type="button"
                                             class=move || segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Auto)
-                                            title="Default moving average for this chart"
+                                            data-tip="Default moving average for this chart"
                                             on:click=move |_| set_ma_mode.set(crate::stats::charts::MaMode::Auto)
                                         >"Auto"</button>
                                         <button
+                                            type="button"
                                             class=move || segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Off)
-                                            title="Show raw series only"
+                                            data-tip="Show raw plotted points only"
                                             on:click=move |_| set_ma_mode.set(crate::stats::charts::MaMode::Off)
                                         >"Off"</button>
                                         <button
+                                            type="button"
                                             class=move || {
                                                 let w = if resolved_daily.get() { 7 } else { 144 };
                                                 segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Window(w))
                                             }
-                                            title="Short trailing moving average (7 days daily, 144 blocks per-block)"
+                                            aria-label=move || if resolved_daily.get() { "7-day trailing moving average" } else { "144-block trailing moving average" }
+                                            data-tip="Short trailing moving average (7 days daily, 144 blocks per-block)"
                                             on:click=move |_| {
                                                 let w = if resolved_daily.get_untracked() { 7 } else { 144 };
                                                 set_ma_mode.set(crate::stats::charts::MaMode::Window(w));
                                             }
                                         >{move || if resolved_daily.get() { "7D" } else { "144b" }}</button>
                                         <button
+                                            type="button"
                                             class=move || {
                                                 let w = if resolved_daily.get() { 30 } else { 1008 };
                                                 segmented_button_subtle(ma_mode.get() == crate::stats::charts::MaMode::Window(w))
                                             }
-                                            title="Long trailing moving average (30 days daily, 1,008 blocks per-block)"
+                                            aria-label=move || if resolved_daily.get() { "30-day trailing moving average" } else { "1,008-block trailing moving average" }
+                                            data-tip="Long trailing moving average (30 days daily, 1,008 blocks per-block)"
                                             on:click=move |_| {
                                                 let w = if resolved_daily.get_untracked() { 30 } else { 1008 };
                                                 set_ma_mode.set(crate::stats::charts::MaMode::Window(w));
@@ -1499,13 +1521,18 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
 
                         {matches!(meta.source, Source::FullnessDist | Source::TimeDist).then(|| view! {
                             <div class="flex items-center gap-2">
-                                <span class="text-xs font-semibold text-white/90">"Show as"</span>
+                                <span class="inline-flex items-center gap-1 text-xs font-semibold text-white/90">
+                                    <span>"Show as"</span>
+                                    <MetricTip tip=CHART_DISTRIBUTION_MODE label="Histogram display mode"/>
+                                </span>
                                 <div class=SEGMENTED_GROUP>
                                     <button
+                                        type="button"
                                         class=move || segmented_button_subtle(pct_mode.get())
                                         on:click=move |_| set_pct_mode.set(true)
                                     >"%"</button>
                                     <button
+                                        type="button"
                                         class=move || segmented_button_subtle(!pct_mode.get())
                                         on:click=move |_| set_pct_mode.set(false)
                                     >"count"</button>
@@ -1515,13 +1542,18 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
 
                         {matches!(meta.source, Source::Fees).then(|| view! {
                             <div class="flex items-center gap-2">
-                                <span class="text-xs font-semibold text-white/90">"Unit"</span>
+                                <span class="inline-flex items-center gap-1 text-xs font-semibold text-white/90">
+                                    <span>"Unit"</span>
+                                    <MetricTip tip=CHART_FEE_UNIT label="Fee unit"/>
+                                </span>
                                 <div class=SEGMENTED_GROUP>
                                     <button
+                                        type="button"
                                         class=move || segmented_button_subtle(!fee_sats.get())
                                         on:click=move |_| set_fee_sats.set(false)
                                     >"BTC"</button>
                                     <button
+                                        type="button"
                                         class=move || segmented_button_subtle(fee_sats.get())
                                         on:click=move |_| set_fee_sats.set(true)
                                     >"sats"</button>
@@ -1532,16 +1564,21 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         {matches!(meta.slug, "median-rate" | "fee-heatmap").then(|| view! {
                             <Show when=move || !daily_gap.get()>
                                 <div class="flex items-center gap-2">
-                                    <span class="text-xs font-semibold text-white/90">"Weighting"</span>
+                                    <span class="inline-flex items-center gap-1 text-xs font-semibold text-white/90">
+                                        <span>"Weighting"</span>
+                                        <MetricTip tip=CHART_FEE_WEIGHTING label="Fee rate weighting"/>
+                                    </span>
                                     <div class=SEGMENTED_GROUP>
                                         <button
+                                            type="button"
                                             class=move || segmented_button_subtle(fee_weighted.get())
-                                            title="Weights each transaction by its size in vbytes, matching Bitcoin Core and mempool.space."
+                                            data-tip="Weights each transaction by its virtual size in vbytes, matching Bitcoin Core and mempool.space"
                                             on:click=move |_| set_fee_weighted.set(true)
                                         >"By vbyte"</button>
                                         <button
+                                            type="button"
                                             class=move || segmented_button_subtle(!fee_weighted.get())
-                                            title="Gives every transaction one equal vote, showing what the typical transaction paid."
+                                            data-tip="Gives every transaction one equal vote, showing what the typical transaction paid"
                                             on:click=move |_| set_fee_weighted.set(false)
                                         >"By tx"</button>
                                     </div>
@@ -1649,7 +1686,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             }>
                 <RailSection
                     title="Key facts"
-                    explain="Calculated from the plotted points. Zooming with the slider or drag-box updates these figures live for your zoomed window."
+                    tip=CHART_KEY_FACTS
                 >
                     <div class="flex items-center justify-between gap-2 mb-2.5">
                         <p class=move || if is_zoomed.get() {
@@ -1715,7 +1752,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 {meta.supports_overlays().then(|| view! {
                     <RailSection
                         title="Overlays"
-                        explain="Extra context drawn on top of the chart. Event markers are vertical lines at dated moments; a comparison series is a second set of numbers on its own axis at the right."
+                        tip=CHART_OVERLAYS_SECTION
                     >
                         <OverlayToggles
                             meta=meta
@@ -1734,7 +1771,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                         <div class="hidden lg:block">
                             <RailSection
                                 title="Related"
-                                explain="Charts measuring the same thing or covering the same part of the network, for reading this one in context."
+                                tip=CHART_RELATED_SECTION
                             >
                                 <div class="space-y-1">
                                     {rel.into_iter().map(|r| view! {
@@ -1761,7 +1798,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 <div class="mt-3 lg:hidden">
                     <RailSection
                         title="Related"
-                        explain="Charts measuring the same thing or covering the same part of the network, for reading this one in context."
+                        tip=CHART_RELATED_SECTION
                     >
                         <div class="flex flex-col sm:flex-row sm:flex-wrap gap-1.5">
                             {rel.into_iter().map(|r| view! {
@@ -1804,9 +1841,9 @@ fn ScaleSwitch(
 ) -> impl IntoView {
     let cls = move |active: bool| segmented_button(active);
     view! {
-        <div class="flex items-center gap-1.5 mt-0.5">
+        <div class="flex items-center gap-2.5 mt-0.5">
             {explain.then(|| view! {
-                <InfoTip text="Linear: equal distances are equal differences, so 0 to 100 takes the same height as 100 to 200. Logarithmic: equal distances are equal ratios, so each step up is a multiplication, and only positive values can be drawn. A series spanning several orders of magnitude, such as price or difficulty, shows its early years on a log axis and flattens into a line along the bottom on a linear one."/>
+                <MetricTip tip=CHART_LOG_SCALE label="Linear vs logarithmic scale"/>
             })}
             <Show when=move || !axis_label.get().is_empty()>
                 <span class="text-xs text-white/85 whitespace-nowrap">
@@ -1815,15 +1852,17 @@ fn ScaleSwitch(
             </Show>
             <div class=SEGMENTED_GROUP>
                 <button
+                    type="button"
                     class=move || cls(!on.get())
-                    title="Linear value axis"
+                    data-tip="Linear value axis (equal vertical steps = equal differences)"
                     on:click=move |_| set_on.set(false)
                 >
                     "Linear"
                 </button>
                 <button
+                    type="button"
                     class=move || cls(on.get())
-                    title=title_log
+                    data-tip=title_log
                     on:click=move |_| set_on.set(true)
                 >
                     "Log"
@@ -2164,6 +2203,7 @@ fn RailRange(
                 };
                 view! {
                     <button
+                        type="button"
                         class=move || {
                             if is_on() {
                                 segmented_button(true)
@@ -2173,7 +2213,7 @@ fn RailRange(
                                 segmented_button(false)
                             }
                         }
-                        title=title_hint
+                        data-tip=title_hint
                         on:click={
                             let val = val.clone();
                             move |_| {
@@ -2194,21 +2234,18 @@ fn RailRange(
             // selecting one.
             <span class="w-px self-stretch bg-white/10 mx-0.5"></span>
             <button
+                type="button"
                 class=move || segmented_button(range.get() == "custom")
                 on:click=move |_| set_picker_open.update(|v| *v = !*v)
-                title="Pick an exact date range"
+                data-tip="Pick an exact start and end date"
             >
                 "Custom"
             </button>
         </div>
         {show_resolution_badge.then(|| view! {
-            <p class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#f7931a]/40 bg-[#f7931a]/10 text-[#f7931a] text-[0.7rem]">
-                <span class="whitespace-nowrap font-mono">
-                    <DefinedTerm
-                        label=Signal::derive(mode)
-                        text="Short ranges plot one point per block (roughly every 10 minutes). Longer ranges plot one point per day, calculated from every block in that day. Depending on the chart, daily points are averages, daily totals, or ratios of daily totals."
-                    />
-                </span>
+            <p class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[#f7931a]/40 bg-[#f7931a]/10 text-[#f7931a] text-[0.7rem]">
+                <span class="whitespace-nowrap font-mono">{mode}</span>
+                <MetricTip tip=CHART_RESOLUTION label="Chart resolution"/>
             </p>
         })}
         </div>
@@ -2261,8 +2298,10 @@ fn CopyPageLinkButton() -> impl IntoView {
     let (copied, set_copied) = signal(false);
     view! {
         <button
+            type="button"
             class="text-[11px] sm:text-xs px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-white/[0.07] border border-white/15 text-white/90 font-medium hover:text-[#f7931a] hover:border-[#f7931a]/45 hover:bg-white/[0.12] transition-colors cursor-pointer inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap"
-            title="Copy a direct link to this chart with the current range and settings"
+            aria-description="Copy a direct link to this chart with the current range and settings"
+            data-tip="Copy a direct link to this chart with the current range and settings"
             on:click=move |_| {
                 #[cfg(feature = "hydrate")]
                 {
@@ -2313,8 +2352,10 @@ fn ExportButton(
     };
     view! {
         <button
+            type="button"
             class=cls
-            title=hint
+            aria-description=hint
+            data-tip=hint
             on:click=move |_| on_click()
         >
             <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
@@ -2391,11 +2432,11 @@ fn HeroStatReadout(
                             </span>
                         })}
                         {(observations >= 5).then(|| view! {
-                            <span
-                                class="px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-white/10 text-white border border-white/20 tabular-nums"
-                                title="Share of plotted points in the active window at or below the latest reading"
-                            >
-                                {format!("{} pct of {scope_lbl}", ordinal_pct(percentile))}
+                            <span class="inline-flex items-center gap-1.5">
+                                <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-white/10 text-white border border-white/20 tabular-nums">
+                                    {format!("{} pct of {scope_lbl}", ordinal_pct(percentile))}
+                                </span>
+                                <MetricTip tip=CHART_PERCENTILE label="Percentile rank"/>
                             </span>
                         })}
                         {latest_dt.map(|dt| view! {
@@ -2542,9 +2583,17 @@ fn FormulaCitationDrawer(
                                         } else {
                                             m.method_per_block
                                         };
-                                        let badge_cls = "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.06] text-white/80 border border-white/12 shrink-0";
+                                        let badge_cls = "inline-block px-2 py-0.5 rounded-full text-[11px] font-mono bg-white/[0.06] text-white/80 border border-white/12 shrink-0 cursor-help";
+                                        let aria_lbl = format!("{}: {}", method.label(), method.explanation());
                                         view! {
-                                            <span class=badge_cls title=method.explanation()>
+                                            <span
+                                                class=badge_cls
+                                                role="button"
+                                                tabindex="0"
+                                                aria-label=aria_lbl
+                                                data-tip=method.explanation()
+                                                data-tip-click=""
+                                            >
                                                 {method.label()}
                                             </span>
                                         }
@@ -2573,7 +2622,12 @@ fn FormulaCitationDrawer(
                             <tr class="text-xs uppercase tracking-wider text-white/80 border-b border-white/15">
                                 <th class="pb-2 pr-3 font-semibold">"Series"</th>
                                 <th class="pb-2 pr-3 font-semibold">"Quantity"</th>
-                                <th class="pb-2 pr-3 font-semibold">"Method"</th>
+                                <th class="pb-2 pr-3 font-semibold">
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span>"Method"</span>
+                                        <MetricTip tip=CHART_METHOD_COLUMN label="Measurement method"/>
+                                    </span>
+                                </th>
                                 <th class="pb-2 pr-3 font-semibold">"Aggregation"</th>
                                 <th class="pb-2 font-semibold">"Population & exclusions"</th>
                             </tr>
@@ -2601,9 +2655,17 @@ fn FormulaCitationDrawer(
                                                 } else {
                                                     m.method_per_block
                                                 };
-                                                let badge_cls = "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-white/[0.06] text-white/80 border border-white/12";
+                                                let badge_cls = "inline-block px-2 py-0.5 rounded-full text-xs font-mono bg-white/[0.06] text-white/80 border border-white/12 cursor-help";
+                                                let aria_lbl = format!("{}: {}", method.label(), method.explanation());
                                                 view! {
-                                                    <span class=badge_cls title=method.explanation()>
+                                                    <span
+                                                        class=badge_cls
+                                                        role="button"
+                                                        tabindex="0"
+                                                        aria-label=aria_lbl
+                                                        data-tip=method.explanation()
+                                                        data-tip-click=""
+                                                    >
                                                         {method.label()}
                                                     </span>
                                                 }
@@ -2657,9 +2719,9 @@ fn FormulaCitationDrawer(
 #[component]
 fn RailSection(
     title: &'static str,
-    /// What this section is for, in a sentence. Empty means no icon.
-    #[prop(default = "")]
-    explain: &'static str,
+    /// Optional canonical `?` tooltip explaining this rail section.
+    #[prop(optional)]
+    tip: Option<MetricTipDef>,
     children: Children,
 ) -> impl IntoView {
     // A native `<details>`, open by default, rather than a signal and a click
@@ -2667,99 +2729,33 @@ fn RailSection(
     // always-open cards are a long scroll. Native brings its own keyboard
     // handling and renders identically under SSR, where a signal seeded from
     // a media query would not.
+    // Render the `?` trigger as a sibling OUTSIDE `<details>/<summary>` so it
+    // never nests an interactive `<button>` inside the disclosure `<summary>`.
     view! {
-        <details open class="group/sec bg-[#0d2137] border border-white/10 rounded-2xl p-4">
-            // `list-none` kills the marker in Firefox and Chrome;
-            // `::-webkit-details-marker` is still needed for Safari, which
-            // would otherwise draw a triangle beside our own chevron.
-            <summary class="text-xs uppercase tracking-widest text-white font-bold flex items-center gap-1.5 cursor-pointer list-none [&::-webkit-details-marker]:hidden lg:cursor-default">
-                {title}
-                {(!explain.is_empty()).then(|| view! { <InfoTip text=explain/> })}
-                // The chevron is the only affordance saying this collapses,
-                // so it is hidden where collapsing is pointless.
-                <svg
-                    class="w-3.5 h-3.5 ml-auto text-white/75 transition-transform group-open/sec:rotate-180 lg:hidden"
-                    fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"
-                >
-                    <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
-                </svg>
-            </summary>
-            <div class="mt-3">{children()}</div>
-        </details>
-    }
-}
-
-/// The explanation bubble, shared by both triggers.
-///
-/// Opens downward: upward overflow at the top of the page goes behind the
-/// navbar and then off the document, where it cannot be scrolled to. Anchored
-/// right from `lg` up, where these sit near the edge of a 17rem rail, and
-/// left below it, where the rail is full width and the trigger follows a
-/// label near the left.
-///
-/// `z-40` clears the chart canvas and the rail cards while staying under the
-/// navbar's `z-30` stacking context, which is safe because nothing opens
-/// upward into it.
-///
-/// Resets `whitespace`, `text-transform` and the rest because it is placed
-/// inside arbitrary copy and inherits whatever that copy set. A label with
-/// `truncate` on it once made the bubble refuse to wrap.
-const TIP_BUBBLE: &str = "pointer-events-none absolute top-full left-0 lg:left-auto lg:right-0 mt-1.5 w-56 max-w-[calc(100vw-3rem)] z-40 opacity-0 invisible group-hover/tip:opacity-100 group-hover/tip:visible group-focus-within/tip:opacity-100 group-focus-within/tip:visible group-active/tip:opacity-100 group-active/tip:visible transition-opacity duration-150 bg-[#06131f] border border-white/15 rounded-lg px-2.5 py-2 text-[0.7rem] leading-relaxed text-white font-normal tracking-normal normal-case whitespace-normal text-left shadow-lg shadow-black/50";
-
-/// A term that explains itself when hovered, focused or tapped.
-///
-/// A dotted underline rather than an "i" icon per row: eleven icons in a
-/// 17rem rail compete with the numbers the rail exists to show, and an icon
-/// beside every item teaches people to ignore all of them. The underline is
-/// the conventional "definition available" and sits on the term itself.
-///
-/// A `button` rather than a `span`, so it is reachable by keyboard and
-/// tappable on a touch screen where there is no hover.
-#[component]
-fn DefinedTerm(
-    #[prop(into)] label: Signal<String>,
-    text: &'static str,
-) -> impl IntoView {
-    view! {
-        <span class="relative inline-flex group/tip">
-            <button
-                type="button"
-                class="text-left decoration-dotted decoration-white/55 underline underline-offset-2 hover:decoration-[#f7931a] focus:decoration-[#f7931a] focus:outline-none cursor-help transition-colors"
-                aria-label=move || format!("{}: {text}", label.get())
-            >
-                {move || label.get()}
-            </button>
-            <span class=TIP_BUBBLE>{text}</span>
-        </span>
-    }
-}
-
-/// An "i" that explains a term on hover, on keyboard focus and on tap.
-///
-/// The site's purpose is teaching, so a reader who does not know what
-/// "observations" or "BIP activations" means has to be able to find out
-/// without leaving the chart. That rules out the native `title` attribute,
-/// which never appears on a touch screen and waits a second on a desktop.
-///
-/// No JavaScript: a `<button>` inside a `group` shows the bubble on
-/// `group-hover`, on `group-focus-within` and on `group-active`. Three
-/// triggers rather than two because Safari does not reliably move focus to a
-/// button on click, which would leave a touch user with no way to open this
-/// at all; `:active` at least shows it while the finger is down.
-/// `type="button"` matters, since several of these sit inside a `<label>`.
-#[component]
-fn InfoTip(text: &'static str) -> impl IntoView {
-    view! {
-        <span class="relative inline-flex group/tip align-middle shrink-0">
-            <button
-                type="button"
-                class="w-4 h-4 rounded-full border border-white/55 text-white/90 hover:text-[#f7931a] hover:border-[#f7931a]/70 focus:text-[#f7931a] focus:border-[#f7931a]/70 focus:outline-none text-[0.65rem] leading-none flex items-center justify-center cursor-help transition-colors normal-case"
-                aria-label=format!("What this means: {text}")
-            >
-                "i"
-            </button>
-            <span class=TIP_BUBBLE>{text}</span>
-        </span>
+        <div class="relative bg-[#0d2137] border border-white/10 rounded-2xl">
+            <details open class="group/sec p-4">
+                // `list-none` kills the marker in Firefox and Chrome;
+                // `::-webkit-details-marker` is still needed for Safari, which
+                // would otherwise draw a triangle beside our own chevron.
+                <summary class="text-xs uppercase tracking-widest text-white font-bold flex items-center gap-1.5 pr-7 lg:pr-6 cursor-pointer list-none [&::-webkit-details-marker]:hidden lg:cursor-default">
+                    <span>{title}</span>
+                    // The chevron is the only affordance saying this collapses,
+                    // so it is hidden where collapsing is pointless.
+                    <svg
+                        class="w-3.5 h-3.5 ml-auto text-white/75 transition-transform group-open/sec:rotate-180 lg:hidden"
+                        fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"
+                    >
+                        <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/>
+                    </svg>
+                </summary>
+                <div class="mt-3">{children()}</div>
+            </details>
+            {tip.map(|t| view! {
+                <div class="absolute top-[17px] right-10 lg:right-4 z-10 flex items-center">
+                    <MetricTip tip=t label=title/>
+                </div>
+            })}
+        </div>
     }
 }
 
@@ -2885,32 +2881,6 @@ fn curated_meta_description(slug: &str) -> Option<&'static str> {
     })
 }
 
-/// What each key figure means, in a sentence a reader new to this can use.
-///
-/// Here rather than beside the calculation in `kpi.rs` because these explain
-/// the rendered label, and the label is chosen here: `kpi.rs` returns
-/// `observations` for four different shapes of chart and this file decides
-/// what to call it in each. Keeping the words with the label they explain is
-/// what stops the two drifting.
-fn fact_hint(label: &str) -> &'static str {
-    match label {
-        "average" => "Adds up every point on the chart and divides by how many there are. Each point counts once, so on a percentage chart a quiet day counts as much as a busy one, which makes this close to but not the same as the share across the whole range. Change the range and this changes with it.",
-        "peak" => "The highest single value in the range, and when it happened.",
-        "low" => "The lowest single value in the range, and when it happened.",
-        "change" => "Last value minus first value over the range. The percentage is shown only when the starting value is large enough for it to mean something.",
-        "observations" => "How many data points are plotted. One per block on short ranges, one per day once the range is long enough to use daily aggregates.",
-        "range total" => "Every band summed across every point in the range. Absent on a percentage chart, where a total of shares is not a share.",
-        "average total" => "The stacked total averaged across the points in the range: per block on short ranges, per day once the range is long enough to use daily aggregates. Absent on a 100%-stacked chart, where it would report the chart's shape rather than this range.",
-        "latest total" => "The sum of every band at the most recent point in the range.",
-        "largest band" => "The band contributing the most. The percentage beside it says what it is a share of: \"of total\" means across the whole range, \"of latest total\" means at the most recent point alone.",
-        "bands" => "How many stacked categories the chart is divided into.",
-        "largest" => "The category with the biggest share over the whole range.",
-        "its value" => "The value behind that share, in the chart's own unit.",
-        "entries" => "How many categories the chart counts.",
-        _ => "",
-    }
-}
-
 #[component]
 fn KeyFacts(
     kpis: Signal<Kpis>,
@@ -2975,10 +2945,21 @@ fn KeyFacts(
                         </div>
                         <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs text-white/90">
                             <Fact label="observations" value=fmt_usize_commas(observations) note=None inline=true/>
-                            {(observations >= 5).then(|| view! {
-                                <span class="font-mono font-semibold tabular-nums text-white" title="Percentile rank of the latest value within the active window">
-                                    {format!("{} pct", ordinal_pct(percentile))}
-                                </span>
+                            {(observations >= 5).then(|| {
+                                let pct_str = format!("{} pct", ordinal_pct(percentile));
+                                let aria_lbl = format!("{pct_str}: {}", CHART_PERCENTILE.body);
+                                view! {
+                                    <span
+                                        class="font-mono font-semibold tabular-nums text-white cursor-help"
+                                        role="button"
+                                        tabindex="0"
+                                        aria-label=aria_lbl
+                                        data-tip=CHART_PERCENTILE.tip_text()
+                                        data-tip-click=""
+                                    >
+                                        {pct_str}
+                                    </span>
+                                }
                             })}
                         </div>
                     </div>
@@ -3072,17 +3053,13 @@ fn Fact(
     #[prop(default = true)]
     split_unit: bool,
 ) -> impl IntoView {
-    let hint = fact_hint(label);
-    let label_view = if hint.is_empty() {
-        view! { {label} }.into_any()
-    } else {
-        view! { <DefinedTerm label=label text=hint/> }.into_any()
-    };
+    let tip = chart_fact_tip(label);
     if inline {
         return view! {
-            <span class="inline-flex items-baseline gap-1.5 text-xs text-white/90">
-                <span>{label_view}":"</span>
+            <span class="inline-flex items-center gap-1.5 text-xs text-white/90">
+                <span>{label}":"</span>
                 <span class=format!("font-mono font-bold tabular-nums {value_class}")>{value}</span>
+                {tip.map(|t| view! { <MetricTip tip=t label=label/> })}
             </span>
         }
         .into_any();
@@ -3098,8 +3075,9 @@ fn Fact(
     };
     view! {
         <div class="bg-[#091726] border border-white/10 rounded-xl px-2.5 py-2.5 min-w-0 flex flex-col gap-0.5">
-            <span class="text-xs font-medium text-white/85">
-                {label_view}
+            <span class="inline-flex flex-wrap items-center gap-1 text-xs font-medium text-white/85 min-w-0">
+                <span>{label}</span>
+                {tip.map(|t| view! { <MetricTip tip=t label=label/> })}
             </span>
             <span class=format!("flex flex-wrap items-baseline gap-x-1 font-mono font-bold tabular-nums leading-tight {value_class}") title=value_title>
                 <span class="text-[15px]">{main_val}</span>
@@ -3111,7 +3089,7 @@ fn Fact(
                 Some(href) => view! {
                     <a
                         href=href
-                        title="Open this date in The Almanac"
+                        data-tip="Open this date in The Almanac"
                         class="block text-xs font-mono font-medium text-info-text hover:text-[#f7931a] hover:underline tabular-nums mt-0.5 truncate transition-colors"
                     >
                         {n} " \u{2192}"
@@ -3181,28 +3159,28 @@ fn OverlayToggles(
                 dot_class="bg-[#f7931a]"
                 active_class="bg-[#f7931a]/20 border-[#f7931a]/55 text-white"
                 get=s.overlay_halvings set=s.set_overlay_halvings
-                hint="Every 210,000 blocks, roughly every four years, the block subsidy halves. Fees are the other part of what a miner collects and do not halve with it. Four halvings have happened so far."
+                tip=CHART_OVERLAY_HALVINGS
             />
             <EventPillToggle
                 label="BIPs"
                 dot_class="bg-info"
                 active_class="bg-info-tint/15 border-info-tint/45 text-white"
                 get=s.overlay_bips set=s.set_overlay_bips
-                hint="A BIP is a Bitcoin Improvement Proposal: a design document for a change to the protocol. These lines mark the dates that proposals such as SegWit and Taproot became active on the network."
+                tip=CHART_OVERLAY_BIPS
             />
             <EventPillToggle
                 label="Core"
                 dot_class="bg-[#9d8ec4]"
                 active_class="bg-[#9d8ec4]/15 border-[#9d8ec4]/45 text-white"
                 get=s.overlay_core set=s.set_overlay_core
-                hint="Releases of Bitcoin Core, the software most nodes run. A release does not change consensus rules by itself, but it often changes what transactions a node will relay, which can show up in these charts."
+                tip=CHART_OVERLAY_CORE
             />
             <EventPillToggle
                 label="Events"
                 dot_class="bg-alert"
                 active_class="bg-alert-tint/15 border-alert-tint/45 text-white"
                 get=s.overlay_events set=s.set_overlay_events
-                hint="Dated moments outside the protocol that moved the numbers: exchange failures, country-level bans, the first Ordinals inscriptions."
+                tip=CHART_OVERLAY_EVENTS
             />
         </div>
         <p class="text-xs uppercase tracking-wider text-white/80 font-semibold mt-3.5 mb-2">
@@ -3214,7 +3192,14 @@ fn OverlayToggles(
                 get=s.overlay_price
                 set=s.set_overlay_price
                 disabled=Signal::derive(move || size_holds_axis.get() || s.price_sparse.get())
-                hint="The BTC price in US dollars, drawn on its own axis on the right. Sampled every 4 days, which is all the source provides for the full history, so a range shorter than that cannot draw it. Price crosses six orders of magnitude, so it usually wants the logarithmic setting beside it."
+                disabled_reason=Signal::derive(move || {
+                    if s.price_sparse.get() {
+                        "Price is sampled every 4 days, so this range is too short to draw it"
+                    } else {
+                        "The right axis is taken by the other series"
+                    }
+                })
+                tip=CHART_OVERLAY_PRICE
             />
             <Toggle
                 label="Chain size"
@@ -3224,18 +3209,23 @@ fn OverlayToggles(
                     price_holds_axis.get()
                         || meta.unit == registry::Unit::Gigabytes
                 })
-                disabled_reason=if meta.unit == registry::Unit::Gigabytes {
-                    "This chart already plots chain size"
-                } else {
-                    "The right axis is taken by the other series"
-                }
-                hint="The total size of the block chain on disk, growing as blocks are added. An archival node keeps every byte of it; a pruned one verifies the same blocks and then discards the old ones."
+                disabled_reason=Signal::derive(move || {
+                    if meta.unit == registry::Unit::Gigabytes {
+                        "This chart already plots chain size"
+                    } else {
+                        "The right axis is taken by the other series"
+                    }
+                })
+                tip=CHART_OVERLAY_CHAIN_SIZE
             />
         </div>
         <Show when=move || !groups.get().is_empty()>
-            <p class="text-xs uppercase tracking-wider text-white/80 font-semibold mt-3.5 mb-2">
-                "Compare with"
-            </p>
+            <div class="flex items-center gap-1.5 mt-3.5 mb-2">
+                <p class="text-xs uppercase tracking-wider text-white/80 font-semibold">
+                    "Compare with"
+                </p>
+                <MetricTip tip=CHART_COMPARE label="Compare with another chart"/>
+            </div>
             <select
                 class=move || if overlay_holds_axis.get() {
                     "w-full text-xs sm:text-sm bg-[#091726] border border-white/10 rounded-lg px-2.5 py-2 text-white/50 cursor-not-allowed [color-scheme:dark]"
@@ -3244,10 +3234,10 @@ fn OverlayToggles(
                 }
                 prop:disabled=move || overlay_holds_axis.get()
                 prop:value=move || compare.get()
-                title=move || if overlay_holds_axis.get() {
-                    "The right axis is taken by a comparison series"
+                data-tip=move || if overlay_holds_axis.get() {
+                    "Turn off Price or Chain size first to compare two charts"
                 } else {
-                    "Lay a second chart over this one, on its own axis"
+                    ""
                 }
                 on:change=move |ev| set_compare.set(event_target_value(&ev))
             >
@@ -3286,10 +3276,10 @@ fn OverlayToggles(
                             <button
                                 type="button"
                                 disabled=move || overlay_holds_axis.get()
-                                title=move || if overlay_holds_axis.get() {
+                                data-tip=move || if overlay_holds_axis.get() {
                                     "Turn off Price or Chain size first to compare two charts"
                                 } else {
-                                    title
+                                    ""
                                 }
                                 class=move || if overlay_holds_axis.get() {
                                     "px-2.5 py-1 rounded-full text-xs bg-white/[0.04] border border-white/10 text-white/45 cursor-not-allowed"
@@ -3365,13 +3355,19 @@ fn EventPillToggle(
     active_class: &'static str,
     get: ReadSignal<bool>,
     set: WriteSignal<bool>,
-    hint: &'static str,
+    tip: MetricTipDef,
 ) -> impl IntoView {
+    let tip_text = tip.tip_text();
+    let tip_href = tip.href.unwrap_or("");
+    let tip_link = tip.link_label.unwrap_or("");
     view! {
         <button
             type="button"
             aria-pressed=move || get.get()
-            title=hint
+            aria-description=tip.body
+            data-tip=tip_text
+            data-tip-href=tip_href
+            data-tip-link=tip_link
             class=move || if get.get() {
                 format!("flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer {active_class}")
             } else {
@@ -3397,65 +3393,45 @@ fn Toggle(
     /// Greyed and inert when the other occupant already holds the right axis.
     /// Showing why beats silently dropping one of two selected series.
     disabled: Signal<bool>,
-    /// Why it is refused, shown on hover. A prop rather than a constant
-    /// because one toggle can be refused for two different reasons: the right
-    /// axis being taken, or the chart already plotting that series itself.
-    /// The old hardcoded sentence would have been simply untrue for the
-    /// second, and a wrong explanation is worse than none.
-    #[prop(default = "The right axis is taken by the other series")]
-    disabled_reason: &'static str,
-    /// What this overlay marks, for a reader who has not met the term. Half
-    /// of these are Bitcoin vocabulary that the chart otherwise assumes.
-    #[prop(default = "")]
-    hint: &'static str,
+    /// Why it is refused, shown when disabled.
+    disabled_reason: Signal<&'static str>,
+    /// Canonical `?` tooltip explaining this comparison series.
+    tip: MetricTipDef,
 ) -> impl IntoView {
     view! {
-        <div class="flex items-center gap-1">
-        <label
-            class=move || if disabled.get() {
-                "flex items-center gap-2 opacity-40 cursor-not-allowed min-w-0"
-            } else {
-                "flex items-center gap-2 cursor-pointer group min-w-0"
-            }
-            title=move || if disabled.get() { disabled_reason } else { "" }
-        >
-            <span
-                class=move || if get.get() {
-                    "w-3.5 h-3.5 rounded border border-[#f7931a] bg-[#f7931a]/30 shrink-0"
+        <div class="flex items-center gap-1.5">
+            <label
+                class=move || if disabled.get() {
+                    "flex items-center gap-2 opacity-40 cursor-not-allowed min-w-0"
                 } else {
-                    "w-3.5 h-3.5 rounded border border-white/20 group-hover:border-white/40 shrink-0"
+                    "flex items-center gap-2 cursor-pointer group min-w-0"
                 }
-            ></span>
-            // `aria-label`, because nothing else names this control: the
-            // visible word sits in a `DefinedTerm` sibling outside the
-            // `<label>`, and the span inside the label renders only when
-            // `hint` is empty, which no call site leaves empty. Without it
-            // these announce as indistinguishable "checkbox, not checked".
-            // `prop:disabled` so a refused overlay is refused to the keyboard
-            // and not only to the pointer.
-            <input
-                type="checkbox"
-                class="sr-only"
-                aria-label=label
-                prop:checked=move || get.get()
-                prop:disabled=move || disabled.get()
-                on:change=move |_| {
-                    if !disabled.get() {
-                        set.update(|v| *v = !*v);
+                data-tip=move || if disabled.get() { disabled_reason.get() } else { "" }
+            >
+                <span
+                    class=move || if get.get() {
+                        "w-3.5 h-3.5 rounded border border-[#f7931a] bg-[#f7931a]/30 shrink-0"
+                    } else {
+                        "w-3.5 h-3.5 rounded border border-white/20 group-hover:border-white/40 shrink-0"
                     }
-                }
-            />
-            <span class="text-sm text-white/95 group-hover:text-white transition-colors truncate">
-                {(hint.is_empty()).then_some(label)}
-            </span>
-        </label>
-        // Outside the label, or explaining the term would toggle the overlay
-        // it sits beside.
-        {(!hint.is_empty()).then(|| view! {
-            <span class="text-sm text-white/95">
-                <DefinedTerm label=label text=hint/>
-            </span>
-        })}
+                ></span>
+                <input
+                    type="checkbox"
+                    class="sr-only"
+                    aria-label=label
+                    prop:checked=move || get.get()
+                    prop:disabled=move || disabled.get()
+                    on:change=move |_| {
+                        if !disabled.get() {
+                            set.update(|v| *v = !*v);
+                        }
+                    }
+                />
+                <span class="text-sm text-white/95 group-hover:text-white transition-colors truncate">
+                    {label}
+                </span>
+            </label>
+            <MetricTip tip=tip label=label/>
         </div>
     }
 }
@@ -3876,8 +3852,8 @@ mod tests {
         );
         for label in &labels {
             assert!(
-                !fact_hint(label).is_empty(),
-                "the key figure \"{label}\" has no explanation in fact_hint"
+                chart_fact_tip(label).is_some(),
+                "the key figure \"{label}\" has no explanation in chart_fact_tip"
             );
         }
     }
@@ -3901,13 +3877,16 @@ mod tests {
             "its value",
             "entries",
         ] {
-            assert!(!fact_hint(label).is_empty(), "{label} lost its hint");
+            assert!(
+                chart_fact_tip(label).is_some(),
+                "{label} lost its tip in chart_fact_tip"
+            );
             assert!(
                 SELF.contains(&format!("label=\"{label}\"")),
-                "fact_hint explains \"{label}\", which nothing renders"
+                "chart_fact_tip explains \"{label}\", which nothing renders"
             );
         }
-        assert_eq!(fact_hint("not a real label"), "");
+        assert!(chart_fact_tip("not a real label").is_none());
     }
 
     /// Two Linear/Log pairs side by side are only readable because each is

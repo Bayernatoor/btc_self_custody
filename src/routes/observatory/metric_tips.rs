@@ -44,12 +44,13 @@ impl MetricTipDef {
 pub fn MetricTip(
     tip: MetricTipDef,
     /// Accessible name describing which metric this button explains.
-    label: &'static str,
+    #[prop(into)]
+    label: String,
 ) -> impl IntoView {
     let tip_str = tip.tip_text();
     let href = tip.href.unwrap_or("");
     let link_label = tip.link_label.unwrap_or("");
-    let aria = format!("About {label}");
+    let aria = format!("About {label}: {}", tip.body);
     view! {
         <button
             type="button"
@@ -70,13 +71,21 @@ pub fn MetricTip(
 #[component]
 pub fn DynamicMetricTip(
     #[prop(into)] tip: Signal<String>,
-    label: &'static str,
+    #[prop(into)] label: String,
     #[prop(optional)] href: Option<&'static str>,
     #[prop(optional)] link_label: Option<&'static str>,
 ) -> impl IntoView {
     let href_str = href.unwrap_or("");
     let link_str = link_label.unwrap_or("");
-    let aria = format!("About {label}");
+    let aria = move || {
+        let raw = tip.get();
+        let summary = raw.split("\n\n").next().unwrap_or("");
+        if summary.is_empty() {
+            format!("About {label}")
+        } else {
+            format!("About {label}: {summary}")
+        }
+    };
     view! {
         <button
             type="button"
@@ -1285,6 +1294,310 @@ pub fn horizon_bip_status_tip(status: &str) -> MetricTipDef {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Canonical Charts Hub & Single-Chart tooltips (/observatory/charts/* & /observatory/chart/:slug)
+// ---------------------------------------------------------------------------
+
+pub const POST_QUANTUM_GUIDE_HREF: &str = "/observatory/learn/post-quantum";
+pub const POST_QUANTUM_GUIDE_LABEL: &str = "Post-Quantum Guide \u{2192}";
+
+pub const CHARTS_NETWORK_PAGE: MetricTipDef = MetricTipDef {
+    body: "Long-term Bitcoin network charts computed directly from an archival Bitcoin Core node, covering block capacity, SegWit and Taproot adoption, UTXO dynamics, and transaction features from Genesis to the tip.",
+    meta: Some("Ranges up to 5,000 blocks plot 1 point per block; longer ranges plot 1 point per UTC day"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const CHARTS_FEES_PAGE: MetricTipDef = MetricTipDef {
+    body: "Historical fee market and miner revenue charts tracking sat/vB fee rates, fee percentiles, total fees per block, and the long-term shift from block subsidy toward transaction fees.",
+    meta: Some("Fees are priced in sat/vB against each block's 4,000,000 WU weight limit; the subsidy halves every 210,000 blocks"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const CHARTS_MINING_PAGE: MetricTipDef = MetricTipDef {
+    body: "Proof-of-Work security and pool distribution charts tracking difficulty retargets, estimated network hashrate, pool concentration (HHI), empty blocks, and merged mining.",
+    meta: Some("Difficulty adjusts every 2,016 blocks (~2 weeks) to hold a 10-minute average interval"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & difficulty in FAQ \u{2192}"),
+};
+
+pub const CHARTS_EMBEDDED_PAGE: MetricTipDef = MetricTipDef {
+    body: "Measurements of non-payment data embedded in Bitcoin transactions across OP_RETURN protocols (Runes, Omni, Counterparty), bare-multisig Stamps, and Taproot witness inscriptions.",
+    meta: Some("Separates payload bytes from witness envelope overhead and tracks protocol fee share"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const CHARTS_POST_QUANTUM_PAGE: MetricTipDef = MetricTipDef {
+    body: "On-chain measurements of Bitcoin outputs whose public key has already been published (P2PK, bare multisig, and Taproot), alongside ongoing creation flows and same-transaction address reuse.",
+    meta: Some("Measures what is exposed on chain today without predicting quantum timelines"),
+    href: Some(POST_QUANTUM_GUIDE_HREF),
+    link_label: Some(POST_QUANTUM_GUIDE_LABEL),
+};
+
+pub const CHARTS_SEC_BLOCKS: MetricTipDef = MetricTipDef {
+    body: "Block-level throughput, serialized size, weight utilization against the 4,000,000 WU consensus cap, arrival intervals, and cumulative serialized blockchain growth.",
+    meta: Some("1 virtual byte (vB) = ceil(weight / 4); max block weight is 4 MWU (~1 vMB)"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const CHARTS_SEC_ADOPTION: MetricTipDef = MetricTipDef {
+    body: "Share of newly created outputs shifting from legacy P2PKH (1...) and P2SH (3...) formats to SegWit v0 (bc1q...) and Taproot (bc1p...), alongside key-path vs script-path Taproot spends and witness byte share.",
+    meta: Some("SegWit activated Aug 2017 (block #481,824); Taproot activated Nov 2021 (block #709,632)"),
+    href: Some("/faq#bitcoin-address-formats"),
+    link_label: Some("Address formats in FAQ \u{2192}"),
+};
+
+pub const CHARTS_SEC_TRANSACTIONS: MetricTipDef = MetricTipDef {
+    body: "Transaction structure and spending behavior: RBF replaceability signaling, UTXO creation vs spending flow, batching density, CoinJoin activity, and timelock usage.",
+    meta: Some("Mostly measured directly from block transactions and UTXO deltas; CoinJoin activity is detected heuristically"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("Bitcoin transactions in FAQ \u{2192}"),
+};
+
+pub const CHARTS_SEC_DIFFICULTY: MetricTipDef = MetricTipDef {
+    body: "Difficulty targets, 2,016-block retarget swings, implied SHA-256 network hashrate, and multi-window difficulty ribbons tracking changes in mining competition.",
+    meta: Some("Hashrate is inferred from difficulty assuming the 600-second target block interval"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & difficulty in FAQ \u{2192}"),
+};
+
+pub const CHARTS_SEC_MINING_POOLS: MetricTipDef = MetricTipDef {
+    body: "Pool block share attributed from coinbase tags and payout addresses, HHI concentration score, coinbase-only empty blocks, and merged-mining commitments.",
+    meta: Some("HHI below 1,000 is conventionally competitive; above 1,800 is concentrated"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & pools in FAQ \u{2192}"),
+};
+
+pub const CHARTS_SEC_EMBEDDED_OVERVIEW: MetricTipDef = MetricTipDef {
+    body: "Combined view of all detected embedded-data protocols (OP_RETURN outputs plus Ordinals witness inscriptions) as a share of block weight, count, and raw byte volume.",
+    meta: Some("OP_RETURN bytes weigh 4 WU/byte; witness inscription bytes receive the 1 WU/byte SegWit discount"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const CHARTS_SEC_OP_RETURN: MetricTipDef = MetricTipDef {
+    body: "Provably unspendable OP_RETURN outputs classified by protocol header (Runes, Omni Layer, Counterparty, and other), alongside bare-multisig Bitcoin Stamps.",
+    meta: Some("OP_RETURN outputs are never added to nodes' UTXO sets; bare multisig outputs stay in the UTXO set"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const CHARTS_SEC_ORDINALS_WITNESS: MetricTipDef = MetricTipDef {
+    body: "Ordinals inscriptions and BRC-20 tokens stored inside Taproot script-path witness envelopes (OP_FALSE OP_IF \"ord\" ... OP_ENDIF), tracking counts, block weight share, payload overhead, and fee share.",
+    meta: Some("Witness data pays 1/4 the weight per byte of non-witness transaction data"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const CHARTS_SEC_MINER_SIGNALS: MetricTipDef = MetricTipDef {
+    body: "Patterns inside each block's coinbase transaction, such as how many total outputs a mining pool creates when claiming the block reward and embedding commitments.",
+    meta: Some("Modern coinbases typically have about 6 outputs (payouts, SegWit commitment, merge-mining tags); pools paying miners directly in the coinbase (Eligius, Ocean) can create hundreds"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & coinbase in FAQ \u{2192}"),
+};
+
+pub const CHART_LOG_SCALE: MetricTipDef = MetricTipDef {
+    body: "Linear scale maps equal vertical distance to equal differences (0 to 100 equals 100 to 200). Logarithmic scale maps equal vertical distance to equal multiples, keeping early-year growth readable on series spanning several orders of magnitude.",
+    meta: Some("Only positive values can plot on a log axis; ignored on bar, percentage, and stacked charts"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_RESOLUTION: MetricTipDef = MetricTipDef {
+    body: "Ranges of up to 5,000 blocks (1D, 1W, 1M, early-year YTD, and short custom windows) plot one point per block. Longer ranges plot one point per UTC day computed from every block in that day.",
+    meta: Some("Depending on the metric, daily points are averages, daily totals, or ratios of daily totals"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const CHART_MOVING_AVERAGE: MetricTipDef = MetricTipDef {
+    body: "Overlays a trailing moving average to smooth block-to-block or day-to-day noise so longer trends stand out. Auto uses each chart's built-in smoothing; Off shows raw points only.",
+    meta: Some("Per-block windows: 144 blocks (~1 day) and 1,008 blocks (~1 week); daily windows: 7D and 30D"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_FEE_WEIGHTING: MetricTipDef = MetricTipDef {
+    body: "Choose how each block's fee-rate percentiles are weighted. By vbyte weights each transaction by its virtual size (matching Bitcoin Core and mempool.space); By tx gives every transaction one equal vote.",
+    meta: Some("Large batched or inscription transactions pull vbyte-weighted medians more than tx-weighted medians"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const CHART_DISTRIBUTION_MODE: MetricTipDef = MetricTipDef {
+    body: "Switch histogram bars between percentage share of all blocks in the window (%) and raw block count.",
+    meta: Some("Percentages make windows of different lengths directly comparable"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_FEE_UNIT: MetricTipDef = MetricTipDef {
+    body: "Display total block fees in bitcoin (BTC) or satoshis (sats), Bitcoin's smallest on-chain unit.",
+    meta: Some("1 BTC = 100,000,000 satoshis"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const CHART_PERCENTILE: MetricTipDef = MetricTipDef {
+    body: "Empirical percentile rank of the latest reading within the active window: the share of plotted points at or below the latest value.",
+    meta: Some("Updates automatically when you change the range or zoom into a sub-window"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_KEY_FACTS: MetricTipDef = MetricTipDef {
+    body: "Summary figures calculated directly from the plotted data points. Zooming with the bottom slider or drag-box recalculates every figure for your zoomed window.",
+    meta: Some("On daily ranges, click a Peak or Low date link to inspect that day in The Almanac"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_OVERLAYS_SECTION: MetricTipDef = MetricTipDef {
+    body: "Extra context layered onto the chart. Event markers draw vertical date lines; comparison series plot a second metric on its own right-hand axis.",
+    meta: Some("Right-hand axis can hold one series at a time (Price, Chain Size, or a compared chart)"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_RELATED_SECTION: MetricTipDef = MetricTipDef {
+    body: "Related charts measuring the same layer of the Bitcoin protocol, useful for cross-checking a pattern in context.",
+    meta: None,
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_COMPARE: MetricTipDef = MetricTipDef {
+    body: "Overlay any compatible Observatory chart on a dedicated right-hand axis to inspect correlations across the same time range.",
+    meta: Some("Shares the right axis with Price (USD) and Chain Size; one series at a time"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_METHOD_COLUMN: MetricTipDef = MetricTipDef {
+    body: "How each plotted series is produced: Measured directly from chain data, Calculated by exact formula, Estimated using an assumption (like 600s block spacing), or Detected by script/pattern heuristics.",
+    meta: Some("Hover or tap any method badge below to see its exact definition"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const CHART_OVERLAY_HALVINGS: MetricTipDef = MetricTipDef {
+    body: "Vertical lines marking Bitcoin block-subsidy halvings, occurring every 210,000 blocks (~4 years). Transaction fees do not halve with the subsidy.",
+    meta: Some("Four halvings so far: 2012, 2016, 2020, and 2024 (subsidy now 3.125 BTC)"),
+    href: Some("/faq#21-million-supply-cap"),
+    link_label: Some("21M supply cap & halvings in FAQ \u{2192}"),
+};
+
+pub const CHART_OVERLAY_BIPS: MetricTipDef = MetricTipDef {
+    body: "Vertical lines marking activation dates of major consensus upgrades (Bitcoin Improvement Proposals) such as P2SH, CSV, SegWit, and Taproot.",
+    meta: Some("Marks on-chain rule activation dates, not draft publication dates"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("BIPs & soft forks in FAQ \u{2192}"),
+};
+
+pub const CHART_OVERLAY_CORE: MetricTipDef = MetricTipDef {
+    body: "Vertical lines marking major Bitcoin Core releases. Node releases do not alter consensus rules by themselves, but relay policy defaults can shift on-chain patterns.",
+    meta: Some("Examples: minimum relay fee, package relay, and OP_RETURN standardness changes"),
+    href: Some("/faq#consensus-vs-policy"),
+    link_label: Some("Consensus vs. policy in FAQ \u{2192}"),
+};
+
+pub const CHART_OVERLAY_EVENTS: MetricTipDef = MetricTipDef {
+    body: "Dated historical events for context, including major market shocks, protocol controversies, and milestone launches like Ordinals and ETF approvals.",
+    meta: None,
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_OVERLAY_PRICE: MetricTipDef = MetricTipDef {
+    body: "Historical BTC/USD spot price plotted on its own right-hand axis. Because price spans six orders of magnitude over Bitcoin's history, enabling Log on the right axis keeps early years readable.",
+    meta: Some("Sampled every 4 days across full history; disabled on ranges shorter than 4 days"),
+    href: None,
+    link_label: None,
+};
+
+pub const CHART_OVERLAY_CHAIN_SIZE: MetricTipDef = MetricTipDef {
+    body: "Cumulative size of serialized block data plotted on its own right-hand axis. Archival nodes retain the full history; pruned nodes verify every block and discard older block files.",
+    meta: Some("Plotted in gigabytes from Genesis to the latest synced tip"),
+    href: Some("/faq#why-run-a-node"),
+    link_label: Some("Running a node in FAQ \u{2192}"),
+};
+
+pub const CHART_PQ_SPEND_DETECTOR: MetricTipDef = MetricTipDef {
+    body: "Live on-chain scanner watching confirmed blocks for experimental hash-based or post-quantum script spends (Grind-PQ P2WSH, PQB, and QSB/Winternitz/Lamport hash-signature constructions).",
+    meta: Some("Bitcoin has no native post-quantum opcode yet; detected spends use existing Script primitives"),
+    href: Some(POST_QUANTUM_GUIDE_HREF),
+    link_label: Some(POST_QUANTUM_GUIDE_LABEL),
+};
+
+/// Canonical explanation for every `KeyFacts` metric label rendered on
+/// `/observatory/chart/:slug`.
+pub fn chart_fact_tip(label: &str) -> Option<MetricTipDef> {
+    let (body, meta) = match label {
+        "average" => (
+            "Arithmetic mean of every plotted point in the active window. On percentage charts each point counts equally, so a quiet day carries the same weight as a busy one.",
+            Some("Recalculates automatically when you change range or zoom"),
+        ),
+        "peak" => (
+            "Highest single plotted value in the active window, along with the block or date when it occurred.",
+            None,
+        ),
+        "low" => (
+            "Lowest single plotted value in the active window, along with the block or date when it occurred.",
+            None,
+        ),
+        "change" => (
+            "Last plotted value minus first plotted value across the active window. Relative percentage change is shown only when the starting value is large enough to be meaningful.",
+            None,
+        ),
+        "observations" => (
+            "Total number of plotted data points in the active window: one per block on short ranges (up to 5,000 blocks) or one per UTC day on longer ranges.",
+            None,
+        ),
+        "range total" => (
+            "Sum of every stacked band across every plotted point in the active window. Omitted on percentage charts and charts whose daily points are per-block averages.",
+            None,
+        ),
+        "average total" => (
+            "Mean stacked total per plotted point across the active window (per block on short ranges, per day on daily ranges). Omitted on 100%-stacked share charts.",
+            None,
+        ),
+        "latest total" => (
+            "Sum of all stacked bands at the most recent plotted point in the active window.",
+            None,
+        ),
+        "largest band" => (
+            "Stacked category contributing the largest share. \"of total\" compares across the full active window; \"of latest total\" compares at the most recent point.",
+            None,
+        ),
+        "bands" => (
+            "Number of distinct stacked series or categories plotted in this chart.",
+            None,
+        ),
+        "largest" => (
+            "Single category holding the largest share across the active window.",
+            None,
+        ),
+        "its value" => (
+            "Underlying measured total for the largest category, in this chart's unit.",
+            None,
+        ),
+        "entries" => (
+            "Total number of distinct categories or buckets represented in this chart.",
+            None,
+        ),
+        _ => return None,
+    };
+    Some(MetricTipDef {
+        body,
+        meta,
+        href: None,
+        link_label: None,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1398,6 +1711,39 @@ pub(crate) mod tests {
         ("HORIZON_BLOCK_GRID", HORIZON_BLOCK_GRID),
         ("HORIZON_PERIOD_HISTORY", HORIZON_PERIOD_HISTORY),
         ("HORIZON_ACTIVATION_HISTORY", HORIZON_ACTIVATION_HISTORY),
+        ("CHARTS_NETWORK_PAGE", CHARTS_NETWORK_PAGE),
+        ("CHARTS_FEES_PAGE", CHARTS_FEES_PAGE),
+        ("CHARTS_MINING_PAGE", CHARTS_MINING_PAGE),
+        ("CHARTS_EMBEDDED_PAGE", CHARTS_EMBEDDED_PAGE),
+        ("CHARTS_POST_QUANTUM_PAGE", CHARTS_POST_QUANTUM_PAGE),
+        ("CHARTS_SEC_BLOCKS", CHARTS_SEC_BLOCKS),
+        ("CHARTS_SEC_ADOPTION", CHARTS_SEC_ADOPTION),
+        ("CHARTS_SEC_TRANSACTIONS", CHARTS_SEC_TRANSACTIONS),
+        ("CHARTS_SEC_DIFFICULTY", CHARTS_SEC_DIFFICULTY),
+        ("CHARTS_SEC_MINING_POOLS", CHARTS_SEC_MINING_POOLS),
+        ("CHARTS_SEC_EMBEDDED_OVERVIEW", CHARTS_SEC_EMBEDDED_OVERVIEW),
+        ("CHARTS_SEC_OP_RETURN", CHARTS_SEC_OP_RETURN),
+        ("CHARTS_SEC_ORDINALS_WITNESS", CHARTS_SEC_ORDINALS_WITNESS),
+        ("CHARTS_SEC_MINER_SIGNALS", CHARTS_SEC_MINER_SIGNALS),
+        ("CHART_LOG_SCALE", CHART_LOG_SCALE),
+        ("CHART_RESOLUTION", CHART_RESOLUTION),
+        ("CHART_MOVING_AVERAGE", CHART_MOVING_AVERAGE),
+        ("CHART_FEE_WEIGHTING", CHART_FEE_WEIGHTING),
+        ("CHART_DISTRIBUTION_MODE", CHART_DISTRIBUTION_MODE),
+        ("CHART_FEE_UNIT", CHART_FEE_UNIT),
+        ("CHART_PERCENTILE", CHART_PERCENTILE),
+        ("CHART_KEY_FACTS", CHART_KEY_FACTS),
+        ("CHART_OVERLAYS_SECTION", CHART_OVERLAYS_SECTION),
+        ("CHART_RELATED_SECTION", CHART_RELATED_SECTION),
+        ("CHART_COMPARE", CHART_COMPARE),
+        ("CHART_METHOD_COLUMN", CHART_METHOD_COLUMN),
+        ("CHART_OVERLAY_HALVINGS", CHART_OVERLAY_HALVINGS),
+        ("CHART_OVERLAY_BIPS", CHART_OVERLAY_BIPS),
+        ("CHART_OVERLAY_CORE", CHART_OVERLAY_CORE),
+        ("CHART_OVERLAY_EVENTS", CHART_OVERLAY_EVENTS),
+        ("CHART_OVERLAY_PRICE", CHART_OVERLAY_PRICE),
+        ("CHART_OVERLAY_CHAIN_SIZE", CHART_OVERLAY_CHAIN_SIZE),
+        ("CHART_PQ_SPEND_DETECTOR", CHART_PQ_SPEND_DETECTOR),
         ("HORIZON_LOCKIN_PACE", HORIZON_LOCKIN_PACE),
         ("HORIZON_ACTIVATION_HEIGHT", HORIZON_ACTIVATION_HEIGHT),
         ("HORIZON_SIGNALED_BLOCKS", HORIZON_SIGNALED_BLOCKS),
@@ -1617,6 +1963,31 @@ pub(crate) mod tests {
             "HORIZON_BIP9_BIT_HREF",
             HORIZON_BIP9_BIT_HREF,
             &faq_anchors,
+        );
+        const CHART_FACT_LABELS: &[&str] = &[
+            "average",
+            "peak",
+            "low",
+            "change",
+            "observations",
+            "range total",
+            "average total",
+            "latest total",
+            "largest band",
+            "bands",
+            "largest",
+            "its value",
+            "entries",
+        ];
+        for &label in CHART_FACT_LABELS {
+            let tip = chart_fact_tip(label).unwrap_or_else(|| {
+                panic!("chart_fact_tip({label}) returned None")
+            });
+            all.push((label, tip));
+        }
+        assert!(
+            chart_fact_tip("__unknown__").is_none(),
+            "chart_fact_tip must return None for unknown labels"
         );
 
         for (name, tip) in all {

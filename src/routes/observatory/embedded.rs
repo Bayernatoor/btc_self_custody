@@ -8,6 +8,11 @@ use leptos_meta::*;
 
 use super::components::*;
 use super::helpers::chart_desc;
+use super::metric_tips::{
+    CHARTS_EMBEDDED_PAGE, CHARTS_SEC_EMBEDDED_OVERVIEW,
+    CHARTS_SEC_MINER_SIGNALS, CHARTS_SEC_OP_RETURN,
+    CHARTS_SEC_ORDINALS_WITNESS,
+};
 use super::shared::*;
 use crate::chart_memo;
 use crate::extras::schema::{static_docs, StaticJsonLd};
@@ -35,6 +40,7 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Embedded Data"
             description="OP_RETURN protocols, Ordinals inscriptions, protocol fee analysis, and coinbase payout counts"
+            tip=CHARTS_EMBEDDED_PAGE
             seo_text="Analyze protocol data and inscription content embedded in Bitcoin transactions. OP_RETURN protocols like Runes, Omni Layer, and Counterparty use dedicated outputs for on-chain data. Ordinals inscriptions and BRC-20 tokens store data in witness fields. Track each protocol's count, volume, block share, fee revenue, and encoding overhead, alongside coinbase payout structures."
         >
             // Error overlay
@@ -107,13 +113,13 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                     view! {
                         <div class="space-y-10">
                             // ── Overview ─────────────────────────
-                            <SectionHeading id="section-overview" title="Overview"/>
+                            <SectionHeading id="section-overview" title="Overview" tip=CHARTS_SEC_EMBEDDED_OVERVIEW/>
                             <ChartCard title="Detected Embedded Data, Block Share" description=chart_desc(range, "Share of each block's weight in detected protocol data: what OP_RETURN outputs cost plus inscription witness bytes", "Share of block weight in detected protocol data, totalled over each day") chart_id="chart-all-embedded-share" option=all_embedded_share_option/>
                             <ChartCard title="Detected Embedded Data, Count" description=chart_desc(range, "Per block, by protocol: OP_RETURN outputs for the first four bands and Ordinals inscriptions for the last two", "Daily average per block: OP_RETURN outputs and Ordinals inscriptions, by protocol") chart_id="chart-unified-count" option=unified_count_option/>
                             <ChartCard title="Detected Embedded Data, Volume" description=chart_desc(range, "Embedded data volume per block in kilobytes: full OP_RETURN scripts and full inscription witness items", "Daily average embedded data volume per block in kilobytes: full OP_RETURN scripts and full inscription witness items") chart_id="chart-unified-volume" option=unified_volume_option/>
 
                             // ── Protocols ────────────────────────
-                            <SectionHeading id="section-protocols" title="OP_RETURN"/>
+                            <SectionHeading id="section-protocols" title="OP_RETURN" tip=CHARTS_SEC_OP_RETURN/>
                             <ChartCard title="OP_RETURN Count" description=chart_desc(range, "Number of OP_RETURN outputs per block by protocol", "Daily average OP_RETURN outputs per block by protocol") chart_id="chart-opreturn-count" option=op_count_option/>
                             <ChartCard title="OP_RETURN Volume" description=chart_desc(range, "OP_RETURN script volume per block in kilobytes, by protocol", "Daily average OP_RETURN script volume per block in kilobytes, by protocol") chart_id="chart-opreturn-bytes" option=op_bytes_option/>
                             <ChartCard title="OP_RETURN Protocol Share" description=chart_desc(range, "Detected OP_RETURN outputs by protocol. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% in 2026", "Detected OP_RETURN outputs by protocol, computed from each day's totals. Runes took 98.4% of them over the rest of 2024 after launching, and over 97% in 2026") chart_id="chart-runes-pct" option=runes_pct_option/>
@@ -121,14 +127,14 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                             <ChartCard title="Bitcoin Stamps & Counterparty" description=chart_desc(range, "Counterparty OP_RETURN outputs (cleartext and ARC4) and Bitcoin Stamps bare-multisig transactions per block", "Daily totals of Counterparty OP_RETURN outputs and Bitcoin Stamps transactions") chart_id="chart-stamps-counterparty" option=stamps_xcp_option/>
 
                             // ── Inscriptions ─────────────────────
-                            <SectionHeading id="section-witness" title="Ordinals & Witness Data"/>
+                            <SectionHeading id="section-witness" title="Ordinals & Witness Data" tip=CHARTS_SEC_ORDINALS_WITNESS/>
                             <ChartCard title="Ordinals Inscriptions" description=chart_desc(range, "Ordinals inscriptions per block: images, text, and other data stored in Taproot witness envelopes", "Daily average Ordinals inscriptions per block") chart_id="chart-inscriptions" option=inscription_option/>
                             <ChartCard title="Inscription Block Share" description=chart_desc(range, "Total inscription witness data (payload + envelope overhead) as a share of each block's weight", "Inscription witness data as a share of block weight, totaled over each day") chart_id="chart-inscription-share" option=inscription_share_option/>
                             <ChartCard title="Inscription Payload vs Envelope" description=chart_desc(range, "Inscription witness bytes split into exact body payload and script/envelope overhead", "Daily average inscription payload vs script and envelope overhead per block") chart_id="chart-inscription-envelope" option=inscription_envelope_option/>
                             <ChartCard title="Inscription Fee Share" description=chart_desc(range, "Percentage of total transaction fees paid by inscription-bearing transactions", "Daily inscription fee revenue as a percentage of total fees") chart_id="chart-inscription-fee-share" option=inscription_fee_share_option/>
 
                             // ── Miner Signals ────────────────────
-                            <SectionHeading id="section-coinbase" title="Miner Signals"/>
+                            <SectionHeading id="section-coinbase" title="Miner Signals" tip=CHARTS_SEC_MINER_SIGNALS/>
                             <ChartCard title="Coinbase Payout Count" description=chart_desc(range, "How many outputs each block's coinbase creates. Today a typical block has about 6; a few pools settle with hundreds of miners in the coinbase itself", "Daily mean coinbase outputs per block. A mean flattens the spikes, so use a range of 1M or shorter to see them") chart_id="chart-coinbase-payouts" option=coinbase_payouts_option/>
                         </div>
                     }

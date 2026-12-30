@@ -8,6 +8,9 @@ use leptos_meta::*;
 
 use super::components::*;
 use super::helpers::*;
+use super::metric_tips::{
+    CHARTS_MINING_PAGE, CHARTS_SEC_DIFFICULTY, CHARTS_SEC_MINING_POOLS,
+};
 use super::shared::*;
 use crate::chart_memo;
 #[cfg(feature = "hydrate")]
@@ -127,6 +130,7 @@ pub fn MiningChartsPage() -> impl IntoView {
         <ChartPageLayout
             title="Mining"
             description="Difficulty adjustments and mining pool distribution"
+            tip=CHARTS_MINING_PAGE
             seo_text="Monitor Bitcoin's mining landscape. The difficulty chart tracks the network's computational security as it adjusts every 2,016 blocks. Pool distribution shows which mining pools are producing blocks, with OCEAN template miners identified individually. Empty blocks are tracked historically: 78,800 of the over 89,900 coinbase-only blocks in the chain are from 2009 and 2010, and they are rare today. This data shows that a block carried no user transactions, not why."
         >
             // Error overlay when any primary or secondary mining fetch fails
@@ -263,13 +267,13 @@ pub fn MiningChartsPage() -> impl IntoView {
 
                 view! {
                     <div class="space-y-10">
-                        <SectionHeading id="section-difficulty" title="Difficulty"/>
+                        <SectionHeading id="section-difficulty" title="Difficulty" tip=CHARTS_SEC_DIFFICULTY/>
                         <ChartCard title="Difficulty" description=chart_desc(range, "Mining difficulty per block, adjusts every 2,016 blocks (~2 weeks)", "Daily mining difficulty, adjusts every 2,016 blocks (~2 weeks)") chart_id="chart-difficulty" option=diff_option/>
                         <ChartCard title="Hash Rate" description=chart_desc(range, "Estimated hashes per second the network is computing, derived from difficulty", "Estimated daily hash rate, derived from difficulty") chart_id="chart-hash-rate" option=hash_rate_option/>
                         <ChartCard title="Difficulty Adjustment" description=chart_desc(range, "How much difficulty moved at each retarget, every 2,016 blocks", "How much difficulty moved at each retarget, every 2,016 blocks") chart_id="chart-diff-adjustment" option=diff_adjustment_option/>
                         <ChartCard title="Difficulty Ribbon" description=chart_desc(range, "Seven moving averages of difficulty, from 9 to 128 blocks. Every series here is a smoothed average", "Seven moving averages of difficulty, from 7 to 128 days. Every series here is a smoothed average") chart_id="chart-diff-ribbon" option=diff_ribbon_option/>
 
-                        <SectionHeading id="section-pools" title="Mining Pools"/>
+                        <SectionHeading id="section-pools" title="Mining Pools" tip=CHARTS_SEC_MINING_POOLS/>
                         <ChartCard title="Mining Pool Share" description="Share of blocks in the range by identified pool, with unattributed blocks kept separate" chart_id="chart-miner-dominance" option=miner_chart_option/>
                         <ChartCard title="Mining Diversity Index" description="Herfindahl-Hirschman Index (HHI) measuring mining concentration. Conventionally below 1,000 is competitive and above 1,800 is concentrated" chart_id="chart-diversity" option=diversity_option/>
                         <ChartCard title="Empty Blocks" description="Blocks carrying only the coinbase transaction, mostly from the early chain: 78,800 are from 2009 and 2010" chart_id="chart-empty-blocks" option=empty_blocks_option/>
