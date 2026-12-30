@@ -101,6 +101,14 @@
   },
   {
    "@type": "Question",
+   "name": "What is multisig (multi-signature)?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Multisig requires M-of-N independent private keys (such as 2-of-3 separate signing devices) to authorize a Bitcoin spend, eliminating single points of failure for self-custody and inheritance. Traditional P2SH, P2WSH, and Tapscript multisig reveal their quorum when spent, while Taproot MuSig2 aggregates N-of-N signers into a single standard-looking key-path spend."
+   }
+  },
+  {
+   "@type": "Question",
    "name": "What is a Bitcoin transaction?",
    "acceptedAnswer": {
     "@type": "Answer",
@@ -113,6 +121,14 @@
    "acceptedAnswer": {
     "@type": "Answer",
     "text": "A block is a batch of valid Bitcoin transactions linked by cryptographic hash to the previous block. Block height counts blocks sequentially from Genesis block #0 on January 3, 2009. Every block is capped at 4,000,000 weight units (1,000,000 virtual bytes), where base data counts as 4 WU/byte and SegWit/Taproot witness data counts as 1 WU/byte."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is a CoinJoin transaction?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A CoinJoin is a non-custodial collaborative Bitcoin transaction that combines multiple independent users' inputs and produces equal-sized outputs to fresh addresses. Because every participant verifies their own output before signing, funds cannot be stolen while deterministic input-to-output clustering is broken."
    }
   },
   {
@@ -137,6 +153,14 @@
    "acceptedAnswer": {
     "@type": "Answer",
     "text": "An unconfirmed transaction cannot lose your bitcoin. Senders can speed up confirmation using Replace-by-Fee (RBF) to broadcast a higher-fee replacement, and recipients (or senders via change) can use Child-Pays-for-Parent (CPFP) by spending an unconfirmed output with a high-fee child transaction."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What are transaction packages, TRUC (v3), and Pay-to-Anchor (P2A)?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A transaction package is an unconfirmed parent transaction linked to a child spending its output, evaluated by miners at their combined effective fee rate. Bitcoin Core v28+ combines 1-Parent-1-Child (1P1C) package relay, version 3 TRUC (BIP-431) anti-pinning size limits, and keyless Pay-to-Anchor (P2A) outputs so wallets and Layer 2 protocols can reliably fee-bump 0-fee transactions at broadcast time."
    }
   },
   {

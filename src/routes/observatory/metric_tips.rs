@@ -223,10 +223,161 @@ pub const NEXT_HALVING: MetricTipDef = MetricTipDef {
 };
 
 pub const RECENT_NOTABLE_ACTIVITY: MetricTipDef = MetricTipDef {
-    body: "High-signal transactions detected by The Lookout across the live mempool and recent blocks — whales, dormant coins waking, fee outliers, embedded data, and unusual scripts.",
+    body: "High-signal transactions detected by The Lookout across the live mempool and recent blocks \u{2014} whales, dormant coins waking, fee outliers, embedded data, and unusual scripts.",
     meta: Some("Click any row to inspect full transaction anatomy"),
     href: Some("/observatory/learn/methodology"),
     link_label: Some("Lookout methodology \u{2192}"),
+};
+
+// ---------------------------------------------------------------------------
+// Canonical Heartbeat tooltips (EKG header, vitals, telemetry & pinned tx)
+// ---------------------------------------------------------------------------
+
+pub const HEARTBEAT_PAGE: MetricTipDef = MetricTipDef {
+    body: "Real-time EKG of Bitcoin's confirmed blocks (spikes) and live unconfirmed mempool transactions (bricks), streamed straight from an archival Bitcoin Core node via ZMQ.",
+    meta: Some("Click any spike for block metrics \u{00b7} Click any brick for tx & package lineage"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const HB_LAST_BLOCK_WAIT: MetricTipDef = MetricTipDef {
+    body: "Elapsed time since the most recent confirmed block's timestamp. Bitcoin targets a 10-minute average, but mining is memoryless so individual waits vary widely.",
+    meta: Some("Flatline color shifts smoothly along the 7-stop wait ramp as minutes pass"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Block timing in FAQ \u{2192}"),
+};
+
+pub const HB_MEMPOOL_SUMMARY: MetricTipDef = MetricTipDef {
+    body: "Total unconfirmed transactions currently held in this node's mempool and their combined virtual size (vMB). Roughly 1 vMB fits into each mined block.",
+    meta: Some("Each node runs its own mempool; counts may differ slightly across peers"),
+    href: Some("/faq#what-is-a-bitcoin-mempool"),
+    link_label: Some("How the mempool works \u{2192}"),
+};
+
+pub const HB_ARRIVAL_RATE: MetricTipDef = MetricTipDef {
+    body: "Rolling 60-second pace of new transactions entering this node's mempool (tx/s).",
+    meta: Some("Measured directly from live ZMQ rawtx broadcasts"),
+    href: Some("/faq#what-is-a-bitcoin-mempool"),
+    link_label: Some("How the mempool works \u{2192}"),
+};
+
+pub const HB_MEMPOOL_XRAY: MetricTipDef = MetricTipDef {
+    body: "Filter live mempool bricks by transaction type, script feature, package structure, or notable activity. Combine multiple X-Ray pills (AND) with Projected Blocks and Fee Bands.",
+    meta: Some("Hover any pill for live counts and definitions \u{00b7} Step through matches with \u{2039} / \u{203a}"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Detection methodology \u{2192}"),
+};
+
+pub const HB_HEART_RATE: MetricTipDef = MetricTipDef {
+    body: "Average time between blocks in the current 2,016-block difficulty epoch (target: 10:00). Running well faster than target shows Tachycardia and pushes the next retarget up; running slower shows Bradycardia and pushes it down.",
+    meta: Some("Difficulty adjusts automatically every 2,016 blocks (~2 weeks)"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Difficulty & mining in FAQ \u{2192}"),
+};
+
+pub const HB_BLOOD_PRESSURE: MetricTipDef = MetricTipDef {
+    body: "Fee-market pressure read like blood pressure from Bitcoin Core estimatesmartfee: systolic (left) targets next-block confirmation (~10 min); diastolic (right) targets 6 blocks (~1 hour).",
+    meta: Some("Measured in satoshis per virtual byte (sat/vB)"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const HB_TEMPERATURE: MetricTipDef = MetricTipDef {
+    body: "Current mempool backlog in virtual megabytes (vMB) paired with this node's RAM usage toward its maxmempool ceiling. Roughly 1 vMB clears per mined block.",
+    meta: Some("When RAM fills, nodes evict the lowest-fee txs and raise mempoolminfee"),
+    href: Some("/faq#what-is-a-bitcoin-mempool"),
+    link_label: Some("Mempool & eviction in FAQ \u{2192}"),
+};
+
+pub const HB_IMMUNE_SYSTEM: MetricTipDef = MetricTipDef {
+    body: "Estimated total SHA-256 hashpower securing the network, inferred from current mining difficulty and recent block pace. Higher hashrate raises the physical energy cost of attacking Bitcoin.",
+    meta: Some("1 EH/s = 10\u{00b9}\u{2078} hashes per second"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & hashrate in FAQ \u{2192}"),
+};
+
+pub const HB_RHYTHM_STRIP: MetricTipDef = MetricTipDef {
+    body: "Timeline of the last 144 confirmed blocks (roughly one day at the 10-minute target). Each vertical pulse shows actual wait spacing and color-codes long droughts vs. fast bursts.",
+    meta: Some("Drag the slider or click any bar to inspect a block's height, miner, and fee total"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const HB_NETWORK_PULSE: MetricTipDef = MetricTipDef {
+    body: "Live snapshot of current network conditions combining mempool depth, fee pressure, time since the last block, and recent 20-block mining pace.",
+    meta: Some("Updates automatically from live node RPC and ZMQ telemetry"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const HB_PULSE_DEPTH: MetricTipDef = MetricTipDef {
+    body: "Estimated number of full blocks (~1 vMB each) needed to clear every transaction currently waiting in this node's mempool.",
+    meta: Some("Under 1 blk means the entire mempool fits into the next block"),
+    href: Some("/faq#what-is-a-bitcoin-mempool"),
+    link_label: Some("How the mempool works \u{2192}"),
+};
+
+pub const HB_PULSE_CADENCE: MetricTipDef = MetricTipDef {
+    body: "Rolling average interval across the last 20 consecutive blocks. Shows short-term block arrival speed compared to Bitcoin's 10.0-minute target.",
+    meta: Some("Short 20-block windows swing naturally due to Proof-of-Work variance"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & cadence in FAQ \u{2192}"),
+};
+
+pub const HB_PULSE_NEXT_FEE: MetricTipDef = MetricTipDef {
+    body: "Current fee rate estimate (sat/vB) needed to compete for inclusion in the next mined block.",
+    meta: Some("Higher fee rates take priority within each block's 4,000,000 WU cap"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const HB_WAIT_INTERVAL: MetricTipDef = MetricTipDef {
+    body: "Because mining is a random, memoryless Poisson process averaging 10 minutes per block, both back-to-back 1-minute blocks and 45\u{2013}60+ minute droughts occur naturally. Brick height scales with virtual size (vsize).",
+    meta: Some("White-framed bricks flag notable activity; click any brick to inspect"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Why block times vary \u{2192}"),
+};
+
+pub const HB_TX_QUEUE: MetricTipDef = MetricTipDef {
+    body: "Estimated confirmation slot from this node's live package-aware 4-block template (3.992 MWU/block) and observed mempool queue.",
+    meta: Some("Miner policy or late higher-fee arrivals can still shift final ordering"),
+    href: Some("/faq#what-is-a-bitcoin-mempool"),
+    link_label: Some("How the mempool works \u{2192}"),
+};
+
+pub const HB_TX_FEE_PAID: MetricTipDef = MetricTipDef {
+    body: "Total miner fee paid by this transaction (fee rate \u{00d7} virtual size). In Bitcoin, the fee is the implicit difference between total input value and total output value.",
+    meta: Some("Collected by whichever miner includes the transaction in a block"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const HB_TX_OUTPUT_VALUE: MetricTipDef = MetricTipDef {
+    body: "Sum of all outputs created by this transaction. Most payments include a change output returning leftover funds to the sender, so total output value often exceeds the payment itself.",
+    meta: Some("On-chain observers cannot distinguish payment from change with certainty"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("How transactions work \u{2192}"),
+};
+
+pub const HB_TX_SIZE_WEIGHT: MetricTipDef = MetricTipDef {
+    body: "Virtual size (vB) is consensus weight divided by 4 (rounded up), setting how much block space this transaction uses and its fee rate. SegWit and Taproot witness bytes count as 1 WU instead of 4 WU (a 75% discount).",
+    meta: Some("1 block = 4,000,000 WU = 1,000,000 vB (1 vMB)"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Weight & vB in FAQ \u{2192}"),
+};
+
+pub const HB_TX_INPUTS_OUTPUTS: MetricTipDef = MetricTipDef {
+    body: "Inputs spend existing unspent coins (UTXOs) and outputs create new ones. More inputs and outputs add transaction bytes and increase total fees.",
+    meta: Some("Click the I/O button to expand individual input and output scripts"),
+    href: Some("/faq#utxo-management"),
+    link_label: Some("UTXOs in FAQ \u{2192}"),
+};
+
+pub const HB_TX_PACKAGE: MetricTipDef = MetricTipDef {
+    body: "Miners must confirm all unconfirmed parents before a child can confirm. A higher-fee child can lift a low-fee parent at their combined effective fee rate (CPFP).",
+    meta: Some("Cyan arcs: parents (-1) \u{00b7} Emerald arcs: children (+1) \u{00b7} Click pills below to walk chain"),
+    href: Some("/faq#package-relay-truc-p2a"),
+    link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
 };
 
 /// Concise explanation for each Lookout notable-transaction category shown in
@@ -298,7 +449,7 @@ pub fn notable_kind_tip(slug: &str) -> MetricTipDef {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ALL_STATIC_TIPS: &[(&str, MetricTipDef)] = &[
@@ -321,6 +472,27 @@ mod tests {
         ("NEXT_DIFFICULTY_ADJUSTMENT", NEXT_DIFFICULTY_ADJUSTMENT),
         ("NEXT_HALVING", NEXT_HALVING),
         ("RECENT_NOTABLE_ACTIVITY", RECENT_NOTABLE_ACTIVITY),
+        ("HEARTBEAT_PAGE", HEARTBEAT_PAGE),
+        ("HB_LAST_BLOCK_WAIT", HB_LAST_BLOCK_WAIT),
+        ("HB_MEMPOOL_SUMMARY", HB_MEMPOOL_SUMMARY),
+        ("HB_ARRIVAL_RATE", HB_ARRIVAL_RATE),
+        ("HB_MEMPOOL_XRAY", HB_MEMPOOL_XRAY),
+        ("HB_HEART_RATE", HB_HEART_RATE),
+        ("HB_BLOOD_PRESSURE", HB_BLOOD_PRESSURE),
+        ("HB_TEMPERATURE", HB_TEMPERATURE),
+        ("HB_IMMUNE_SYSTEM", HB_IMMUNE_SYSTEM),
+        ("HB_RHYTHM_STRIP", HB_RHYTHM_STRIP),
+        ("HB_NETWORK_PULSE", HB_NETWORK_PULSE),
+        ("HB_PULSE_DEPTH", HB_PULSE_DEPTH),
+        ("HB_PULSE_CADENCE", HB_PULSE_CADENCE),
+        ("HB_PULSE_NEXT_FEE", HB_PULSE_NEXT_FEE),
+        ("HB_WAIT_INTERVAL", HB_WAIT_INTERVAL),
+        ("HB_TX_QUEUE", HB_TX_QUEUE),
+        ("HB_TX_FEE_PAID", HB_TX_FEE_PAID),
+        ("HB_TX_OUTPUT_VALUE", HB_TX_OUTPUT_VALUE),
+        ("HB_TX_SIZE_WEIGHT", HB_TX_SIZE_WEIGHT),
+        ("HB_TX_INPUTS_OUTPUTS", HB_TX_INPUTS_OUTPUTS),
+        ("HB_TX_PACKAGE", HB_TX_PACKAGE),
     ];
 
     const NOTABLE_SLUGS: &[&str] = &[
@@ -342,7 +514,8 @@ mod tests {
         "/observatory/learn/protocols",
     ];
 
-    fn collect_general_faq_anchors() -> std::collections::HashSet<String> {
+    pub(crate) fn collect_general_faq_anchors(
+    ) -> std::collections::HashSet<String> {
         let mut anchors = std::collections::HashSet::new();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/faqs/general");
@@ -367,12 +540,46 @@ mod tests {
         anchors
     }
 
+    pub(crate) fn assert_valid_deep_link(
+        name: &str,
+        href: &str,
+        faq_anchors: &std::collections::HashSet<String>,
+    ) {
+        assert!(
+            href.starts_with('/') && !href.starts_with("//"),
+            "{name} href must be a safe relative path: {href}"
+        );
+        if let Some(anchor) = href.strip_prefix("/faq") {
+            assert!(
+                faq_anchors.contains(anchor),
+                "{name} links to missing FAQ anchor {href}"
+            );
+        } else {
+            assert!(
+                KNOWN_LEARN_ROUTES.contains(&href),
+                "{name} links to unknown route {href}"
+            );
+        }
+    }
+
     #[test]
     fn every_metric_tip_is_non_empty_and_deep_links_resolve() {
         let faq_anchors = collect_general_faq_anchors();
         assert!(
             faq_anchors.contains("#blocks-and-weight"),
             "expected new #blocks-and-weight FAQ anchor to exist"
+        );
+        assert!(
+            faq_anchors.contains("#what-is-multisig"),
+            "expected new #what-is-multisig FAQ anchor to exist"
+        );
+        assert!(
+            faq_anchors.contains("#what-is-coinjoin"),
+            "expected new #what-is-coinjoin FAQ anchor to exist"
+        );
+        assert!(
+            faq_anchors.contains("#package-relay-truc-p2a"),
+            "expected new #package-relay-truc-p2a FAQ anchor to exist"
         );
 
         let mut all: Vec<(&str, MetricTipDef)> = ALL_STATIC_TIPS.to_vec();
@@ -391,21 +598,7 @@ mod tests {
                 "MetricTipDef {name} must set href and link_label together"
             );
             if let Some(href) = tip.href {
-                assert!(
-                    href.starts_with('/') && !href.starts_with("//"),
-                    "MetricTipDef {name} href must be a safe relative path: {href}"
-                );
-                if let Some(anchor) = href.strip_prefix("/faq") {
-                    assert!(
-                        faq_anchors.contains(anchor),
-                        "MetricTipDef {name} links to missing FAQ anchor {href}"
-                    );
-                } else {
-                    assert!(
-                        KNOWN_LEARN_ROUTES.contains(&href),
-                        "MetricTipDef {name} links to unknown route {href}"
-                    );
-                }
+                assert_valid_deep_link(name, href, &faq_anchors);
             }
         }
     }

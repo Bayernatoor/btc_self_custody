@@ -7,6 +7,9 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 
 use super::js_interop::show_block_detail_js;
+use crate::routes::observatory::metric_tips::{
+    self, DynamicMetricTip, MetricTip,
+};
 use crate::routes::observatory::package_inspector::ObservatoryPackageModal;
 use crate::stats::block_projection::{BlockProjectionTier, NextBlockStatus};
 #[cfg(feature = "hydrate")]
@@ -652,10 +655,12 @@ pub(super) fn render_pinned_tx_drawer(
                                                             <div
                                                                 class="border-l-2 pl-2.5 py-0.5"
                                                                 style=move || format!("border-left-color: {}", q_view.get().2)
-                                                                data-tip="Estimated from my own node's live package-aware 4-block template (3.992 MWU/block) and observed mempool queue.\nMiner policy or late higher-fee arrivals can still shift ordering."
                                                             >
                                                                 <div class="flex items-baseline justify-between gap-2">
-                                                                    <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider shrink-0">"Queue (est.)"</span>
+                                                                    <span class="inline-flex items-center gap-1.5 shrink-0">
+                                                                        <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Queue (est.)"</span>
+                                                                        <MetricTip tip=metric_tips::HB_TX_QUEUE label="Estimated Queue Position"/>
+                                                                    </span>
                                                                     <span
                                                                         class="font-mono text-xs sm:text-sm xl:text-base font-bold tabular-nums text-right"
                                                                         style=move || format!("color: {}", q_view.get().2)
@@ -707,8 +712,16 @@ pub(super) fn render_pinned_tx_drawer(
                                                     }}
 
                                                     <div class="grid grid-cols-2 gap-3 pt-1">
-                                                        <div data-tip=fee_rate_tip>
-                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Fee Rate"</div>
+                                                        <div>
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Fee Rate"</span>
+                                                                <DynamicMetricTip
+                                                                    tip=Signal::derive(move || fee_rate_tip.clone())
+                                                                    label="Fee Rate"
+                                                                    href="/faq#what-are-transaction-fees"
+                                                                    link_label="Transaction fees in FAQ \u{2192}"
+                                                                />
+                                                            </div>
                                                             <div class="flex items-center gap-1.5 font-mono text-white font-semibold tabular-nums mt-0.5">
                                                                 <span
                                                                     class="w-1.5 h-1.5 rounded-full shrink-0"
@@ -726,7 +739,10 @@ pub(super) fn render_pinned_tx_drawer(
                                                             </div>
                                                         </div>
                                                         <div>
-                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Fee Paid"</div>
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Fee Paid"</span>
+                                                                <MetricTip tip=metric_tips::HB_TX_FEE_PAID label="Fee Paid"/>
+                                                            </div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{fee_paid_text}</div>
                                                         </div>
                                                     </div>
@@ -736,11 +752,17 @@ pub(super) fn render_pinned_tx_drawer(
                                                 <div class="hb-pinned-col px-3 py-2 flex flex-col justify-between gap-2 min-w-0">
                                                     <div class="hb-pinned-vitals-grid grid grid-cols-2 gap-x-3 gap-y-1.5">
                                                         <div>
-                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Output Value"</div>
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Output Value"</span>
+                                                                <MetricTip tip=metric_tips::HB_TX_OUTPUT_VALUE label="Output Value"/>
+                                                            </div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">{value_text}</div>
                                                         </div>
                                                         <div>
-                                                            <div class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Size / Weight"</div>
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <span class="text-[11px] text-white/90 font-semibold uppercase tracking-wider">"Size / Weight"</span>
+                                                                <MetricTip tip=metric_tips::HB_TX_SIZE_WEIGHT label="Size and Weight"/>
+                                                            </div>
                                                             <div class="font-mono text-white font-semibold tabular-nums mt-0.5 truncate">
                                                                 <span>{size_text}</span>
                                                                 <span class="text-[11px] text-white/85 font-normal ml-1.5">{weight_text}</span>
@@ -756,12 +778,15 @@ pub(super) fn render_pinned_tx_drawer(
                                                             </div>
                                                         </div>
                                                         <div>
-                                                            <div class="inline-flex items-center gap-1 text-[11px] text-white/90 font-semibold uppercase tracking-wider">
-                                                                <span>"Inputs"</span>
-                                                                <svg class="w-3 h-3 text-white/85 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                                    <path d="M5 12h14m-6-6 6 6-6 6"/>
-                                                                </svg>
-                                                                <span>"Outputs"</span>
+                                                            <div class="inline-flex items-center gap-1.5">
+                                                                <div class="inline-flex items-center gap-1 text-[11px] text-white/90 font-semibold uppercase tracking-wider">
+                                                                    <span>"Inputs"</span>
+                                                                    <svg class="w-3 h-3 text-white/85 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                                        <path d="M5 12h14m-6-6 6 6-6 6"/>
+                                                                    </svg>
+                                                                    <span>"Outputs"</span>
+                                                                </div>
+                                                                <MetricTip tip=metric_tips::HB_TX_INPUTS_OUTPUTS label="Inputs and Outputs"/>
                                                             </div>
                                                             <div class="mt-0.5">
                                                                 {match io_counts {
@@ -867,18 +892,7 @@ pub(super) fn render_pinned_tx_drawer(
                                                                         >
                                                                             {shape_text}
                                                                         </span>
-                                                                        <span
-                                                                            tabindex="0"
-                                                                            role="img"
-                                                                            aria-label="How mempool packages and lineage work"
-                                                                            data-tip="Miners must confirm all unconfirmed parents before a child can confirm. A higher-fee child can lift a low-fee parent at their combined package rate (CPFP).\n\nClick any parent or child pill below to walk the chain.\n\nCyan arcs: parents (-1)\nEmerald arcs: children (+1)"
-                                                                            class="inline-flex items-center justify-center w-[18px] h-[18px] rounded-full bg-white/[0.10] hover:bg-white/20 text-white/95 hover:text-white border-[1.5px] border-white/35 hover:border-white/55 transition-colors"
-                                                                        >
-                                                                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                                                <path d="M12 16v-5"/>
-                                                                                <path d="M12 7.5h.01"/>
-                                                                            </svg>
-                                                                        </span>
+                                                                        <MetricTip tip=metric_tips::HB_TX_PACKAGE label="Mempool Package"/>
                                                                     </div>
                                                                     <button
                                                                         type="button"
@@ -904,6 +918,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                                         <span
                                                                             tabindex="0"
                                                                             data-tip="Fee rate miners see for this transaction after accounting for unconfirmed parents and any higher-fee child boosting it (CPFP)."
+                                                                            data-tip-href="/faq#stuck-transaction-rbf-cpfp"
+                                                                            data-tip-link="RBF & CPFP in FAQ \u{2192}"
                                                                         >
                                                                             "Eff. "<strong class="font-mono text-white tabular-nums">{eff_rate_str}</strong>
                                                                         </span>
@@ -911,6 +927,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             <span
                                                                                 tabindex="0"
                                                                                 data-tip="Child-Pays-For-Parent: a higher-fee descendant is lifting this transaction's effective fee rate."
+                                                                                data-tip-href="/faq#stuck-transaction-rbf-cpfp"
+                                                                                data-tip-link="RBF & CPFP in FAQ \u{2192}"
                                                                                 class="text-safe-text font-semibold"
                                                                             >
                                                                                 "\u{b7} CPFP boost"
@@ -920,6 +938,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                                             <span
                                                                                 tabindex="0"
                                                                                 data-tip="This transaction spends a lower-fee unconfirmed parent, pulling its combined ancestor fee rate down."
+                                                                                data-tip-href="/faq#stuck-transaction-rbf-cpfp"
+                                                                                data-tip-link="RBF & CPFP in FAQ \u{2192}"
                                                                                 class="text-caution-text font-semibold"
                                                                             >
                                                                                 "\u{b7} Paying for parent"
@@ -930,6 +950,8 @@ pub(super) fn render_pinned_tx_drawer(
                                                                                 tabindex="0"
                                                                                 class="font-mono text-[11px] text-caution-text tabular-nums"
                                                                                 data-tip="Bitcoin Core's default mempool relay limit is 25 transactions or 101 kvB per ancestor/descendant package."
+                                                                                data-tip-href="/faq#package-relay-truc-p2a"
+                                                                                data-tip-link="Packages & TRUC in FAQ \u{2192}"
                                                                             >
                                                                                 {format!("\u{b7} {peak_count}/25 limit")}
                                                                             </span>

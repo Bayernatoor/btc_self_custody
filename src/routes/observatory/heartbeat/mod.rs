@@ -28,6 +28,7 @@ mod tests;
 use leptos::prelude::*;
 use leptos_meta::*;
 
+use crate::routes::observatory::metric_tips::{self, MetricTip};
 use js_interop::{
     destroy_heartbeat, get_heartbeat_recent_blocks, get_heartbeat_vitals,
     push_heartbeat_blocks, render_rhythm_strip, show_block_detail_js,
@@ -1377,9 +1378,12 @@ pub fn HeartbeatPage() -> impl IntoView {
             // Compact single-line header so the full EKG canvas + bottom controls
             // fit cleanly inside 13-14" laptop viewports without scrolling.
             <header class="hb-page-header flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <h1 class="text-xl sm:text-2xl font-title font-semibold tracking-wide text-white leading-tight">
-                    "Block Heartbeat"
-                </h1>
+                <div class="inline-flex items-center gap-2">
+                    <h1 class="text-xl sm:text-2xl font-title font-semibold tracking-wide text-white leading-tight">
+                        "Block Heartbeat"
+                    </h1>
+                    <MetricTip tip=metric_tips::HEARTBEAT_PAGE label="Block Heartbeat"/>
+                </div>
                 <p class="text-xs sm:text-sm text-white/70 leading-relaxed text-balance">
                     "A live EKG of Bitcoin \u{b7} spikes are blocks, bricks are transactions"
                 </p>
@@ -1414,11 +1418,23 @@ pub fn HeartbeatPage() -> impl IntoView {
                                 </span>
                                 <span class="text-[11px] sm:text-xs font-medium text-white/65">{status_label}</span>
                             </div>
-                            <span class="text-xs sm:text-sm text-safe-text font-mono font-semibold tabular-nums">{block_height}</span>
+                            <span
+                                class="text-xs sm:text-sm text-safe-text font-mono font-semibold tabular-nums"
+                                data-tip=metric_tips::BLOCK_HEIGHT.tip_text()
+                                data-tip-href=metric_tips::BLOCK_HEIGHT.href.unwrap_or("")
+                                data-tip-link=metric_tips::BLOCK_HEIGHT.link_label.unwrap_or("")
+                            >
+                                {block_height}
+                            </span>
                         </div>
                         // Mobile/tablet timer + fullscreen sits right of status on row 1
                         <div class="flex lg:hidden items-center gap-2 text-[11px] sm:text-xs text-safe-text">
-                            <span class="truncate">
+                            <span
+                                class="truncate"
+                                data-tip=metric_tips::HB_LAST_BLOCK_WAIT.tip_text()
+                                data-tip-href=metric_tips::HB_LAST_BLOCK_WAIT.href.unwrap_or("")
+                                data-tip-link=metric_tips::HB_LAST_BLOCK_WAIT.link_label.unwrap_or("")
+                            >
                                 <span class="hidden sm:inline text-white/55">"Last block: "</span>
                                 <span class="font-mono tabular-nums">{time_since}</span>
                             </span>
@@ -1575,7 +1591,12 @@ pub fn HeartbeatPage() -> impl IntoView {
 
                     // Desktop-only timer + fullscreen (right on lg+)
                     <div class="hidden lg:flex items-center gap-2.5 text-xs lg:text-sm text-safe-text shrink-0">
-                        <span class="truncate">
+                        <span
+                            class="truncate"
+                            data-tip=metric_tips::HB_LAST_BLOCK_WAIT.tip_text()
+                            data-tip-href=metric_tips::HB_LAST_BLOCK_WAIT.href.unwrap_or("")
+                            data-tip-link=metric_tips::HB_LAST_BLOCK_WAIT.link_label.unwrap_or("")
+                        >
                             <span class="text-white/75">"Last block: "</span>
                             <span class="font-mono tabular-nums">{time_since}</span>
                         </span>
@@ -1931,11 +1952,20 @@ pub fn HeartbeatPage() -> impl IntoView {
                     // Mempool total + prominent live 60s tx/s badge (left on lg+, wraps cleanly on narrow phones)
                     <div class="order-2 lg:order-1 flex flex-wrap items-center justify-between lg:justify-start gap-x-2 gap-y-1 text-[11px] sm:text-xs lg:text-sm text-safe-text min-w-0">
                         <span class="whitespace-nowrap inline-flex items-center gap-1.5 sm:gap-2">
-                            <span class="font-mono tabular-nums">{mempool_display}</span>
+                            <span
+                                class="font-mono tabular-nums"
+                                data-tip=metric_tips::HB_MEMPOOL_SUMMARY.tip_text()
+                                data-tip-href=metric_tips::HB_MEMPOOL_SUMMARY.href.unwrap_or("")
+                                data-tip-link=metric_tips::HB_MEMPOOL_SUMMARY.link_label.unwrap_or("")
+                            >
+                                {mempool_display}
+                            </span>
                             {move || format_arrival_rate(arrival_rate.get()).map(|rate_str| view! {
                                 <span
                                     class="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-md bg-info-tint/10 border border-info-tint/30 text-[11px] sm:text-xs lg:text-sm font-mono font-bold tabular-nums text-info-text shadow-sm"
-                                    data-tip="Rolling 60-second live mempool admission rate observed by my node."
+                                    data-tip=metric_tips::HB_ARRIVAL_RATE.tip_text()
+                                    data-tip-href=metric_tips::HB_ARRIVAL_RATE.href.unwrap_or("")
+                                    data-tip-link=metric_tips::HB_ARRIVAL_RATE.link_label.unwrap_or("")
                                 >
                                     <span class="w-1.5 h-1.5 rounded-full bg-info animate-pulse shrink-0"></span>
                                     <span>{rate_str}</span>
@@ -1945,6 +1975,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                         <span
                             class="lg:hidden whitespace-nowrap"
                             data-tip=move || fee_footer.get().1
+                            data-tip-href="/faq#what-are-transaction-fees"
+                            data-tip-link="Transaction fees in FAQ \u{2192}"
                         >
                             <span class="text-white/75">"Next: "</span>
                             <span class="font-mono tabular-nums">{move || fee_footer.get().0}</span>
@@ -2142,6 +2174,8 @@ pub fn HeartbeatPage() -> impl IntoView {
                     <span
                         class="hidden lg:inline order-3 whitespace-nowrap text-xs lg:text-sm text-safe-text"
                         data-tip=move || fee_footer.get().1
+                        data-tip-href="/faq#what-are-transaction-fees"
+                        data-tip-link="Transaction fees in FAQ \u{2192}"
                     >
                         <span class="text-white/75">"Next block: "</span>
                         <span class="font-mono tabular-nums">{move || fee_footer.get().0}</span>
@@ -2159,7 +2193,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     status=hr_label
                     color=hr_color
                     subtitle=Signal::derive(move || hr_subtitle.get())
-                    tip="Average time between blocks this difficulty period (target: 10:00).\nBelow 10:00 (Tachycardia): faster than target.\nAbove 10:00 (Bradycardia): slower than target.\nDifficulty adjusts every 2,016 blocks."
+                    tip=metric_tips::HB_HEART_RATE
                 />
 
                 // Blood Pressure
@@ -2169,7 +2203,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     unit=" sat/vB"
                     status=bp_label
                     color=bp_color
-                    tip="Fee pressure from Bitcoin Core estimatesmartfee.\nSystolic (left): next-block target (~10 min).\nDiastolic (right): 6-block target (~1 hour)."
+                    tip=metric_tips::HB_BLOOD_PRESSURE
                 />
 
                 // Temperature (mempool + node RAM meter)
@@ -2181,7 +2215,7 @@ pub fn HeartbeatPage() -> impl IntoView {
                     color=temp_color
                     subtitle=Signal::derive(move || temp_subtitle.get())
                     meter=Signal::derive(move || format_mempool_ram(cached_live.get().as_ref()))
-                    tip="Mempool backlog in virtual megabytes plus my node's RAM usage vs. its maxmempool ceiling.\nWhen RAM fills, nodes evict the lowest-fee transactions and raise their minimum relay fee."
+                    tip=metric_tips::HB_TEMPERATURE
                 />
 
                 // Immune System
@@ -2191,14 +2225,17 @@ pub fn HeartbeatPage() -> impl IntoView {
                     unit=""
                     status=immune_label
                     color=immune_color
-                    tip="Estimated network hashrate in exahashes per second (EH/s).\nHigher hashrate increases the physical energy and hardware cost required to attack the chain."
+                    tip=metric_tips::HB_IMMUNE_SYSTEM
                 />
             </div>
 
             // ── Phase 3: Last 144 Blocks Rhythm Strip ─────────────────
             <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden">
                 <div class="flex flex-col sm:flex-row sm:items-baseline sm:justify-between px-3 sm:px-4 py-2 gap-0.5 sm:gap-0 border-b border-white/5">
-                    <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"Last 144 Blocks"</span>
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"Last 144 Blocks"</span>
+                        <MetricTip tip=metric_tips::HB_RHYTHM_STRIP label="Last 144 Blocks"/>
+                    </span>
                     <span id="rhythm-strip-elapsed" class="text-[11px] sm:text-xs text-white/70 font-mono tabular-nums">"Rhythm strip \u{00b7} loading window..."</span>
                 </div>
                 <canvas
@@ -2237,8 +2274,11 @@ pub fn HeartbeatPage() -> impl IntoView {
                                     format!("background-color: {c}; box-shadow: 0 0 8px {c}88;")
                                 }
                             ></span>
-                            <span class="text-xs text-white/80 font-semibold uppercase tracking-wider shrink-0">
-                                "Network Pulse"
+                            <span class="inline-flex items-center gap-1.5 shrink-0">
+                                <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">
+                                    "Network Pulse"
+                                </span>
+                                <MetricTip tip=metric_tips::HB_NETWORK_PULSE label="Network Pulse"/>
                             </span>
                             <span
                                 class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs sm:text-[13px] font-semibold border leading-tight"
@@ -2254,28 +2294,37 @@ pub fn HeartbeatPage() -> impl IntoView {
                             {move || network_pulse.get().summary}
                         </p>
                     </div>
-                    <div class="grid grid-cols-3 gap-2 lg:shrink-0 lg:w-[390px]">
-                        <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0">
-                            <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 truncate">
-                                "Depth"
+                    <div class="grid grid-cols-3 gap-2 lg:shrink-0 lg:w-auto">
+                        <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0 lg:min-w-[8.75rem]">
+                            <span class="inline-flex items-center justify-center sm:justify-start gap-1 min-w-0">
+                                <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 max-sm:truncate sm:whitespace-nowrap">
+                                    "Depth"
+                                </span>
+                                <MetricTip tip=metric_tips::HB_PULSE_DEPTH label="Mempool Depth"/>
                             </span>
-                            <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums truncate">
+                            <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums max-sm:truncate sm:whitespace-nowrap">
                                 {move || network_pulse.get().depth_pill}
                             </span>
                         </div>
-                        <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0">
-                            <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 truncate">
-                                "20-Blk Avg"
+                        <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0 lg:min-w-[8.75rem]">
+                            <span class="inline-flex items-center justify-center sm:justify-start gap-1 min-w-0">
+                                <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 max-sm:truncate sm:whitespace-nowrap">
+                                    "20-Blk Avg"
+                                </span>
+                                <MetricTip tip=metric_tips::HB_PULSE_CADENCE label="20-Block Average Cadence"/>
                             </span>
-                            <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums truncate">
+                            <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums max-sm:truncate sm:whitespace-nowrap">
                                 {move || network_pulse.get().cadence_pill}
                             </span>
                         </div>
-                        <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0">
-                            <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 truncate">
-                                "Next Block"
+                        <div class="rounded-lg bg-[#071320]/70 border border-white/10 px-2.5 sm:px-3 py-2 flex flex-col gap-0.5 text-center sm:text-left min-w-0 lg:min-w-[8.75rem]">
+                            <span class="inline-flex items-center justify-center sm:justify-start gap-1 min-w-0">
+                                <span class="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-white/70 max-sm:truncate sm:whitespace-nowrap">
+                                    "Next Block"
+                                </span>
+                                <MetricTip tip=metric_tips::HB_PULSE_NEXT_FEE label="Next Block Fee"/>
                             </span>
-                            <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums truncate">
+                            <span class="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums max-sm:truncate sm:whitespace-nowrap">
                                 {move || network_pulse.get().fee_pill}
                             </span>
                         </div>
@@ -2286,7 +2335,10 @@ pub fn HeartbeatPage() -> impl IntoView {
             // EKG Wait Interval Legend (continuous 7-stop progressive wait ramp)
             <div class="bg-[#0d2137]/60 border border-white/10 rounded-xl p-4 sm:p-5 space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"EKG Wait Interval"</span>
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="text-xs text-white/80 font-semibold uppercase tracking-wider">"EKG Wait Interval"</span>
+                        <MetricTip tip=metric_tips::HB_WAIT_INTERVAL label="EKG Wait Interval"/>
+                    </span>
                     <span class="text-[11px] sm:text-xs text-white/70">"Brick height reflects vsize \u{00b7} white-framed bricks highlight notables"</span>
                 </div>
                 <div class="space-y-1.5">

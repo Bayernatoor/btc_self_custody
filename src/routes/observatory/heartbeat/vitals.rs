@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 
+use crate::routes::observatory::metric_tips::{MetricTip, MetricTipDef};
 use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::types::HofCategory;
 
@@ -32,15 +33,14 @@ pub(super) fn VitalTile(
     color: ReadSignal<String>,
     #[prop(optional, into)] subtitle: Option<Signal<String>>,
     #[prop(optional, into)] meter: Option<Signal<Option<TileMeter>>>,
-    #[prop(optional)] tip: Option<&'static str>,
+    tip: MetricTipDef,
 ) -> impl IntoView {
     view! {
-        <div
-            class="bg-[#0d2137] border border-white/10 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-1 min-w-0"
-            data-tip=tip.unwrap_or("")
-            tabindex=if tip.is_some() { "0" } else { "-1" }
-        >
-            <span class="text-[11px] xl:text-xs text-white/75 font-semibold uppercase tracking-wider">{label}</span>
+        <div class="bg-[#0d2137] border border-white/10 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-1 min-w-0">
+            <div class="inline-flex items-center gap-1.5 min-w-0">
+                <span class="text-[11px] xl:text-xs text-white/75 font-semibold uppercase tracking-wider truncate">{label}</span>
+                <MetricTip tip=tip label=label/>
+            </div>
             <div class="flex flex-wrap items-baseline gap-x-1 gap-y-0">
                 <span
                     class="text-lg sm:text-xl xl:text-3xl font-mono font-bold tabular-nums"
@@ -67,7 +67,6 @@ pub(super) fn VitalTile(
             {meter.map(|m| view! {
                 {move || m.get().map(|tm| {
                     let clamped = tm.pct.clamp(0.0, 100.0);
-                    let cap_title = tm.caption.clone();
                     view! {
                         <div class="mt-1 space-y-1">
                             <div class="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
@@ -76,7 +75,7 @@ pub(super) fn VitalTile(
                                     style=format!("width:{clamped:.1}%;background:{}", tm.color)
                                 ></div>
                             </div>
-                            <span class="block text-[11px] xl:text-xs text-white/80 font-mono tabular-nums truncate" title=cap_title>
+                            <span class="block text-[11px] xl:text-xs text-white/80 font-mono tabular-nums truncate">
                                 {tm.caption}
                             </span>
                         </div>

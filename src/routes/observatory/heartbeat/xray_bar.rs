@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 
+use crate::routes::observatory::metric_tips::{self, MetricTip};
 use crate::stats::block_projection::{
     BlockProjectionTier, NextBlockHudSummary, UpcomingBlockHudSummary,
     BLOCK_SPOTLIGHT_ALL_MASK,
@@ -190,6 +191,8 @@ fn render_next_block_chip_view(
                                     .unwrap_or_default()
                             })
                         }
+                        data-tip-href="/faq#what-are-transaction-fees"
+                        data-tip-link="Transaction fees in FAQ \u{2192}"
                         class=move || {
                             let on = (spotlight_block_mask.get() & bit) != 0;
                             if on {
@@ -274,6 +277,8 @@ fn render_next_block_chip_view(
                         )
                     })
                 }
+                data-tip-href="/faq#what-are-transaction-fees"
+                data-tip-link="Transaction fees in FAQ \u{2192}"
                 class=move || {
                     let on = (spotlight_block_mask.get() & 0b0001) != 0;
                     if on {
@@ -473,6 +478,8 @@ fn render_fee_band_chips_view(props: SpotlightHudProps) -> impl IntoView {
                             (spotlight_band_mask.get() & bit) != 0,
                         )
                     }
+                    data-tip-href="/faq#what-are-transaction-fees"
+                    data-tip-link="Fee rates in FAQ \u{2192}"
                     class=move || {
                         let cur = spotlight_band_mask.get();
                         if (cur & bit) != 0 {
@@ -684,8 +691,11 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
 
                                 // Desktop-only tray title
                                 <div class="hidden md:flex items-center gap-2 min-w-0">
-                                    <span class="text-xs uppercase tracking-wider font-semibold text-info-text shrink-0">
-                                        "Mempool X-Ray"
+                                    <span class="inline-flex items-center gap-1.5 shrink-0">
+                                        <span class="text-xs uppercase tracking-wider font-semibold text-info-text">
+                                            "Mempool X-Ray"
+                                        </span>
+                                        <MetricTip tip=metric_tips::HB_MEMPOOL_XRAY label="Mempool X-Ray"/>
                                     </span>
                                     <span class="text-xs text-white/85 truncate">
                                         "Tap 1+ features (AND) \u{00b7} combines with Projected Blocks & Fee Bands"
@@ -788,6 +798,8 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                             let is_on = (spotlight_xray.get() & bit) != 0;
                                             format_xray_chip_tooltip(idx, xr, is_on)
                                         }
+                                        data-tip-href=meta.href.unwrap_or("")
+                                        data-tip-link=meta.link_label.unwrap_or("")
                                         class=move || {
                                             let cur = spotlight_xray.get();
                                             if (cur & bit) != 0 {
@@ -858,26 +870,34 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                     "All",
                                     "#7aa8c8",
                                     "All unconfirmed parent/child packages (ancestorcount > 1 or descendantcount > 1).",
+                                    "/faq#package-relay-truc-p2a",
+                                    "Packages in FAQ \u{2192}",
                                 ),
                                 (
                                     XRAY_PKG_BIT_1P1C,
                                     "1P1C (0-fee)",
                                     "#6897b8",
-                                    "BIP-331 0-fee 1-parent-1-child rescues: a 0-sat parent sponsored by a paying child (both v3/TRUC and v2).",
+                                    "1-Parent-1-Child package relay: a 0-sat parent relayed and rescued together with its paying child (both v3/TRUC and v2).",
+                                    "/faq#package-relay-truc-p2a",
+                                    "1P1C & TRUC in FAQ \u{2192}",
                                 ),
                                 (
                                     XRAY_PKG_BIT_CPFP,
                                     "CPFP Boost",
                                     "#6eaa8b",
-                                    "Non-zero-fee CPFP fee-bump rescues where a child lifts the effective package fee rate by at least 1.5x and +1 sat/vB.",
+                                    "Child-Pays-for-Parent fee-bump rescues where a higher-fee child lifts a stuck parent's effective package fee rate by at least 1.5x and +1 sat/vB.",
+                                    "/faq#stuck-transaction-rbf-cpfp",
+                                    "RBF & CPFP in FAQ \u{2192}",
                                 ),
                                 (
                                     XRAY_PKG_BIT_CHAIN,
                                     "Chains (3+)",
                                     "#94a3b8",
-                                    "Multi-hop unconfirmed chains or clusters of 3+ transactions (such as Runes minting or batched payout chains).",
+                                    "Multi-hop unconfirmed chains or clusters of 3+ linked transactions (such as Runes minting or batched payout chains).",
+                                    "/faq#package-relay-truc-p2a",
+                                    "Packages in FAQ \u{2192}",
                                 ),
-                            ].into_iter().map(|(sub_bit, lbl, accent, tip)| {
+                            ].into_iter().map(|(sub_bit, lbl, accent, tip, href, link_label)| {
                                 view! {
                                     <button
                                         type="button"
@@ -889,6 +909,8 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                             }
                                         }
                                         data-tip=tip
+                                        data-tip-href=href
+                                        data-tip-link=link_label
                                         class=move || {
                                             if (spotlight_xray.get() & XRAY_PKG_SUB_BITS) == sub_bit {
                                                 "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.15] border border-white/60 whitespace-nowrap shrink-0 cursor-pointer transition-all shadow-[0_0_0_1px_rgba(255,255,255,0.12)] font-semibold text-white"
@@ -990,6 +1012,8 @@ pub(super) fn render_spotlight_hud(props: SpotlightHudProps) -> impl IntoView {
                                             }
                                         }
                                         data-tip=meta.description
+                                        data-tip-href=meta.href.unwrap_or("")
+                                        data-tip-link=meta.link_label.unwrap_or("")
                                         class=move || {
                                             let is_on = (spotlight_xray.get() & sub_bit) != 0;
                                             let count = xray_summary.get().notable_counts[sub_idx];
@@ -1093,6 +1117,8 @@ struct XRayPillMeta {
     color: &'static str,
     denom: XRayDenominator,
     description: &'static str,
+    href: Option<&'static str>,
+    link_label: Option<&'static str>,
 }
 
 /// Fixed Mempool X-Ray pill definitions ordered identically to
@@ -1102,79 +1128,105 @@ const XRAY_PILL_META: [XRayPillMeta; XRAY_PILL_COUNT] = [
         label: "RBF",
         color: "#f7931a",
         denom: XRayDenominator::MetaKnown,
-        description: "BIP-125 Replace-By-Fee signaling (100% mempool coverage from Core).",
+        description: "BIP-125 Replace-By-Fee signaling: lets the sender broadcast a higher-fee replacement if confirmation stalls (100% mempool coverage from Core).",
+        href: Some("/faq#stuck-transaction-rbf-cpfp"),
+        link_label: Some("RBF & CPFP in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "SegWit",
         color: "#3b96c8",
         denom: XRayDenominator::MetaKnown,
-        description: "Segregated Witness transactions with witness data (wtxid != txid; 100% mempool coverage).",
+        description: "Segregated Witness transactions that separate signature data for a 75% weight discount (wtxid != txid; 100% mempool coverage).",
+        href: Some("/faq#blocks-and-weight"),
+        link_label: Some("SegWit & weight in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "Legacy",
         color: "#94a3b8",
         denom: XRayDenominator::MetaKnown,
-        description: "Non-SegWit transactions without witness data (wtxid == txid; excludes fee-pending placeholders).",
+        description: "Pre-SegWit transactions without witness data (wtxid == txid; excludes fee-pending placeholders).",
+        href: Some("/faq#bitcoin-address-formats"),
+        link_label: Some("Address formats in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "Taproot",
         color: "#9b6de0",
         denom: XRayDenominator::ScriptParsed,
-        description: "Contains a Taproot P2TR output (OP_1 <32-byte key>), detected from live raw transactions.",
+        description: "Contains a Taproot P2TR output (bc1p..., OP_1 <32-byte key>), enabling Schnorr signatures and compact script paths.",
+        href: Some("/faq#bitcoin-address-formats"),
+        link_label: Some("Taproot & addresses in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "P2A",
         color: "#2daea8",
         denom: XRayDenominator::ScriptParsed,
-        description: "Pay-to-Anchor output (OP_1 0x4e73), Core 28 ephemeral anchor for fee-bumping.",
+        description: "Pay-to-Anchor output (OP_1 0x4e73): a tiny keyless anchor in Bitcoin Core 28+ letting anyone attach a CPFP fee bump at broadcast time.",
+        href: Some("/faq#package-relay-truc-p2a"),
+        link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "v3 / TRUC",
         color: "#788fd4",
         denom: XRayDenominator::ScriptParsed,
-        description: "Version 3 topologically restricted transactions (BIP-431).",
+        description: "Version 3 Topologically Restricted Until Confirmation transactions (BIP-431): caps unconfirmed package size to prevent mempool pinning in Lightning and L2 protocols.",
+        href: Some("/faq#package-relay-truc-p2a"),
+        link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "OP_RETURN",
         color: "#e8643a",
         denom: XRayDenominator::ScriptParsed,
-        description: "Contains an OP_RETURN (0x6a) provably unspendable data output.",
+        description: "Contains a provably unspendable OP_RETURN (0x6a) data output that nodes prune from the UTXO set.",
+        href: Some("/observatory/learn/protocols"),
+        link_label: Some("Protocol Guide \u{2192}"),
     },
     XRayPillMeta {
         label: "Runes",
         color: "#d96363",
         denom: XRayDenominator::ScriptParsed,
-        description: "Contains a Runes runestone (OP_RETURN OP_13 / 0x6a5d).",
+        description: "Contains a Runes protocol runestone message (OP_RETURN OP_13 / 0x6a5d).",
+        href: Some("/observatory/learn/protocols"),
+        link_label: Some("Protocol Guide \u{2192}"),
     },
     XRayPillMeta {
         label: "Inscriptions",
         color: "#d16b9c",
         denom: XRayDenominator::ScriptParsed,
-        description: "Contains an Ordinals inscription envelope inside witness data.",
+        description: "Contains an Ordinals inscription envelope carrying data inside Taproot witness scripts.",
+        href: Some("/observatory/learn/protocols"),
+        link_label: Some("Protocol Guide \u{2192}"),
     },
     XRayPillMeta {
         label: "Multisig",
         color: "#e5b83b",
         denom: XRayDenominator::ScriptParsed,
-        description: "Revealed multisig (P2WSH/P2SH spends, Tapscript CHECKSIGADD, or bare outputs).\n\nExcludes unspent P2SH/P2WSH outputs and Taproot MuSig2 keypath spends.",
+        description: "Revealed M-of-N multisig (P2WSH/P2SH spends, Tapscript CHECKSIGADD, or bare outputs).\n\nExcludes unspent P2SH/P2WSH outputs and private Taproot MuSig2 keypath spends.",
+        href: Some("/faq#what-is-multisig"),
+        link_label: Some("Multisig in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "Notables",
         color: "#edc474",
         denom: XRayDenominator::Total,
         description: "Whales, PQ scripts, Tapscript VM verifiers, novel script templates, dormant coins, fee outliers, consolidations, fan-outs, OP_RETURN messages, and large inscriptions.\n\nTap to reveal individual notable type toggles.",
+        href: Some("/observatory/learn/methodology"),
+        link_label: Some("Lookout methodology \u{2192}"),
     },
     XRayPillMeta {
         label: "Packages",
         color: "#5ba0cf",
         denom: XRayDenominator::MetaKnown,
         description: "Unconfirmed transactions in a multi-tx parent/child package or CPFP chain (100% mempool coverage from Core).\n\nZero-fee 1P1C package-relayed rescues show a steel ring; click any brick to inspect its full lineage tree.",
+        href: Some("/faq#package-relay-truc-p2a"),
+        link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
     },
     XRayPillMeta {
         label: "CoinJoin",
         color: "#34b37a",
         denom: XRayDenominator::ScriptParsed,
-        description: "Equal-output CoinJoin transactions (5+ inputs, balanced I/O ratio, no OP_RETURN or inscriptions, zero address reuse, and 5+ equal spendable outputs of at least 10,000 sats).",
+        description: "Collaborative equal-output CoinJoin transactions (5+ inputs, balanced I/O ratio, no OP_RETURN or inscriptions, zero address reuse, and 5+ equal spendable outputs of at least 10,000 sats).",
+        href: Some("/faq#what-is-coinjoin"),
+        link_label: Some("What is CoinJoin in FAQ \u{2192}"),
     },
 ];
 
@@ -1183,6 +1235,8 @@ struct XRayNotableSubMeta {
     label: &'static str,
     color: &'static str,
     description: &'static str,
+    href: Option<&'static str>,
+    link_label: Option<&'static str>,
 }
 
 /// Contextual `Notable type` sub-filters ordered identically to
@@ -1193,60 +1247,80 @@ const XRAY_NOTABLE_SUB_META: [XRayNotableSubMeta; XRAY_NOTABLE_SUB_COUNT] = [
         label: "PQ Script",
         color: "#3b96c8",
         description: "Script-level post-quantum constructions (Grind-PQ P2WSH, PQB, and hash-based signatures).",
+        href: Some("/observatory/learn/post-quantum"),
+        link_label: Some("Post-Quantum Guide \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_TAPSCRIPT_VM,
         label: "Tapscript VM",
         color: "#9b6de0",
         description: "Tapscript hash-ladder, BitVM2, and Winternitz ZK verifier spends.",
+        href: Some("/observatory/learn/methodology"),
+        link_label: Some("Lookout methodology \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_NOVEL_SCRIPT,
         label: "New Script",
         color: "#2daea8",
         description: "Rare or first-ever structural script templates with fewer than 5 prior sightings on chain.",
+        href: Some("/observatory/learn/methodology"),
+        link_label: Some("Lookout methodology \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_WHALE,
         label: "Whale",
         color: "#f7931a",
         description: "High-value transactions exceeding the whale USD output threshold.",
+        href: None,
+        link_label: None,
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_DORMANT,
         label: "Dormant",
         color: "#e5b83b",
         description: "Ancient coins unmoved for 10+ years waking up in the mempool.",
+        href: Some("/faq#utxo-management"),
+        link_label: Some("UTXOs in FAQ \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_FEE_OUTLIER,
         label: "Fee Outlier",
         color: "#d96363",
         description: "Unusually high fee rate or absolute fee paid.",
+        href: Some("/faq#what-are-transaction-fees"),
+        link_label: Some("Transaction fees in FAQ \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_CONSOLIDATION,
         label: "Consolidation",
         color: "#788fd4",
-        description: "Many inputs (>50) swept into few outputs.",
+        description: "Many inputs (>50) swept into few outputs to lower future spend costs.",
+        href: Some("/faq#utxo-management"),
+        link_label: Some("UTXO consolidation in FAQ \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_FAN_OUT,
         label: "Fan-out",
         color: "#5ba0cf",
-        description: "Few inputs batched out to many outputs (>50).",
+        description: "Few inputs batched out to many outputs (>50), typical of exchange or payroll payouts.",
+        href: Some("/faq#utxo-management"),
+        link_label: Some("UTXOs in FAQ \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_OP_RETURN_MSG,
         label: "OP_RETURN Msg",
         color: "#e8643a",
         description: "OP_RETURN payload containing readable ASCII text.",
+        href: Some("/observatory/learn/protocols"),
+        link_label: Some("Protocol Guide \u{2192}"),
     },
     XRayNotableSubMeta {
         bit: XRAY_NOTABLE_BIT_LARGE_INSCRIPTION,
         label: "Large Inscription",
         color: "#d16b9c",
         description: "Ordinals inscription with over 100 KB of witness data.",
+        href: Some("/observatory/learn/protocols"),
+        link_label: Some("Protocol Guide \u{2192}"),
     },
 ];
 
@@ -1806,5 +1880,40 @@ fn format_band_chip_tooltip(
         format!("{label} sat/vB: {count} {tx_word} ({vmb:.2} vMB) \u{00b7} {action}")
     } else {
         format!("{label}: {count} {tx_word} \u{00b7} {action}")
+    }
+}
+
+#[cfg(test)]
+mod deep_link_tests {
+    use super::*;
+    use crate::routes::observatory::metric_tips::tests::{
+        assert_valid_deep_link, collect_general_faq_anchors,
+    };
+
+    #[test]
+    fn every_xray_pill_and_notable_deep_link_resolves() {
+        let faq_anchors = collect_general_faq_anchors();
+        for meta in XRAY_PILL_META {
+            assert_eq!(
+                meta.href.is_some(),
+                meta.link_label.is_some(),
+                "XRAY_PILL_META {} must set href and link_label together",
+                meta.label
+            );
+            if let Some(href) = meta.href {
+                assert_valid_deep_link(meta.label, href, &faq_anchors);
+            }
+        }
+        for meta in XRAY_NOTABLE_SUB_META {
+            assert_eq!(
+                meta.href.is_some(),
+                meta.link_label.is_some(),
+                "XRAY_NOTABLE_SUB_META {} must set href and link_label together",
+                meta.label
+            );
+            if let Some(href) = meta.href {
+                assert_valid_deep_link(meta.label, href, &faq_anchors);
+            }
+        }
     }
 }
