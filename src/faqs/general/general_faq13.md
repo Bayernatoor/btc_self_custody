@@ -3,7 +3,7 @@
 
 Simply put, a Bitcoin transaction represents the transfer of value between one or more participants on the Bitcoin network.
 
-A Bitcoin transaction consists of one or more **inputs** (existing coins being spent) and one or more **outputs** (new coins being created). Every spendable output is called an ***Unspent Transaction Output***, or **UTXO** for short. The collection of all UTXOs is called the UTXO set, which can be independently verified by anyone running a Bitcoin node. This UTXO set represents every spendable bitcoin (or more precisely, satoshi) in circulation.
+A Bitcoin transaction consists of one or more **inputs** (existing coins being spent) and one or more **outputs** (new coins being created). Every spendable output remains an ***Unspent Transaction Output*** (**UTXO**) until a later transaction consumes it (provably unspendable `OP_RETURN` data outputs never enter this set). The collection of all UTXOs is called the UTXO set, which can be independently verified by anyone running a Bitcoin node and accounts for every spendable satoshi in circulation.
 
 UTXOs are indivisible: to spend part of a UTXO, you consume the entire UTXO as an input and create new outputs for the recipient and your leftover change. You can also combine multiple UTXOs into a single output, or split one UTXO into many recipients in one transaction.
 

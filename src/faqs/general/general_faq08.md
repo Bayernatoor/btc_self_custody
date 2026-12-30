@@ -1,7 +1,7 @@
 ### [What is a seed phrase (12/24 words) and how should I back it up?](#seed-phrase-backup)
 <!-- category: Self-Custody -->
 
-A **seed phrase** (also called a recovery phrase or BIP-39 mnemonic) is a list of **12 or 24 ordinary English words** that encodes your wallet's master secret key. From those words, any compatible Bitcoin wallet can deterministically regenerate every private key and address in your wallet.
+A **seed phrase** (also called a recovery phrase or BIP-39 mnemonic) is a list of **12 or 24 ordinary English words** that encodes your wallet's root entropy (128 or 256 bits plus a checksum). Combined with an optional passphrase, it derives your master seed, from which any compatible Bitcoin wallet can deterministically regenerate every private key and address in your wallet.
 
 Because anyone who sees those words can take your bitcoin immediately, treat your seed phrase like raw cash or gold:
 

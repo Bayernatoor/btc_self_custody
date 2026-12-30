@@ -817,10 +817,10 @@ pub fn notable_kind_tip(slug: &str) -> MetricTipDef {
             link_label: Some("UTXOs in FAQ \u{2192}"),
         },
         "non_standard" => MetricTipDef {
-            body: "Valid under Bitcoin consensus rules, but falls outside Bitcoin Core's default IsStandard() mempool relay policy (often mined directly by a pool).",
+            body: "Valid under Bitcoin consensus rules, but falls outside Bitcoin Core's default standardness (relay) policy (often mined directly by a pool).",
             meta: Some("Click row to inspect the exact policy rule triggered"),
-            href: Some("/observatory/learn/methodology"),
-            link_label: Some("Lookout methodology \u{2192}"),
+            href: Some("/faq#consensus-vs-policy"),
+            link_label: Some("Consensus vs. policy in FAQ \u{2192}"),
         },
         "whale" => MetricTipDef {
             body: "High-value transaction moving a large amount of bitcoin (net of obvious self-change outputs where identifiable).",
@@ -859,6 +859,429 @@ pub fn notable_kind_tip(slug: &str) -> MetricTipDef {
             link_label: Some("UTXO consolidation in FAQ \u{2192}"),
         },
         _ => RECENT_NOTABLE_ACTIVITY,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Lookout tooltips (/observatory/lookout)
+// ---------------------------------------------------------------------------
+
+pub const LOOKOUT_PAGE: MetricTipDef = MetricTipDef {
+    body: "Live and historical archive of notable Bitcoin transactions since 2009: whale moves, 10y+ dormant coins waking, post-quantum scripts, BitVM / Tapscript verifiers, non-standard policy transactions, fee outliers, and embedded data.",
+    meta: Some("Flagged tentatively in mempool via ZMQ and canonically reconciled on block confirmation"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Lookout methodology \u{2192}"),
+};
+
+pub const LOOKOUT_STATUS_CONFIRMED: MetricTipDef = MetricTipDef {
+    body: "Transactions already confirmed inside a mined block and canonically classified from confirmed block data.",
+    meta: Some("Confirmed records include full prevout script and block-height context"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & confirmation in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_STATUS_MEMPOOL: MetricTipDef = MetricTipDef {
+    body: "Unconfirmed transactions waiting in this node's mempool, tentatively classified before they are mined into a block.",
+    meta: Some("Mempool transactions can still be fee-bumped (RBF) or evicted if demand spikes"),
+    href: Some("/faq#what-is-a-bitcoin-mempool"),
+    link_label: Some("Mempool in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_DETECTED: MetricTipDef = MetricTipDef {
+    body: "Total notable transactions flagged across all 10 Lookout categories within the selected time window.",
+    meta: Some("Transactions matching multiple categories are counted once and carry all matching tags"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Lookout methodology \u{2192}"),
+};
+
+pub const LOOKOUT_COMBINED_VALUE: MetricTipDef = MetricTipDef {
+    body: "Sum of effective USD transfer values across detected notable transactions in this window, excluding obvious self-change and multi-hop peel-chain churn.",
+    meta: Some("Priced at each block's UTC daily BTC/USD close historically or live spot in mempool"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("Transactions & change in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_LARGEST: MetricTipDef = MetricTipDef {
+    body: "Single notable transaction with the highest change-adjusted effective USD transfer value in the selected time window.",
+    meta: Some("Click card to open full Transaction Anatomy"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("Transactions & change in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_TOP_CATEGORY: MetricTipDef = MetricTipDef {
+    body: "Lookout category with the highest number of matching transactions in the selected time window.",
+    meta: Some("Click card to filter the feed by this category"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Lookout methodology \u{2192}"),
+};
+
+pub const LOOKOUT_LEADERBOARD: MetricTipDef = MetricTipDef {
+    body: "Ranks the top 10 transactions in the active category and window by that category's primary metric — effective USD value, coin age, payload size, input/output count, or fee paid.",
+    meta: Some("Click any row to inspect inputs, outputs, scripts, and fee details"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Lookout methodology \u{2192}"),
+};
+
+pub const LOOKOUT_COL_VALUE: MetricTipDef = MetricTipDef {
+    body: "Effective USD transfer value after subtracting exact same-address self-change and multi-hop rotating-address peel-chain change.",
+    meta: Some("Hover Amount / Detail when adjusted to compare effective vs. raw total BTC"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("Transactions & change in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_COL_IO: MetricTipDef = MetricTipDef {
+    body: "Number of inputs spent (existing UTXOs consumed) and outputs created (recipient payments, change, or OP_RETURN data).",
+    meta: Some("Many inputs to few outputs indicates consolidation; few to many indicates batched payout"),
+    href: Some("/faq#utxo-management"),
+    link_label: Some("UTXOs in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_COL_FEE: MetricTipDef = MetricTipDef {
+    body: "Miner fee rate in satoshis per virtual byte (sat/vB). For Fee Outliers, shows total BTC paid, share of input value burned as fee, and fee rate.",
+    meta: Some("Miners prioritize higher sat/vB rates within each block's 4,000,000 WU limit"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const LOOKOUT_UNIQUE_TEMPLATES: MetricTipDef = MetricTipDef {
+    body: "Groups PQ Script and BitVM / Tapscript transactions by their normalized opcode structure so repeated boilerplate spends collapse into one entry.",
+    meta: Some("Tracks first sighting, recurrence count, and structural novelty across chain history"),
+    href: Some("/observatory/learn/post-quantum"),
+    link_label: Some("Post-Quantum Guide \u{2192}"),
+};
+
+pub const LOOKOUT_TEMPLATE_HASH: MetricTipDef = MetricTipDef {
+    body: "Short prefix of a deterministic 128-bit domain-separated SHA-256 hash over the script's canonicalized opcodes and spending context (P2WSH, Tapscript, P2SH, or Bare).",
+    meta: Some("NEW = 1 sighting \u{00b7} RARE = 2\u{2013}5 sightings across indexed history"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Lookout methodology \u{2192}"),
+};
+
+pub const LOOKOUT_OPCODE_SKELETON: MetricTipDef = MetricTipDef {
+    body: "Run-length-folded sequence of opcodes with multi-byte data pushes (keys, hashes, timelocks) normalized by byte length while keeping 1-byte parameter values literal.",
+    meta: Some("Unexecuted Ordinals envelopes collapse so varying payloads share one template"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Lookout methodology \u{2192}"),
+};
+
+/// Detailed two-tier tooltip + deep link for each Lookout category filter pill.
+pub fn lookout_filter_tip(slug: &str) -> MetricTipDef {
+    match slug {
+        "all" => MetricTipDef {
+            body: "Show every notable transaction across all 10 Lookout categories in the selected time window.",
+            meta: Some("Multi-category transactions show their rarest badge first with clickable secondary tags"),
+            href: Some("/observatory/learn/methodology"),
+            link_label: Some("Lookout methodology \u{2192}"),
+        },
+        "whale" => MetricTipDef {
+            body: "Large value transfers adjusted for same-address self-change and multi-hop rotating-address peel chains so hot-wallet churn does not inflate volume.",
+            meta: Some("Threshold: >= $10M USD or >= 1,000 BTC effective transfer"),
+            href: Some("/faq#what-is-a-bitcoin-transaction"),
+            link_label: Some("Transactions & change in FAQ \u{2192}"),
+        },
+        "dormant_coin" => MetricTipDef {
+            body: "Coins spent after sitting untouched on-chain for at least 10 years (~525,600 blocks).",
+            meta: Some("Includes Satoshi-era/P2PK coinbases (any value), 10y+ P2PK spends >= 1 BTC, and any 10y+ spend >= 1 BTC"),
+            href: Some("/faq#utxo-management"),
+            link_label: Some("UTXOs in FAQ \u{2192}"),
+        },
+        "quantum_safe" => MetricTipDef {
+            body: "Non-Taproot post-quantum custody script spends (Grind-PQ P2WSH / PQSB, PQB v1, and P2WSH/legacy hash-based signature locks) without an exposed secp256k1 Taproot key-path.",
+            meta: Some("Switch to Unique Templates to browse distinct opcode constructions"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+        "tapscript_vm" => MetricTipDef {
+            body: "Taproot script-path hash-ladder spends such as BitVM2 / Winternitz state commitments and ZK verifier leaves.",
+            meta: Some("Separated from PQ Scripts because the parent P2TR output exposes a secp256k1 key-path"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+        "non_standard" => MetricTipDef {
+            body: "Confirmed transactions that obey Bitcoin consensus rules yet fall outside Bitcoin Core's default standardness (relay) policy \u{2014} typically mined directly by a pool.",
+            meta: Some("Covers Taproot annex, unknown versions, OP_SUCCESS, bare multisig >3, >400k WU, out-of-band 0-fee, and more"),
+            href: Some("/faq#consensus-vs-policy"),
+            link_label: Some("Consensus vs. policy in FAQ \u{2192}"),
+        },
+        "large_inscription" => MetricTipDef {
+            body: "Transactions embedding a large Ordinals inscription payload inside a single Taproot witness envelope (OP_FALSE OP_IF \"ord\" ... OP_ENDIF).",
+            meta: Some("Threshold: single envelope >= 100 KB (post-Taproot, height >= 709,632)"),
+            href: Some("/observatory/learn/protocols"),
+            link_label: Some("Protocol Guide \u{2192}"),
+        },
+        "consolidation" => MetricTipDef {
+            body: "UTXO sweep merging many smaller unspent outputs into a few outputs \u{2014} typically run during low-fee windows to cut future spend costs.",
+            meta: Some("Threshold: >= 100 inputs into <= 5 outputs (>= 25x ratio, >= $10k or 1 BTC or 500+ inputs)"),
+            href: Some("/faq#utxo-management"),
+            link_label: Some("UTXO consolidation in FAQ \u{2192}"),
+        },
+        "fan_out" => MetricTipDef {
+            body: "Batched payout transaction splitting a handful of inputs across 150 or more spendable outputs, common for exchange withdrawals and mining pool payouts.",
+            meta: Some("Threshold: <= 15 inputs to >= 150 non-dust outputs (>= 10,000 sats each, >= 20x ratio)"),
+            href: Some("/faq#utxo-management"),
+            link_label: Some("UTXOs in FAQ \u{2192}"),
+        },
+        "fee_outlier" => MetricTipDef {
+            body: "Transactions paying an extreme fee rate relative to the rolling 144-block fee regime, a fat-finger fee (>= 25% of input value), or a >= 1 BTC overpayment blunder.",
+            meta: Some(">= $500 (or 10 BTC pre-market); >= max(500 sat/vB, 20x base), >= 25% fat-finger (>= max(50, 5x)), or >= 1 BTC (>= 5x)"),
+            href: Some("/faq#what-are-transaction-fees"),
+            link_label: Some("Transaction fees in FAQ \u{2192}"),
+        },
+        "op_return_msg" => MetricTipDef {
+            body: "Transactions storing readable UTF-8 human text inside a provably unspendable OP_RETURN output, with automated metaprotocol payloads filtered out.",
+            meta: Some("OP_RETURN outputs are never added to the UTXO set"),
+            href: Some("/observatory/learn/protocols"),
+            link_label: Some("Protocol Guide \u{2192}"),
+        },
+        _ => LOOKOUT_PAGE,
+    }
+}
+
+/// Explanation + FAQ deep link for each confirmed non-standard policy chip.
+pub fn nonstandard_reason_tip(code: &str) -> MetricTipDef {
+    let body = match code {
+        "taproot_annex" => "Taproot Annex (BIP-341): witness carries a final item starting with 0x50. Consensus-valid, but rejected by default Bitcoin Core mempool relay policy (reserved for future soft forks).",
+        "unknown_tapleaf" => "Unknown Tapleaf Version: spends a Tapscript leaf with a version byte other than 0xc0. Consensus-valid (reserved for future upgrades), but rejected by default Bitcoin Core relay policy.",
+        "op_success" => "OP_SUCCESSx (BIP-342): Tapscript contains an upgrade-hook opcode that makes the leaf succeed unconditionally. Consensus-valid, but rejected by default Bitcoin Core relay policy.",
+        "unknown_witness_v" => "Unknown Witness Version: spends an undefined SegWit witness program (v2\u{2013}v16 or non-standard v1 length). Consensus-valid, but spending it is rejected by default Bitcoin Core relay policy.",
+        "nonstandard_script" => "Non-Standard Script: creates an output scriptPubKey outside Bitcoin Core standard templates (P2PK, P2PKH, P2SH, P2WPKH, P2WSH, P2TR, P2A, future witness versions, OP_RETURN, bare multisig \u{2264}3 keys).",
+        "bare_multisig_gt3" => "Bare Multisig >3 Keys: output uses an unwrapped multisig script with more than 3 public keys, exceeding Bitcoin Core default relay policy.",
+        "oversized_weight" => "Oversized Weight: exceeds Bitcoin Core standard transaction weight cap (400,000 WU / 100 kvB for all transactions, plus a 10,000 vB cap for v3 TRUC transactions).",
+        "p2wsh_policy" => "P2WSH Policy Limit: witness script or stack exceeds Bitcoin Core P2WSH standardness caps (script > 3,600 B, stack item > 80 B, or > 100 stack items).",
+        "invalid_version" => "Unusual nVersion: transaction version sits outside Bitcoin Core's standard range (v1, v2, or v3 TRUC).",
+        "undersized_tx" => "Undersized Transaction (<65 B stripped): non-witness serialized size is under 65 bytes, rejected by default relay policy to prevent Merkle-tree leaf/node ambiguity (CVE-2017-12842).",
+        "scriptsig_policy" => "ScriptSig Policy: legacy input scriptSig exceeds 1,650 bytes or contains non-push opcodes, violating Bitcoin Core push-only relay policy.",
+        "zero_fee_solo" => "0-Fee Out-of-Band: confirmed paying 0 sats with no in-block CPFP child sponsor (typically mined directly by a pool or via an out-of-band accelerator).",
+        _ => "Violates Bitcoin Core default standardness (relay) policy while remaining consensus-valid.",
+    };
+    MetricTipDef {
+        body,
+        meta: Some("Consensus-valid on-chain, but not relayed by default Bitcoin Core nodes"),
+        href: Some("/faq#consensus-vs-policy"),
+        link_label: Some("Consensus vs. policy in FAQ \u{2192}"),
+    }
+}
+
+/// Explanation + guide link for each script-level PQ / Tapscript-VM family chip.
+pub fn pq_family_tip(slug: &str) -> MetricTipDef {
+    match slug {
+        "grind_pq_p2wsh" => MetricTipDef {
+            body: "Grind-PQ P2WSH: non-Taproot P2WSH short-signature grinding lock using a table of 20B/32B hash commitments, OP_CODESEPARATOR, OP_SIZE, and repeated OP_CHECKSIG checks.",
+            meta: Some("No exposed secp256k1 Taproot key-path"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+        "pqb_v1" => MetricTipDef {
+            body: "PQB v1 (Post-Quantum Bitcoin v1): large bare or witness hash-table lock indexing dozens of 20B/32B hash commitments via OP_ROLL / OP_PICK and hash equality checks.",
+            meta: Some("Non-Taproot hash-based custody construction"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+        "hash_sig_pq" => MetricTipDef {
+            body: "Hash-Sig PQ: non-Taproot hash-based signature scheme in Bitcoin Script (such as QSB, Winternitz OTS, or Lamport) combining dense hash opcodes with preimage size or ladder checks.",
+            meta: Some("Relies on hash preimages rather than elliptic-curve signatures"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+        "tapscript_hash_ladder" => MetricTipDef {
+            body: "Tapscript Hash-Ladder: P2TR script-path leaf running Winternitz, BitVM2, or ZK verifier state commitments inside Tapscript.",
+            meta: Some("Uses hash commitments for state passing; parent P2TR output still carries a secp256k1 key-path"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+        _ => MetricTipDef {
+            body: "Experimental script-level post-quantum or hash-based signature construction detected on mainnet.",
+            meta: Some("Click row to inspect full script anatomy"),
+            href: Some("/observatory/learn/post-quantum"),
+            link_label: Some("Post-Quantum Guide \u{2192}"),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Horizon tooltips (/observatory/horizon)
+// ---------------------------------------------------------------------------
+
+pub const HORIZON_PAGE: MetricTipDef = MetricTipDef {
+    body: "On-chain signaling telemetry from our archival Bitcoin Core node, historical soft-fork activation curves, and reference briefs on active consensus proposals.",
+    meta: Some("Miners signal readiness in block headers; full nodes enforce consensus rules"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & signaling in FAQ \u{2192}"),
+};
+
+pub const HORIZON_PQ_SPOTLIGHT: MetricTipDef = MetricTipDef {
+    body: "Bitcoin protocol researchers are comparing opt-in hash-committed outputs (BIP-360 P2MR) and hash-based SHRINCS signatures, alongside a larger classical P-521 Schnorr bridge, well ahead of any cryptographically relevant quantum computer.",
+    meta: Some("All entries here are pre-BIP or Draft specs \u{2014} none are active on mainnet"),
+    href: Some("/observatory/learn/post-quantum"),
+    link_label: Some("Interactive PQ & SHRINCS Guide \u{2192}"),
+};
+
+pub const HORIZON_LIVE_TELEMETRY: MetricTipDef = MetricTipDef {
+    body: "Scan of block headers and coinbase transactions mined in the current 2,016-block difficulty retarget window as of page load, read straight from our local Bitcoin Core node.",
+    meta: Some("Reload the page to pull newly confirmed blocks"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & signaling in FAQ \u{2192}"),
+};
+
+pub const HORIZON_BIP9_BIT_HREF: &str = "/faq#how-do-bitcoin-soft-forks-work";
+pub const HORIZON_BIP9_BIT_LINK: &str = "BIP-9 version bits in FAQ \u{2192}";
+
+pub const HORIZON_BIP9_SCANNER: MetricTipDef = MetricTipDef {
+    body: "Scans block header nVersion bits 0 through 12 (when top three bits are 001 / 0x20000000) across the current 2,016-block window to detect any active BIP-9 soft-fork signaling.",
+    meta: Some("Bits 13\u{2013}28 are excluded because ASIC miners roll them continuously under BIP-320 (Overt ASICBoost)"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("BIP-9 version bits in FAQ \u{2192}"),
+};
+
+pub const HORIZON_ACTIVE_BITS_BADGE: MetricTipDef = MetricTipDef {
+    body: "Count of BIP-9 signaling bits (0\u{2013}12) set in at least 1% of blocks mined so far in this 2,016-block window.",
+    meta: Some("The 1% floor filters out isolated stray bits from real coordinated pool signaling"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Miner signaling in FAQ \u{2192}"),
+};
+
+pub const HORIZON_BIP54_TRACKER: MetricTipDef = MetricTipDef {
+    body: "BIP-54 (Consensus Cleanup) proposes four targeted consensus fixes, including requiring every block's coinbase transaction to set nLockTime = height - 1 and a non-final nSequence to permanently eliminate duplicate coinbase TXIDs.",
+    meta: Some("Tracks pool software readiness today \u{2014} no mainnet activation bit is assigned yet"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & BIPs in FAQ \u{2192}"),
+};
+
+pub const HORIZON_BIP54_COMPAT: MetricTipDef = MetricTipDef {
+    body: "Percentage of blocks in this 2,016-block period whose coinbase sets nLockTime = height - 1 with nSequence != 0xFFFFFFFF.",
+    meta: Some("Measures mining-pool coinbase compatibility rather than a formal BIP-9 activation vote"),
+    href: Some("/faq#what-are-timelocks"),
+    link_label: Some("nLockTime & timelocks in FAQ \u{2192}"),
+};
+
+pub const HORIZON_RETARGET_PERIOD: MetricTipDef = MetricTipDef {
+    body: "How many blocks have been mined out of this 2,016-block difficulty retarget window (~2 weeks at Bitcoin's 10-minute target).",
+    meta: Some("BIP-9 and Speedy Trial signaling windows align with 2,016-block difficulty periods"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Signaling windows in FAQ \u{2192}"),
+};
+
+pub const HORIZON_THRESHOLD: MetricTipDef = MetricTipDef {
+    body: "Historical BIP-9 soft forks commonly required 95% of blocks (1,916 of 2,016) in a retarget period to lock in. Shown here as a readiness benchmark since BIP-54 has no formal activation schedule yet.",
+    meta: Some("Taproot's Speedy Trial used a 90% threshold (1,815 of 2,016 blocks)"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Activation thresholds in FAQ \u{2192}"),
+};
+
+pub const HORIZON_POOL_COMPAT: MetricTipDef = MetricTipDef {
+    body: "Per-pool breakdown of BIP-54-compatible blocks vs. total blocks mined in this 2,016-block window. Pool attribution comes from coinbase tags and payout addresses.",
+    meta: Some("Green >= 90% \u{00b7} Orange 50\u{2013}89% \u{00b7} Red < 50% \u{00b7} Slate 0%"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining pools in FAQ \u{2192}"),
+};
+
+pub const HORIZON_BLOCK_GRID: MetricTipDef = MetricTipDef {
+    body: "Every block in this 2,016-block window laid out in chronological order. Green (\u{2713}) blocks carry a BIP-54-compatible coinbase locktime and sequence; muted (\u{2717}) blocks do not.",
+    meta: Some("Select any square to open Block Detail (hover on desktop for height & miner)"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const HORIZON_PERIOD_HISTORY: MetricTipDef = MetricTipDef {
+    body: "Period-by-period trend of BIP-54 coinbase compatibility across 2,016-block retarget windows ending at or after block #940,000 (from period #466 / block #939,456), plotted against the 95% reference line.",
+    meta: Some("Shows how quickly mining pool software adopts the BIP-54 coinbase pattern over time"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & signaling in FAQ \u{2192}"),
+};
+
+pub const HORIZON_ACTIVATION_HISTORY: MetricTipDef = MetricTipDef {
+    body: "Node-verified signaling curves reconstructed from archival block headers and coinbase strings across past Bitcoin soft forks alongside notable proposals that were cancelled or failed.",
+    meta: Some("Grouped by 2,016-block retarget periods for apples-to-apples comparison"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & history in FAQ \u{2192}"),
+};
+
+pub const HORIZON_LOCKIN_PACE: MetricTipDef = MetricTipDef {
+    body: "Number of 2,016-block retarget periods elapsed from signaling start until the activation threshold was met, or \"Never locked in\" if the proposal failed or was called off.",
+    meta: Some("1 retarget period \u{2248} 2 weeks at 10 minutes per block"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & signaling in FAQ \u{2192}"),
+};
+
+pub const HORIZON_ACTIVATION_HEIGHT: MetricTipDef = MetricTipDef {
+    body: "First block height where full nodes began enforcing the new soft-fork rules (click to inspect the activation block), or the date a failed/cancelled proposal ended.",
+    meta: Some("BIP-9 and Speedy Trial add a grace period after lock-in; early IsSuperMajority forks activated at threshold"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Soft forks & activation in FAQ \u{2192}"),
+};
+
+pub const HORIZON_SIGNALED_BLOCKS: MetricTipDef = MetricTipDef {
+    body: "Total blocks across the plotted historical window that carried this proposal's signaling version number, BIP-9 version bit, or coinbase string.",
+    meta: Some("Computed directly from stored block headers and coinbase transactions"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("Miner signaling in FAQ \u{2192}"),
+};
+
+pub const HORIZON_PROPOSALS_SECTION: MetricTipDef = MetricTipDef {
+    body: "Reference briefs covering active Bitcoin consensus proposals. Editorial BIP statuses reflect specification review only \u{2014} separate from live on-chain signaling.",
+    meta: Some("Under BIP-3, \"Complete\" means the written spec is finished, not that it activated on mainnet"),
+    href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+    link_label: Some("BIPs & soft forks in FAQ \u{2192}"),
+};
+
+/// Context-specific tooltip explaining each historical soft fork's activation mechanism.
+pub fn horizon_mechanism_tip(curve_id: &str) -> MetricTipDef {
+    let (body, meta) = match curve_id {
+        "bip34" | "bip66" | "bip65" => (
+            "IsSuperMajority (ISM) counted a rolling 1,000-block window: at 750/1,000 blocks new rules became enforced for new-version blocks, and at 950/1,000 older block versions were rejected.",
+            "Only one ISM upgrade could run at a time; later replaced by BIP-9 version bits",
+        ),
+        "csv" | "segwit" => (
+            "BIP-9 Version Bits let miners signal readiness for multiple independent soft forks in parallel by setting a dedicated bit in block header nVersion across 2,016-block windows (95% = 1,916 blocks to lock in).",
+            "Upgrades either locked in before timeout or expired cleanly without splitting the chain",
+        ),
+        "segwit2x" => (
+            "Tracked here via the \"NYA\" coinbase string (miners also ran BIP-91 bit-4 signaling at 80%). Called off in Nov 2017 after full-node operators rejected the proposed 2 MB base-block hard fork.",
+            "Full nodes reject blocks that break existing consensus rules, regardless of miner signaling",
+        ),
+        "taproot" => (
+            "Speedy Trial (modified BIP-9 with a minimum activation height, per BIP-341's deployment section) used bit 2 with a 90% threshold (1,815 of 2,016 blocks) over a 3-month window, locking in on period 3 for activation at block #709,632.",
+            "Designed to resolve quickly if uncontroversial, leaving time for alternatives if stalled",
+        ),
+        "bip110" => (
+            "Used modified BIP-9 bit-4 signaling with a 55% threshold and mandatory bit-4 signaling from block #961,632. Support peaked near 2.5%, so enforcing nodes split onto a minority chain.",
+            "Bit 4 signaling peaked near 2.5% against the 55% threshold",
+        ),
+        _ => (
+            "Activation mechanism used to coordinate node enforcement and miner readiness for this proposal.",
+            "Compare how different mechanisms affected lock-in speed and consensus outcomes",
+        ),
+    };
+    MetricTipDef {
+        body,
+        meta: Some(meta),
+        href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+        link_label: Some("Activation mechanisms in FAQ \u{2192}"),
+    }
+}
+
+/// Explanation for BIP-3 / pre-BIP editorial status badges on Horizon proposal cards.
+pub fn horizon_bip_status_tip(status: &str) -> MetricTipDef {
+    let body = if status.starts_with("Complete") {
+        "Under BIP-3, Complete means the written technical specification is finished and stable \u{2014} it does NOT mean the proposal has been activated or is signaling on Bitcoin mainnet."
+    } else if status.contains("Informational") {
+        "Informational Draft BIP: outlines a roadmap or guidelines for community discussion rather than deployable consensus activation code."
+    } else if status.starts_with("Draft") {
+        "Draft BIP: formal specification under active open review and revision. No mainnet activation bit or deployment schedule exists."
+    } else if status.contains("Impls") {
+        "Pre-BIP with draft specifications and prototype code: discussed on Delving Bitcoin with draft BIPs and experimental branches, but not yet assigned an official BIP number or mainnet activation path."
+    } else if status.starts_with("Pre-BIP") {
+        "Pre-BIP design proposal: actively debated on Delving Bitcoin and the mailing list, prior to receiving a formal BIP number or activation schedule."
+    } else {
+        "Editorial specification status from the Bitcoin BIPs repository or Delving Bitcoin \u{2014} separate from live on-chain signaling."
+    };
+    MetricTipDef {
+        body,
+        meta: Some(
+            "Reflects specification status only \u{2014} separate from on-chain signaling",
+        ),
+        href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+        link_label: Some("BIPs & soft forks in FAQ \u{2192}"),
     }
 }
 
@@ -948,6 +1371,64 @@ pub(crate) mod tests {
         ("PKG_INSPECTOR_TITLE", PKG_INSPECTOR_TITLE),
         ("PKG_ANCESTORS", PKG_ANCESTORS),
         ("PKG_DESCENDANTS", PKG_DESCENDANTS),
+        ("LOOKOUT_PAGE", LOOKOUT_PAGE),
+        ("LOOKOUT_STATUS_CONFIRMED", LOOKOUT_STATUS_CONFIRMED),
+        ("LOOKOUT_STATUS_MEMPOOL", LOOKOUT_STATUS_MEMPOOL),
+        ("LOOKOUT_DETECTED", LOOKOUT_DETECTED),
+        ("LOOKOUT_COMBINED_VALUE", LOOKOUT_COMBINED_VALUE),
+        ("LOOKOUT_LARGEST", LOOKOUT_LARGEST),
+        ("LOOKOUT_TOP_CATEGORY", LOOKOUT_TOP_CATEGORY),
+        ("LOOKOUT_LEADERBOARD", LOOKOUT_LEADERBOARD),
+        ("LOOKOUT_COL_VALUE", LOOKOUT_COL_VALUE),
+        ("LOOKOUT_COL_IO", LOOKOUT_COL_IO),
+        ("LOOKOUT_COL_FEE", LOOKOUT_COL_FEE),
+        ("LOOKOUT_UNIQUE_TEMPLATES", LOOKOUT_UNIQUE_TEMPLATES),
+        ("LOOKOUT_TEMPLATE_HASH", LOOKOUT_TEMPLATE_HASH),
+        ("LOOKOUT_OPCODE_SKELETON", LOOKOUT_OPCODE_SKELETON),
+        ("HORIZON_PAGE", HORIZON_PAGE),
+        ("HORIZON_PQ_SPOTLIGHT", HORIZON_PQ_SPOTLIGHT),
+        ("HORIZON_LIVE_TELEMETRY", HORIZON_LIVE_TELEMETRY),
+        ("HORIZON_BIP9_SCANNER", HORIZON_BIP9_SCANNER),
+        ("HORIZON_ACTIVE_BITS_BADGE", HORIZON_ACTIVE_BITS_BADGE),
+        ("HORIZON_BIP54_TRACKER", HORIZON_BIP54_TRACKER),
+        ("HORIZON_BIP54_COMPAT", HORIZON_BIP54_COMPAT),
+        ("HORIZON_RETARGET_PERIOD", HORIZON_RETARGET_PERIOD),
+        ("HORIZON_THRESHOLD", HORIZON_THRESHOLD),
+        ("HORIZON_POOL_COMPAT", HORIZON_POOL_COMPAT),
+        ("HORIZON_BLOCK_GRID", HORIZON_BLOCK_GRID),
+        ("HORIZON_PERIOD_HISTORY", HORIZON_PERIOD_HISTORY),
+        ("HORIZON_ACTIVATION_HISTORY", HORIZON_ACTIVATION_HISTORY),
+        ("HORIZON_LOCKIN_PACE", HORIZON_LOCKIN_PACE),
+        ("HORIZON_ACTIVATION_HEIGHT", HORIZON_ACTIVATION_HEIGHT),
+        ("HORIZON_SIGNALED_BLOCKS", HORIZON_SIGNALED_BLOCKS),
+        ("HORIZON_PROPOSALS_SECTION", HORIZON_PROPOSALS_SECTION),
+    ];
+
+    const NONSTANDARD_CODES: &[&str] = &[
+        "taproot_annex",
+        "unknown_tapleaf",
+        "op_success",
+        "unknown_witness_v",
+        "nonstandard_script",
+        "bare_multisig_gt3",
+        "oversized_weight",
+        "p2wsh_policy",
+        "invalid_version",
+        "undersized_tx",
+        "scriptsig_policy",
+        "zero_fee_solo",
+    ];
+
+    const PQ_FAMILIES: &[&str] = &[
+        "grind_pq_p2wsh",
+        "pqb_v1",
+        "hash_sig_pq",
+        "tapscript_hash_ladder",
+    ];
+
+    const HORIZON_CURVE_IDS: &[&str] = &[
+        "bip34", "bip66", "bip65", "csv", "segwit", "segwit2x", "taproot",
+        "bip110",
     ];
 
     const LOGBOOK_RECORD_LABELS: &[&str] = &[
@@ -1062,14 +1543,81 @@ pub(crate) mod tests {
             faq_anchors.contains("#what-are-timelocks"),
             "expected new #what-are-timelocks FAQ anchor to exist"
         );
+        assert!(
+            faq_anchors.contains("#consensus-vs-policy"),
+            "expected new #consensus-vs-policy FAQ anchor to exist"
+        );
+        assert!(
+            faq_anchors.contains("#how-do-bitcoin-soft-forks-work"),
+            "expected new #how-do-bitcoin-soft-forks-work FAQ anchor to exist"
+        );
 
         let mut all: Vec<(&str, MetricTipDef)> = ALL_STATIC_TIPS.to_vec();
+        all.push(("lookout_filter:all", lookout_filter_tip("all")));
+        let fallback_notable = notable_kind_tip("__unknown__");
+        let fallback_filter = lookout_filter_tip("__unknown__");
         for &slug in NOTABLE_SLUGS {
-            all.push((slug, notable_kind_tip(slug)));
+            let kt = notable_kind_tip(slug);
+            assert_ne!(
+                kt, fallback_notable,
+                "notable_kind_tip({slug}) hit fallback"
+            );
+            let ft = lookout_filter_tip(slug);
+            assert_ne!(
+                ft, fallback_filter,
+                "lookout_filter_tip({slug}) hit fallback"
+            );
+            all.push((slug, kt));
+            all.push((slug, ft));
         }
+        let fallback_ns = nonstandard_reason_tip("__unknown__");
+        for &code in NONSTANDARD_CODES {
+            let tip = nonstandard_reason_tip(code);
+            assert_ne!(
+                tip, fallback_ns,
+                "nonstandard_reason_tip({code}) hit fallback"
+            );
+            all.push((code, tip));
+        }
+        let fallback_pq = pq_family_tip("__unknown__");
+        for &fam in PQ_FAMILIES {
+            let tip = pq_family_tip(fam);
+            assert_ne!(tip, fallback_pq, "pq_family_tip({fam}) hit fallback");
+            all.push((fam, tip));
+        }
+        let fallback_mech = horizon_mechanism_tip("__unknown__");
+        for &cid in HORIZON_CURVE_IDS {
+            let tip = horizon_mechanism_tip(cid);
+            assert_ne!(
+                tip, fallback_mech,
+                "horizon_mechanism_tip({cid}) hit fallback"
+            );
+            all.push((cid, tip));
+        }
+        let fallback_status = horizon_bip_status_tip("__unknown__");
+        for p in crate::stats::horizon_data::PROPOSALS {
+            let tip = horizon_bip_status_tip(p.status);
+            assert_ne!(
+                tip, fallback_status,
+                "horizon_bip_status_tip({}) hit fallback for {}",
+                p.status, p.slug
+            );
+            all.push((p.slug, tip));
+        }
+        let fallback_record = logbook_record_tip("__unknown__");
         for &label in LOGBOOK_RECORD_LABELS {
-            all.push((label, logbook_record_tip(label)));
+            let tip = logbook_record_tip(label);
+            assert_ne!(
+                tip, fallback_record,
+                "logbook_record_tip({label}) hit fallback"
+            );
+            all.push((label, tip));
         }
+        assert_valid_deep_link(
+            "HORIZON_BIP9_BIT_HREF",
+            HORIZON_BIP9_BIT_HREF,
+            &faq_anchors,
+        );
 
         for (name, tip) in all {
             assert!(

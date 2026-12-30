@@ -56,7 +56,7 @@
    "name": "What are Bitcoin private and public keys?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "A private key is a secret value (usually backed up as 12 or 24 words) that signs transactions to prove ownership and must never be shared. A public key is derived one-way from the private key to generate receiving addresses and verify signatures."
+    "text": "A private key is a secret 256-bit number (derived deterministically from a 12- or 24-word recovery phrase in modern wallets) that signs transactions to authorize spending and must never be shared. A public key is derived one-way from the private key on secp256k1 to generate receiving addresses and verify signatures."
    }
   },
   {
@@ -64,7 +64,7 @@
    "name": "What is a seed phrase (12/24 words) and how should I back it up?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "A seed phrase (BIP-39 mnemonic) is 12 or 24 English words that encode your wallet's master secret key. Back it up strictly offline on paper or stamped stainless steel, never store photos or digital copies in the cloud, and optionally pair it with a separately backed-up BIP-39 passphrase."
+    "text": "A seed phrase (BIP-39 mnemonic) is 12 or 24 English words that encode your wallet's root entropy (128 or 256 bits plus a checksum) to derive your master seed. Back it up strictly offline on paper or stamped stainless steel, never store photos or digital copies in the cloud, and optionally pair it with a separately backed-up BIP-39 passphrase."
    }
   },
   {
@@ -152,7 +152,7 @@
    "name": "What if my transaction is stuck? (RBF and CPFP)",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "An unconfirmed transaction cannot lose your bitcoin. Senders can speed up confirmation using Replace-by-Fee (RBF) to broadcast a higher-fee replacement, and recipients (or senders via change) can use Child-Pays-for-Parent (CPFP) by spending an unconfirmed output with a high-fee child transaction."
+    "text": "An unconfirmed transaction cannot lose your bitcoin. Senders can speed up confirmation using Replace-by-Fee (RBF) to broadcast a conflicting transaction spending the same input(s) with a higher fee rate and total fee, and recipients (or senders via change) can use Child-Pays-for-Parent (CPFP) by spending an unconfirmed output with a high-fee child transaction."
    }
   },
   {
@@ -173,10 +173,26 @@
   },
   {
    "@type": "Question",
+   "name": "What is the difference between consensus rules and mempool policy (IsStandard)?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Consensus rules are network-wide rules every full node enforces on every mined block, whereas mempool relay (standardness) policy is a stricter set of local defaults Bitcoin Core uses to decide which unconfirmed transactions to relay. Because policy is stricter than consensus, non-standard transactions such as Taproot annexes, unknown witness versions, or oversized scripts remain consensus-valid and can still confirm if mined directly by a pool."
+   }
+  },
+  {
+   "@type": "Question",
    "name": "How does Bitcoin mining work?",
    "acceptedAnswer": {
     "@type": "Answer",
     "text": "Bitcoin mining uses specialized ASIC hardware and electricity to solve Proof of Work puzzles targeting an average 10-minute block interval. Every 2,016 blocks, the difficulty adjusts automatically so issuance stays predictable regardless of total hashrate."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What are BIPs, soft forks, and miner signaling?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "BIPs (Bitcoin Improvement Proposals) are open technical specifications for protocol changes; a soft fork tightens consensus rules in a backward-compatible way, whereas a hard fork loosens rules so old nodes reject the new blocks. Miners can signal upgrade readiness using BIP-9 version bits (bits 0-12, excluding BIP-320 ASICBoost bits 13-28) across 2,016-block windows, while full nodes enforce consensus rules."
    }
   },
   {
@@ -192,7 +208,7 @@
    "name": "Blockchain or Timechain?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Satoshi Nakamoto originally used the term 'timechain' in early Bitcoin source code comments before 'blockchain' became widespread. Because each Proof-of-Work block requires real-world energy and averages 10 minutes to mine, the chain acts as a decentralized, unforgeable clock that orders events in time without a central timekeeper."
+    "text": "Satoshi Nakamoto used the term 'timechain' in the 2008 pre-release Bitcoin source code before 'blockchain' became widespread. Because each Proof-of-Work block requires real-world energy and averages 10 minutes to mine, the chain acts as a decentralized, unforgeable clock that orders events in time without a central timekeeper."
    }
   }
  ]

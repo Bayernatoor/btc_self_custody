@@ -1,12 +1,10 @@
 ### [What are Bitcoin private/public keys?](#what-are-bitcoin-private-public-keys)
 <!-- category: Self-Custody -->
 
-Bitcoin private and public keys are essential cryptographic components in the Bitcoin network.
+Bitcoin ownership is enforced through public-key cryptography using paired **private** and **public** keys.
 
-**Private Key:** A secret value (usually backed up as a 12- or 24-word recovery phrase) known only to the owner.
-It grants full authority to spend the associated bitcoin by producing digital signatures. A private key is mathematically linked to its public key and must never be shared.
+**Private Key:** A secret 256-bit number that authorizes spending bitcoin locked to its matching public key by producing a valid digital signature. Modern wallets derive all of your private keys deterministically from a single 12- or 24-word recovery phrase (BIP-39 and BIP-32), so you only need to back up that root secret once and never share it.
 
-**Public Key:** Derived one-way from the private key, the public key is used to generate Bitcoin addresses for receiving funds.
-While public keys and addresses can be shared to receive bitcoin, it is mathematically infeasible to reverse-engineer the private key from them.
+**Public Key:** Derived one-way from a private key using elliptic-curve multiplication on `secp256k1`. Bitcoin addresses are encoded from public keys (or hashes of public keys and scripts) so you can receive funds safely. Reversing a public key back to its private key is infeasible with classical computers.
 
-In short, the private key signs transactions to prove ownership, while the public key allows anyone on the network to verify that signature without ever seeing the secret.
+The private key signs transactions to prove authority to spend, while the public key lets any node on the network verify that signature without ever seeing the secret.

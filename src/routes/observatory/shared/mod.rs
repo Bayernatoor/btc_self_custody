@@ -983,14 +983,20 @@ pub fn use_value_pulse(value: Signal<String>) -> Signal<&'static str> {
 pub fn ObservatoryPageHeader(
     #[prop(into)] title: &'static str,
     #[prop(into)] description: &'static str,
+    #[prop(optional)] tip: Option<super::metric_tips::MetricTipDef>,
 ) -> impl IntoView {
     let segments: Vec<&'static str> = description.split(" \u{b7} ").collect();
     let has_middot = segments.len() > 1;
     view! {
         <header class="pb-3 mb-4 xl:pb-4 xl:mb-5 border-b border-white/10">
-            <h1 class="text-2xl xl:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
-                {title}
-            </h1>
+            <div class="flex items-center gap-2">
+                <h1 class="text-2xl xl:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
+                    {title}
+                </h1>
+                {tip.map(|t| view! {
+                    <super::metric_tips::MetricTip tip=t label=title/>
+                })}
+            </div>
             <p class="text-xs sm:text-sm text-white/65 mt-1 max-w-3xl leading-relaxed text-balance">
                 {if has_middot {
                     segments

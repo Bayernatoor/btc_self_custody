@@ -7,6 +7,6 @@ How it works:
 
 - **Equal-sized outputs:** Several participants contribute UTXOs and receive back outputs of the **exact same denomination** (for example, five or more identical `0.01 BTC` outputs) sent to fresh addresses.
 - **Non-custodial by design:** Every participant independently inspects the unsigned transaction and signs only if their own exact output is present. No coordinator or peer can steal the funds.
-- **Ambiguity instead of hiding:** The amounts and addresses remain publicly verifiable on-chain, so supply auditing is never compromised — an outside observer simply cannot tell which equal-sized output belongs to which input.
+- **Ambiguity instead of hiding:** The amounts and addresses remain publicly verifiable on-chain, so supply auditing is never compromised. An outside observer simply cannot tell which equal-sized output belongs to which input.
 
-On <a href="/observatory/heartbeat">Heartbeat</a>, the `CoinJoin` X-Ray filter highlights unconfirmed transactions exhibiting classic collaborative equal-output structure (multiple inputs, balanced I/O, no address reuse, and 5+ equal-denomination outputs).
+On <a href="/observatory/heartbeat">Heartbeat</a>, the `CoinJoin` X-Ray filter highlights unconfirmed transactions that match equal-output CoinJoin structure (multiple inputs, balanced inputs and outputs, no same-transaction address reuse, and 5 or more equal-denomination outputs).

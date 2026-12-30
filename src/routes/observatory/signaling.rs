@@ -20,6 +20,7 @@ use leptos_meta::*;
 
 use super::components::*;
 use super::helpers::*;
+use super::metric_tips::*;
 use crate::extras::schema::{static_docs, StaticJsonLd};
 use crate::stats::horizon_data::{ConsensusProposal, LAST_REVIEWED, PROPOSALS};
 use crate::stats::server_fns::*;
@@ -206,13 +207,27 @@ fn ProposalCard(
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-white/10 text-white/80">
                     {proposal.category}
                 </span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.05] text-white/75 border border-white/10">
-                    {if proposal.status.starts_with("Pre-BIP") {
-                        format!("Status: {}", proposal.status)
-                    } else {
-                        format!("BIP status: {}", proposal.status)
-                    }}
-                </span>
+                {let status_tip = horizon_bip_status_tip(proposal.status);
+                let status_label = if proposal.status.starts_with("Pre-BIP") {
+                    format!("Status: {}", proposal.status)
+                } else {
+                    format!("BIP status: {}", proposal.status)
+                };
+                let status_aria = format!("About {status_label}");
+                view! {
+                    <button
+                        type="button"
+                        aria-label=status_aria
+                        data-tip=status_tip.tip_text()
+                        data-tip-href=status_tip.href.unwrap_or("")
+                        data-tip-link=status_tip.link_label.unwrap_or("")
+                        data-tip-click=""
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.05] text-white/75 border border-white/10 hover:border-[#f7931a]/45 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help"
+                    >
+                        <span>{status_label}</span>
+                        <span class="text-[9px] text-white/45 font-bold" aria-hidden="true">"?"</span>
+                    </button>
+                }}
                 {proposal.has_live_tracker.then(|| view! {
                     <button
                         type="button"
@@ -428,6 +443,7 @@ pub fn SignalingPage() -> impl IntoView {
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Horizon"
             description="Live on-chain signaling telemetry, soft-fork activation history, and consensus proposals"
+            tip=HORIZON_PAGE
         />
 
         // Active Discussion Spotlight: surfaces the highest-priority protocol
@@ -442,8 +458,9 @@ pub fn SignalingPage() -> impl IntoView {
                         <span class="w-1.5 h-1.5 rounded-full bg-[#f7931a] animate-pulse"></span>
                         "Active Protocol Debate"
                     </span>
-                    <span class="text-xs font-semibold text-white">
+                    <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
                         "Post-Quantum & Cryptography Upgrade Proposals"
+                        <MetricTip tip=HORIZON_PQ_SPOTLIGHT label="Post-Quantum Upgrade Proposals"/>
                     </span>
                     <span class="text-[11px] font-mono text-white/55">"Dec 2026"</span>
                 </div>
@@ -470,7 +487,7 @@ pub fn SignalingPage() -> impl IntoView {
             </div>
 
             <p class="text-xs text-white/75 leading-relaxed mb-3.5 max-w-4xl">
-                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing opt-in Pay-to-Merkle-Root outputs (BIP-360), NIST P-521 Schnorr, and SHA-256 hash-based SHRINCS signatures (BIP-363) with no consensus tripwire, while debating standalone secp256k1 leaves and script-opcode design."
+                "Two competing post-quantum signature designs are at the center of Bitcoin protocol review right now, both pairing opt-in Pay-to-Merkle-Root outputs (BIP-360), NIST P-521 Schnorr, and SHA-256 hash-based SHRINCS signatures (BIP-363) with no consensus tripwire, while debating standalone secp256k1 leaves and 1-byte prefixed keys vs. key-length dispatch in leaf 0xc2."
             </p>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -509,20 +526,20 @@ pub fn SignalingPage() -> impl IntoView {
                     </div>
                 </div>
 
-                // Card 2: Hashstone (Delving #3835, evolved from Hashcover with P-521)
+                // Card 2: Hashstone (Delving #3835, evolved from Hashcover + P-521 in leaf 0xc2)
                 <div class="bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors">
                     <div>
                         <div class="flex items-center justify-between gap-2 mb-1.5">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35">
                                 "Hashstone (#3835)"
                             </span>
-                            <span class="text-[10px] text-safe-text font-medium">"Draft Impls"</span>
+                            <span class="text-[10px] text-white/60 font-medium">"Pre-BIP · Draft specs"</span>
                         </div>
                         <h2 class="text-xs sm:text-sm font-bold text-white leading-snug">
-                            "Hashcover + P-521 in Tapscript"
+                            "Hashcover + P-521 in Leaf 0xc2"
                         </h2>
                         <p class="text-[11px] text-white/70 mt-1 leading-relaxed">
-                            "Evolved from Hashcover (Dec 19): adds P-521 Schnorr via overloaded CHECKSIG + OP_CHECKSHRINCS* while keeping standalone secp256k1 in P2MR."
+                            "Evolved from Hashcover (Dec 19) and refined to Tapscript leaf 0xc2 (Dec 22–28): dispatches 32 B k1, 48 B SHRINCS, and 66 B P-521 on CHECKSIG* with zero new opcodes."
                         </p>
                     </div>
                     <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
@@ -687,7 +704,10 @@ pub fn SignalingPage() -> impl IntoView {
             class=move || if active_tab.get() == HorizonTab::Live { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
-                <h2 class="text-lg sm:text-xl font-bold text-white">"Live On-Chain Telemetry"</h2>
+                <div class="flex items-center gap-2">
+                    <h2 class="text-lg sm:text-xl font-bold text-white">"Live On-Chain Telemetry"</h2>
+                    <MetricTip tip=HORIZON_LIVE_TELEMETRY label="Live On-Chain Telemetry"/>
+                </div>
                 <p class="text-xs sm:text-sm text-white/70 mt-1">
                     "Live scan of BIP-9 version bits across the current 2,016-block retarget window, followed by per-block BIP-54 coinbase compatibility tracking."
                 </p>
@@ -705,13 +725,16 @@ pub fn SignalingPage() -> impl IntoView {
                                 <div>
                                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
                                         <div>
-                                            <h3 class="text-sm sm:text-base font-semibold text-white">
-                                                {if none_active {
-                                                    "No BIP-9 Soft Fork Is Actively Signaling"
-                                                } else {
-                                                    "Active BIP-9 Version-Bit Signaling Detected"
-                                                }}
-                                            </h3>
+                                            <div class="flex items-center gap-2">
+                                                <h3 class="text-sm sm:text-base font-semibold text-white">
+                                                    {if none_active {
+                                                        "No BIP-9 Soft Fork Is Actively Signaling"
+                                                    } else {
+                                                        "Active BIP-9 Version-Bit Signaling Detected"
+                                                    }}
+                                                </h3>
+                                                <MetricTip tip=HORIZON_BIP9_SCANNER label="BIP-9 Version-Bit Scanner"/>
+                                            </div>
                                             <p class="text-xs text-white/70 mt-0.5 tabular-nums">
                                                 {format!(
                                                     "Retarget period #{} \u{b7} Blocks #{}\u{2013}#{} ({} / 2,016 mined)",
@@ -722,11 +745,17 @@ pub fn SignalingPage() -> impl IntoView {
                                                 )}
                                             </p>
                                         </div>
-                                        <span class=if none_active {
-                                            "px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums bg-white/10 text-white/80 self-start"
-                                        } else {
-                                            "px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/40 self-start"
-                                        }>
+                                        <span
+                                            tabindex="0"
+                                            data-tip=HORIZON_ACTIVE_BITS_BADGE.tip_text()
+                                            data-tip-href=HORIZON_ACTIVE_BITS_BADGE.href.unwrap_or("")
+                                            data-tip-link=HORIZON_ACTIVE_BITS_BADGE.link_label.unwrap_or("")
+                                            class=if none_active {
+                                                "px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums bg-white/10 text-white/80 self-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 cursor-help"
+                                            } else {
+                                                "px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums bg-[#f7931a]/20 text-[#f7931a] border border-[#f7931a]/40 self-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 cursor-help"
+                                            }
+                                        >
                                             {if none_active {
                                                 "0 active bits (>= 1%)".to_string()
                                             } else {
@@ -742,12 +771,25 @@ pub fn SignalingPage() -> impl IntoView {
                                         {scan.signaling_bits.iter().map(|b| {
                                             let hot = b.signaled_pct >= 1.0;
                                             let cls = if hot {
-                                                "w-[calc((100%-1.5rem)/4)] min-w-[68px] shrink-0 sm:w-auto sm:min-w-0 bg-[#f7931a]/15 border border-[#f7931a]/50 rounded-lg p-2 text-center"
+                                                "w-[calc((100%-1.5rem)/4)] min-w-[68px] shrink-0 sm:w-auto sm:min-w-0 bg-[#f7931a]/15 border border-[#f7931a]/50 rounded-lg p-2 text-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 cursor-help"
                                             } else {
-                                                "w-[calc((100%-1.5rem)/4)] min-w-[68px] shrink-0 sm:w-auto sm:min-w-0 bg-[#0a1a2e] border border-white/10 rounded-lg p-2 text-center"
+                                                "w-[calc((100%-1.5rem)/4)] min-w-[68px] shrink-0 sm:w-auto sm:min-w-0 bg-[#0a1a2e] border border-white/10 rounded-lg p-2 text-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 cursor-help"
                                             };
+                                            let bit_tip = format!(
+                                                "Bit {}: {} of {} blocks ({:.2}%) \u{2014} BIP-9 signaling bit in block header nVersion (top three bits 001).\n\n2,016-block retarget window",
+                                                b.bit,
+                                                format_number(b.signaled_count),
+                                                format_number(scan.blocks_mined),
+                                                b.signaled_pct
+                                            );
                                             view! {
-                                                <div class=cls title=format!("Bit {}: {} of {} blocks ({:.2}%)", b.bit, b.signaled_count, scan.blocks_mined, b.signaled_pct)>
+                                                <div
+                                                    tabindex="0"
+                                                    class=cls
+                                                    data-tip=bit_tip
+                                                    data-tip-href=HORIZON_BIP9_BIT_HREF
+                                                    data-tip-link=HORIZON_BIP9_BIT_LINK
+                                                >
                                                     <div class="text-[11px] text-white/70">{format!("Bit {}", b.bit)}</div>
                                                     <div class=if hot { "text-xs font-mono tabular-nums font-bold text-[#f7931a]" } else { "text-xs font-mono tabular-nums text-white/85" }>
                                                         {format!("{:.1}%", b.signaled_pct)}
@@ -777,6 +819,7 @@ pub fn SignalingPage() -> impl IntoView {
                 <div class="inline-flex items-center gap-2 bg-[#0a1a2e] text-white/90 text-sm font-medium border border-white/15 rounded-xl px-3.5 py-2">
                     <span class="w-2 h-2 rounded-full bg-[#f7931a]"></span>
                     <span>"BIP-54: Consensus Cleanup (Coinbase Locktime)"</span>
+                    <MetricTip tip=HORIZON_BIP54_TRACKER label="BIP-54 Consensus Cleanup"/>
                 </div>
 
                 <div class="flex items-center gap-3">
@@ -891,8 +934,14 @@ pub fn SignalingPage() -> impl IntoView {
                                     };
                                     let marker = if signaled { "\u{2713}" } else { "\u{2717}" };
                                     let sig_label = if signaled { "compatible" } else { "not compatible" };
-                                    let label = format!("Block {} by {}, {}", b.height, b.miner, sig_label);
-                                    let title = format!("#{} | {}{}", b.height, b.miner, if signaled { " \u{2713}" } else { "" });
+                                    let miner_disp = if b.miner.is_empty() { "Unknown" } else { b.miner.as_str() };
+                                    let label = format!("Block {} by {}, {}", b.height, miner_disp, sig_label);
+                                    let cell_tip = format!(
+                                        "#{} \u{b7} {}\n\nBIP-54 coinbase {}",
+                                        format_number(b.height),
+                                        miner_disp,
+                                        sig_label
+                                    );
                                     let h = b.height;
                                     view! {
                                         <div
@@ -900,7 +949,7 @@ pub fn SignalingPage() -> impl IntoView {
                                             tabindex="0"
                                             aria-label=label
                                             class=format!("w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-sm cursor-pointer hover:ring-1 hover:ring-white/70 flex items-center justify-center text-[6px] lg:text-[7px] {color}")
-                                            title=title
+                                            data-tip=cell_tip
                                             on:click=move |_| { show_block_detail(h); }
                                             on:keydown=move |ev: leptos::ev::KeyboardEvent| {
                                                 if ev.key() == "Enter" || ev.key() == " " {
@@ -931,7 +980,10 @@ pub fn SignalingPage() -> impl IntoView {
                                                     </div>
                                                     <div class="mb-2">
                                                         <div class="flex items-center justify-between mb-1">
-                                                            <span class="text-[11px] text-white/70">"Compatibility"</span>
+                                                            <span class="inline-flex items-center gap-1.5 text-[11px] text-white/70">
+                                                                "Compatibility"
+                                                                <MetricTip tip=HORIZON_BIP54_COMPAT label="BIP-54 Compatibility"/>
+                                                            </span>
                                                             <span class="text-[11px] text-white/75 font-mono">{format!("{} / {} blocks", format_number(period_stats.signaled_count), format_number(mined))}</span>
                                                         </div>
                                                         <div class="h-2.5 bg-white/10 rounded-full overflow-hidden">
@@ -943,7 +995,10 @@ pub fn SignalingPage() -> impl IntoView {
                                                     </div>
                                                     <div class="mb-3">
                                                         <div class="flex items-center justify-between mb-1">
-                                                            <span class="text-[11px] text-white/65">"Period progress"</span>
+                                                            <span class="inline-flex items-center gap-1.5 text-[11px] text-white/65">
+                                                                "Period progress"
+                                                                <MetricTip tip=HORIZON_RETARGET_PERIOD label="Retarget Period Progress"/>
+                                                            </span>
                                                             <span class="text-[11px] text-white/70 font-mono">{format!("{} / 2,016", format_number(mined))}</span>
                                                         </div>
                                                         <div class="h-1.5 bg-white/10 rounded-full overflow-hidden">
@@ -959,7 +1014,10 @@ pub fn SignalingPage() -> impl IntoView {
                                                         } else {
                                                             None
                                                         }}
-                                                        <span>{format!("reference threshold: {}%", threshold as u32)}</span>
+                                                        <span class="inline-flex items-center gap-1.5">
+                                                            {format!("reference threshold: {}%", threshold as u32)}
+                                                            <MetricTip tip=HORIZON_THRESHOLD label="Reference Threshold"/>
+                                                        </span>
                                                     </div>
                                                     <p class="text-xs text-white/65 mt-2 font-mono">
                                                         {format!("Blocks #{} \u{2013} #{}", format_number(p_start), format_number(p_end))}
@@ -971,7 +1029,7 @@ pub fn SignalingPage() -> impl IntoView {
                                                     <div class="flex flex-wrap items-center gap-4">
                                                         <button
                                                             type="button"
-                                                            on:click=move |_| select_tab(HorizonTab::Proposals)
+                                                            on:click=move |_| jump_to_proposal("bip-54")
                                                             class="inline-flex items-center gap-1 text-xs font-medium text-white/80 hover:text-[#f7931a] cursor-pointer transition-colors"
                                                         >
                                                             "Read BIP-54 brief \u{2192}"
@@ -994,7 +1052,10 @@ pub fn SignalingPage() -> impl IntoView {
 
                                         // Miner breakdown
                                         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                                            <h3 class="text-sm text-white font-semibold mb-4">"Mining Pool Compatibility"</h3>
+                                            <div class="flex items-center gap-2 mb-4">
+                                                <h3 class="text-sm text-white font-semibold">"Mining Pool Compatibility"</h3>
+                                                <MetricTip tip=HORIZON_POOL_COMPAT label="Mining Pool Compatibility"/>
+                                            </div>
                                             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                                                 {miner_list.iter().map(|(name, signaled, total)| {
                                                     let pct = if *total > 0 { *signaled as f64 / *total as f64 * 100.0 } else { 0.0 };
@@ -1022,7 +1083,10 @@ pub fn SignalingPage() -> impl IntoView {
                                         // Block grid
                                         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                                                <h3 class="text-sm text-white font-semibold">"Block Grid (click any block to inspect)"</h3>
+                                                <div class="flex items-center gap-2">
+                                                    <h3 class="text-sm text-white font-semibold">"Block Grid (click any block to inspect)"</h3>
+                                                    <MetricTip tip=HORIZON_BLOCK_GRID label="Block Grid"/>
+                                                </div>
                                                 <div class="flex items-center gap-3 text-[11px] text-white/75">
                                                     <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-safe/80"></span>"Compatible"</span>
                                                     <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-white/[0.12] border border-white/15"></span>"Not compatible"</span>
@@ -1035,7 +1099,10 @@ pub fn SignalingPage() -> impl IntoView {
 
                                         // Period History chart
                                         <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
-                                            <h3 class="text-sm text-white font-semibold mb-4">"BIP-54 Period History"</h3>
+                                            <div class="flex items-center gap-2 mb-4">
+                                                <h3 class="text-sm text-white font-semibold">"BIP-54 Period History"</h3>
+                                                <MetricTip tip=HORIZON_PERIOD_HISTORY label="BIP-54 Period History"/>
+                                            </div>
                                             <Chart id="chart-signaling-periods" option=Signal::derive(move || periods_chart.clone())/>
                                         </div>
                                     </div>
@@ -1062,7 +1129,10 @@ pub fn SignalingPage() -> impl IntoView {
             class=move || if active_tab.get() == HorizonTab::History { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
-                <h2 class="text-lg sm:text-xl font-bold text-white">"Soft-Fork Activation History"</h2>
+                <div class="flex items-center gap-2">
+                    <h2 class="text-lg sm:text-xl font-bold text-white">"Soft-Fork Activation History"</h2>
+                    <MetricTip tip=HORIZON_ACTIVATION_HISTORY label="Soft-Fork Activation History"/>
+                </div>
                 <p class="text-xs sm:text-sm text-white/70 mt-1">
                     "Consensus change in Bitcoin is rare by design. Compare how past soft forks locked in alongside contested proposals that failed or were called off."
                 </p>
@@ -1181,20 +1251,31 @@ pub fn SignalingPage() -> impl IntoView {
                                                 </div>
                                             })}
                                         </div>
-                                        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2.5 sm:gap-3 shrink-0 lg:min-w-[260px]">
+                                        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2.5 sm:gap-3 shrink-0 lg:w-[290px]">
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
-                                                <div class="text-[10px] uppercase tracking-wider text-white/60">"Mechanism"</div>
-                                                <div class="text-xs text-white font-semibold mt-0.5">{active.mechanism.clone()}</div>
-                                            </div>
-                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
-                                                <div class="text-[10px] uppercase tracking-wider text-white/60">"Lock-in Pace"</div>
-                                                <div class="text-xs text-[#f7931a] font-semibold tabular-nums mt-0.5">{periods_label}</div>
-                                            </div>
-                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
-                                                <div class="text-[10px] uppercase tracking-wider text-white/60">
-                                                    {if act_height.is_some() { "Activation" } else { "Outcome Date" }}
+                                                <div class="flex items-start justify-between gap-1.5 text-[10px] leading-tight uppercase tracking-wider text-white/60">
+                                                    <span>"Mechanism"</span>
+                                                    <MetricTip tip=horizon_mechanism_tip(&active.id) label="Activation Mechanism"/>
                                                 </div>
-                                                <div class="text-xs font-mono tabular-nums text-white font-semibold mt-0.5">
+                                                <div class="text-xs text-white font-semibold mt-1">{active.mechanism.clone()}</div>
+                                            </div>
+                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
+                                                <div class="flex items-start justify-between gap-1.5 text-[10px] leading-tight uppercase tracking-wider text-white/60">
+                                                    <span>"Lock-in Pace"</span>
+                                                    <MetricTip tip=HORIZON_LOCKIN_PACE label="Lock-in Pace"/>
+                                                </div>
+                                                <div class="text-xs text-[#f7931a] font-semibold tabular-nums mt-1">{periods_label}</div>
+                                            </div>
+                                            <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
+                                                {let act_label = if act_height.is_some() { "Activation" } else { "Outcome Date" };
+                                                let act_aria = if act_height.is_some() { "Activation Height" } else { "Outcome Date" };
+                                                view! {
+                                                    <div class="flex items-start justify-between gap-1.5 text-[10px] leading-tight uppercase tracking-wider text-white/60">
+                                                        <span>{act_label}</span>
+                                                        <MetricTip tip=HORIZON_ACTIVATION_HEIGHT label=act_aria/>
+                                                    </div>
+                                                }}
+                                                <div class="text-xs font-mono tabular-nums text-white font-semibold mt-1">
                                                     {match act_height {
                                                         Some(h) => view! {
                                                             <button
@@ -1208,8 +1289,11 @@ pub fn SignalingPage() -> impl IntoView {
                                                 </div>
                                             </div>
                                             <div class="bg-[#0a1a2e] border border-white/10 rounded-lg p-2.5">
-                                                <div class="text-[10px] uppercase tracking-wider text-white/60">"Signaled Blocks"</div>
-                                                <div class="text-xs font-mono tabular-nums text-white font-semibold mt-0.5">{format_number(active.total_signaling_blocks)}</div>
+                                                <div class="flex items-start justify-between gap-1.5 text-[10px] leading-tight uppercase tracking-wider text-white/60">
+                                                    <span>"Signaled Blocks"</span>
+                                                    <MetricTip tip=HORIZON_SIGNALED_BLOCKS label="Signaled Blocks"/>
+                                                </div>
+                                                <div class="text-xs font-mono tabular-nums text-white font-semibold mt-1">{format_number(active.total_signaling_blocks)}</div>
                                             </div>
                                         </div>
                                     </div>
@@ -1245,9 +1329,12 @@ pub fn SignalingPage() -> impl IntoView {
             class=move || if active_tab.get() == HorizonTab::Proposals { "mb-8" } else { "hidden" }
         >
             <div class="mb-4">
-                <h2 class="text-lg sm:text-xl font-bold text-white">"Active Consensus Proposals"</h2>
+                <div class="flex items-center gap-2">
+                    <h2 class="text-lg sm:text-xl font-bold text-white">"Active Consensus Proposals"</h2>
+                    <MetricTip tip=HORIZON_PROPOSALS_SECTION label="Active Consensus Proposals"/>
+                </div>
                 <p class="text-xs sm:text-sm text-white/70 mt-1">
-                    "Most Bitcoin protocol proposals spend years in review and never reach the chain. Each brief states what the proposal changes, what it enables, and what both sides argue without taking a position."
+                    "Most Bitcoin protocol proposals spend years in review and are never activated. Each brief states what the proposal changes, what it enables, and what both sides argue without taking a position."
                 </p>
             </div>
 

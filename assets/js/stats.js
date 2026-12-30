@@ -2346,14 +2346,14 @@
                         unknown_tapleaf: 'Unknown Tapleaf Version: spends a Tapscript leaf with a version byte other than 0xc0. Consensus-valid (reserved for future upgrades), but rejected by default Bitcoin Core relay policy.',
                         op_success: 'OP_SUCCESSx (BIP-342): Tapscript contains an upgrade hook opcode that makes the leaf succeed unconditionally. Consensus-valid, but non-standard under default Bitcoin Core relay policy.',
                         unknown_witness_v: 'Unknown Witness Version: spends an undefined SegWit witness program (v2-v16 or non-standard v1 length). Consensus-valid (anyone-can-spend under current rules), but spending it is rejected by default Bitcoin Core relay policy.',
-                        nonstandard_script: 'Non-Standard Script: creates an output scriptPubKey outside Bitcoin Core standard templates (P2PKH, P2SH, P2WPKH, P2WSH, P2TR, P2A, OP_RETURN, small bare multisig). Consensus-valid, but not relayed by default nodes.',
+                        nonstandard_script: 'Non-Standard Script: creates an output scriptPubKey outside Bitcoin Core standard templates (P2PK, P2PKH, P2SH, P2WPKH, P2WSH, P2TR, P2A, future witness versions, OP_RETURN, bare multisig \u22643 keys). Consensus-valid, but not relayed by default nodes.',
                         bare_multisig_gt3: 'Bare Multisig >3 Keys: output uses an unwrapped multisig script with more than 3 public keys, exceeding Bitcoin Core default relay policy.',
-                        oversized_weight: 'Oversized Weight: exceeds Bitcoin Core standard transaction weight limit (400,000 WU / 100 kvB for v1-v2, or 10,000 vB for v3 TRUC transactions).',
+                        oversized_weight: 'Oversized Weight: exceeds Bitcoin Core standard transaction weight cap (400,000 WU / 100 kvB for all transactions, plus a 10,000 vB cap for v3 TRUC transactions).',
                         p2wsh_policy: 'P2WSH Policy Limit: witness script or stack exceeds Bitcoin Core P2WSH standardness caps (script > 3,600 B, stack item > 80 B, or > 100 stack items).',
                         invalid_version: 'Unusual nVersion: transaction version is outside Bitcoin Core standard range (v1, v2, or v3 TRUC).',
                         undersized_tx: 'Undersized Transaction (<65 B stripped): non-witness serialized size is under 65 bytes, rejected by default Bitcoin Core relay policy to prevent Merkle-tree leaf/node ambiguity (CVE-2017-12842).',
                         scriptsig_policy: 'ScriptSig Policy: legacy input scriptSig exceeds 1,650 bytes or contains non-push opcodes, violating Bitcoin Core push-only relay policy.',
-                        zero_fee_solo: '0-Fee Out-of-Band: confirmed paying 0 sats with no in-block CPFP child sponsor, below Bitcoin Core default minimum relay fee. Typically mined directly by a pool or via an out-of-band accelerator.'
+                        zero_fee_solo: '0-Fee Out-of-Band: confirmed paying 0 sats with no in-block CPFP child sponsor. Typically mined directly by a pool or via an out-of-band accelerator.'
                     };
                     var nsBox = document.createElement('div');
                     nsBox.style.cssText = 'padding:8px 11px;border-radius:9px;background:rgba(217,99,99,0.09);border:1px solid rgba(217,99,99,0.38);';
@@ -2364,9 +2364,9 @@
                         var nsChip = document.createElement('span');
                         nsChip.textContent = nsLabels[nsCode] || nsCode;
                         nsChip.style.cssText = 'padding:1px 7px;border-radius:6px;background:rgba(217,99,99,0.16);border:1px dashed rgba(217,99,99,0.50);color:#efa1a1;font-weight:600;cursor:help;';
-                        nsChip.setAttribute('data-tip', nsTips[nsCode] || 'Violates Bitcoin Core default IsStandardTx() mempool relay policy while remaining consensus-valid.');
-                        nsChip.setAttribute('data-tip-href', '/observatory/learn/methodology');
-                        nsChip.setAttribute('data-tip-link', 'Lookout methodology \u2192');
+                        nsChip.setAttribute('data-tip', nsTips[nsCode] || 'Violates Bitcoin Core default standardness (relay) policy while remaining consensus-valid.');
+                        nsChip.setAttribute('data-tip-href', '/faq#consensus-vs-policy');
+                        nsChip.setAttribute('data-tip-link', 'Consensus vs. policy in FAQ \u2192');
                         nsChipWrap.appendChild(nsChip);
                     }
                     addSignalLine(nsBox, 'Policy Violation', nsChipWrap);

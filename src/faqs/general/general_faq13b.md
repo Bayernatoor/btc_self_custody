@@ -9,6 +9,6 @@ Every block is capped by a strict consensus limit of **4,000,000 weight units (4
 
 - **Base transaction data** (inputs, outputs, header) counts as **4 weight units per byte**.
 - **Witness data** (SegWit and Taproot signatures or scripts) counts as **1 weight unit per byte** (a 75% weight discount).
-- **Virtual bytes (`vB`)** equal `weight / 4`, so a full block holds **1,000,000 vB (1 vMB)**.
+- **Virtual bytes (`vB`)** equal `ceil(weight / 4)` (weight divided by 4, rounded up), so a full block holds **1,000,000 vB (1 vMB)**.
 
 Because witness bytes weigh a quarter as much as base bytes, a witness-heavy block can exceed 1 MB of raw serialized bytes on disk (approaching ~4 MB in extreme cases) while still staying within the 4 MWU consensus limit. On the Observatory, **% full** measures how much of that 4,000,000 WU limit a block used.

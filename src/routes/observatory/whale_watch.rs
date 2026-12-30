@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::*;
 
 use super::components::show_block_detail;
 use super::helpers::{format_compact, format_number};
+use super::metric_tips::*;
 use crate::stats::server_fns::{
     fetch_notable_stats, fetch_notable_top, fetch_notable_txs,
     fetch_script_template_detail, fetch_script_templates,
@@ -112,9 +113,9 @@ impl TypeFilter {
             Self::DormantCoin => "Coins untouched for 10+ years: Satoshi-era or P2PK coinbase wakes (any value), P2PK spends >= 1 BTC, or any 10y+ spend >= 1 BTC",
             Self::QuantumSafe => "Non-Taproot post-quantum custody script spends (Grind-PQ P2WSH / PQSB, PQB v1, and legacy/P2WSH hash-based signature locks)",
             Self::TapscriptVm => "Taproot script-path hash-ladder spends (BitVM2 / Winternitz state commitments and ZK verifier leaves; not quantum-safe custody due to the P2TR key-path)",
-            Self::NonStandard => "Confirmed transactions violating Bitcoin Core's IsStandardTx() relay policy (Taproot annex, unknown versions, bare scripts, oversized weight, out-of-band zero-fee)",
+            Self::NonStandard => "Confirmed transactions violating Bitcoin Core's default standardness (relay) policy (Taproot annex, unknown versions, bare scripts, oversized weight, out-of-band zero-fee)",
             Self::LargeInscription => "Single Taproot Ordinals inscription payload >= 100 KB",
-            Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, non-dust)",
+            Self::Consolidation => "100+ inputs merged into <= 5 outputs (>= 25x ratio, >= $10k or 1 BTC or 500+ inputs)",
             Self::FanOut => "<= 15 inputs sprayed to 150+ value outputs (>= 20x ratio, non-dust)",
             Self::FeeOutlier => "Regime-aware extreme fee rate, >= 25% fat-finger fee, or >= 1 BTC blunder (>= $500)",
             Self::OpReturnMsg => "Human-readable UTF-8 text embedded via OP_RETURN (protocol payloads filtered)",
@@ -818,6 +819,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="The Lookout"
             description="Notable transactions spotted in real-time"
+            tip=LOOKOUT_PAGE
         />
 
         // Top toolbar: About + Heartbeat link on left; status switch + time windows on right
@@ -851,10 +853,21 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     aria-label="Confirmation status filter"
                 >
                     {STATUSES.iter().map(|&st| {
+                        let status_tip = match st {
+                            StatusFilter::Confirmed => Some(LOOKOUT_STATUS_CONFIRMED),
+                            StatusFilter::Mempool => Some(LOOKOUT_STATUS_MEMPOOL),
+                            StatusFilter::All => None,
+                        };
+                        let tip_text = status_tip.map(|t| t.tip_text()).unwrap_or_default();
+                        let tip_href = status_tip.and_then(|t| t.href).unwrap_or("");
+                        let tip_link = status_tip.and_then(|t| t.link_label).unwrap_or("");
                         view! {
                             <button
                                 type="button"
                                 aria-pressed=move || if status_filter.get() == st { "true" } else { "false" }
+                                data-tip=tip_text
+                                data-tip-href=tip_href
+                                data-tip-link=tip_link
                                 on:click=move |_| {
                                     set_page.set(0);
                                     set_status_filter.set(st);
@@ -925,7 +938,10 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     <div class="flex items-center gap-2 overflow-x-auto lg:flex-wrap lg:overflow-visible pb-1 pr-8 lg:pb-0 lg:pr-0 scrollbar-hide" role="group" aria-label="Category filter">
                         {FILTERS.iter().map(|&f| {
                             let label = f.label();
-                            let desc = f.description();
+                            let tip_def = lookout_filter_tip(f.slug());
+                            let tip_text = tip_def.tip_text();
+                            let tip_href = tip_def.href.unwrap_or("");
+                            let tip_link = tip_def.link_label.unwrap_or("");
                             let count_sig = Signal::derive(move || {
                                 stats.get().and_then(|res| res.ok()).map(|s| {
                                     if f == TypeFilter::All {
@@ -952,7 +968,9 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                     on:click=move |_| {
                                         on_select_category.run(f);
                                     }
-                                    data-tip=desc
+                                    data-tip=tip_text
+                                    data-tip-href=tip_href
+                                    data-tip-link=tip_link
                                     class=move || {
                                         let searching = active_search.get().is_some();
                                         let active = !searching && active_filter.get() == f;
@@ -1051,12 +1069,25 @@ pub fn WhaleWatchPage() -> impl IntoView {
                     p if p.is_active() => None,
                     _ => {
                         let f = active_filter.get();
-                        (f != TypeFilter::All).then(|| view! {
-                            <p class="mt-2 text-xs text-white/75 leading-relaxed">
-                                <span class="font-semibold text-[#a3b5c7]">{f.label()}": "</span>
-                                {f.description()}
-                            </p>
-                        }.into_any())
+                        (f != TypeFilter::All).then(|| {
+                            let tip_def = lookout_filter_tip(f.slug());
+                            view! {
+                                <p class="mt-2 text-xs text-white/75 leading-relaxed">
+                                    <span class="font-semibold text-[#a3b5c7]">{f.label()}": "</span>
+                                    {f.description()}
+                                    {tip_def.href.zip(tip_def.link_label).map(|(href, link_lbl)| view! {
+                                        <span class="ml-2 whitespace-nowrap">
+                                            <a
+                                                href=href
+                                                class="font-medium text-[#f7931a] hover:text-[#f4a949] underline decoration-[#f7931a]/40 hover:decoration-[#f7931a] underline-offset-2 transition-colors"
+                                            >
+                                                {link_lbl}
+                                            </a>
+                                        </span>
+                                    })}
+                                </p>
+                            }.into_any()
+                        })
                     }
                 }
             }}
@@ -1089,13 +1120,18 @@ pub fn WhaleWatchPage() -> impl IntoView {
         <div class="bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden mb-4">
             <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 flex-wrap">
                 <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
-                    <h2 class="text-xs font-semibold text-white/90 uppercase tracking-wider">
-                        {move || if view_mode.get() == ViewMode::Templates {
-                            "Unique Script Templates"
-                        } else {
-                            "Transactions"
-                        }}
-                    </h2>
+                    <div class="inline-flex items-center gap-1.5">
+                        <h2 class="text-xs font-semibold text-white/90 uppercase tracking-wider">
+                            {move || if view_mode.get() == ViewMode::Templates {
+                                "Unique Script Templates"
+                            } else {
+                                "Transactions"
+                            }}
+                        </h2>
+                        {move || (view_mode.get() == ViewMode::Templates).then(|| view! {
+                            <MetricTip tip=LOOKOUT_UNIQUE_TEMPLATES label="Unique Script Templates"/>
+                        })}
+                    </div>
                     // Segmented switch shown on script-fingerprinted categories (`PQ Scripts` / `BitVM / Tapscript`) or when already in Templates view
                     {move || {
                         let show_switch = matches!(
@@ -1121,7 +1157,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                         set_template_filter.set(None);
                                         set_view_mode.set(ViewMode::Templates);
                                     }
-                                    data-tip="Collapse identical PQ and Tapscript constructions into distinct opcode templates"
+                                    data-tip="Switch to Unique Script Templates view"
                                     class=move || if view_mode.get() == ViewMode::Templates {
                                         "px-2.5 py-0.5 rounded-full font-semibold bg-[#f7931a] text-black transition-colors cursor-pointer"
                                     } else {
@@ -1294,7 +1330,19 @@ pub fn WhaleWatchPage() -> impl IntoView {
                             <div class="flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex flex-wrap items-center gap-2">
                                     <span class="font-mono font-semibold text-info-text">{short}</span>
-                                    <span class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.06] text-white/80 border border-white/10">{fam}</span>
+                                    {let fam_tip = pq_family_tip(&tpl.family);
+                                    view! {
+                                        <button
+                                            type="button"
+                                            data-tip=fam_tip.tip_text()
+                                            data-tip-href=fam_tip.href.unwrap_or("")
+                                            data-tip-link=fam_tip.link_label.unwrap_or("")
+                                            data-tip-click=""
+                                            class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-white/[0.06] text-white/80 border border-white/10 hover:border-[#f7931a]/45 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help"
+                                        >
+                                            {fam}
+                                        </button>
+                                    }}
                                     <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.06] text-white/80 border border-white/10">{ctx}</span>
                                     <span class="font-mono tabular-nums text-white/75">
                                         {format!("{bytes_lbl} \u{00b7} {} ops \u{00b7} {} hashes \u{00b7} {} commitments",
@@ -1317,7 +1365,7 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                     })}
                                 </div>
                             </div>
-                            <div class="font-mono text-[11px] text-white/65 truncate" title=skel.clone()>
+                            <div class="font-mono text-[11px] text-white/65 truncate" data-tip=skel.clone()>
                                 <span class="text-white/45 mr-1.5">"Skeleton:"</span>
                                 {skel.clone()}
                             </div>
@@ -1412,10 +1460,25 @@ pub fn WhaleWatchPage() -> impl IntoView {
                                             <thead>
                                                 <tr class="border-b border-white/[0.08] text-[11px] font-semibold uppercase tracking-wider text-[#a3b5c7] bg-white/[0.015]">
                                                     <th scope="col" class="px-4 py-2.5 font-semibold">"Category"</th>
-                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Value (USD)"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                                                        <span class="inline-flex items-center justify-end gap-1">
+                                                            "Value (USD)"
+                                                            <MetricTip tip=LOOKOUT_COL_VALUE label="Value (USD)"/>
+                                                        </span>
+                                                    </th>
                                                     <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Amount / Detail"</th>
-                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"I/O"</th>
-                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Fee"</th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                                                        <span class="inline-flex items-center justify-end gap-1">
+                                                            "I/O"
+                                                            <MetricTip tip=LOOKOUT_COL_IO label="Inputs and Outputs"/>
+                                                        </span>
+                                                    </th>
+                                                    <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                                                        <span class="inline-flex items-center justify-end gap-1">
+                                                            "Fee"
+                                                            <MetricTip tip=LOOKOUT_COL_FEE label="Fee"/>
+                                                        </span>
+                                                    </th>
                                                     <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"Status"</th>
                                                     <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"TXID"</th>
                                                     <th scope="col" class="px-4 py-2.5 font-semibold text-right whitespace-nowrap">"Age"</th>
@@ -1545,9 +1608,19 @@ fn ScriptTemplatesPanel(
                                     <table class="w-full text-left border-collapse text-[13px]">
                                         <thead>
                                             <tr class="border-b border-white/[0.08] text-[11px] font-semibold uppercase tracking-wider text-[#a3b5c7] bg-white/[0.015]">
-                                                <th scope="col" class="px-4 py-2.5 font-semibold">"Template"</th>
+                                                <th scope="col" class="px-4 py-2.5 font-semibold whitespace-nowrap">
+                                                    <span class="inline-flex items-center gap-1">
+                                                        "Template"
+                                                        <MetricTip tip=LOOKOUT_TEMPLATE_HASH label="Template Hash"/>
+                                                    </span>
+                                                </th>
                                                 <th scope="col" class="px-3 py-2.5 font-semibold">"Family / Context"</th>
-                                                <th scope="col" class="px-3 py-2.5 font-semibold">"Opcode Skeleton"</th>
+                                                <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">
+                                                    <span class="inline-flex items-center gap-1">
+                                                        "Opcode Skeleton"
+                                                        <MetricTip tip=LOOKOUT_OPCODE_SKELETON label="Opcode Skeleton"/>
+                                                    </span>
+                                                </th>
                                                 <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Size / Ops"</th>
                                                 <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Sightings"</th>
                                                 <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"First Seen"</th>
@@ -1591,13 +1664,25 @@ fn ScriptTemplatesPanel(
                                                             </div>
                                                         </td>
                                                         <td class="px-3 py-2.5 whitespace-nowrap">
-                                                            <div class="inline-flex items-center gap-1.5">
-                                                                <span class=fam_cls>{fam}</span>
-                                                                <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.05] text-white/75 border border-white/10">{ctx}</span>
-                                                            </div>
+                                                            {let fam_tip = pq_family_tip(&t.family);
+                                                            view! {
+                                                                <div class="inline-flex items-center gap-1.5">
+                                                                    <button
+                                                                        type="button"
+                                                                        class=format!("{fam_cls} hover:border-[#f7931a]/45 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help")
+                                                                        data-tip=fam_tip.tip_text()
+                                                                        data-tip-href=fam_tip.href.unwrap_or("")
+                                                                        data-tip-link=fam_tip.link_label.unwrap_or("")
+                                                                        data-tip-click=""
+                                                                    >
+                                                                        {fam}
+                                                                    </button>
+                                                                    <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-white/[0.05] text-white/75 border border-white/10">{ctx}</span>
+                                                                </div>
+                                                            }}
                                                         </td>
                                                         <td class="px-3 py-2.5 max-w-xs lg:max-w-md">
-                                                            <div class="font-mono text-[11px] text-white/70 truncate" title=skel_tip>
+                                                            <div class="font-mono text-[11px] text-white/70 truncate" data-tip=skel_tip>
                                                                 {skel}
                                                             </div>
                                                         </td>
@@ -1814,8 +1899,11 @@ fn StatsCards(
                     view! {
                         <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 mb-5">
                             <div class="bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4">
-                                <div class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider mb-1">
-                                    "Detected"
+                                <div class="flex items-center gap-1.5 mb-1">
+                                    <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
+                                        "Detected"
+                                    </span>
+                                    <MetricTip tip=LOOKOUT_DETECTED label="Detected"/>
                                 </div>
                                 <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
                                     {format_number(total_count)}
@@ -1824,8 +1912,11 @@ fn StatsCards(
                             </div>
 
                             <div class="bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4">
-                                <div class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider mb-1">
-                                    "Combined Value"
+                                <div class="flex items-center gap-1.5 mb-1">
+                                    <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
+                                        "Combined Value"
+                                    </span>
+                                    <MetricTip tip=LOOKOUT_COMBINED_VALUE label="Combined Value"/>
                                 </div>
                                 <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
                                     {format!("${}", fmt_usd_short(total_usd))}
@@ -1833,71 +1924,86 @@ fn StatsCards(
                                 <div class="text-xs text-white/65 mt-0.5 truncate">"effective volume"</div>
                             </div>
 
-                            <button
-                                type="button"
-                                disabled=!has_top_tx
-                                on:click=move |_| {
-                                    if !top_txid_click.is_empty() {
-                                        show_tx_detail(&top_txid_click);
-                                    }
-                                }
-                                data-tip=if has_top_tx { "Open largest transaction details" } else { "" }
+                            <div
                                 class=if has_top_tx {
-                                    "group text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-xl p-3 sm:p-4 transition-colors cursor-pointer min-w-0"
+                                    "group relative text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] rounded-xl p-3 sm:p-4 transition-colors min-w-0"
                                 } else {
-                                    "text-left bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 min-w-0"
+                                    "relative text-left bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 min-w-0"
                                 }
                             >
-                                <div class="flex items-center justify-between gap-2 mb-1">
-                                    <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
-                                        "Largest"
-                                    </span>
-                                    {has_top_tx.then(|| view! {
-                                        <span class="text-xs text-white/65 group-hover:text-[#f7931a] transition-colors" aria-hidden="true">"\u{2197}"</span>
-                                    })}
-                                </div>
-                                <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
-                                    {format!("${}", fmt_usd_short(top_usd))}
-                                </div>
-                                <div class="text-xs font-mono text-white/65 tabular-nums mt-0.5 truncate">
-                                    {if top_txid.is_empty() {
-                                        "in this window".to_string()
-                                    } else {
-                                        shorten_txid(&top_txid)
-                                    }}
-                                </div>
-                            </button>
-
-                            <button
-                                type="button"
-                                disabled=top_filter.is_none()
-                                on:click=move |_| {
-                                    if let Some(tf) = top_filter {
-                                        on_select_category.run(tf);
+                                {has_top_tx.then(|| {
+                                    let top_txid_btn = top_txid_click.clone();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            aria-label="Open largest transaction details"
+                                            data-tip="Open largest transaction details"
+                                            on:click=move |_| show_tx_detail(&top_txid_btn)
+                                            class="absolute inset-0 w-full h-full rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+                                        ></button>
                                     }
-                                }
-                                data-tip=if top_filter.is_some() { "Filter by top category" } else { "" }
+                                })}
+                                <div class="relative pointer-events-none">
+                                    <div class="flex items-center justify-between gap-2 mb-1">
+                                        <div class="flex items-center gap-1.5 min-w-0">
+                                            <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
+                                                "Largest"
+                                            </span>
+                                            <MetricTip tip=LOOKOUT_LARGEST label="Largest"/>
+                                        </div>
+                                        {has_top_tx.then(|| view! {
+                                            <span class="text-xs text-white/65 group-hover:text-[#f7931a] transition-colors" aria-hidden="true">"\u{2197}"</span>
+                                        })}
+                                    </div>
+                                    <div class="text-base sm:text-2xl font-bold text-[#f7931a] font-mono tabular-nums leading-tight">
+                                        {format!("${}", fmt_usd_short(top_usd))}
+                                    </div>
+                                    <div class="text-xs font-mono text-white/65 tabular-nums mt-0.5 truncate">
+                                        {if top_txid.is_empty() {
+                                            "in this window".to_string()
+                                        } else {
+                                            shorten_txid(&top_txid)
+                                        }}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div
                                 class=if top_filter.is_some() {
-                                    "group text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-xl p-3 sm:p-4 transition-colors cursor-pointer min-w-0"
+                                    "group relative text-left bg-[#0d2137] border border-white/10 hover:border-[#f7931a]/50 hover:bg-[#102842] rounded-xl p-3 sm:p-4 transition-colors min-w-0"
                                 } else {
-                                    "text-left bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 min-w-0"
+                                    "relative text-left bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 min-w-0"
                                 }
                             >
-                                <div class="flex items-center justify-between gap-2 mb-1">
-                                    <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
-                                        "Top Category"
-                                    </span>
-                                    {top_filter.is_some().then(|| view! {
-                                        <span class="text-xs text-white/65 group-hover:text-[#f7931a] transition-colors" aria-hidden="true">"\u{2192}"</span>
-                                    })}
+                                {top_filter.map(|tf| view! {
+                                    <button
+                                        type="button"
+                                        aria-label="Filter by top category"
+                                        data-tip="Filter by top category"
+                                        on:click=move |_| on_select_category.run(tf)
+                                        class="absolute inset-0 w-full h-full rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+                                    ></button>
+                                })}
+                                <div class="relative pointer-events-none">
+                                    <div class="flex items-center justify-between gap-2 mb-1">
+                                        <div class="flex items-center gap-1.5 min-w-0">
+                                            <span class="text-[11px] font-semibold text-[#a3b5c7] uppercase tracking-wider">
+                                                "Top Category"
+                                            </span>
+                                            <MetricTip tip=LOOKOUT_TOP_CATEGORY label="Top Category"/>
+                                        </div>
+                                        {top_filter.is_some().then(|| view! {
+                                            <span class="text-xs text-white/65 group-hover:text-[#f7931a] transition-colors" aria-hidden="true">"\u{2192}"</span>
+                                        })}
+                                    </div>
+                                    <div class="text-base sm:text-2xl font-bold text-white group-hover:text-[#f7931a] font-mono leading-tight truncate transition-colors">
+                                        {top_type_label}
+                                    </div>
+                                    <div class="text-xs text-white/65 tabular-nums mt-0.5 truncate">
+                                        {format!("{} detected", format_number(top_type_count))}
+                                    </div>
                                 </div>
-                                <div class="text-base sm:text-2xl font-bold text-white group-hover:text-[#f7931a] font-mono leading-tight truncate transition-colors">
-                                    {top_type_label}
-                                </div>
-                                <div class="text-xs text-white/65 tabular-nums mt-0.5 truncate">
-                                    {format!("{} detected", format_number(top_type_count))}
-                                </div>
-                            </button>
+                            </div>
                         </div>
                     }.into_any()
                 }
@@ -1973,6 +2079,7 @@ fn TopLeaderboard(
                                 <span class="sm:hidden">{short_title}</span>
                                 <span class="hidden sm:inline">{title}</span>
                             </h2>
+                            <MetricTip tip=LOOKOUT_LEADERBOARD label="Top 10 Leaderboard"/>
                             <span class="hidden sm:inline-block px-2 py-0.5 rounded text-[11px] font-mono bg-white/[0.06] text-[#cbd8e6] border border-white/15 shrink-0">
                                 {w.label()}
                             </span>
@@ -2038,10 +2145,25 @@ fn TopLeaderboard(
                                                         <tr class="border-b border-white/[0.08] text-[11px] font-semibold uppercase tracking-wider text-[#a3b5c7] bg-white/[0.015]">
                                                             <th scope="col" class="pl-4 pr-2 py-2.5 font-semibold w-10">"#"</th>
                                                             <th scope="col" class="px-3 py-2.5 font-semibold">"Category"</th>
-                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Value (USD)"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                                                                <span class="inline-flex items-center justify-end gap-1">
+                                                                    "Value (USD)"
+                                                                    <MetricTip tip=LOOKOUT_COL_VALUE label="Value (USD)"/>
+                                                                </span>
+                                                            </th>
                                                             <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Amount / Detail"</th>
-                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"I/O"</th>
-                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">"Fee"</th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                                                                <span class="inline-flex items-center justify-end gap-1">
+                                                                    "I/O"
+                                                                    <MetricTip tip=LOOKOUT_COL_IO label="Inputs and Outputs"/>
+                                                                </span>
+                                                            </th>
+                                                            <th scope="col" class="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                                                                <span class="inline-flex items-center justify-end gap-1">
+                                                                    "Fee"
+                                                                    <MetricTip tip=LOOKOUT_COL_FEE label="Fee"/>
+                                                                </span>
+                                                            </th>
                                                             <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"Status"</th>
                                                             <th scope="col" class="px-3 py-2.5 font-semibold whitespace-nowrap">"TXID"</th>
                                                             <th scope="col" class="px-4 py-2.5 font-semibold text-right whitespace-nowrap">"Age"</th>
@@ -2124,8 +2246,12 @@ fn TxTableRows(
     let secondary = secondary_tags(tx.flags, &tx.notable_type);
     let disp_usd = effective_display_usd(&tx);
     let usd_str = format!("${}", fmt_usd_short(disp_usd));
-    let (detail_main, detail_title, detail_chip, origin_block) =
-        format_detail_cell(&tx);
+    let DetailCell {
+        main: detail_main,
+        title: detail_title,
+        chip: detail_chip,
+        origin_block,
+    } = format_detail_cell(&tx);
 
     let io_in = format_number(tx.input_count);
     let io_out = format_number(tx.output_count);
@@ -2249,10 +2375,33 @@ fn TxTableRows(
                         {format!("Created #{}", format_number(oh))}
                     </button>
                 })}
-                {detail_chip.map(|m| view! {
-                    <span class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] bg-white/[0.06] text-white/80 border border-white/15">
-                        {m}
-                    </span>
+                {detail_chip.map(|(m, chip_tip)| {
+                    if let Some(tip) = chip_tip {
+                        view! {
+                            <button
+                                type="button"
+                                class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] bg-white/[0.06] text-white/80 border border-white/15 hover:border-[#f7931a]/45 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help"
+                                data-tip=tip.tip_text()
+                                data-tip-href=tip.href.unwrap_or("")
+                                data-tip-link=tip.link_label.unwrap_or("")
+                                data-tip-click=""
+                                on:click=move |ev| ev.stop_propagation()
+                                on:keydown=move |ev| {
+                                    if ev.key() == "Enter" || ev.key() == " " {
+                                        ev.stop_propagation();
+                                    }
+                                }
+                            >
+                                {m}
+                            </button>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <span class="ml-1.5 px-1.5 py-0.5 rounded text-[11px] bg-white/[0.06] text-white/80 border border-white/15">
+                                {m}
+                            </span>
+                        }.into_any()
+                    }
                 })}
                 {tx.template_hash.clone().map(|tpl_hash| {
                     let short = format!("#{}", &tpl_hash[..8.min(tpl_hash.len())]);
@@ -2428,7 +2577,12 @@ fn TxMobileCard(
     let secondary = secondary_tags(tx.flags, &tx.notable_type);
     let disp_usd = effective_display_usd(&tx);
     let usd_str = format!("${}", fmt_usd_short(disp_usd));
-    let (detail_main, _, detail_chip, origin_block) = format_detail_cell(&tx);
+    let DetailCell {
+        main: detail_main,
+        chip: detail_chip,
+        origin_block,
+        ..
+    } = format_detail_cell(&tx);
 
     // Pick the single most meaningful mobile headline detail for this category.
     let sub_metric = match tx.notable_type.as_str() {
@@ -2446,7 +2600,7 @@ fn TxMobileCard(
             }
         }
         "non_standard" | "quantum_safe" | "tapscript_vm" => {
-            if let Some(chip) = detail_chip {
+            if let Some((chip, _)) = detail_chip {
                 format!("{chip} \u{00b7} {detail_main}")
             } else {
                 detail_main
@@ -2647,9 +2801,14 @@ fn pretty_pq_family(slug: &str) -> &'static str {
     }
 }
 
-fn format_detail_cell(
-    tx: &NotableTxInfo,
-) -> (String, String, Option<String>, Option<u64>) {
+struct DetailCell {
+    main: String,
+    title: String,
+    chip: Option<(String, Option<MetricTipDef>)>,
+    origin_block: Option<u64>,
+}
+
+fn format_detail_cell(tx: &NotableTxInfo) -> DetailCell {
     let disp_sats = effective_display_sats(tx);
     let has_change_adj =
         tx.effective_value > 0 && tx.effective_value < tx.value;
@@ -2685,21 +2844,26 @@ fn format_detail_cell(
             "{} blocks dormant ({age_str})",
             format_number(tx.coin_age_blocks)
         );
-        return (main, hover, None, origin_h);
+        return DetailCell {
+            main,
+            title: hover,
+            chip: None,
+            origin_block: origin_h,
+        };
     }
 
     if tx.notable_type == "quantum_safe" || tx.notable_type == "tapscript_vm" {
-        let fallback = if tx.notable_type == "tapscript_vm" {
-            "Tapscript Hash-Ladder"
+        let fallback_slug = if tx.notable_type == "tapscript_vm" {
+            "tapscript_hash_ladder"
         } else {
-            "PQ Script"
+            "pq_script"
         };
-        let family = meta_json
+        let family_slug = meta_json
             .as_ref()
             .and_then(|m| m.get("pq_family"))
             .and_then(|v| v.as_str())
-            .map(pretty_pq_family)
-            .unwrap_or(fallback);
+            .unwrap_or(fallback_slug);
+        let family = pretty_pq_family(family_slug);
         let script_bytes = meta_json
             .as_ref()
             .and_then(|m| m.get("pq_script_bytes"))
@@ -2718,15 +2882,27 @@ fn format_detail_cell(
             }
             _ => family.to_string(),
         };
-        return (fmt_btc(disp_sats), title, Some(chip), None);
+        return DetailCell {
+            main: fmt_btc(disp_sats),
+            title,
+            chip: Some((chip, Some(pq_family_tip(family_slug)))),
+            origin_block: None,
+        };
     }
 
     if tx.notable_type == "non_standard" {
-        let chip = tx
-            .nonstandard_reason
-            .as_deref()
-            .map(|r| pretty_nonstandard_reason(r).to_string());
-        return (fmt_btc(disp_sats), title, chip, None);
+        let chip = tx.nonstandard_reason.as_deref().map(|r| {
+            (
+                pretty_nonstandard_reason(r).to_string(),
+                Some(nonstandard_reason_tip(r)),
+            )
+        });
+        return DetailCell {
+            main: fmt_btc(disp_sats),
+            title,
+            chip,
+            origin_block: None,
+        };
     }
 
     if tx.notable_type == "large_inscription" && tx.inscription_bytes > 0 {
@@ -2735,14 +2911,22 @@ fn format_detail_cell(
         } else {
             format!("{:.1} KB", tx.inscription_bytes as f64 / 1_000.0)
         };
-        (
-            size_label,
-            format!("{} bytes payload", format_number(tx.inscription_bytes)),
-            tx.inscription_mime.clone(),
-            None,
-        )
+        DetailCell {
+            main: size_label,
+            title: format!(
+                "{} bytes payload",
+                format_number(tx.inscription_bytes)
+            ),
+            chip: tx.inscription_mime.clone().map(|m| (m, None)),
+            origin_block: None,
+        }
     } else {
-        (fmt_btc(disp_sats), title, tx.inscription_mime.clone(), None)
+        DetailCell {
+            main: fmt_btc(disp_sats),
+            title,
+            chip: tx.inscription_mime.clone().map(|m| (m, None)),
+            origin_block: None,
+        }
     }
 }
 
@@ -3201,7 +3385,9 @@ mod tests {
             inscription_bytes: 3_992_800,
             ..Default::default()
         };
-        let (main, hover, _, _) = format_detail_cell(&insc_tx);
+        let DetailCell {
+            main, title: hover, ..
+        } = format_detail_cell(&insc_tx);
         assert_eq!(main, "3.99 MB");
         assert_eq!(hover, "3,992,800 bytes payload");
     }

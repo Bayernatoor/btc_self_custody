@@ -30,7 +30,7 @@ use leptos_meta::*;
 
 /// Date all external specifications, Delving threads, and primary sources on
 /// this page were last verified against live upstream records.
-const LAST_VERIFIED: &str = "21 Dec 2026";
+const LAST_VERIFIED: &str = "30 Dec 2026";
 
 // ---------------------------------------------------------------------------
 // Formatting helper
@@ -636,7 +636,8 @@ const THROUGHPUT_SCHEMES: &[SchemeThroughput] = &[
         name: "P2MR Depth-1 + NIST P-521",
         tag: "2-leaf P2MR (66 B pk · 131 B Waystone / 132 B Hashstone)",
         sig_bytes: 131,
-        // 131 B Schnorr sig (Waystone bit-packed; Hashstone is 132 B, +0.25 vB) + 69 B script + 33 B depth-1 control block + 4 B framing
+        // Waystone: 131 B sig + 69 B script (1 B prefix + 66 B pk + push + CHECKSIG) + 33 B ctrl + 4 B framing = 237 B
+        // Hashstone (0xc2): 132 B sig + 68 B script (66 B pk + push + CHECKSIG, no prefix) + 33 B ctrl + 4 B framing = 237 B
         witness_bytes_per_in: 237,
         bar_color: "bg-slate-300/80",
         quantum_safe: false,
@@ -702,19 +703,20 @@ const PROPOSAL_MATRIX: &[ProposalRow] = &[
     ProposalRow {
         dimension: "Status (Dec 2026)",
         waystone: "Active · Pre-BIP design (evolved from #3338)",
-        hashstone: "Active · Pre-BIP + draft impls (Dec 19)",
+        hashstone: "Active · Draft BIPs & Core/rbitcoin impls (Dec 22–28)",
         hashcover: "Superseded by Hashstone (Dec 19; SHRINCSnet)",
     },
     ProposalRow {
         dimension: "Output Scope",
         waystone: "BIP-360 P2MR (bc1z...) only",
-        hashstone: "BIP-360 P2MR (bc1z...) + P2TR Tapscript",
+        hashstone: "BIP-360 P2MR (bc1z...) + P2TR (leaf 0xc2)",
         hashcover: "BIP-360 P2MR (bc1z...) + P2TR Tapscript",
     },
     ProposalRow {
         dimension: "Script Integration",
         waystone: "New BIP-342-like leaf + 1 B key prefix (6 blessed types)",
-        hashstone: "Tapscript 0xc0: 66 B CHECKSIG overload + OP_CHECKSHRINCS*",
+        hashstone:
+            "Leaf 0xc2: CHECKSIG* length dispatch (32/48/66 B, 0 new ops)",
         hashcover: "Tapscript 0xc0 + OP_CHECKSHRINCS* only",
     },
     ProposalRow {
@@ -732,7 +734,7 @@ const PROPOSAL_MATRIX: &[ProposalRow] = &[
     ProposalRow {
         dimension: "Hybrid Composition",
         waystone: "Native prefixed keys (SHRINCS covers P-521 sig)",
-        hashstone: "Composed in Script (CHECKSIGVERIFY + CHECKSHRINCS)",
+        hashstone: "Composed in Script (CHECKSIGVERIFY + CHECKSIG)",
         hashcover: "Composed in Script (k1 + SHRINCS only)",
     },
     ProposalRow {
@@ -829,8 +831,8 @@ const READING_HASHSTONE: &[ReadingEntry] = &[
         title: "Hashstone: safeguarding Bitcoin from an ECC break",
         author: "James O'Beirne, Brandon Black, Jon Atack, Francis Pouliot, Ben Carman, Evan Kaloudis et al.",
         venue: "hashstone.org",
-        date: "2026-12-19",
-        summary: "Primary specification and FAQ for Hashstone ('Hashcover + 521r'): BIP-360 P2MR, BIP-363 SHRINCS via OP_CHECKSHRINCS*, and Schnorr-based secp521r1 (66 B pk / 132 B sig) overloaded onto Tapscript OP_CHECKSIG* across both P2MR and P2TR, while keeping standalone secp256k1 and omitting any consensus Tripwire.",
+        date: "2026-12-27",
+        summary: "Primary specification and FAQ for Hashstone ('Hashcover + 521r'), updated Dec 27 for leaf version 0xc2: BIP-360 P2MR, BIP-363 SHRINCS, and Schnorr-based secp521r1 (66 B pk / 132 B sig) dispatched by public-key length (32/48/66 B) on OP_CHECKSIG* with zero new opcodes across both P2MR and P2TR, leaving 0xc0 untouched, keeping standalone secp256k1, and omitting any consensus Tripwire.",
         url: "https://hashstone.org/",
     },
     ReadingEntry {
@@ -848,7 +850,7 @@ const READING_HASHSTONE: &[ReadingEntry] = &[
         author: "James O'Beirne, Brandon Black, Jon Atack, Rijndael et al.",
         venue: "hashcover.org",
         date: "2026-12-10",
-        summary: "Original minimalist counter-proposal (BIP-360 P2MR + BIP-363 SHRINCS + standalone secp256k1 only, omitting both P-521 and Tripwire). Now carries a banner pointing readers to Hashstone after P-521 was added on Dec 19.",
+        summary: "Original minimalist counter-proposal (BIP-360 P2MR + BIP-363 SHRINCS + standalone secp256k1 only, omitting both P-521 and Tripwire; originally tested on SHRINCSnet). Now carries a banner pointing readers to Hashstone after P-521 was added on Dec 19.",
         url: "https://hashcover.org/",
     },
     ReadingEntry {
@@ -871,12 +873,12 @@ const READING_HASHSTONE: &[ReadingEntry] = &[
     },
     ReadingEntry {
         ref_num: 11,
-        title: "Bitcoin Core prototype branches (p2mr-checkshrincs & p521-tapscript)",
-        author: "bitcoin-hashcover contributors",
-        venue: "GitHub · SHRINCSnet",
-        date: "2026-12",
-        summary: "Working Bitcoin Core prototype branches implementing BIP-360 P2MR + SHRINCS (p2mr-checkshrincs, live on SHRINCSnet) and P-521 Tapscript verification via libsecp521r1 (p521-tapscript).",
-        url: "https://github.com/bitcoin-hashcover/bitcoin",
+        title: "Hashstone Draft BIPs (bip-tapscript-c2 & bip-p521-schnorr)",
+        author: "bitcoin-hashstone contributors",
+        venue: "GitHub · bitcoin-hashstone/bips#4",
+        date: "2026-12-28",
+        summary: "Draft BIPs (bip-tapscript-c2.md, bip-p521-schnorr.md, 200 test vectors) specifying BIP-360 P2MR + Tapscript leaf version 0xc2 (6,000 B stack items, 250/1,000 SHRINCS sigops charges) and P-521 Schnorr; paired with implementations in bitcoin-hashstone/bitcoin (hashstone branch), rbitcoin, libsecp521r1, and libbitcoin-system#2278.",
+        url: "https://github.com/bitcoin-hashstone/bips/pull/4",
     },
 ];
 
@@ -923,7 +925,7 @@ const READING_FOUNDATIONS: &[ReadingEntry] = &[
         author: "conduition, Ethan Heilman, Mikhail Kudinov, notmike",
         venue: "GitHub · pqc-workgroup",
         date: "2026-12",
-        summary: "Draft Tapscript multiplexer (leaf version 0xc2) prefixing public keys with a 1-byte scheme flag and raising the stack element cap to 6,000 B. Waystone directly adopts this key-prefix multiplexing pattern for its unified P2MR leaf type.",
+        summary: "Draft Tapscript multiplexer (leaf version 0xc2) prefixing public keys with a 1-byte scheme flag and raising the stack element cap to 6,000 B. Waystone adopts this 1-byte key-prefix multiplexing pattern, while Hashstone's Dec 22 bip-tapscript-c2 draft reuses CHECKSIGMUX's 0xc2 number and 6,000 B cap but drops its prefix byte for key-length dispatch (only one proposal can claim leaf 0xc2 if multiple advance).",
         url: "https://github.com/pqc-workgroup/CHECKSIGMUX/blob/main/leaf-version-0xc2.mediawiki",
     },
     ReadingEntry {
@@ -1307,7 +1309,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     </h2>
                     <p class="text-sm sm:text-[15px] text-white/85 leading-relaxed max-w-4xl">
                         <strong class="text-white">"Bitcoin's cryptography is not broken today,"</strong>
-                        " no practical attack against secp256k1 exists, and no consensus upgrade is signaling on mainnet. Between November 30 and December 19, 2026, a sequence of AI-lab disclosures, U.S. government advisories, big-tech PQC pledges, unreviewed theoretical cryptanalysis papers, and rapid community iteration shaped Bitcoin's competing upgrade blueprints into Waystone (Delving #3789) and Hashstone (Delving #3835, evolving Hashcover)."
+                        " no practical attack against secp256k1 exists, and no consensus upgrade is signaling on mainnet. Between November 30 and December 28, 2026, a sequence of AI-lab disclosures, U.S. government advisories, big-tech PQC pledges, unreviewed theoretical cryptanalysis papers, and rapid community iteration shaped Bitcoin's competing upgrade blueprints into Waystone (Delving #3789) and Hashstone (Delving #3835, evolving Hashcover and consolidating into Tapscript leaf 0xc2)."
                     </p>
                 </div>
 
@@ -1366,11 +1368,11 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     "3"
                                 </span>
                                 <span class="text-xs font-mono uppercase tracking-wider text-[#f7931a]">
-                                    "Dec 7 to 19, 2026"
+                                    "Dec 7 to 28, 2026"
                                 </span>
                             </div>
                             <h3 class="text-base font-semibold text-white">
-                                "Waystone, Hashstone, BIP-363 & theoretical preprints"
+                                "Waystone, Hashstone (0xc2), BIP-363 & preprints"
                             </h3>
                             <p class="relative text-sm text-white/80 leading-relaxed">
                                 "Because "
@@ -1389,11 +1391,13 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                 ". On Dec 17, Pieter Wuille published "
                                 <strong class="text-white">"Waystone (#3789)"</strong>
                                 <CiteRef num=1 on_jump=jump_to_ref/>
-                                " (dropping Tripwire), and on Dec 19 James O'Beirne and contributors launched "
+                                " (dropping Tripwire). On Dec 19 James O'Beirne and contributors launched "
                                 <strong class="text-white">"Hashstone (#3835)"</strong>
                                 <CiteRef num=6 on_jump=jump_to_ref/>
                                 <CiteRef num=7 on_jump=jump_to_ref/>
-                                ", evolving Hashcover by adding NIST P-521 Schnorr while retaining standalone secp256k1."
+                                ", evolving Hashcover with NIST P-521 Schnorr while retaining standalone secp256k1, and on Dec 22–28 published draft BIPs consolidating Hashstone onto Tapscript leaf 0xc2 with zero new opcodes"
+                                <CiteRef num=11 on_jump=jump_to_ref/>
+                                "."
                             </p>
                         </div>
                     </div>
@@ -1431,7 +1435,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         </div>
                         <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-3.5 space-y-1.5">
                             <p class="font-mono text-xs font-bold uppercase tracking-wider text-[#f7931a]">"Standalone k1 & Script Design"</p>
-                            <p class="text-white/80">"The two live fault lines after Hashstone added NIST P-521 (66 B pk / 131–132 B sig) on Dec 19: whether bc1z... should allow standalone secp256k1 leaves, and whether to use 6 prefixed key types (Waystone) or overloaded Tapscript opcodes (Hashstone)."</p>
+                            <p class="text-white/80">"The two live fault lines after Hashstone added NIST P-521 (66 B pk / 131–132 B sig) and moved to leaf 0xc2: whether bc1z... should allow standalone secp256k1 leaves, and whether to use 6 prefixed key types (Waystone) or key-length-dispatched CHECKSIG* in leaf 0xc2 (Hashstone)."</p>
                         </div>
                     </div>
                 </div>
@@ -1569,7 +1573,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                         <CiteRef num=17 on_jump=jump_to_ref/>
                         " output ("
                         <code class="text-white font-mono text-[13px]">"bc1z..."</code>
-                        ") that commits to a SHA-256 Merkle tree of spending scripts without Taproot's exposed key-path spend. After Waystone dropped Tripwire (Dec 17) and Hashstone added P-521 to Hashcover (Dec 19), the leaf-script split centers on 6 prefixed key types excluding standalone secp256k1 (Waystone) vs. overloaded Tapscript 0xc0 opcodes keeping standalone secp256k1 (Hashstone)."
+                        ") that commits to a SHA-256 Merkle tree of spending scripts without Taproot's exposed key-path spend. After Waystone dropped Tripwire (Dec 17) and Hashstone added P-521 and moved to leaf version 0xc2 (Dec 19–28), the leaf-script split centers on 6 prefixed key types excluding standalone secp256k1 (Waystone) vs. key-length-dispatched CHECKSIG* in leaf 0xc2 keeping standalone secp256k1 (Hashstone)."
                     </p>
                 </div>
 
@@ -1604,7 +1608,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     </p>
                 </div>
 
-                <PlainEnglishBox text="Both active proposals now agree on the sealed folder (P2MR), the bigger classical key (NIST P-521 Schnorr), the SHA-256 quantum backup (SHRINCS), and leaving mandatory disabling triggers out of Soft Fork #1. The remaining disagreement is over two choices: Waystone excludes standalone secp256k1 and bundles 6 explicit prefixed key types so bc1z... always signals protection beyond 256-bit ECC, while Hashstone (evolving curve-free Hashcover) keeps standalone secp256k1 and adds P-521 + SHRINCS directly inside familiar Tapscript opcodes."/>
+                <PlainEnglishBox text="Both active proposals now agree on the sealed folder (P2MR), the bigger classical key (NIST P-521 Schnorr), the SHA-256 quantum backup (SHRINCS), and leaving mandatory disabling triggers out of Soft Fork #1. The remaining disagreement is over two choices: Waystone excludes standalone secp256k1 and bundles 6 explicit prefixed key types so bc1z... always signals protection beyond 256-bit ECC, while Hashstone (evolving curve-free Hashcover into Tapscript leaf 0xc2) keeps standalone secp256k1 and dispatches 32 B k1, 48 B SHRINCS, and 66 B P-521 directly on familiar CHECKSIG* opcodes with zero new opcodes."/>
 
                 <p class="sm:hidden text-[11px] font-mono text-white/55 text-right -mb-3">
                     "Swipe table \u{2192}"
@@ -1703,7 +1707,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                 "Fault Line 02 · Script Integration & Hybrids"
                             </p>
                             <h3 class="text-base font-semibold text-white">
-                                "6 Blessed Prefixed Key Types (Waystone) vs. Overloaded Tapscript Opcodes (Hashstone)"
+                                "6 Blessed Prefixed Key Types (Waystone) vs. Leaf 0xc2 Length Dispatch (Hashstone)"
                             </h3>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm leading-relaxed">
@@ -1720,13 +1724,13 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] border-l-2 border-l-info/45 rounded-lg p-4 space-y-2">
                                 <p class="font-semibold text-info-text text-xs uppercase tracking-wider">
-                                    "Hashstone's Tapscript 0xc0 Overloading (Delving #3835)"
+                                    "Hashstone's Tapscript Leaf 0xc2 Dispatch (Delving #3835 · Dec 22–28 BIPs)"
                                 </p>
                                 <p class="text-white/80">
-                                    "Reuses existing Tapscript (0xc0) across both P2MR leaves and P2TR script paths: OP_CHECKSIG* dispatches on public-key length (32 B = secp256k1, 66 B = P-521 with 132 B R.x || s sig), while a dedicated OP_CHECKSHRINCS* opcode confines larger stack elements to SHRINCS"
+                                    "Leaves Tapscript 0xc0 untouched and defines leaf version 0xc2 across both P2MR and P2TR with zero new opcodes: OP_CHECKSIG* dispatches by public-key byte length (32 B = secp256k1, 48 B = SHRINCS, 66 B = P-521 with 132 B sig) and raises the stack-item limit to 6,000 B"
                                     <CiteRef num=6 on_jump=jump_to_ref/>
                                     <CiteRef num=11 on_jump=jump_to_ref/>
-                                    ". Hybrids are composed directly in Script (e.g., OP_CHECKSIGVERIFY + OP_CHECKSHRINCS) rather than hardcoding 6 combined key types."
+                                    ". Hybrids are composed directly in Script (e.g., OP_CHECKSIGVERIFY + OP_CHECKSIG) rather than hardcoding 6 combined key types."
                                 </p>
                             </div>
                         </div>
@@ -1783,14 +1787,14 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                     <div class="bg-[#0a1a2e] border border-white/10 rounded-xl p-5 space-y-3.5">
                         <div class="space-y-1">
                             <p class="text-xs font-mono uppercase tracking-wider text-white/65">
-                                "Design Spectrum · Converging After Dec 19"
+                                "Design Spectrum · Converging Through Late Dec"
                             </p>
                             <h3 class="text-base font-semibold text-white">
                                 "How the December 2026 Designs Converged"
                             </h3>
                         </div>
                         <p class="text-sm text-white/80 leading-relaxed">
-                            "Waystone dropping Tripwire (Dec 17) and Hashcover evolving into Hashstone with P-521 (Dec 19) narrowed the field to two closely related active designs plus Hashcover's curve-free baseline:"
+                            "Waystone dropping Tripwire (Dec 17) and Hashcover evolving into Hashstone with P-521 (Dec 19) and a dedicated leaf version 0xc2 (Dec 22–28) narrowed the field to two closely related active designs plus Hashcover's curve-free baseline:"
                         </p>
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-sm leading-relaxed">
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
@@ -1806,7 +1810,7 @@ pub fn PostQuantumLearnPage() -> impl IntoView {
                                     <CiteRef num=6 on_jump=jump_to_ref/>
                                     <CiteRef num=7 on_jump=jump_to_ref/>
                                 </p>
-                                <p class="text-white/80">"Active. P2MR + P2TR Tapscript 0xc0 + P-521 (132 B via overloaded CHECKSIG) + OP_CHECKSHRINCS* + standalone k1. No Tripwire."</p>
+                                <p class="text-white/80">"Active. P2MR + P2TR leaf 0xc2: CHECKSIG* length dispatch (32 B standalone k1 / 48 B SHRINCS / 66 B P-521, 0 new opcodes). No Tripwire."</p>
                             </div>
                             <div class="bg-[#0d2137]/80 border border-white/[0.08] rounded-lg p-4 space-y-1.5">
                                 <p class="font-semibold text-white/75">
@@ -2475,31 +2479,31 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                                 <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2">
                                     <div class="flex items-center justify-between gap-2">
                                         <span class="text-sm font-semibold text-white">"Pure PQ Leaf"</span>
-                                        <span class="text-[11px] font-mono text-info-text">"Dedicated Opcode"</span>
+                                        <span class="text-[11px] font-mono text-info-text">"48 B Key (0xc2)"</span>
                                     </div>
                                     <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-white/90 overflow-x-auto">
-                                        "<48 B shrincs_pk> OP_CHECKSHRINCS"
+                                        "<48 B shrincs_pk> OP_CHECKSIG"
                                     </div>
                                     <p class="text-[13px] text-white/80 leading-relaxed">
-                                        "Pure SHA-256 spending path (548 B stateful fast path, 5,777 B stateless fallback). Confines larger witness limits to one opcode."
+                                        "Pure SHA-256 spending path (548 B stateful fast path, 5,777 B stateless fallback). Dispatched by 48-byte pubkey length in leaf 0xc2 (6,000 B stack cap, zero new opcodes)."
                                     </p>
                                 </div>
                                 <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2">
                                     <div class="flex items-center justify-between gap-2">
                                         <span class="text-sm font-semibold text-white">"P-521 Leaf (521r)"</span>
-                                        <span class="text-[11px] font-mono text-white/60">"132 B Schnorr"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"66 B Key (132 B Sig)"</span>
                                     </div>
                                     <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-white/90 overflow-x-auto">
                                         "<66 B p521_pk> OP_CHECKSIG"
                                     </div>
                                     <p class="text-[13px] text-white/80 leading-relaxed">
-                                        "Overloads existing Tapscript OP_CHECKSIG* by pubkey length (66 B -> P-521 Schnorr). Wallets compose hybrids directly in Script (e.g. CHECKSIGVERIFY + CHECKSHRINCS)."
+                                        "Dispatches 66-byte public keys in leaf 0xc2 to P-521 Schnorr (libp521/v4 packed66, 132 B sig). Wallets compose hybrids directly in Script (e.g. CHECKSIGVERIFY + CHECKSIG)."
                                     </p>
                                 </div>
                                 <div class="bg-[#0d2137] border border-white/12 rounded-xl p-4 space-y-2">
                                     <div class="flex items-center justify-between gap-2">
                                         <span class="text-sm font-semibold text-white">"Standalone secp256k1"</span>
-                                        <span class="text-[11px] font-mono text-white/60">"64 B Schnorr"</span>
+                                        <span class="text-[11px] font-mono text-white/60">"32 B Key (64 B Sig)"</span>
                                     </div>
                                     <div class="bg-[#081525] border border-white/10 rounded-lg px-2.5 py-2 font-mono text-[11.5px] text-white/90 overflow-x-auto">
                                         "<32 B k1_pk> OP_CHECKSIG"
@@ -2510,13 +2514,13 @@ fn P2mrArchitectureCompare(on_jump: Callback<u8>) -> impl IntoView {
                                 </div>
                             </div>
                             <div class="relative max-w-4xl mx-auto bg-[#0d2137]/80 border border-white/10 border-l-2 border-l-info/50 rounded-lg px-3.5 sm:px-4 py-3 text-sm text-white/85 leading-relaxed">
-                                <strong class="text-white">"Existing Tapscript (0xc0), standalone secp256k1 allowed: "</strong>
-                                "Hashstone extends earlier Hashcover by overloading "
-                                <TermTip label="BIP-342 Tapscript" tip="Bitcoin's Taproot scripting engine (leaf version 0xc0). Extending 0xc0 directly lets both P2MR leaves and P2TR script paths use P-521 and SHRINCS without adding a new leaf version."/>
-                                " OP_CHECKSIG / CHECKSIGVERIFY / CHECKSIGADD on 66-byte public keys for P-521 Schnorr (132 B sig)"
+                                <strong class="text-white">"Tapscript leaf 0xc2, zero new opcodes, standalone secp256k1 allowed: "</strong>
+                                "Hashstone's Dec 22–28 draft ("
+                                <TermTip label="bip-tapscript-c2" tip="Defines Tapscript leaf version 0xc2 for both P2MR and P2TR, leaving BIP-342 leaf 0xc0 untouched while raising the stack element cap to 6,000 bytes (5,778 B witness relay policy) and charging 250/1,000 sigops for stateful/stateless SHRINCS. Note: BIP-441 and CHECKSIGMUX also propose leaf 0xc2 under different rules; only one can claim it if multiple advance." mono=true/>
+                                ") overloads OP_CHECKSIG / CHECKSIGVERIFY / CHECKSIGADD by public-key byte length (32 B = BIP-340 secp256k1, 48 B = BIP-363 SHRINCS, 66 B = P-521 Schnorr at 132 B sig)"
                                 <CiteRef num=6 on_jump=on_jump/>
-                                <CiteRef num=7 on_jump=on_jump/>
-                                " alongside dedicated OP_CHECKSHRINCS* opcodes (raising the 520 B element limit only for SHRINCS). Works in both P2MR and P2TR script paths with no 6 hardcoded hybrid key types and no Tripwire, letting watch-only wallets pair fresh "
+                                <CiteRef num=11 on_jump=on_jump/>
+                                ". Works in both P2MR and P2TR script paths with no 6 hardcoded hybrid key types and no Tripwire, letting watch-only wallets pair fresh "
                                 <TermTip label="BIP-32 xpub" tip="Extended public key that lets a watch-only wallet or merchant server generate unlimited fresh addresses offline without private keys."/>
                                 " secp256k1 (or P-521) leaves with hidden SHRINCS backups."
                             </div>
@@ -3448,9 +3452,9 @@ const SCENARIOS: &[ScenarioSpec] = &[
         premise: "Both proposals are designed as backward-compatible soft forks, yet a bitter consensus fight or rushed activation can still trigger multi-year deadlock or a contentious chain split between miners, nodes, exchanges, and users.",
         waystone_outcome: "Dropping Tripwire removed the single biggest consensus blocker from earlier #3338. Remaining friction centers on banning standalone secp256k1 inside bc1z... and introducing 6 prefixed hybrid key types. Supporters argue this already captures broad consensus with a clear security floor; critics argue excluding standalone k1 blocks L2 and wallet holdouts.",
         waystone_tag: "Strict bc1z floor",
-        hashstone_outcome: "Adding P-521 resolved the main throughput objection to earlier Hashcover while keeping standalone secp256k1 and familiar Tapscript 0xc0 opcodes. Supporters argue this superset maximizes rough consensus without forcing migration rules; critics warn allowing standalone k1 weakens bc1z... clarity and risks leaving users on 256-bit ECC.",
+        hashstone_outcome: "Adding P-521 resolved the main throughput objection to earlier Hashcover, and moving to leaf 0xc2 left 0xc0 untouched while keeping standalone secp256k1 and familiar CHECKSIG* opcodes. Supporters argue this superset maximizes rough consensus without forcing migration rules; critics warn allowing standalone k1 weakens bc1z... clarity and risks leaving users on 256-bit ECC.",
         hashstone_tag: "Superset optionality",
-        core_tradeoff: "Enforcing a post-256-bit security floor in bc1z... (Waystone) vs. offering maximum spend-time optionality inside existing Tapscript 0xc0 (Hashstone), knowing that a chain split damages Bitcoin regardless of which side wins majority hashrate.",
+        core_tradeoff: "Enforcing a post-256-bit security floor in bc1z... (Waystone) vs. offering maximum spend-time optionality inside leaf 0xc2 (Hashstone), knowing that a chain split damages Bitcoin regardless of which side wins majority hashrate.",
     },
 ];
 

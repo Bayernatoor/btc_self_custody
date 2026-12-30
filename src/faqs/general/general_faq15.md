@@ -7,6 +7,6 @@ on demand for block space. When demand spikes, the fee rate needed for fast conf
 
 Most modern wallets estimate an appropriate fee rate based on how quickly you want confirmation. You can also check current fee rates directly on <a href="/observatory/heartbeat">The Observatory's Heartbeat</a> (or explore historical <a href="/observatory/charts/fees">Fee Charts</a>) before sending.
 
-Crucially, **fees are determined by a transaction's data size in virtual bytes (`vB`), not its bitcoin or dollar value**. Sending $1,000,000 from a single UTXO costs the exact same fee as sending $10 from a single UTXO, while spending dozens of tiny UTXOs costs much more because each input adds bytes to the transaction.
+**Fees depend on a transaction's data size in virtual bytes (`vB`), not its bitcoin or dollar value.** Sending $1,000,000 from a single UTXO costs the exact same fee as sending $10 from a single UTXO, while spending dozens of tiny UTXOs costs much more because each input adds bytes to the transaction.
 
 For a deeper technical dive into Bitcoin fees and transactions, see <a href="https://www.amazon.com/Mastering-Bitcoin-Programming-Open-Blockchain/dp/1098150090/ref=sr_1_1?keywords=mastering+bitcoin+3rd+edition&sr=8-1" target="_blank" rel="noopener noreferrer">Mastering Bitcoin</a> by Andreas Antonopoulos & David Harding.
