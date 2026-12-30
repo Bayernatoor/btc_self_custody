@@ -1016,7 +1016,33 @@ export function drawFlatlineSegment(ctx, seg, segEnd, viewLeft, viewRight, basel
             while (dynM < MAX_MACRO_GROUP && physColDyn * dynM < 2.0 - 1e-6) {
                 dynM *= 2;
             }
-            drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM, 0);
+            var hasActiveSpotDyn = activeSpotlightBandMask(_hb) !== 0
+                || ((typeof _hb._spotlightXray === 'number' && _hb._spotlightXray > 0))
+                || activeSpotlightBlockMask(_hb) !== 0
+                || !!(_hb._pinnedLineage && _hb._pinnedLineage.hasRelatives && _hb._pinnedLineage.pinned === _hb._pinnedTxid);
+            if (hasActiveSpotDyn) {
+                drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM, 0, 1.0, false);
+            } else {
+                // Trilinear mipmap cross-fade between octave `dynM` and `dynM / 2`:
+                // smoothly dissolves silhouette/color transitions across every
+                // `M = 32 -> 16 -> 8 -> 4 -> 2 -> 1` boundary with zero flash,
+                // easing base alpha from 0.84 (K=2/3 settled parity) to 0.96
+                // (`drawFlatlineBricksBatched` parity at `physCol = 2.0`).
+                var baseAlphaDyn = 0.84 + 0.12 * Math.max(0, Math.min(1, physColDyn * 0.5));
+                var groupPhysDyn = dynM * physColDyn;
+                var octT = Math.max(0, Math.min(1, (groupPhysDyn - 2.0) * 0.5));
+                var sOct = octT * octT * (3 - 2 * octT);
+                if (sOct <= 0.005) {
+                    drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM, 0, baseAlphaDyn, false);
+                } else if (sOct >= 0.995) {
+                    drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM >> 1, 0, baseAlphaDyn, false);
+                } else {
+                    var aCoarse = Math.pow(1 - sOct, 0.65) * baseAlphaDyn;
+                    var aFine = Math.pow(sOct, 0.65) * baseAlphaDyn;
+                    drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM, 0, aCoarse, true);
+                    drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, dynM >> 1, 0, aFine, false);
+                }
+            }
         } else if (_hb._lodEnabled !== false && 5 * zoom * effDprSeg < 2.0 - 1e-4 && lodCount > lodMinBlips) {
             drawFlatlineBlipsLOD(ctx, seg, viewLeft, viewRight, baseline, zoom, nowSec);
         } else if (zoom <= 4) {

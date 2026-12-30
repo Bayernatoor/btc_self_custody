@@ -1087,3 +1087,41 @@ fn apply_deep_details_handles_removed_to_confirmed_and_ignores_stale_unconfirmed
     assert_eq!(removed_pv.deep.as_ref().unwrap().confirmations, Some(1));
     assert!(removed_pv.deep.as_ref().unwrap().lineage.is_none());
 }
+
+#[test]
+fn slow_link_snapshot_watchdog_and_early_prefetch_helpers() {
+    use super::helpers::{
+        early_snapshot_is_reusable, should_mark_retry_as_resync,
+        snapshot_body_watchdog_ms, EARLY_SNAPSHOT_MAX_AGE_MS,
+        SNAPSHOT_BODY_WATCHDOG_MS, SYNC_HEADERS_WATCHDOG_MS,
+    };
+
+    // Two-phase watchdog: headers stay fast (20s), 200 OK body gets 120s,
+    // non-200 error responses never extend the watchdog.
+    const {
+        assert!(SYNC_HEADERS_WATCHDOG_MS == 20_000);
+        assert!(SNAPSHOT_BODY_WATCHDOG_MS >= 120_000);
+    }
+    assert_eq!(
+        snapshot_body_watchdog_ms(200),
+        Some(SNAPSHOT_BODY_WATCHDOG_MS)
+    );
+    assert_eq!(snapshot_body_watchdog_ms(502), None);
+    assert_eq!(snapshot_body_watchdog_ms(503), None);
+    assert_eq!(snapshot_body_watchdog_ms(304), None);
+
+    // Early prefetch survives slow WASM boots (>15s) up to 90s, rejects stale/NaN.
+    assert!(early_snapshot_is_reusable(0.0));
+    assert!(early_snapshot_is_reusable(16_600.0));
+    assert!(early_snapshot_is_reusable(89_999.0));
+    assert!(early_snapshot_is_reusable(-1_000.0)); // small NTP step-back
+    assert!(!early_snapshot_is_reusable(EARLY_SNAPSHOT_MAX_AGE_MS));
+    assert!(!early_snapshot_is_reusable(120_000.0));
+    assert!(!early_snapshot_is_reusable(-6_000.0));
+    assert!(!early_snapshot_is_reusable(f64::NAN));
+    assert!(!early_snapshot_is_reusable(f64::INFINITY));
+
+    // Cold-load retry must keep is_resync = false until a snapshot is installed.
+    assert!(!should_mark_retry_as_resync(false));
+    assert!(should_mark_retry_as_resync(true));
+}

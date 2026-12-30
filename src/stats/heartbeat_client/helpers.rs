@@ -856,6 +856,48 @@ pub fn retry_delay_ms(retries: u32) -> i32 {
     (raw.round() as i32).min(15_000)
 }
 
+/// Fast watchdog timeout while waiting for HTTP headers or EventSource
+/// handshake so a dead/restarting server still fails over quickly.
+#[cfg(any(feature = "hydrate", test))]
+pub(super) const SYNC_HEADERS_WATCHDOG_MS: i32 = 20_000;
+
+/// Generous watchdog timeout once `/api/stats/heartbeat/snapshot` delivers
+/// `200 OK` headers so multi-MB mempool snapshots finish downloading cleanly
+/// over slow links (~50-150 kB/s) instead of abort-looping every 20 seconds.
+#[cfg(any(feature = "hydrate", test))]
+pub(super) const SNAPSHOT_BODY_WATCHDOG_MS: i32 = 120_000;
+
+/// Maximum age (ms) for reusing an in-flight `window.__hbEarlySnapshot`
+/// prefetch. Kept well inside the server's 10,000-event delta replay ring so
+/// slow JS/WASM boots do not discard an already-streaming snapshot.
+#[cfg(any(feature = "hydrate", test))]
+pub(super) const EARLY_SNAPSHOT_MAX_AGE_MS: f64 = 90_000.0;
+
+/// Return the extended body-transfer watchdog timeout once snapshot response
+/// headers arrive with HTTP `200 OK`, or `None` for non-200 responses.
+#[cfg(any(feature = "hydrate", test))]
+pub(super) fn snapshot_body_watchdog_ms(status: u16) -> Option<i32> {
+    (status == 200).then_some(SNAPSHOT_BODY_WATCHDOG_MS)
+}
+
+/// True when an in-flight early snapshot prefetch is fresh enough to reuse
+/// instead of aborting and restarting from byte 0. Allows small negative clock
+/// steps (up to 5 s) from NTP adjustments while rejecting NaN or stale entries.
+#[cfg(any(feature = "hydrate", test))]
+pub(super) fn early_snapshot_is_reusable(age_ms: f64) -> bool {
+    (-5_000.0..EARLY_SNAPSHOT_MAX_AGE_MS).contains(&age_ms)
+}
+
+/// True when a watchdog or backoff retry should pass `is_resync = true` to the
+/// canvas. Cold-load retries before any snapshot has been installed must stay
+/// `false` so initial auto-fit zoom and first-load intro still run.
+#[cfg(any(feature = "hydrate", test))]
+pub(super) fn should_mark_retry_as_resync(
+    has_installed_snapshot: bool,
+) -> bool {
+    has_installed_snapshot
+}
+
 /// Format an integer with comma thousands separators.
 pub fn format_u64_commas(n: u64) -> String {
     let s = n.to_string();

@@ -772,19 +772,20 @@ export var LOD_MIN_BLIPS_MOBILE = 20000;
 // unlocked states (active pinch, slider drag, zoom glide, intro, block reveal).
 // Settled views lock directly onto exact integer `(M, K)` physical pitches
 // (`K >= 2`, with `K = 2` using a 34% tinted 1-phys-px mortar strip so bricks
-// stay bright with 0% Nyquist Moire). During transient unlocked motion below
-// 1.4 phys px/col, mortar stays softly seamless while 1.4..4.0 phys px/col
-// opens smoothly so crossing the 2.0 macro-to-1:1 boundary never melts solid.
-var SEAMLESS_SETTLED_ALPHA = 0.74;
+// stay bright with 0% Nyquist Moire). During transient unlocked motion,
+// horizontal separation completes by `2.0` phys px/col so handing off from
+// continuous macro-bricks (`M = 2 -> 1`) into 1:1 `drawFlatlineBricksBatched`
+// never melts into overlapped semi-transparent soup.
+var SEAMLESS_SETTLED_ALPHA = 0.78;
 export var SEPARATED_SETTLED_ALPHA = 0.96;
 var K2_TINTED_MORTAR_ALPHA = 0.34;
 
 function brickSeparationFactor(zoom, dpr) {
     var effDpr = (typeof dpr === 'number' && isFinite(dpr) && dpr > 0) ? dpr : 1;
     var physCol = 5 * zoom * effDpr;
-    if (physCol <= 1.4) return 0;
-    if (physCol >= 4.0) return 1;
-    var u = (physCol - 1.4) / 2.6;
+    if (physCol <= 1.0) return 0;
+    if (physCol >= 2.0) return 1;
+    var u = (physCol - 1.0) / 1.0;
     return u * u * (3 - 2 * u);
 }
 
@@ -1369,7 +1370,7 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
     var lockHalfWPhys = lockWPhys >> 1;
     var lockRw = lockWPhys * invDpr;
     var useK2Mortar = lockK === 2;
-    var seamWBase = colStep + 0.25;
+    var subSeamW = colStep + 0.25 * Math.max(0, 1 - physCol);
     var baseDropNotable = Math.min(200, Math.max(150, baseline * 0.50));
     var baseDropNorm = Math.min(145, Math.max(105, baseline * 0.36));
 
@@ -1501,18 +1502,36 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
             rh = hPhys * invDprY;
             ry = (basePhys - y0Phys - hPhys) * invDprY - dropOffset;
         } else if (sepT === 0) {
-            rw = (isNotable && seamWBase < 1.0) ? 1.0 : seamWBase;
-            rh = bh + 0.15 > 1.0 ? bh + 0.15 : 1.0;
+            // Smoothly taper the sub-1px horizontal seam extension down to 0
+            // at `physCol = 1.0` while keeping vertical brick mortar continuous
+            // across the `physCol = 1.0` boundary (zero height/width step).
+            rw = (isNotable && subSeamW < 1.0) ? 1.0 : subSeamW;
             rx = bx - rw * 0.5;
-            ry = baseline - sy - bh - (rh - bh) * 0.5 - dropOffset;
+            if (effDprY >= 1.25) {
+                var sy0Phys = Math.round(sy * effDprY);
+                var sy1Phys = Math.round((sy + bh) * effDprY);
+                var sSpanPhys = sy1Phys - sy0Phys;
+                if (sSpanPhys < 1) sSpanPhys = 1;
+                var sVGapPhys = verticalMortarPhys(sSpanPhys, 1, effDprY);
+                var sHPhys = sSpanPhys - sVGapPhys;
+                if (sHPhys < 1) sHPhys = 1;
+                rh = sHPhys * invDprY;
+                ry = (basePhys - sy0Phys - sHPhys) * invDprY - dropOffset;
+            } else {
+                var rawVGap0 = 0.375;
+                if (bh < 2.6) {
+                    rawVGap0 *= bh > 1.5 ? (bh - 1.5) / 1.1 : 0;
+                }
+                rh = bh - rawVGap0 * 2 > 0.5 ? bh - rawVGap0 * 2 : 0.5;
+                ry = baseline - sy - bh + (bh - rh) * 0.5 - dropOffset;
+            }
         } else if (effDprY >= 1.25) {
-            // HiDPI unlocked smooth zoom: keep horizontal motion fluid while
-            // targeting exact physical-pixel vertical mortar (`verticalMortarPhys`)
-            // across the full `0 < sepT <= 1` ramp so crossing `sepT = 1` on
-            // 1.5x/2x/3x displays has zero vertical height or coverage step.
+            // HiDPI unlocked smooth zoom: keep horizontal motion fluid (never
+            // overlapping neighboring columns) while snapping vertical courses
+            // to exact physical pixels (`heightScale === 1` below 4x).
             var hGapU = (bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0) * sepT;
             var targetWU = bw - hGapU * 2 > 0.5 ? bw - hGapU * 2 : 0.5;
-            rw = sepT >= 1 ? targetWU : (seamWBase + (targetWU - seamWBase) * sepT);
+            rw = sepT >= 1 ? targetWU : (colStep + (targetWU - colStep) * sepT);
             rx = bx - rw * 0.5;
             var uy0Phys = Math.round(sy * effDprY);
             var uy1Phys = Math.round((sy + bh) * effDprY);
@@ -1521,33 +1540,20 @@ export function drawFlatlineBricksBatched(ctx, _hb, seg, viewLeft, viewRight, ba
             var uVGapPhys = verticalMortarPhys(uSpanPhys, 1, effDprY);
             var uHPhys = uSpanPhys - uVGapPhys;
             if (uHPhys < 1) uHPhys = 1;
-            var targetHU = uHPhys * invDprY;
-            if (sepT >= 1) {
-                rh = targetHU;
-                ry = (basePhys - uy0Phys - uHPhys) * invDprY - dropOffset;
-            } else {
-                var seamHU = bh + 0.15 > 1.0 ? bh + 0.15 : 1.0;
-                rh = seamHU + (targetHU - seamHU) * sepT;
-                ry = (basePhys - uy0Phys) * invDprY - rh - dropOffset;
-            }
+            rh = uHPhys * invDprY;
+            ry = (basePhys - uy0Phys - uHPhys) * invDprY - dropOffset;
         } else {
-            // Inlined scalar gap calculation (zero per-brick `{h, v}` allocation).
+            // 1x unlocked smooth zoom: keep vertical brick mortar constant so
+            // stacks never melt vertically, and smoothly converge horizontal
+            // width from `colStep` (no neighbor overlap) to `bw` over 1.0..2.0 phys px.
             var hGapB = (bw > 8 ? Math.min((bw - 8) * 0.08, 0.8) : 0) * sepT;
             var rawVGapB = 0.375;
             if (bh < 2.6) {
                 rawVGapB *= bh > 1.5 ? (bh - 1.5) / 1.1 : 0;
             }
-            var vGapB = rawVGapB * sepT;
             var targetW = bw - hGapB * 2 > 0.5 ? bw - hGapB * 2 : 0.5;
-            var targetH = bh - vGapB * 2 > 0.5 ? bh - vGapB * 2 : 0.5;
-            if (sepT >= 1) {
-                rw = targetW;
-                rh = targetH;
-            } else {
-                var seamH = bh + 0.15 > 1.0 ? bh + 0.15 : 1.0;
-                rw = seamWBase + (targetW - seamWBase) * sepT;
-                rh = seamH + (targetH - seamH) * sepT;
-            }
+            rw = sepT >= 1 ? targetW : (colStep + (targetW - colStep) * sepT);
+            rh = bh - rawVGapB * 2 > 0.5 ? bh - rawVGapB * 2 : 0.5;
             rx = bx - rw * 0.5;
             ry = baseline - sy - bh + (bh - rh) * 0.5 - dropOffset;
         }
@@ -1783,9 +1789,12 @@ function pushMacroSpan(pool, colorKey, rx, lockRw, basePhys, y0, y1, effDprY, in
  * @param {number} nowSec
  * @param {number} lockM
  * @param {number} lockK
+ * @param {number} [alphaScale]
+ * @param {boolean} [skipOverlays]
  */
-export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, lockM, lockK) {
-    var rf = seg._revealFade !== undefined ? seg._revealFade : 1;
+export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, baseline, zoom, nowSec, lockM, lockK, alphaScale, skipOverlays) {
+    var aScale = (typeof alphaScale === 'number' && isFinite(alphaScale) && alphaScale >= 0) ? alphaScale : 1;
+    var rf = (seg._revealFade !== undefined ? seg._revealFade : 1) * aScale;
     var viewOffset = _hb.viewOffset;
     var pinnedTxid = _hb._pinnedTxid;
     var spotBandMask = activeSpotlightBandMask(_hb);
@@ -1822,19 +1831,18 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
     var lockWPhys, lockHalfWPhys, lockRw, useK2Mortar, k2MortarAlpha, mortarRw;
     if (isContinuous) {
         // World-anchored continuous macro-brick mode during transient smooth
-        // zoom (`_intro.phase === 'zoom'`, pinch, slider drag, reveal): keeps
-        // brick courses crisp and prevents screen-space `pxInt` skyline boiling.
-        var contGapPhys = groupPhys <= 5.0 ? 1.0 : Math.max(1.0, groupPhys * 0.2);
-        var contWPhys = Math.max(1.0, groupPhys - contGapPhys);
-        var availGapPhys = Math.max(0, groupPhys - contWPhys);
+        // zoom (`_intro.phase === 'zoom'`, pinch, slider drag, reveal): hold an
+        // exact 80% horizontal duty cycle (`0.80 * groupStep`, matching 1:1
+        // `bw = 4 * zoom`) across every octave so trilinear `M <-> M/2`
+        // cross-fades have zero brightness sawtooth and hand off seamlessly
+        // into `drawFlatlineBricksBatched` at `M = 1, physCol = 2.0`.
+        var contWPhys = Math.max(0.5, groupPhys * 0.80);
         lockWPhys = contWPhys;
         lockHalfWPhys = contWPhys * 0.5;
         lockRw = contWPhys * invDpr;
-        mortarRw = Math.min(invDpr, availGapPhys * invDpr);
-        var mortarBlend = (groupPhys >= 1.9 && groupPhys < 2.6 && mortarRw > 0.05)
-            ? Math.max(0, Math.min(1, (2.6 - groupPhys) / 0.6)) : 0;
-        useK2Mortar = mortarBlend > 0.02;
-        k2MortarAlpha = K2_TINTED_MORTAR_ALPHA * mortarBlend;
+        mortarRw = 0;
+        useK2Mortar = false;
+        k2MortarAlpha = 0;
     } else {
         lockWPhys = lockK <= 5 ? (lockK - 1) : Math.max(2, lockK - Math.max(1, Math.round(lockK * 0.2)));
         lockHalfWPhys = lockWPhys >> 1;
@@ -2170,7 +2178,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
     }
 
     // Absorbing shatter particles during zoomed-out reveals
-    if (seg._hasAbsorbing && (seg._absorbingList || seg.blips)) {
+    if (!skipOverlays && seg._hasAbsorbing && (seg._absorbingList || seg.blips)) {
         var absSrcM = seg._absorbingList || seg.blips;
         var absCountM = 0;
         for (var abiM = 0; abiM < absSrcM.length; abiM++) {
@@ -2186,7 +2194,7 @@ export function drawFlatlineMacroBricks(ctx, _hb, seg, viewLeft, viewRight, base
     }
 
     // Persistent highlight ring around the pinned brick (snapped to its macro column)
-    if (pinnedTxid && _hb._pinnedBlip && !_hb._pinnedBlip._removed && _hb._pinnedBlip.fadeStart === 0
+    if (!skipOverlays && pinnedTxid && _hb._pinnedBlip && !_hb._pinnedBlip._removed && _hb._pinnedBlip.fadeStart === 0
         && (!seg._blipsByTxid || seg._blipsByTxid.has(pinnedTxid))) {
         var pbM = _hb._pinnedBlip;
         var pvxM = pbM.gridX !== undefined ? pbM.gridX : pbM.x;

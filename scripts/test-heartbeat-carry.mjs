@@ -8258,7 +8258,8 @@ runScenario('58. First-load intro macro-bricks, no blackout fade, deferred zoom>
         assert(minHoldY >= 0,
             `58a(sky cap): falling high-stack brick sheared above canvas top edge (minY=${minHoldY.toFixed(1)})`);
 
-        // Switch to `_intro.phase === 'zoom'` at a non-lattice sub-Nyquist zoom (5 * 0.11 * 1.5 = 0.825 < 2.0)
+        // Switch to `_intro.phase === 'zoom'` at a non-lattice sub-Nyquist zoom (5 * 0.11 * 1.5 = 0.825 < 2.0,
+        // dynM = 4, groupPhys = 3.30 -> mid-octave trilinear cross-fade between M=4 and M=2!)
         // AND verify mid-sized (< 30k) mempools with legacy `_lodEnabled = false` stay in continuous macro-bricks!
         s._intro.phase = 'zoom';
         s.zoom = 0.11;
@@ -8266,23 +8267,42 @@ runScenario('58. First-load intro macro-bricks, no blackout fade, deferred zoom>
         s._lodEnabled = false;
         const zoomFills = captureRects((ctx) => {
             render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
-        }).filter((f) => f.fill.includes('rgba(') && !f.fill.endsWith('0.34)'));
+        }).filter((f) => f.fill.includes('rgba('));
         const zoomCol100X = (100 - s.viewOffset) * s.zoom;
         const zoomCol100 = zoomFills.filter((f) => Math.abs(f.x - zoomCol100X) < 3);
-        assert(zoomCol100.length === 3,
-            `58a(zoom sub-30k): expected 3 distinct continuous macro-bricks during _intro.zoom even at 15k/_lodEnabled=false, got ${zoomCol100.length}`);
+        const uniqZoomW = Array.from(new Set(zoomCol100.map((f) => Math.round(f.w * 100))));
+        assert(zoomCol100.length === 6 && uniqZoomW.length === 2,
+            `58a(trilinear mid-octave): expected 2 cross-faded passes (3 coarse M=4 + 3 fine M=2 bricks) during _intro.zoom, got count=${zoomCol100.length} widths=${JSON.stringify(uniqZoomW)}`);
 
-        // Continuous K=2 tinted mortar blend (`groupPhys = 2.2` at 0.0733x@1.5x, dynM=4 -> 4*5*0.0733*1.5 = 2.20)
-        s.zoom = 0.0733;
-        const k2ContFills = captureRects((ctx) => {
+        // Boundary handoff at `physCol = 1.98 -> 2.02` (`M = 2 -> 1` into `drawFlatlineBricksBatched`):
+        // right past `physCol = 2.0`, 1:1 bricks must already be separated (zero overlapped green/blue soup).
+        s.zoom = 2.02 / (5 * dpr); // physCol = 2.02
+        const postSplitFills = captureRects((ctx) => {
             render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
         }).filter((f) => f.fill.includes('rgba('));
-        const hasBlendedMortar = k2ContFills.some((f) => {
-            const m = f.fill.match(/,\s*([0-9.]+)\)$/);
-            const a = m ? parseFloat(m[1]) : 1;
-            return a > 0.10 && a < 0.34;
-        });
-        assert(hasBlendedMortar, '58a(k2 blend): continuous macro-bricks at groupPhys=2.2 must emit smoothly blended mortar');
+        const colStep202 = 5 * s.zoom;
+        const postCol100X = (100 - s.viewOffset) * s.zoom;
+        const postCol100 = postSplitFills.filter((f) => Math.abs(f.x - postCol100X) < 3);
+        assert(postCol100.length === 3 && postCol100.every((r) => r.w <= colStep202 * 0.805 && r.h < 4.5),
+            `58a(M=2->1 handoff): at physCol=2.02 bricks must be crisp & separated (w <= 0.8*colStep, h < bh), got ${JSON.stringify(postCol100)}`);
+
+        // Continuity across `physCol = 0.98 -> 1.02` in unlocked batched mode (sub-30k non-transient):
+        // height and width must not step discontinuously when `sepT` leaves 0.
+        s._intro = null;
+        s._pixelGridPitch = 0;
+        s._pixelGridGroup = 0;
+        s.zoom = 0.98 / (5 * dpr);
+        const pre100 = captureRects((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
+        }).filter((f) => f.fill.includes('rgba(') && Math.abs(f.x - (100 - s.viewOffset) * s.zoom) < 3);
+        s.zoom = 1.02 / (5 * dpr);
+        const post100 = captureRects((ctx) => {
+            render.drawFlatlineSegment(ctx, seg, 5000, 0, 5000, 240, '#34b37a', true, nowSec, 60, true);
+        }).filter((f) => f.fill.includes('rgba(') && Math.abs(f.x - (100 - s.viewOffset) * s.zoom) < 3);
+        assert(pre100.length === 3 && post100.length === 3
+            && Math.abs(pre100[0].h - post100[0].h) < 0.05
+            && Math.abs(pre100[0].w - post100[0].w) < 0.05,
+            `58a(physCol=1.0 continuity): unexpected step across 0.98->1.02 (pre=${JSON.stringify(pre100[0])}, post=${JSON.stringify(post100[0])})`);
         s._lodEnabled = true;
     }
 

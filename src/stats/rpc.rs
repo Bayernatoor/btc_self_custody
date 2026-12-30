@@ -1722,6 +1722,11 @@ impl BitcoinRpc {
     /// stalling the caller for a full 30s.
     const LIGHTWEIGHT_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// Extended request timeout for `getrawmempool true`, which returns tens
+    /// of MB of uncompressed JSON (~70-90 MB at 130k-150k+ txs) and can exceed
+    /// the default 30s client timeout over WireGuard or remote SSH tunnels.
+    const VERBOSE_MEMPOOL_RPC_TIMEOUT: Duration = Duration::from_secs(120);
+
     /// Offload JSON deserialization above 256 KiB (`getblock` v2/v3,
     /// `getrawmempool`) onto Tokio's blocking pool so multi-megabyte parses
     /// never starve Axum request workers on the 2-vCPU droplet.
@@ -1769,10 +1774,26 @@ impl BitcoinRpc {
         body: &Value,
         limit: Option<(usize, bool)>,
     ) -> Result<Vec<u8>, StatsError> {
+        self.send_rpc_bytes_with_options(method, body, limit, None)
+            .await
+    }
+
+    async fn send_rpc_bytes_with_options(
+        &self,
+        method: &str,
+        body: &Value,
+        limit: Option<(usize, bool)>,
+        timeout_override: Option<Duration>,
+    ) -> Result<Vec<u8>, StatsError> {
         use std::sync::atomic::Ordering::Relaxed;
         let started = std::time::Instant::now();
         let res = self
-            .send_rpc_bytes_with_limit_inner(method, body, limit)
+            .send_rpc_bytes_with_limit_inner(
+                method,
+                body,
+                limit,
+                timeout_override,
+            )
             .await;
         let elapsed_ms =
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1791,22 +1812,28 @@ impl BitcoinRpc {
         method: &str,
         body: &Value,
         limit: Option<(usize, bool)>,
+        timeout_override: Option<Duration>,
     ) -> Result<Vec<u8>, StatsError> {
         const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
         const FAST_RETRY_MAX_ELAPSED: Duration = Duration::from_secs(2);
 
         let lightweight = Self::is_lightweight_rpc(method);
-        let attempt_timeout = if lightweight {
-            self.request_timeout.min(Self::LIGHTWEIGHT_RPC_TIMEOUT)
+        let (http_client, attempt_timeout) = if let Some(dur) = timeout_override
+        {
+            (&self.long_client, dur)
+        } else if lightweight {
+            (
+                &self.client,
+                self.request_timeout.min(Self::LIGHTWEIGHT_RPC_TIMEOUT),
+            )
         } else {
-            self.request_timeout
+            (&self.client, self.request_timeout)
         };
 
         let mut fresh_connection = false;
         for attempt in 0..2u8 {
             let started = std::time::Instant::now();
-            let mut req = self
-                .client
+            let mut req = http_client
                 .post(&self.url)
                 .basic_auth(&self.user, Some(&self.password))
                 .timeout(attempt_timeout)
@@ -1983,6 +2010,17 @@ impl BitcoinRpc {
         method: &str,
         params: &[Value],
     ) -> Result<T, StatsError> {
+        self.call_typed_with_timeout(method, params, None).await
+    }
+
+    async fn call_typed_with_timeout<
+        T: serde::de::DeserializeOwned + Send + 'static,
+    >(
+        &self,
+        method: &str,
+        params: &[Value],
+        timeout_override: Option<Duration>,
+    ) -> Result<T, StatsError> {
         let body = json!({
             "jsonrpc": "1.0",
             "id": "bitcoin_stats",
@@ -1990,7 +2028,9 @@ impl BitcoinRpc {
             "params": params,
         });
 
-        let bytes = self.send_rpc_bytes(method, &body).await?;
+        let bytes = self
+            .send_rpc_bytes_with_options(method, &body, None, timeout_override)
+            .await?;
         let parsed: RpcResponse<T> = Self::parse_json_bytes(bytes).await?;
         if let Some(error) = parsed.error {
             if !error.is_null() {
@@ -3484,8 +3524,18 @@ impl BitcoinRpc {
         // tens of MB of mostly-discarded fields, and a full Value tree of that
         // is a ~50-90MB transient allocation spike on the memory-tight droplet.
         // This keeps only vsize + fees.base + time.
-        let map: std::collections::HashMap<String, RawMempoolEntry> =
-            self.call_typed("getrawmempool", &[json!(true)]).await?;
+        // Use the extended 120s budget on `long_client` (10s connect timeout)
+        // so large 130k-200k+ tx mempools (~70-120 MB uncompressed JSON) finish
+        // streaming over WireGuard or remote tunnels instead of timing out at 30s.
+        let timeout =
+            self.request_timeout.max(Self::VERBOSE_MEMPOOL_RPC_TIMEOUT);
+        let map: std::collections::HashMap<String, RawMempoolEntry> = self
+            .call_typed_with_timeout(
+                "getrawmempool",
+                &[json!(true)],
+                Some(timeout),
+            )
+            .await?;
         let mut entries = Vec::with_capacity(map.len());
         for (txid, entry) in map {
             let fee_sats =
@@ -5612,5 +5662,49 @@ mod raw_parity {
             ),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn verbose_mempool_uses_extended_timeout_past_default_client_budget()
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                // Delay longer than the 80ms default client timeout to prove
+                // `get_raw_mempool_verbose` routes through the extended budget.
+                tokio::time::sleep(Duration::from_millis(160)).await;
+                let txid = "aa".repeat(32);
+                let body = format!(
+                    r#"{{"result":{{"{txid}":{{"vsize":200,"weight":800,"fees":{{"base":0.00001}},"time":1700000000,"wtxid":"{txid}"}}}},"error":null,"id":"bitcoin_stats"}}"#
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            }
+        });
+
+        let rpc = BitcoinRpc::with_timeout(
+            format!("http://{addr}"),
+            String::new(),
+            String::new(),
+            Duration::from_millis(80),
+        );
+        let entries = rpc.get_raw_mempool_verbose().await.expect(
+            "verbose mempool should survive past default 80ms client timeout",
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].vsize, 200);
+        assert_eq!(entries[0].fee, 1000);
+        server.await.unwrap();
     }
 }

@@ -12,6 +12,10 @@ use leptos::web_sys::{
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+use super::helpers::{
+    early_snapshot_is_reusable, should_mark_retry_as_resync,
+    snapshot_body_watchdog_ms, SYNC_HEADERS_WATCHDOG_MS,
+};
 use super::{
     apply_block_disconnected_to_pinned, apply_deep_details,
     build_canvas_effect_json, build_canvas_snapshot_json,
@@ -337,9 +341,9 @@ impl HeartbeatClient {
             let needs_resync = {
                 let st = vis_client.inner.state.borrow();
                 if st.destroyed || st.snapshot_in_flight {
-                    false
+                    None
                 } else {
-                    match &st.event_source {
+                    let disconnected = match &st.event_source {
                         None => true,
                         Some(es) => {
                             es.ready_state() == EventSource::CLOSED
@@ -347,11 +351,14 @@ impl HeartbeatClient {
                                     && es.ready_state()
                                         != EventSource::CONNECTING
                         }
-                    }
+                    };
+                    disconnected.then_some(should_mark_retry_as_resync(
+                        st.mirror.revision().is_some(),
+                    ))
                 }
             };
-            if needs_resync {
-                vis_client.fetch_and_connect(true);
+            if let Some(is_resync) = needs_resync {
+                vis_client.fetch_and_connect(is_resync);
             }
         });
 
@@ -669,10 +676,22 @@ impl HeartbeatClient {
     }
 
     /// Guard against being stranded in `"syncing"` across a server restart
-    /// (hung snapshot fetch, stalled EventSource CONNECTING, or a missed
+    /// (hung snapshot headers, stalled EventSource CONNECTING, or a missed
     /// `resync_required` during initial boot checkpoint).
     fn arm_sync_watchdog(&self, mount_gen: u64, cycle_gen: u64) {
-        const SYNC_WATCHDOG_MS: i32 = 20_000;
+        self.arm_sync_watchdog_with_ms(
+            mount_gen,
+            cycle_gen,
+            SYNC_HEADERS_WATCHDOG_MS,
+        );
+    }
+
+    fn arm_sync_watchdog_with_ms(
+        &self,
+        mount_gen: u64,
+        cycle_gen: u64,
+        timeout_ms: i32,
+    ) {
         self.clear_sync_watchdog();
         let wd_client = self.downgrade();
         let cb = Closure::<dyn FnMut()>::new(move || {
@@ -682,17 +701,18 @@ impl HeartbeatClient {
             if !wd_client.is_cycle_live(mount_gen, cycle_gen) {
                 return;
             }
-            {
+            let is_resync = {
                 let mut st = wd_client.inner.state.borrow_mut();
                 st.sync_watchdog_id = None;
-            }
-            wd_client.fetch_and_connect(true);
+                should_mark_retry_as_resync(st.mirror.revision().is_some())
+            };
+            wd_client.fetch_and_connect(is_resync);
         });
         if let Some(win) = web_sys::window() {
             if let Ok(id) = win
                 .set_timeout_with_callback_and_timeout_and_arguments_0(
                     cb.as_ref().unchecked_ref(),
-                    SYNC_WATCHDOG_MS,
+                    timeout_ms,
                 )
             {
                 let mut st = self.inner.state.borrow_mut();
@@ -798,6 +818,20 @@ impl HeartbeatClient {
             err_client.schedule_retry(mount_gen, cycle_gen);
         };
 
+        let hdr_client = self.downgrade();
+        let on_headers = move |status: u16| {
+            let Some(hdr_client) = upgrade_client(&hdr_client) else {
+                return;
+            };
+            if !hdr_client.is_cycle_live(mount_gen, cycle_gen) {
+                return;
+            }
+            if let Some(body_ms) = snapshot_body_watchdog_ms(status) {
+                hdr_client
+                    .arm_sync_watchdog_with_ms(mount_gen, cycle_gen, body_ms);
+            }
+        };
+
         if !is_resync {
             if let Some((early_promise, early_abort)) =
                 take_early_snapshot_promise()
@@ -807,7 +841,12 @@ impl HeartbeatClient {
                     st.early_snapshot_abort = early_abort;
                     st.snapshot_in_flight = true;
                 }
-                attach_response_promise_js(early_promise, on_ok, on_err);
+                attach_response_promise_js(
+                    early_promise,
+                    on_headers,
+                    on_ok,
+                    on_err,
+                );
                 return;
             }
         }
@@ -826,6 +865,7 @@ impl HeartbeatClient {
         fetch_text_js_with_abort(
             "/api/stats/heartbeat/snapshot",
             &fetch_controller,
+            on_headers,
             on_ok,
             on_err,
         );
@@ -995,9 +1035,11 @@ impl HeartbeatClient {
             self.advance_header_block(height, ts);
         }
 
-        // Open EventSource immediately once (epoch, seq) are committed to the
-        // mirror so the SSE HTTP handshake overlaps with the synchronous canvas
-        // snapshot install (JS callbacks cannot run until install returns).
+        // Snapshot body transfer finished: tighten the watchdog back to the
+        // fast header/handshake window for the SSE connect, then open
+        // EventSource immediately so the HTTP handshake overlaps with the
+        // synchronous canvas snapshot install.
+        self.arm_sync_watchdog(mount_gen, cycle_gen);
         self.open_event_source(&epoch, seq, mount_gen, cycle_gen);
 
         if let Some(raw_js) = raw_snapshot_js {
@@ -1664,6 +1706,7 @@ impl HeartbeatClient {
             return;
         }
         self.clear_retry_timer();
+        self.clear_sync_watchdog();
         let delay = {
             let mut st = self.inner.state.borrow_mut();
             if st.destroyed {
@@ -1704,7 +1747,16 @@ impl HeartbeatClient {
                 retry_client
                     .open_event_source(&epoch, seq, mount_gen, cycle_gen);
             } else {
-                retry_client.fetch_and_connect(true);
+                let is_resync = should_mark_retry_as_resync(
+                    retry_client
+                        .inner
+                        .state
+                        .borrow()
+                        .mirror
+                        .revision()
+                        .is_some(),
+                );
+                retry_client.fetch_and_connect(is_resync);
             }
         });
 
@@ -1810,7 +1862,7 @@ pub fn abort_early_snapshot_prefetch() {
 }
 
 /// Start prefetching `/api/stats/heartbeat/snapshot` into `window.__hbEarlySnapshot`
-/// if a fresh (<15s) prefetch is not already in flight. Covers client-side SPA
+/// if a reusable (<90s) prefetch is not already in flight. Covers client-side SPA
 /// navigation onto `/observatory/heartbeat` (full page loads already start this
 /// fetch inside `<head>` before WASM boots).
 pub fn prefetch_heartbeat_snapshot() {
@@ -1836,7 +1888,7 @@ pub fn prefetch_heartbeat_snapshot() {
                 .ok()
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0);
-            if (js_sys::Date::now() - ts) < 15_000.0 {
+            if early_snapshot_is_reusable(js_sys::Date::now() - ts) {
                 return;
             }
             if let Ok(abort_fn) =
@@ -1904,7 +1956,7 @@ fn take_early_snapshot_promise(
     let abort_fn = js_sys::Reflect::get(&existing, &JsValue::from_str("abort"))
         .ok()
         .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
-    if (js_sys::Date::now() - ts) > 15_000.0 {
+    if !early_snapshot_is_reusable(js_sys::Date::now() - ts) {
         if let Some(f) = abort_fn {
             let _ = f.call0(&existing);
         }
@@ -1921,6 +1973,7 @@ fn take_early_snapshot_promise(
 fn fetch_text_js_with_abort(
     url: &str,
     controller: &AbortController,
+    on_headers: impl FnOnce(u16) + 'static,
     on_ok: impl FnOnce(u16, JsValue) + 'static,
     on_err: impl FnOnce(String) + 'static,
 ) {
@@ -1931,11 +1984,12 @@ fn fetch_text_js_with_abort(
     let init = RequestInit::new();
     init.set_signal(Some(&controller.signal()));
     let promise = win.fetch_with_str_and_init(url, &init);
-    attach_response_promise_js(promise, on_ok, on_err);
+    attach_response_promise_js(promise, on_headers, on_ok, on_err);
 }
 
 fn attach_response_promise_js(
     promise: js_sys::Promise,
+    on_headers: impl FnOnce(u16) + 'static,
     on_ok: impl FnOnce(u16, JsValue) + 'static,
     on_err: impl FnOnce(String) + 'static,
 ) {
@@ -1952,6 +2006,7 @@ fn attach_response_promise_js(
             return;
         };
         let status = resp.status();
+        on_headers(status);
         match resp.text() {
             Ok(text_promise) => {
                 let cbs_text_ok = Rc::clone(&cbs_resp);
