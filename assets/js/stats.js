@@ -4593,6 +4593,9 @@
         document.body.appendChild(tip);
 
         var activeEl = null;
+        var pinnedEl = null;
+        var hideTimer = null;
+        var hoveringTip = false;
         var lastTouchTs = 0;
         var lastShowTs = 0;
         var lastShowScrollY = 0;
@@ -4611,6 +4614,21 @@
             }
         }
 
+        function cancelHide() {
+            if (hideTimer) {
+                clearTimeout(hideTimer);
+                hideTimer = null;
+            }
+        }
+
+        function scheduleHide(ms) {
+            cancelHide();
+            hideTimer = setTimeout(function() {
+                hideTimer = null;
+                if (!hoveringTip) hide();
+            }, ms);
+        }
+
         function isInteractiveEl(el) {
             if (!el) return false;
             var tag = el.tagName;
@@ -4619,6 +4637,10 @@
             }
             var role = el.getAttribute ? el.getAttribute('role') : null;
             return role === 'button' || role === 'link' || role === 'tab' || role === 'switch';
+        }
+
+        function isClickToggleTip(el) {
+            return !!(el && el.hasAttribute && el.hasAttribute('data-tip-click'));
         }
 
         function isRecentTouch(e) {
@@ -4631,33 +4653,61 @@
             try { return el.matches(':focus-visible'); } catch (_) { return true; }
         }
 
-        function renderTooltipText(raw) {
+        function safeTipHref(rawHref) {
+            if (!rawHref || typeof rawHref !== 'string') return null;
+            var h = rawHref.trim();
+            if (h.length < 2 || h.charAt(0) !== '/' || h.charAt(1) === '/') return null;
+            return h;
+        }
+
+        function renderTooltipText(raw, rawHref, rawLinkLabel) {
             tip.textContent = '';
             var blocks = String(raw).split('\n\n');
             if (blocks.length <= 1) {
-                tip.textContent = raw;
-                return;
-            }
-            for (var i = 0; i < blocks.length; i++) {
-                var div = document.createElement('div');
-                if (i === 0) {
-                    div.className = 'btc-tip-body';
-                } else if (i === blocks.length - 1) {
-                    div.className = 'btc-tip-meta';
-                } else {
-                    div.className = 'btc-tip-note';
+                var single = document.createElement('div');
+                single.className = 'btc-tip-body';
+                single.textContent = raw;
+                tip.appendChild(single);
+            } else {
+                for (var i = 0; i < blocks.length; i++) {
+                    var div = document.createElement('div');
+                    if (i === 0) {
+                        div.className = 'btc-tip-body';
+                    } else if (i === blocks.length - 1) {
+                        div.className = 'btc-tip-meta';
+                    } else {
+                        div.className = 'btc-tip-note';
+                    }
+                    div.textContent = blocks[i];
+                    tip.appendChild(div);
                 }
-                div.textContent = blocks[i];
-                tip.appendChild(div);
+            }
+            var href = safeTipHref(rawHref);
+            if (href) {
+                var row = document.createElement('div');
+                row.className = 'btc-tip-link-row';
+                var a = document.createElement('a');
+                a.className = 'btc-tip-link';
+                a.setAttribute('href', href);
+                a.textContent = (rawLinkLabel && rawLinkLabel.trim()) ? rawLinkLabel.trim() : 'Learn more \u2192';
+                row.appendChild(a);
+                tip.appendChild(row);
+                tip.classList.add('interactive');
+            } else {
+                tip.classList.remove('interactive');
             }
         }
 
         function show(el) {
             var text = el.getAttribute('data-tip');
             if (!text) return;
+            cancelHide();
+            if (pinnedEl && pinnedEl !== el) pinnedEl = null;
             syncFullscreenOverlays();
-            renderTooltipText(text);
-            tip.dataset.rawTip = text;
+            var href = el.getAttribute('data-tip-href') || '';
+            var linkLabel = el.getAttribute('data-tip-link') || '';
+            renderTooltipText(text, href, linkLabel);
+            tip.dataset.rawTip = text + '\x00' + href + '\x00' + linkLabel;
             tip.classList.add('visible');
             activeEl = el;
             lastShowTs = Date.now();
@@ -4666,9 +4716,32 @@
         }
 
         function hide() {
+            cancelHide();
+            hoveringTip = false;
+            pinnedEl = null;
             tip.classList.remove('visible');
+            tip.classList.remove('interactive');
             activeEl = null;
         }
+
+        tip.addEventListener('mouseenter', function() {
+            if (!tip.classList.contains('interactive')) return;
+            hoveringTip = true;
+            cancelHide();
+        });
+
+        tip.addEventListener('mouseleave', function() {
+            hoveringTip = false;
+            if (activeEl && pinnedEl !== activeEl) scheduleHide(160);
+        });
+
+        tip.addEventListener('click', function(e) {
+            var t = e.target;
+            if (t && t.nodeType === 3) t = t.parentElement;
+            if (t && t.closest && t.closest('a.btc-tip-link')) {
+                hide();
+            }
+        });
 
         function stickyTopClearance() {
             var nav = document.querySelector('header, nav');
@@ -4738,17 +4811,37 @@
         document.addEventListener('mouseleave', function(e) {
             if (isRecentTouch(e)) return;
             var el = findTip(e);
-            if (el && el === activeEl) hide();
+            if (el && el === activeEl) {
+                if (pinnedEl === activeEl) return;
+                if (tip.classList.contains('interactive')) {
+                    scheduleHide(260);
+                } else {
+                    hide();
+                }
+            }
         }, true);
 
         document.addEventListener('pointermove', function(e) {
             if (e && e.pointerType === 'touch') return;
             if (!activeEl) return;
             if (!activeEl.isConnected) { hide(); return; }
+            if (pinnedEl === activeEl) return;
             var t = e.target;
             if (t && t.nodeType === 3) t = t.parentElement;
+            if (t && (t === tip || tip.contains(t))) {
+                cancelHide();
+                return;
+            }
+            if (t && t.closest && t.closest('[data-tip]:not([data-tip=""])') === activeEl) {
+                cancelHide();
+                return;
+            }
             if (t && t.closest && !t.closest('[data-tip]:not([data-tip=""])')) {
-                hide();
+                if (tip.classList.contains('interactive')) {
+                    if (!hideTimer) scheduleHide(260);
+                } else {
+                    hide();
+                }
             }
         }, { passive: true });
 
@@ -4756,14 +4849,23 @@
             if (isRecentTouch(e)) return;
             var el = findTip(e);
             if (!el) return;
-            if (isInteractiveEl(el) && !isKeyboardFocus(el)) return;
+            if (isInteractiveEl(el) && !isClickToggleTip(el) && !isKeyboardFocus(el)) return;
             show(el);
         }, true);
 
         document.addEventListener('focusout', function(e) {
             if (isRecentTouch(e)) return;
             var el = findTip(e);
-            if (el && el === activeEl) hide();
+            if (el && el === activeEl) {
+                if (pinnedEl === activeEl) return;
+                var rel = e.relatedTarget;
+                if (rel && (rel === tip || tip.contains(rel))) return;
+                if (tip.classList.contains('interactive')) {
+                    scheduleHide(160);
+                } else {
+                    hide();
+                }
+            }
         }, true);
 
         document.addEventListener('keydown', function(e) {
@@ -4772,8 +4874,9 @@
 
         // Touch handling (always attached with capture: true so DevTools responsive
         // mode, hybrid devices, and child stopPropagation never break mobile tooltips):
-        // - Stationary tap (<14px drift) on read-only badges / (i) icons toggles tooltip.
-        // - Quick tap on interactive buttons/links executes the button with no toast.
+        // - Stationary tap (<14px drift) on read-only badges or `data-tip-click` `?`
+        //   buttons toggles the tooltip cleanly.
+        // - Quick tap on other interactive buttons/links executes them with no toast.
         // - Deliberate long-press (~420ms hold) on interactive buttons/links (unless
         //   marked `data-tip-no-longpress`, e.g. hold-to-zoom buttons) shows their
         //   tooltip and suppresses the synthetic click + contextmenu on release.
@@ -4781,12 +4884,19 @@
             lastTouchTs = Date.now();
             clearLongPress();
             longPressTriggered = false;
+            var rawT = e.target;
+            if (rawT && rawT.nodeType === 3) rawT = rawT.parentElement;
+            if (rawT && (rawT === tip || tip.contains(rawT))) {
+                touchDownEl = null;
+                return;
+            }
             if (e.touches && e.touches.length === 1) {
                 touchStartX = e.touches[0].clientX;
                 touchStartY = e.touches[0].clientY;
                 touchMoved = false;
                 touchDownEl = findTip(e);
                 if (touchDownEl && isInteractiveEl(touchDownEl)
+                    && !isClickToggleTip(touchDownEl)
                     && !touchDownEl.hasAttribute('data-tip-no-longpress')) {
                     var lpEl = touchDownEl;
                     longPressTimer = setTimeout(function() {
@@ -4838,9 +4948,12 @@
             var dx = Math.abs(e.changedTouches[0].clientX - touchStartX);
             var dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
             if (dx > 14 || dy > 14) return;
-            if (isInteractiveEl(el)) {
+            if (isInteractiveEl(el) && !isClickToggleTip(el)) {
                 hide();
                 return;
+            }
+            if (isClickToggleTip(el)) {
+                suppressClickUntil = Date.now() + 400;
             }
             if (activeEl === el) { hide(); return; }
             show(el);
@@ -4863,8 +4976,8 @@
         }, true);
 
         // After any click: block synthetic click following a mobile long-press
-        // tooltip preview, hide if triggered by touch on an interactive control,
-        // hide if the hovered element was removed, or refresh text on desktop.
+        // or `?` toggle tap, toggle desktop `?` buttons cleanly, hide if
+        // clicking outside an open interactive tooltip, or refresh dynamic text.
         document.addEventListener('click', function(e) {
             if (suppressClickUntil > 0 && Date.now() < suppressClickUntil) {
                 suppressClickUntil = 0;
@@ -4872,8 +4985,29 @@
                 e.stopPropagation();
                 return;
             }
+            var rawT = e.target;
+            if (rawT && rawT.nodeType === 3) rawT = rawT.parentElement;
+            if (rawT && (rawT === tip || tip.contains(rawT))) {
+                return;
+            }
+            var clickedTipEl = findTip(e);
+            if (clickedTipEl && isClickToggleTip(clickedTipEl)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (pinnedEl === clickedTipEl && activeEl === clickedTipEl && tip.classList.contains('visible')) {
+                    hide();
+                } else {
+                    show(clickedTipEl);
+                    pinnedEl = clickedTipEl;
+                }
+                return;
+            }
             if (!activeEl) return;
             if (isRecentTouch(e) && isInteractiveEl(activeEl)) {
+                hide();
+                return;
+            }
+            if (clickedTipEl !== activeEl) {
                 hide();
                 return;
             }
@@ -4882,9 +5016,12 @@
                 if (!activeEl.isConnected) { hide(); return; }
                 var nextText = activeEl.getAttribute('data-tip');
                 if (!nextText) { hide(); return; }
-                if (tip.dataset.rawTip !== nextText) {
-                    renderTooltipText(nextText);
-                    tip.dataset.rawTip = nextText;
+                var nextHref = activeEl.getAttribute('data-tip-href') || '';
+                var nextLink = activeEl.getAttribute('data-tip-link') || '';
+                var key = nextText + '\x00' + nextHref + '\x00' + nextLink;
+                if (tip.dataset.rawTip !== key) {
+                    renderTooltipText(nextText, nextHref, nextLink);
+                    tip.dataset.rawTip = key;
                     position(activeEl);
                 }
             }, 0);

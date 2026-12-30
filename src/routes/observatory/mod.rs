@@ -30,6 +30,7 @@
 pub mod components;
 pub mod helpers;
 pub mod learn;
+pub mod metric_tips;
 pub mod shared;
 
 mod embedded;

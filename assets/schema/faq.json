@@ -109,6 +109,14 @@
   },
   {
    "@type": "Question",
+   "name": "What is a block, block height, and block weight?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A block is a batch of valid Bitcoin transactions linked by cryptographic hash to the previous block. Block height counts blocks sequentially from Genesis block #0 on January 3, 2009. Every block is capped at 4,000,000 weight units (1,000,000 virtual bytes), where base data counts as 4 WU/byte and SegWit/Taproot witness data counts as 1 WU/byte."
+   }
+  },
+  {
+   "@type": "Question",
    "name": "What is a Bitcoin mempool?",
    "acceptedAnswer": {
     "@type": "Answer",

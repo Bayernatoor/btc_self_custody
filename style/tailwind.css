@@ -899,6 +899,9 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   opacity: 1;
   transform: translateY(0);
 }
+#btc-tooltip.visible.interactive {
+  pointer-events: auto;
+}
 #btc-tooltip .btc-tip-body {
   color: rgba(255, 255, 255, 0.94);
 }
@@ -915,6 +918,29 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
   color: #a0c4de;
+}
+#btc-tooltip .btc-tip-link-row {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+}
+#btc-tooltip .btc-tip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #f7931a;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+#btc-tooltip .btc-tip-link:hover {
+  color: #f4a949;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 #btc-tooltip::after {
   content: '';
@@ -954,6 +980,10 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   }
   #btc-tooltip::after {
     display: none;
+  }
+  #btc-tooltip .btc-tip-link {
+    padding: 4px 0;
+    font-size: 12.5px;
   }
 }
 

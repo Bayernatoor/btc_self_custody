@@ -17,6 +17,7 @@ use leptos_meta::*;
 
 use super::components::{show_block_detail, show_tx_detail};
 use super::helpers::{format_compact, format_number, format_number_f64};
+use super::metric_tips::{self, MetricTip, MetricTipDef};
 use super::shared::{
     classify_wake_gap, should_detect_sleep_jump, use_value_pulse, LiveContext,
     ObservatoryState, WakeAction,
@@ -445,6 +446,7 @@ fn format_wire_entry(tx: &NotableTxInfo) -> (String, String, bool) {
 fn LedgerRow(
     href: &'static str,
     name: &'static str,
+    tip: MetricTipDef,
     #[prop(into)] sub: Signal<String>,
     #[prop(into)] value: Signal<String>,
     #[prop(into)] note: Signal<String>,
@@ -463,16 +465,22 @@ fn LedgerRow(
     } else {
         "inline-block rounded px-1 -mx-1 text-[11px] tabular-nums text-white/65 mt-0.5"
     };
+    let link_aria = format!("Open historical chart for {name}");
     view! {
-        <a
-            href=href
-            class="group flex items-baseline justify-between gap-3 py-2.5 px-1.5 -mx-1.5 border-b border-white/[0.06] last:border-b-0 rounded-md hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-        >
-            <div class="min-w-0">
-                <div class="text-[13px] font-medium text-white/90 truncate">{name}</div>
+        <div class="group relative flex items-baseline justify-between gap-3 py-2.5 px-1.5 -mx-1.5 border-b border-white/[0.06] last:border-b-0 rounded-md hover:bg-white/[0.04] transition-colors">
+            <a
+                href=href
+                aria-label=link_aria
+                class="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+            ></a>
+            <div class="min-w-0 pointer-events-none">
+                <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-[13px] font-medium text-white/90 truncate">{name}</span>
+                    <MetricTip tip=tip label=name/>
+                </div>
                 <div class="text-[11.5px] tabular-nums text-white/65 mt-0.5 truncate">{move || sub.get()}</div>
             </div>
-            <div class="text-right shrink-0">
+            <div class="text-right shrink-0 pointer-events-none">
                 <div>
                     <span class=move || format!("{val_base} {}", val_pulse.get())>
                         {move || value.get()}
@@ -484,7 +492,7 @@ fn LedgerRow(
                     </span>
                 </div>
             </div>
-        </a>
+        </div>
     }
 }
 
@@ -866,11 +874,11 @@ pub fn ObservatoryOverview() -> impl IntoView {
         let h = tip_height_num.get();
         if h > 0 {
             format!(
-                "Waiting {wait} since #{} \u{00b7} {fee} to enter next block.\nPulse color and cadence shift with wait time and fee pressure.",
+                "Live mempool candidate for the next block ({wait} since #{}, {fee} est. cutoff).\n\nPulse color and cadence shift with wait time and fee pressure \u{00b7} Click to watch in Heartbeat",
                 format_number(h)
             )
         } else {
-            "Live mempool candidate for the next block.\nPulse color and cadence shift with wait time and fee pressure.".to_string()
+            "Live mempool candidate for the next block.\n\nPulse color and cadence shift with wait time and fee pressure \u{00b7} Click to watch in Heartbeat".to_string()
         }
     });
     let pending_tx_line = Signal::derive(move || {
@@ -1707,6 +1715,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         }
                     ></span>
                     <span class="text-sm font-semibold text-white">"Live Node Readings"</span>
+                    <MetricTip tip=metric_tips::LIVE_NODE_READINGS label="Live Node Readings"/>
                     {move || {
                         if live_ctx.live.get().is_none()
                             || !live_ctx.node_unhealthy.get()
@@ -1780,95 +1789,119 @@ pub fn ObservatoryOverview() -> impl IntoView {
             // 4 Primary Hero Instruments (hairline dividers, zero nested boxes)
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-white/[0.06] pt-1.5 pb-2 sm:py-5 border-b border-white/[0.06]">
                 // 1. Block Height (click -> BlockDetailModal)
-                <button
-                    type="button"
-                    class="text-left py-2.5 sm:py-2 lg:py-0.5 sm:pr-5 lg:pr-6 rounded-lg hover:bg-white/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer min-w-0"
-                    on:click=move |_| {
-                        let h = tip_height_num.get_untracked();
-                        if h > 0 {
-                            show_block_detail(h);
+                <div class="group relative py-2.5 sm:py-2 lg:py-0.5 sm:pr-5 lg:pr-6 rounded-lg hover:bg-white/[0.03] transition-colors min-w-0">
+                    <button
+                        type="button"
+                        aria-label="Inspect latest confirmed block"
+                        class="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                        on:click=move |_| {
+                            let h = tip_height_num.get_untracked();
+                            if h > 0 {
+                                show_block_detail(h);
+                            }
                         }
-                    }
-                >
-                    <div class="flex items-baseline justify-between gap-2 mb-1.5">
-                        <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
-                            "Block Height"
-                        </span>
-                        <span class="text-[11.5px] font-mono tabular-nums text-white/65">
-                            {move || hero_tip_age.get()}
-                        </span>
+                    ></button>
+                    <div class="pointer-events-none">
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <span class="inline-flex items-center gap-1.5 min-w-0">
+                                <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
+                                    "Block Height"
+                                </span>
+                                <MetricTip tip=metric_tips::BLOCK_HEIGHT label="Block Height"/>
+                            </span>
+                            <span class="text-[11.5px] font-mono tabular-nums text-white/65 shrink-0">
+                                {move || hero_tip_age.get()}
+                            </span>
+                        </div>
+                        <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-[#f7931a] leading-tight mb-1.5">
+                            <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_height.get())>
+                                {move || hero_height.get()}
+                            </span>
+                        </div>
+                        <div class="text-xs sm:text-[12.5px] text-white/75 tabular-nums truncate">
+                            {move || hero_tip_sub.get()}
+                        </div>
                     </div>
-                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-[#f7931a] leading-tight mb-1.5">
-                        <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_height.get())>
-                            {move || hero_height.get()}
-                        </span>
-                    </div>
-                    <div class="text-xs sm:text-[12.5px] text-white/75 tabular-nums truncate">
-                        {move || hero_tip_sub.get()}
-                    </div>
-                </button>
+                </div>
 
                 // 2. Next Block Fee (click -> live Heartbeat fee bands)
-                <a
-                    href="/observatory/heartbeat"
-                    class="block py-2.5 sm:py-2 lg:py-0.5 sm:pl-5 lg:px-6 rounded-lg hover:bg-white/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors min-w-0"
-                >
-                    <div class="flex items-baseline justify-between gap-2 mb-1.5">
-                        <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
-                            "Next Block Fee"
-                        </span>
-                        <span class="text-[11.5px] text-white/65">"Est. target"</span>
+                <div class="group relative py-2.5 sm:py-2 lg:py-0.5 sm:pl-5 lg:px-6 rounded-lg hover:bg-white/[0.03] transition-colors min-w-0">
+                    <a
+                        href="/observatory/heartbeat"
+                        aria-label="Watch live fee bands in Heartbeat"
+                        class="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+                    ></a>
+                    <div class="pointer-events-none">
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <span class="inline-flex items-center gap-1.5 min-w-0">
+                                <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
+                                    "Next Block Fee"
+                                </span>
+                                <MetricTip tip=metric_tips::NEXT_BLOCK_FEE label="Next Block Fee"/>
+                            </span>
+                            <span class="text-[11.5px] text-white/65 shrink-0">"Est. target"</span>
+                        </div>
+                        <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
+                            <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_fee.get())>
+                                {move || hero_next_fee.get()}
+                            </span>
+                            <span class="font-sans text-[13px] font-medium text-white/65 ml-1.5">
+                                "sat/vB"
+                            </span>
+                        </div>
+                        <div class="text-xs sm:text-[12.5px] text-white/75 tabular-nums truncate">
+                            <span class=move || format!("inline-block rounded px-1 -mx-1 {}", pulse_fee_sub.get())>
+                                {move || hero_fee_sub.get()}
+                            </span>
+                        </div>
                     </div>
-                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
-                        <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_fee.get())>
-                            {move || hero_next_fee.get()}
-                        </span>
-                        <span class="font-sans text-[13px] font-medium text-white/65 ml-1.5">
-                            "sat/vB"
-                        </span>
-                    </div>
-                    <div class="text-xs sm:text-[12.5px] text-white/75 tabular-nums truncate">
-                        <span class=move || format!("inline-block rounded px-1 -mx-1 {}", pulse_fee_sub.get())>
-                            {move || hero_fee_sub.get()}
-                        </span>
-                    </div>
-                </a>
+                </div>
 
                 // 3. Mempool Queue
-                <a
-                    href="/observatory/heartbeat"
-                    class="block py-2.5 sm:py-2 lg:py-0.5 sm:pr-5 lg:px-6 rounded-lg hover:bg-white/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors min-w-0"
-                >
-                    <div class="flex items-baseline justify-between gap-2 mb-1.5">
-                        <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
-                            "Mempool Queue"
-                        </span>
-                        <span class=move || format!("text-[11.5px] font-mono tabular-nums text-white/65 rounded px-1 -mx-1 {}", pulse_mempool_rate.get())>
-                            {move || hero_mempool_rate.get()}
-                        </span>
+                <div class="group relative py-2.5 sm:py-2 lg:py-0.5 sm:pr-5 lg:px-6 rounded-lg hover:bg-white/[0.03] transition-colors min-w-0">
+                    <a
+                        href="/observatory/heartbeat"
+                        aria-label="Watch live mempool queue in Heartbeat"
+                        class="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+                    ></a>
+                    <div class="pointer-events-none">
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <span class="inline-flex items-center gap-1.5 min-w-0">
+                                <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
+                                    "Mempool Queue"
+                                </span>
+                                <MetricTip tip=metric_tips::MEMPOOL_QUEUE label="Mempool Queue"/>
+                            </span>
+                            <span class=move || format!("text-[11.5px] font-mono tabular-nums text-white/65 rounded px-1 -mx-1 shrink-0 {}", pulse_mempool_rate.get())>
+                                {move || hero_mempool_rate.get()}
+                            </span>
+                        </div>
+                        <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
+                            <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_mempool.get())>
+                                {move || hero_mempool_vmb.get()}
+                            </span>
+                            <span class="font-sans text-[13px] font-medium text-white/65 ml-1.5">
+                                "vMB"
+                            </span>
+                        </div>
+                        <div class="text-xs sm:text-[12.5px] text-white/75 tabular-nums truncate">
+                            <span class=move || format!("inline-block rounded px-1 -mx-1 {}", pulse_mempool_sub.get())>
+                                {move || hero_mempool_sub.get()}
+                            </span>
+                        </div>
                     </div>
-                    <div class="text-2xl sm:text-3xl font-bold font-mono tabular-nums tracking-tight text-white leading-tight mb-1.5">
-                        <span class=move || format!("inline-block rounded-md px-1 -mx-1 {}", pulse_mempool.get())>
-                            {move || hero_mempool_vmb.get()}
-                        </span>
-                        <span class="font-sans text-[13px] font-medium text-white/65 ml-1.5">
-                            "vMB"
-                        </span>
-                    </div>
-                    <div class="text-xs sm:text-[12.5px] text-white/75 tabular-nums truncate">
-                        <span class=move || format!("inline-block rounded px-1 -mx-1 {}", pulse_mempool_sub.get())>
-                            {move || hero_mempool_sub.get()}
-                        </span>
-                    </div>
-                </a>
+                </div>
 
                 // 4. Bitcoin Price (static live readout — no dedicated price chart)
                 <div class="py-2.5 sm:py-2 lg:py-0.5 sm:pl-5 lg:pl-6 min-w-0">
-                    <div class="flex items-baseline justify-between gap-2 mb-1.5">
-                        <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
-                            "Bitcoin Price"
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                        <span class="inline-flex items-center gap-1.5 min-w-0">
+                            <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
+                                "Bitcoin Price"
+                            </span>
+                            <MetricTip tip=metric_tips::BITCOIN_PRICE label="Bitcoin Price"/>
                         </span>
-                        <span class=move || format!("text-[11.5px] font-mono tabular-nums text-white/65 rounded px-1 -mx-1 {}", pulse_sats_per_dollar.get())>
+                        <span class=move || format!("text-[11.5px] font-mono tabular-nums text-white/65 rounded px-1 -mx-1 shrink-0 {}", pulse_sats_per_dollar.get())>
                             {move || hero_sats_per_dollar.get()}
                         </span>
                     </div>
@@ -1886,10 +1919,11 @@ pub fn ObservatoryOverview() -> impl IntoView {
             // Latest Confirmed Blocks Strip (Next Block + lazy-loaded chain history)
             <div class="pt-4">
                 <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
-                    <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span class="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#a3b5c7]">
                             "Latest Confirmed Blocks"
                         </span>
+                        <MetricTip tip=metric_tips::CONFIRMED_BLOCKS_STRIP label="Latest Confirmed Blocks"/>
                         {move || blocks_can_left.get().then(|| view! {
                             <button
                                 type="button"
@@ -2086,19 +2120,19 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                     } else {
                                         blk.miner
                                     };
-                                    let miner_title = miner.clone();
                                     let wt_pct = (blk.weight as f64 / 4_000_000.0 * 100.0)
                                         .clamp(0.0, 100.0);
                                     let subsidy_sats = block_subsidy_sats(h);
                                     let reward_btc =
                                         (subsidy_sats.saturating_add(blk.total_fees)) as f64 / 1e8;
                                     let reward_str = format!("{reward_btc:.3} BTC");
-                                    let reward_title = format!(
-                                        "{:.4} BTC subsidy + {:.4} BTC fees",
-                                        subsidy_sats as f64 / 1e8,
-                                        blk.total_fees as f64 / 1e8
-                                    );
                                     let txs = format!("{} txs", format_number(blk.tx_count));
+                                    let block_tip = format!(
+                                        "Block #{} mined by {miner} ({txs}, {wt_pct:.1}% of 4 MWU weight limit).\n\nReward: {:.4} BTC subsidy + {:.4} BTC fees \u{00b7} Click to inspect",
+                                        format_number(h),
+                                        subsidy_sats as f64 / 1e8,
+                                        blk.total_fees as f64 / 1e8,
+                                    );
                                     let card_cls = if is_fresh {
                                         "readings-row-flash text-left flex flex-col justify-between gap-2 rounded-xl p-3 bg-[#0a1a2e] border border-white/10 hover:border-[#f7931a]/45 hover:bg-[#0e223b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer min-w-0"
                                     } else {
@@ -2108,6 +2142,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                         <button
                                             type="button"
                                             class=card_cls
+                                            data-tip=block_tip
                                             on:click=move |_| {
                                                 let was_drag = blocks_drag
                                                     .try_with_value(|d| d.moved)
@@ -2134,13 +2169,13 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                                     }}
                                                 </span>
                                             </div>
-                                            <div class="text-xs font-medium text-white/90 truncate" title=miner_title>
+                                            <div class="text-xs font-medium text-white/90 truncate">
                                                 {miner}
                                             </div>
                                             <div>
                                                 <div class="flex items-baseline justify-between gap-1 text-[11px] font-mono tabular-nums text-white/65 mb-1.5">
                                                     <span class="truncate">{txs}</span>
-                                                    <span class="shrink-0" title=reward_title>{reward_str}</span>
+                                                    <span class="shrink-0">{reward_str}</span>
                                                 </div>
                                                 <div class="h-0.5 rounded-full bg-white/[0.08] overflow-hidden">
                                                     <div
@@ -2201,6 +2236,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/hash-rate"
                             name="Network Hashrate"
+                            tip=metric_tips::NETWORK_HASHRATE
                             sub=Signal::derive(|| "Implied from current target".to_string())
                             value=hashrate_val
                             note=difficulty_note
@@ -2209,6 +2245,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/interval"
                             name="Avg Block Time"
+                            tip=metric_tips::AVG_BLOCK_TIME
                             sub=Signal::derive(|| "Current 2,016-block epoch".to_string())
                             value=avg_block_time
                             note=last_retarget_note
@@ -2216,6 +2253,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/utxo-value-by-type"
                             name="Circulating Supply"
+                            tip=metric_tips::CIRCULATING_SUPPLY
                             sub=supply_sub
                             value=supply_val
                             note=utxo_note
@@ -2224,6 +2262,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/chain-size"
                             name="Chain Size on Disk"
+                            tip=metric_tips::CHAIN_SIZE
                             sub=Signal::derive(|| "Archival blocks & undo data".to_string())
                             value=chain_size_val
                             note=Signal::derive(|| "Since Jan 3, 2009".to_string())
@@ -2231,6 +2270,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/pq-exposed-stock"
                             name="Key-Exposed UTXO Stock"
+                            tip=metric_tips::KEY_EXPOSED_UTXO_STOCK
                             sub=Signal::derive(|| "P2PK, Taproot & bare multisig".to_string())
                             value=exposed_val
                             note=exposed_note
@@ -2245,6 +2285,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/txcount"
                             name="Transactions Confirmed"
+                            tip=metric_tips::TXS_CONFIRMED_24H
                             sub=tx24_sub
                             value=tx24_val
                             note=tx24_note
@@ -2253,6 +2294,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/fee-revenue-share"
                             name="Total Miner Fees"
+                            tip=metric_tips::TOTAL_MINER_FEES_24H
                             sub=fees24_sub
                             value=fees24_val
                             note=fees24_note
@@ -2260,6 +2302,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/miner-dominance"
                             name="Leading Mining Pool"
+                            tip=metric_tips::LEADING_MINING_POOL_24H
                             sub=pool_sub
                             value=pool_val
                             note=pool_note
@@ -2269,6 +2312,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/segwit"
                             name="SegWit & RBF Share"
+                            tip=metric_tips::SEGWIT_RBF_SHARE_24H
                             sub=segwit_sub
                             value=segwit_val
                             note=segwit_note
@@ -2277,6 +2321,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                         <LedgerRow
                             href="/observatory/chart/opreturn-count"
                             name="Embedded Data Outputs"
+                            tip=metric_tips::EMBEDDED_DATA_24H
                             sub=embed_sub
                             value=embed_val
                             note=Signal::derive(|| "OP_RETURN outputs".to_string())
@@ -2285,7 +2330,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                 </div>
 
                 <div class="mt-auto pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-white/65">
-                    <span>"Click any row to open its full historical chart"</span>
+                    <span>"Hover or tap ? for details \u{00b7} Click any row for full chart"</span>
                     <span class="font-mono tabular-nums">
                         {move || {
                             let h = tip_height_num.get();
@@ -2316,107 +2361,124 @@ pub fn ObservatoryOverview() -> impl IntoView {
                     </div>
 
                     // Difficulty Adjustment (click -> Difficulty Adjustment chart)
-                    <a
-                        href="/observatory/chart/diff-adjustment"
-                        class="group block rounded-lg p-1.5 -m-1.5 hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                    >
-                        <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mb-2">
-                            <span class="text-[13.5px] font-semibold text-white group-hover:text-[#f7931a] transition-colors">
-                                "Next Difficulty Adjustment"
-                            </span>
-                            <span class=move || format!("inline-block rounded px-1 -mx-1 text-[13px] font-semibold font-mono tabular-nums text-[#f7931a] {}", pulse_diff_est.get())>
-                                {move || diff_expected_change.get()}
-                            </span>
-                        </div>
-                        <div class="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                            <div
-                                class="h-full rounded-full bg-[#f7931a] transition-all duration-500"
-                                style=move || format!("width: {:.1}%", diff_progress_pct.get().clamp(0.0, 100.0))
-                            ></div>
-                        </div>
-                        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mt-2 text-xs text-white/65 tabular-nums">
-                            <span>
-                                <span class=move || format!("font-mono rounded px-0.5 -mx-0.5 {}", pulse_diff_blocks.get())>
-                                    {move || diff_blocks_label.get()}
-                                </span>
-                                " blocks ("
-                                <span class="font-mono">
-                                    {move || format!("{:.1}%", diff_progress_pct.get())}
-                                </span>
-                                ")"
-                            </span>
-                            <span>
-                                <span class="font-mono">
-                                    {move || format_number(diff_blocks_remaining.get())}
-                                </span>
-                                " left \u{00b7} "
-                                {move || diff_est_date.get()}
-                            </span>
-                        </div>
-                    </a>
-
-                    // Halving Countdown (click -> Halving Era Comparison chart on ALL)
-                    <div class="mt-4 pt-4 border-t border-white/[0.06]">
+                    <div class="group relative rounded-lg p-1.5 -m-1.5 hover:bg-white/[0.035] transition-colors">
                         <a
-                            href="/observatory/chart/halving-era?range=all"
-                            class="group block rounded-lg p-1.5 -m-1.5 hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
-                        >
-                            <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mb-2">
-                                <span class="text-[13.5px] font-semibold text-white group-hover:text-[#f7931a] transition-colors">
-                                    "Next Halving "
-                                    <span class="font-mono font-medium text-white/65">
-                                        {move || {
-                                            let nh = next_halving_height.get();
-                                            if nh > 0 {
-                                                format!("#{}", format_number(nh))
-                                            } else {
-                                                String::new()
-                                            }
-                                        }}
+                            href="/observatory/chart/diff-adjustment"
+                            aria-label="Open Difficulty Adjustment historical chart"
+                            class="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+                        ></a>
+                        <div class="pointer-events-none">
+                            <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-2">
+                                <span class="inline-flex items-center gap-1.5">
+                                    <span class="text-[13.5px] font-semibold text-white group-hover:text-[#f7931a] transition-colors">
+                                        "Next Difficulty Adjustment"
                                     </span>
+                                    <MetricTip tip=metric_tips::NEXT_DIFFICULTY_ADJUSTMENT label="Next Difficulty Adjustment"/>
                                 </span>
-                                <span class="text-[13px] font-semibold font-mono tabular-nums text-[#f7931a]">
-                                    {move || halving_subsidy_arrow.get()}
+                                <span class=move || format!("inline-block rounded px-1 -mx-1 text-[13px] font-semibold font-mono tabular-nums text-[#f7931a] {}", pulse_diff_est.get())>
+                                    {move || diff_expected_change.get()}
                                 </span>
                             </div>
                             <div class="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
                                 <div
                                     class="h-full rounded-full bg-[#f7931a] transition-all duration-500"
-                                    style=move || format!("width: {:.1}%", halving_progress_pct.get().clamp(0.0, 100.0))
+                                    style=move || format!("width: {:.1}%", diff_progress_pct.get().clamp(0.0, 100.0))
                                 ></div>
                             </div>
                             <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mt-2 text-xs text-white/65 tabular-nums">
                                 <span>
-                                    <span class="font-mono">
-                                        {move || format!("{:.1}%", halving_progress_pct.get())}
+                                    <span class=move || format!("font-mono rounded px-0.5 -mx-0.5 {}", pulse_diff_blocks.get())>
+                                        {move || diff_blocks_label.get()}
                                     </span>
-                                    {move || {
-                                        let ep = current_epoch_num.get();
-                                        if ep > 0 {
-                                            format!(" of Epoch {ep}")
-                                        } else {
-                                            " through epoch".to_string()
-                                        }
-                                    }}
+                                    " blocks ("
+                                    <span class="font-mono">
+                                        {move || format!("{:.1}%", diff_progress_pct.get())}
+                                    </span>
+                                    ")"
                                 </span>
                                 <span>
-                                    <span class=move || format!("font-mono rounded px-0.5 -mx-0.5 {}", pulse_halving_rem.get())>
-                                        {move || halving_rem_label.get()}
+                                    <span class="font-mono">
+                                        {move || format_number(diff_blocks_remaining.get())}
                                     </span>
                                     " left \u{00b7} "
-                                    {move || halving_est_date.get()}
+                                    {move || diff_est_date.get()}
                                 </span>
                             </div>
-                        </a>
+                        </div>
+                    </div>
+
+                    // Halving Countdown (click -> Halving Era Comparison chart on ALL)
+                    <div class="mt-4 pt-4 border-t border-white/[0.06]">
+                        <div class="group relative rounded-lg p-1.5 -m-1.5 hover:bg-white/[0.035] transition-colors">
+                            <a
+                                href="/observatory/chart/halving-era?range=all"
+                                aria-label="Open Halving Era Comparison historical chart"
+                                class="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+                            ></a>
+                            <div class="pointer-events-none">
+                                <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-2">
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="text-[13.5px] font-semibold text-white group-hover:text-[#f7931a] transition-colors">
+                                            "Next Halving "
+                                            <span class="font-mono font-medium text-white/65">
+                                                {move || {
+                                                    let nh = next_halving_height.get();
+                                                    if nh > 0 {
+                                                        format!("#{}", format_number(nh))
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                }}
+                                            </span>
+                                        </span>
+                                        <MetricTip tip=metric_tips::NEXT_HALVING label="Next Halving"/>
+                                    </span>
+                                    <span class="text-[13px] font-semibold font-mono tabular-nums text-[#f7931a]">
+                                        {move || halving_subsidy_arrow.get()}
+                                    </span>
+                                </div>
+                                <div class="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                                    <div
+                                        class="h-full rounded-full bg-[#f7931a] transition-all duration-500"
+                                        style=move || format!("width: {:.1}%", halving_progress_pct.get().clamp(0.0, 100.0))
+                                    ></div>
+                                </div>
+                                <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mt-2 text-xs text-white/65 tabular-nums">
+                                    <span>
+                                        <span class="font-mono">
+                                            {move || format!("{:.1}%", halving_progress_pct.get())}
+                                        </span>
+                                        {move || {
+                                            let ep = current_epoch_num.get();
+                                            if ep > 0 {
+                                                format!(" of Epoch {ep}")
+                                            } else {
+                                                " through epoch".to_string()
+                                            }
+                                        }}
+                                    </span>
+                                    <span>
+                                        <span class=move || format!("font-mono rounded px-0.5 -mx-0.5 {}", pulse_halving_rem.get())>
+                                            {move || halving_rem_label.get()}
+                                        </span>
+                                        " left \u{00b7} "
+                                        {move || halving_est_date.get()}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </section>
 
                 // Recent Notable Activity (Quiet Monochrome Wire)
                 <section class="bg-[#0d2137] border border-white/10 rounded-2xl p-4 sm:p-5 lg:p-6 flex-1 flex flex-col">
                     <div class="flex items-baseline justify-between gap-3 mb-3">
-                        <h2 class="text-[15px] font-semibold text-white tracking-tight">
-                            "Recent Notable Activity"
-                        </h2>
+                        <div class="inline-flex items-center gap-1.5">
+                            <h2 class="text-[15px] font-semibold text-white tracking-tight">
+                                "Recent Notable Activity"
+                            </h2>
+                            <MetricTip tip=metric_tips::RECENT_NOTABLE_ACTIVITY label="Recent Notable Activity"/>
+                        </div>
                         <a
                             href="/observatory/lookout"
                             class="text-xs font-medium text-white/70 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded transition-colors whitespace-nowrap"
@@ -2439,33 +2501,39 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                             let first_seen = tx.first_seen;
                                             let is_fresh = fresh.contains(&txid);
                                             let kind = wire_kind_label(&tx.notable_type);
+                                            let kind_tip = metric_tips::notable_kind_tip(&tx.notable_type);
                                             let (main, sub, is_quote) = format_wire_entry(&tx);
-                                            let main_title = main.clone();
                                             let status = match tx.confirmed_height {
                                                 Some(h) if h > 0 => format!("#{}", format_number(h)),
                                                 _ => "mempool".to_string(),
                                             };
                                             let status_desktop = status.clone();
+                                            let btn_aria = format!("Inspect {kind} transaction: {main}");
                                             let main_cls = if is_quote {
                                                 "text-[13px] italic text-white/90 group-hover:text-[#f7931a] transition-colors truncate"
                                             } else {
                                                 "text-[13px] font-semibold font-mono tabular-nums text-white group-hover:text-[#f7931a] transition-colors truncate"
                                             };
                                             let row_cls = if is_fresh {
-                                                "readings-row-flash group w-[calc(100%+0.75rem)] text-left flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-3 py-2.5 px-1.5 -mx-1.5 border-b border-white/[0.06] last:border-b-0 rounded-md hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                                "readings-row-flash group relative w-[calc(100%+0.75rem)] text-left flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-3 py-2.5 px-1.5 -mx-1.5 border-b border-white/[0.06] last:border-b-0 rounded-md hover:bg-white/[0.04] transition-colors"
                                             } else {
-                                                "group w-[calc(100%+0.75rem)] text-left flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-3 py-2.5 px-1.5 -mx-1.5 border-b border-white/[0.06] last:border-b-0 rounded-md hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer"
+                                                "group relative w-[calc(100%+0.75rem)] text-left flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-3 py-2.5 px-1.5 -mx-1.5 border-b border-white/[0.06] last:border-b-0 rounded-md hover:bg-white/[0.04] transition-colors"
                                             };
                                             view! {
-                                                <button
-                                                    type="button"
-                                                    class=row_cls
-                                                    on:click=move |_| show_tx_detail(&txid)
-                                                >
+                                                <div class=row_cls>
+                                                    <button
+                                                        type="button"
+                                                        aria-label=btn_aria
+                                                        class="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                                                        on:click=move |_| show_tx_detail(&txid)
+                                                    ></button>
                                                     // Mobile top line: kind + status/age; Desktop inline left cluster
-                                                    <div class="flex items-baseline justify-between sm:justify-start gap-2.5 min-w-0 w-full sm:w-auto">
-                                                        <span class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a3b5c7] sm:w-[100px] whitespace-nowrap shrink-0">
-                                                            {kind}
+                                                    <div class="pointer-events-none flex items-center justify-between sm:justify-start gap-2.5 min-w-0 w-full sm:w-auto">
+                                                        <span class="inline-flex items-center gap-1.5 sm:min-w-[120px] whitespace-nowrap shrink-0">
+                                                            <span class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a3b5c7]">
+                                                                {kind}
+                                                            </span>
+                                                            <MetricTip tip=kind_tip label=kind/>
                                                         </span>
                                                         <span class="sm:hidden text-[11.5px] font-mono tabular-nums text-white/65 whitespace-nowrap shrink-0">
                                                             {move || {
@@ -2478,7 +2546,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                                                 format!("{status} \u{00b7} {age}")
                                                             }}
                                                         </span>
-                                                        <span class=format!("hidden sm:inline {main_cls}") title=main_title.clone()>
+                                                        <span class=format!("hidden sm:inline {main_cls}")>
                                                             {main.clone()}
                                                             {(!sub.is_empty()).then(|| view! {
                                                                 <span class="font-mono font-normal text-xs text-white/65 ml-1.5">
@@ -2488,7 +2556,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                                         </span>
                                                     </div>
                                                     // Mobile full-width second line for main value + sub / quote
-                                                    <div class=format!("sm:hidden {main_cls} w-full") title=main_title>
+                                                    <div class=format!("pointer-events-none sm:hidden {main_cls} w-full")>
                                                         {main}
                                                         {(!sub.is_empty()).then(|| view! {
                                                             <span class="font-mono font-normal text-xs text-white/65 ml-1.5">
@@ -2497,7 +2565,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                                         })}
                                                     </div>
                                                     // Desktop right-aligned status + age
-                                                    <span class="hidden sm:inline text-[11.5px] font-mono tabular-nums text-white/65 whitespace-nowrap shrink-0">
+                                                    <span class="pointer-events-none hidden sm:inline text-[11.5px] font-mono tabular-nums text-white/65 whitespace-nowrap shrink-0">
                                                         {move || {
                                                             let now = now_secs.get();
                                                             let age = if now == 0 {
@@ -2508,7 +2576,7 @@ pub fn ObservatoryOverview() -> impl IntoView {
                                                             format!("{status_desktop} \u{00b7} {age}")
                                                         }}
                                                     </span>
-                                                </button>
+                                                </div>
                                             }
                                         })
                                         .collect_view()
