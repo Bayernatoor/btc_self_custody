@@ -371,6 +371,7 @@
 .bd-modal-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.32); }
 .bd-row { display: flex; justify-content: space-between; align-items: baseline; padding: 6px 0; gap: 16px; }
 .bd-row span:first-child { color: rgba(255,255,255,0.62); font-size: 12.5px; flex-shrink: 0; }
+.bd-row .bd-row-label { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 1; min-width: 0; }
 .bd-row span:last-child { color: rgba(255,255,255,0.94); font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; word-break: break-all; }
 .bd-hash { color: #f7931a !important; word-break: break-all; }
 .bd-divider { border-top: 1px solid rgba(255,255,255,0.09); margin: 11px 0; }
@@ -941,6 +942,46 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   color: #f4a949;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+/* Shared JS `?` tooltip trigger matching Leptos `<MetricTip>` 1:1 */
+.btc-tip-btn {
+  pointer-events: auto;
+  position: relative;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.48);
+  font-family: var(--font-inter), system-ui, sans-serif;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: help;
+  flex-shrink: 0;
+  user-select: none;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.btc-tip-btn::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+.btc-tip-btn:hover,
+.btc-tip-btn:focus-visible {
+  color: #f7931a;
+  border-color: rgba(247, 147, 26, 0.55);
+  background: rgba(247, 147, 26, 0.12);
+  outline: none;
+}
+.btc-tip-btn:focus-visible {
+  box-shadow: 0 0 0 1px rgba(247, 147, 26, 0.7);
 }
 #btc-tooltip::after {
   content: '';

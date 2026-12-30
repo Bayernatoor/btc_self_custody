@@ -58,7 +58,7 @@ pub fn MetricTip(
             data-tip-href=href
             data-tip-link=link_label
             data-tip-click=""
-            class="pointer-events-auto relative z-10 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-white/15 bg-white/[0.04] text-[9.5px] font-semibold leading-none text-white/45 hover:text-[#f7931a] hover:border-[#f7931a]/55 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help shrink-0 select-none after:content-[''] after:absolute after:-inset-2"
+            class="pointer-events-auto relative z-10 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-white/15 bg-white/[0.04] text-[9.5px] font-semibold leading-none tracking-normal text-white/45 hover:text-[#f7931a] hover:border-[#f7931a]/55 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help shrink-0 select-none after:content-[''] after:absolute after:-inset-2"
         >
             "?"
         </button>
@@ -85,7 +85,7 @@ pub fn DynamicMetricTip(
             data-tip-href=href_str
             data-tip-link=link_str
             data-tip-click=""
-            class="pointer-events-auto relative z-10 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-white/15 bg-white/[0.04] text-[9.5px] font-semibold leading-none text-white/45 hover:text-[#f7931a] hover:border-[#f7931a]/55 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help shrink-0 select-none after:content-[''] after:absolute after:-inset-2"
+            class="pointer-events-auto relative z-10 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-white/15 bg-white/[0.04] text-[9.5px] font-semibold leading-none tracking-normal text-white/45 hover:text-[#f7931a] hover:border-[#f7931a]/55 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help shrink-0 select-none after:content-[''] after:absolute after:-inset-2"
         >
             "?"
         </button>
@@ -380,6 +380,420 @@ pub const HB_TX_PACKAGE: MetricTipDef = MetricTipDef {
     link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
 };
 
+// ---------------------------------------------------------------------------
+// Canonical Logbook & Package Inspector tooltips
+// ---------------------------------------------------------------------------
+
+pub const LB_ABOUT_DATES: MetricTipDef = MetricTipDef {
+    body: "Timestamps reflect the actual first and last block mined in this range, not exact midnight clock boundaries, because Bitcoin blocks arrive at irregular intervals.",
+    meta: Some("All block timestamps are displayed in UTC"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Why block times vary \u{2192}"),
+};
+
+pub const LB_NOTABLE_RECORDS: MetricTipDef = MetricTipDef {
+    body: "Single-block extremes recorded within the selected time range — largest blocks, peak fee rates, highest output counts, and unusual reward or policy outliers.",
+    meta: Some("Click any card to inspect the full block or transaction"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const LB_BLOCKS: MetricTipDef = MetricTipDef {
+    body: "Total blocks mined in the selected range alongside the average spacing between blocks.",
+    meta: Some("Consensus target: 10:00 per block (~144 blocks/day)"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const LB_TRANSACTIONS: MetricTipDef = MetricTipDef {
+    body: "Total confirmed transactions in this range, including one coinbase reward transaction per block, paired with average throughput.",
+    meta: Some("Each transaction can settle many payments via batched outputs"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("Transactions in FAQ \u{2192}"),
+};
+
+pub const LB_TOTAL_FEES: MetricTipDef = MetricTipDef {
+    body: "Sum of all transaction fees paid to miners across every block in the selected range.",
+    meta: Some("1 BTC = 100,000,000 satoshis (sats)"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const LB_AVG_FEE_RATE: MetricTipDef = MetricTipDef {
+    body: "Average of per-block vbyte-weighted median fee rates across non-empty blocks in this range, measured in satoshis per virtual byte (sat/vB).",
+    meta: Some("Subtitle shows average total fee paid per non-coinbase transaction"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const LB_OUTPUT_VOLUME: MetricTipDef = MetricTipDef {
+    body: "Sum of all non-coinbase output values created in this range. Because most transactions return leftover change to the sender, total output volume exceeds net economic transfer.",
+    meta: Some("Historical USD values each block at that UTC day's BTC/USD close (from Aug 2010)"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("How transactions work \u{2192}"),
+};
+
+pub const LB_BTC_PRICE: MetricTipDef = MetricTipDef {
+    body: "BTC/USD daily UTC close at the end of the selected range and percentage (or multiplier) change since the range start.",
+    meta: Some("Historical daily closes begin Aug 18, 2010"),
+    href: None,
+    link_label: None,
+};
+
+pub const LB_AVG_BLOCK_SIZE: MetricTipDef = MetricTipDef {
+    body: "Average raw serialized size per block in megabytes, including SegWit and Taproot witness bytes (not weight-adjusted).",
+    meta: Some("Witness-heavy blocks can exceed 1 MB raw while staying within 4,000,000 WU"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Size vs. weight in FAQ \u{2192}"),
+};
+
+pub const LB_WEIGHT_UTIL: MetricTipDef = MetricTipDef {
+    body: "Average share of Bitcoin's 4,000,000 weight-unit (4 MWU) per-block consensus cap filled across this range.",
+    meta: Some("Base bytes count as 4 WU/B; witness bytes count as 1 WU/B"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const LB_CHAIN_GROWTH: MetricTipDef = MetricTipDef {
+    body: "Total raw serialized block data appended to the blockchain during this range.",
+    meta: Some("Pruned nodes verify the same consensus rules without storing old blocks"),
+    href: Some("/faq#why-run-a-node"),
+    link_label: Some("Running a node in FAQ \u{2192}"),
+};
+
+pub const LB_AVG_FEES_PER_BLOCK: MetricTipDef = MetricTipDef {
+    body: "Total transaction fees divided by block count, paired with the average per-block median fee paid per transaction.",
+    meta: Some("Fees supplement the block subsidy and rise when block space is contested"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const LB_SEGWIT_TXS: MetricTipDef = MetricTipDef {
+    body: "Share of non-coinbase transactions spending at least one SegWit (v0 or Taproot v1) input, separating signature witness data for a 75% weight discount.",
+    meta: Some("Activated at block #481,824 in August 2017"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("SegWit & weight in FAQ \u{2192}"),
+};
+
+pub const LB_TAPROOT_OUTPUTS: MetricTipDef = MetricTipDef {
+    body: "Total Pay-to-Taproot (P2TR, bc1p...) outputs created in this range, paired with key-path vs. script-path spend counts.",
+    meta: Some("Key-path spends look like single-sig; script-path reveals only the executed branch"),
+    href: Some("/faq#bitcoin-address-formats"),
+    link_label: Some("Address formats in FAQ \u{2192}"),
+};
+
+pub const LB_WITNESS_DATA: MetricTipDef = MetricTipDef {
+    body: "SegWit and Taproot witness bytes as a percentage of total raw block data, split between Taproot (SegWit v1) and SegWit v0.",
+    meta: Some("Witness bytes carry signatures, scripts, and Ordinals envelopes at 1 WU/byte"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Weight & witness in FAQ \u{2192}"),
+};
+
+pub const LB_RBF_USAGE: MetricTipDef = MetricTipDef {
+    body: "Percentage of non-coinbase transactions signaling opt-in Replace-By-Fee (BIP-125, nSequence < 0xFFFFFFFE) so the sender can bump fees while unconfirmed.",
+    meta: Some("Bitcoin Core 28.0+ relays replacements regardless of BIP-125 signaling"),
+    href: Some("/faq#stuck-transaction-rbf-cpfp"),
+    link_label: Some("RBF & CPFP in FAQ \u{2192}"),
+};
+
+pub const LB_TOTAL_INPUTS: MetricTipDef = MetricTipDef {
+    body: "Total transaction inputs spent in this range — each input consumes one previously unspent coin output (UTXO).",
+    meta: Some("More inputs per transaction increase virtual size and fees"),
+    href: Some("/faq#utxo-management"),
+    link_label: Some("UTXOs in FAQ \u{2192}"),
+};
+
+pub const LB_TOTAL_OUTPUTS: MetricTipDef = MetricTipDef {
+    body: "Total transaction outputs created in this range, including recipient payments, change outputs, and OP_RETURN data outputs.",
+    meta: Some("Spendable outputs join the global UTXO set until later spent"),
+    href: Some("/faq#utxo-management"),
+    link_label: Some("UTXOs in FAQ \u{2192}"),
+};
+
+pub const LB_NET_UTXO_CHANGE: MetricTipDef = MetricTipDef {
+    body: "Net growth or shrinkage of the spendable UTXO set across this range (spendable outputs created minus inputs spent).",
+    meta: Some("Positive means more unspent coins exist; negative reflects UTXO consolidation"),
+    href: Some("/faq#utxo-management"),
+    link_label: Some("UTXO management in FAQ \u{2192}"),
+};
+
+pub const LB_TIMELOCKS_CSV: MetricTipDef = MetricTipDef {
+    body: "Transactions setting a non-zero nLockTime (often anti-fee-sniping set to tip height) plus inputs carrying BIP-68 relative timelocks (nSequence).",
+    meta: Some("Relative timelocks underpin Lightning channels and vault dispute windows"),
+    href: Some("/faq#what-are-timelocks"),
+    link_label: Some("Timelocks in FAQ \u{2192}"),
+};
+
+pub const LB_SAME_TX_REUSE: MetricTipDef = MetricTipDef {
+    body: "Transactions sending change or funds directly back to an address/script already spent in an input of the same transaction.",
+    meta: Some("Reusing addresses weakens privacy and re-exposes spent public keys on-chain"),
+    href: Some("/faq#bitcoin-address-formats"),
+    link_label: Some("Addresses & privacy in FAQ \u{2192}"),
+};
+
+pub const LB_COINJOIN_VOLUME: MetricTipDef = MetricTipDef {
+    body: "Equal-output collaborative CoinJoin transactions detected in this range and the combined value of their equal-denomination outputs.",
+    meta: Some("Heuristic count of multi-input, equal-output, non-reusing transactions"),
+    href: Some("/faq#what-is-coinjoin"),
+    link_label: Some("What is CoinJoin in FAQ \u{2192}"),
+};
+
+pub const LB_UNCOMPRESSED_PUBKEYS: MetricTipDef = MetricTipDef {
+    body: "Inputs revealing legacy 65-byte uncompressed secp256k1 public keys instead of modern 33-byte compressed keys (standard since 2012).",
+    meta: Some("Uncompressed keys add 32 extra bytes per legacy input"),
+    href: Some("/faq#what-are-bitcoin-private-public-keys"),
+    link_label: Some("Public & private keys in FAQ \u{2192}"),
+};
+
+pub const LB_P2A_SPENDS: MetricTipDef = MetricTipDef {
+    body: "Inputs spending Pay-to-Anchor (OP_1 0x4e73) keyless anchor outputs standardized in Bitcoin Core 28.0 for CPFP fee bumping (with zero-value ephemeral dust added in Core 29.0).",
+    meta: Some("Used with v3/TRUC and 1P1C package relay in Lightning and Layer 2 protocols"),
+    href: Some("/faq#package-relay-truc-p2a"),
+    link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
+};
+
+pub const LB_TOTAL_EMBEDDED_DATA: MetricTipDef = MetricTipDef {
+    body: "Combined Ordinals inscription witness envelopes and non-coinbase OP_RETURN payload bytes, plus their share of raw chain growth in this range.",
+    meta: Some("OP_RETURN outputs are never added to the UTXO set; witness envelopes sit in discounted witness space"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_INSCRIPTIONS: MetricTipDef = MetricTipDef {
+    body: "Ordinals inscriptions parsed from Taproot witness script envelopes (OP_FALSE OP_IF \"ord\" ... OP_ENDIF), including multi-envelope witnesses.",
+    meta: Some("Witness data receives the 75% SegWit/Taproot weight discount"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_BRC20: MetricTipDef = MetricTipDef {
+    body: "BRC-20 token deploy, mint, and transfer operations — a subset of Ordinals inscriptions carrying small JSON payloads.",
+    meta: Some("Tracked off-chain by indexers reading inscription envelopes"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_RUNES: MetricTipDef = MetricTipDef {
+    body: "Runes protocol outputs (OP_RETURN OP_13 runestones), a UTXO-based fungible token standard active since block #840,000.",
+    meta: Some("Uses provably unspendable OP_RETURN outputs rather than Taproot witness envelopes"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_OP_RETURN_OUTPUTS: MetricTipDef = MetricTipDef {
+    body: "All non-coinbase OP_RETURN data outputs across every protocol (Runes, Omni, Counterparty, and arbitrary text/hashes).",
+    meta: Some("OP_RETURN outputs are provably unspendable and never bloat the UTXO set"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_OMNI: MetricTipDef = MetricTipDef {
+    body: "Omni Layer OP_RETURN (Class C) transactions on Bitcoin.",
+    meta: Some(
+        "Earlier bare-multisig (Class B) Omni transactions are not counted",
+    ),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_COUNTERPARTY: MetricTipDef = MetricTipDef {
+    body: "Counterparty (XCP) protocol transactions carrying CNTRPRTY markers (cleartext or ARC4-obfuscated) across OP_RETURN and multisig outputs.",
+    meta: Some("One of Bitcoin's earliest metaprotocols, launched in 2014"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_STAMPS: MetricTipDef = MetricTipDef {
+    body: "Bitcoin Stamps and SRC-20 transactions storing STAMP: image and token payloads inside bare-multisig outputs.",
+    meta: Some("Unlike OP_RETURN, bare-multisig outputs remain in the UTXO set permanently"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const LB_TOP_POOL: MetricTipDef = MetricTipDef {
+    body: "Mining pool that found the largest share of blocks in this range, identified from coinbase tags and payout addresses (OCEAN sub-miners grouped under OCEAN).",
+    meta: Some("Short time ranges fluctuate naturally with mining variance"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & pools in FAQ \u{2192}"),
+};
+
+pub const LB_UNIQUE_POOLS: MetricTipDef = MetricTipDef {
+    body: "Number of distinct named mining pools that found at least one block in this range, identified from payout addresses and coinbase signatures.",
+    meta: Some("Blocks without recognizable tags are grouped under Unknown"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & pools in FAQ \u{2192}"),
+};
+
+pub const LB_MERGED_MINING: MetricTipDef = MetricTipDef {
+    body: "Percentage of blocks carrying a coinbase OP_RETURN merged-mining or hashpower-attestation tag (Rootstock, CoreDAO, exSat, Hathor, or Syscoin).",
+    meta: Some("Counts coinbase OP_RETURN commitments across both AuxPoW and delegated-hashpower protocols"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Mining & merged mining in FAQ \u{2192}"),
+};
+
+pub const LB_BOUNDARY_PRICES: MetricTipDef = MetricTipDef {
+    body: "BTC/USD daily UTC close at the start and end of the selected range.",
+    meta: Some("Ranges starting before Aug 18, 2010 use the first recorded market close"),
+    href: None,
+    link_label: None,
+};
+
+pub const LB_REC_EMPTY_BLOCKS: MetricTipDef = MetricTipDef {
+    body: "Blocks containing only the miner's coinbase reward transaction (zero user transactions). Usually mined seconds after the previous block before a full template finishes assembling.",
+    meta: Some("Click card to browse up to 50 recent empty blocks in this range"),
+    href: Some("/faq#how-does-bitcoin-mining-work"),
+    link_label: Some("Empty blocks & mining in FAQ \u{2192}"),
+};
+
+pub const LB_REC_OLDEST_DORMANT: MetricTipDef = MetricTipDef {
+    body: "Oldest 10y+ dormant coin output spent within this range, shown in years from blocks elapsed since the original output confirmed.",
+    meta: Some("Click strip to inspect full Transaction Anatomy"),
+    href: Some("/faq#utxo-management"),
+    link_label: Some("UTXOs in FAQ \u{2192}"),
+};
+
+pub const PKG_INSPECTOR_TITLE: MetricTipDef = MetricTipDef {
+    body: "Interactive directed graph of an unconfirmed parent/child transaction package in this node's mempool. Miners must confirm every ancestor before or alongside its descendants.",
+    meta: Some("Drag to pan graph \u{00b7} Click any node or row to focus it"),
+    href: Some("/faq#package-relay-truc-p2a"),
+    link_label: Some("Packages, TRUC & P2A in FAQ \u{2192}"),
+};
+
+pub const PKG_ANCESTORS: MetricTipDef = MetricTipDef {
+    body: "This transaction plus every unconfirmed parent it depends on. All unconfirmed ancestors must be mined before or in the same block.",
+    meta: Some("Bitcoin Core default mempool limit: 25 txs or 101 kvB per ancestor set"),
+    href: Some("/faq#package-relay-truc-p2a"),
+    link_label: Some("Packages & limits in FAQ \u{2192}"),
+};
+
+pub const PKG_DESCENDANTS: MetricTipDef = MetricTipDef {
+    body: "This transaction plus every unconfirmed child spending its outputs. A high-fee descendant can lift a low-fee parent via Child-Pays-for-Parent (CPFP).",
+    meta: Some("Bitcoin Core default mempool limit: 25 txs or 101 kvB per descendant set"),
+    href: Some("/faq#stuck-transaction-rbf-cpfp"),
+    link_label: Some("RBF & CPFP in FAQ \u{2192}"),
+};
+
+/// Concise explanation and deep-link for each Logbook single-block extreme card.
+pub fn logbook_record_tip(label: &str) -> MetricTipDef {
+    match label {
+        "Largest Block" => MetricTipDef {
+            body: "Largest single block by raw serialized byte size (including discounted SegWit and Taproot witness data).",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#blocks-and-weight"),
+            link_label: Some("Blocks & weight in FAQ \u{2192}"),
+        },
+        "Most Transactions" => MetricTipDef {
+            body: "Single block containing the highest count of confirmed transactions (including its coinbase).",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-is-a-bitcoin-transaction"),
+            link_label: Some("Transactions in FAQ \u{2192}"),
+        },
+        "Highest Fee Block" => MetricTipDef {
+            body: "Single block that collected the largest total transaction fees paid to its miner.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-are-transaction-fees"),
+            link_label: Some("Transaction fees in FAQ \u{2192}"),
+        },
+        "Peak Median Fee Rate" => MetricTipDef {
+            body: "Highest vbyte-weighted median fee rate recorded in any single block within this range.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-are-transaction-fees"),
+            link_label: Some("Transaction fees in FAQ \u{2192}"),
+        },
+        "Largest Transaction" => MetricTipDef {
+            body: "Block containing the single largest transaction by raw serialized byte size in this range.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#blocks-and-weight"),
+            link_label: Some("Size & weight in FAQ \u{2192}"),
+        },
+        "Most Outputs" => MetricTipDef {
+            body: "Single block that created the most transaction outputs (new UTXOs and data outputs).",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#utxo-management"),
+            link_label: Some("UTXOs in FAQ \u{2192}"),
+        },
+        "Highest Value Block" => MetricTipDef {
+            body: "Single block with the highest sum of non-coinbase output values (includes change outputs).",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-is-a-bitcoin-transaction"),
+            link_label: Some("Transactions in FAQ \u{2192}"),
+        },
+        "Highest Fee Rate (P90)" => MetricTipDef {
+            body: "Highest vbyte-weighted 90th-percentile fee rate in any single block — reflects peak priority bidding.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-are-transaction-fees"),
+            link_label: Some("Transaction fees in FAQ \u{2192}"),
+        },
+        "Most Inputs" => MetricTipDef {
+            body: "Single block that consumed the most transaction inputs (often driven by heavy UTXO consolidation).",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#utxo-management"),
+            link_label: Some("UTXO consolidation in FAQ \u{2192}"),
+        },
+        "Most RBF" => MetricTipDef {
+            body: "Single block containing the most transactions signaling BIP-125 Replace-By-Fee.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#stuck-transaction-rbf-cpfp"),
+            link_label: Some("RBF & CPFP in FAQ \u{2192}"),
+        },
+        "Most Taproot Outputs" => MetricTipDef {
+            body: "Single block that created the most Taproot (P2TR, bc1p...) outputs. Counts outputs created, not spends.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#bitcoin-address-formats"),
+            link_label: Some("Address formats in FAQ \u{2192}"),
+        },
+        "Most OP_RETURNs" => MetricTipDef {
+            body: "Single block containing the most provably unspendable OP_RETURN data outputs.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/observatory/learn/protocols"),
+            link_label: Some("Protocol Guide \u{2192}"),
+        },
+        "Most Inscriptions" => MetricTipDef {
+            body: "Single block containing the most Ordinals inscriptions inside Taproot witness envelopes.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/observatory/learn/protocols"),
+            link_label: Some("Protocol Guide \u{2192}"),
+        },
+        "Most Runes" => MetricTipDef {
+            body: "Single block containing the most Runes protocol runestone (OP_RETURN OP_13) outputs.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/observatory/learn/protocols"),
+            link_label: Some("Protocol Guide \u{2192}"),
+        },
+        "Highest Unclaimed Reward" => MetricTipDef {
+            body: "Block where the miner's coinbase claimed less than the allowed block subsidy plus fees, permanently reducing total BTC supply by the unclaimed difference.",
+            meta: Some("Consensus caps coinbase rewards at subsidy + fees, but does not require claiming the full amount"),
+            href: Some("/faq#21-million-supply-cap"),
+            link_label: Some("21M supply cap in FAQ \u{2192}"),
+        },
+        "Most Sub-1 sat/vB Txs" => MetricTipDef {
+            body: "Single block containing the most non-zero-fee transactions paying strictly under 1 sat/vB.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-are-transaction-fees"),
+            link_label: Some("Transaction fees in FAQ \u{2192}"),
+        },
+        "Most Zero-Fee Txs" => MetricTipDef {
+            body: "Single block containing the most non-coinbase transactions paying 0 sats in fees (mined via CPFP, 1P1C, or directly by a pool).",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#package-relay-truc-p2a"),
+            link_label: Some("1P1C & packages in FAQ \u{2192}"),
+        },
+        "Highest CoinJoin Block" => MetricTipDef {
+            body: "Single block containing the most equal-output collaborative CoinJoin transactions.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#what-is-coinjoin"),
+            link_label: Some("What is CoinJoin in FAQ \u{2192}"),
+        },
+        "Most Dust Outputs" => MetricTipDef {
+            body: "Single block creating the most spendable outputs of 546 sats or less (excluding OP_RETURN) \u{2014} Bitcoin Core's P2PKH dust threshold, below which tiny UTXOs can become uneconomical to spend when fees rise.",
+            meta: Some("Click card to inspect full block details"),
+            href: Some("/faq#utxo-management"),
+            link_label: Some("UTXOs & dust in FAQ \u{2192}"),
+        },
+        _ => LB_NOTABLE_RECORDS,
+    }
+}
+
 /// Concise explanation for each Lookout notable-transaction category shown in
 /// the Recent Notable Activity wire.
 pub fn notable_kind_tip(slug: &str) -> MetricTipDef {
@@ -493,6 +907,69 @@ pub(crate) mod tests {
         ("HB_TX_SIZE_WEIGHT", HB_TX_SIZE_WEIGHT),
         ("HB_TX_INPUTS_OUTPUTS", HB_TX_INPUTS_OUTPUTS),
         ("HB_TX_PACKAGE", HB_TX_PACKAGE),
+        ("LB_ABOUT_DATES", LB_ABOUT_DATES),
+        ("LB_NOTABLE_RECORDS", LB_NOTABLE_RECORDS),
+        ("LB_BLOCKS", LB_BLOCKS),
+        ("LB_TRANSACTIONS", LB_TRANSACTIONS),
+        ("LB_TOTAL_FEES", LB_TOTAL_FEES),
+        ("LB_AVG_FEE_RATE", LB_AVG_FEE_RATE),
+        ("LB_OUTPUT_VOLUME", LB_OUTPUT_VOLUME),
+        ("LB_BTC_PRICE", LB_BTC_PRICE),
+        ("LB_AVG_BLOCK_SIZE", LB_AVG_BLOCK_SIZE),
+        ("LB_WEIGHT_UTIL", LB_WEIGHT_UTIL),
+        ("LB_CHAIN_GROWTH", LB_CHAIN_GROWTH),
+        ("LB_AVG_FEES_PER_BLOCK", LB_AVG_FEES_PER_BLOCK),
+        ("LB_SEGWIT_TXS", LB_SEGWIT_TXS),
+        ("LB_TAPROOT_OUTPUTS", LB_TAPROOT_OUTPUTS),
+        ("LB_WITNESS_DATA", LB_WITNESS_DATA),
+        ("LB_RBF_USAGE", LB_RBF_USAGE),
+        ("LB_TOTAL_INPUTS", LB_TOTAL_INPUTS),
+        ("LB_TOTAL_OUTPUTS", LB_TOTAL_OUTPUTS),
+        ("LB_NET_UTXO_CHANGE", LB_NET_UTXO_CHANGE),
+        ("LB_TIMELOCKS_CSV", LB_TIMELOCKS_CSV),
+        ("LB_SAME_TX_REUSE", LB_SAME_TX_REUSE),
+        ("LB_COINJOIN_VOLUME", LB_COINJOIN_VOLUME),
+        ("LB_UNCOMPRESSED_PUBKEYS", LB_UNCOMPRESSED_PUBKEYS),
+        ("LB_P2A_SPENDS", LB_P2A_SPENDS),
+        ("LB_TOTAL_EMBEDDED_DATA", LB_TOTAL_EMBEDDED_DATA),
+        ("LB_INSCRIPTIONS", LB_INSCRIPTIONS),
+        ("LB_BRC20", LB_BRC20),
+        ("LB_RUNES", LB_RUNES),
+        ("LB_OP_RETURN_OUTPUTS", LB_OP_RETURN_OUTPUTS),
+        ("LB_OMNI", LB_OMNI),
+        ("LB_COUNTERPARTY", LB_COUNTERPARTY),
+        ("LB_STAMPS", LB_STAMPS),
+        ("LB_TOP_POOL", LB_TOP_POOL),
+        ("LB_UNIQUE_POOLS", LB_UNIQUE_POOLS),
+        ("LB_MERGED_MINING", LB_MERGED_MINING),
+        ("LB_BOUNDARY_PRICES", LB_BOUNDARY_PRICES),
+        ("LB_REC_EMPTY_BLOCKS", LB_REC_EMPTY_BLOCKS),
+        ("LB_REC_OLDEST_DORMANT", LB_REC_OLDEST_DORMANT),
+        ("PKG_INSPECTOR_TITLE", PKG_INSPECTOR_TITLE),
+        ("PKG_ANCESTORS", PKG_ANCESTORS),
+        ("PKG_DESCENDANTS", PKG_DESCENDANTS),
+    ];
+
+    const LOGBOOK_RECORD_LABELS: &[&str] = &[
+        "Largest Block",
+        "Most Transactions",
+        "Highest Fee Block",
+        "Peak Median Fee Rate",
+        "Largest Transaction",
+        "Most Outputs",
+        "Highest Value Block",
+        "Highest Fee Rate (P90)",
+        "Most Inputs",
+        "Most RBF",
+        "Most Taproot Outputs",
+        "Most OP_RETURNs",
+        "Most Inscriptions",
+        "Most Runes",
+        "Highest Unclaimed Reward",
+        "Most Sub-1 sat/vB Txs",
+        "Most Zero-Fee Txs",
+        "Highest CoinJoin Block",
+        "Most Dust Outputs",
     ];
 
     const NOTABLE_SLUGS: &[&str] = &[
@@ -581,10 +1058,17 @@ pub(crate) mod tests {
             faq_anchors.contains("#package-relay-truc-p2a"),
             "expected new #package-relay-truc-p2a FAQ anchor to exist"
         );
+        assert!(
+            faq_anchors.contains("#what-are-timelocks"),
+            "expected new #what-are-timelocks FAQ anchor to exist"
+        );
 
         let mut all: Vec<(&str, MetricTipDef)> = ALL_STATIC_TIPS.to_vec();
         for &slug in NOTABLE_SLUGS {
             all.push((slug, notable_kind_tip(slug)));
+        }
+        for &label in LOGBOOK_RECORD_LABELS {
+            all.push((label, logbook_record_tip(label)));
         }
 
         for (name, tip) in all {

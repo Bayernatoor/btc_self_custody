@@ -165,6 +165,14 @@
   },
   {
    "@type": "Question",
+   "name": "What are Bitcoin timelocks (nLockTime, CLTV, and CSV)?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Timelocks restrict when a Bitcoin transaction or output can be mined, using either block height or UNIX timestamp. Transaction-level nLockTime is widely used by wallets for anti-fee-sniping, BIP-65 CLTV enforces absolute script locks for vaults and inheritance, and BIP-68/112 CSV enforces relative locks after confirmation for Lightning channels and dispute windows."
+   }
+  },
+  {
+   "@type": "Question",
    "name": "How does Bitcoin mining work?",
    "acceptedAnswer": {
     "@type": "Answer",

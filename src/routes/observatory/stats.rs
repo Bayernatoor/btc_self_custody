@@ -17,6 +17,7 @@ use leptos_meta::*;
 
 use super::components::{show_block_detail, show_tx_detail, DataLoadError};
 use super::helpers::*;
+use super::metric_tips::{self, MetricTip, MetricTipDef};
 use super::shared::ObservatoryState;
 use crate::stats::server_fns::*;
 use crate::stats::types::{
@@ -173,21 +174,21 @@ fn delta_badge_class(direction: Option<bool>) -> &'static str {
 // Stat card & section header components
 // ---------------------------------------------------------------------------
 
-/// Single stat card displaying a label, primary value, optional delta badge,
-/// optional subtitle, and optional hover/focus tooltip.
+/// Single stat card displaying a label, `?` educational tooltip trigger,
+/// primary value, optional delta badge, and optional subtitle.
 #[component]
 fn StatCard(
     #[prop(into)] label: &'static str,
     #[prop(into)] value: Signal<String>,
     #[prop(optional, into)] sub: Option<Signal<String>>,
     #[prop(optional, into)] delta: Option<Signal<Option<DeltaBadge>>>,
-    #[prop(optional, into)] tooltip: Option<&'static str>,
+    tip: MetricTipDef,
     #[prop(optional)] accent: bool,
 ) -> impl IntoView {
     let card_cls = if accent {
-        "min-w-0 overflow-hidden bg-[#0d2137] border border-[#f7931a]/25 rounded-xl p-3 sm:p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+        "min-w-0 bg-[#0d2137] border border-[#f7931a]/25 rounded-xl p-3 sm:p-4"
     } else {
-        "min-w-0 overflow-hidden bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70"
+        "min-w-0 bg-[#0d2137] border border-white/10 rounded-xl p-3 sm:p-4"
     };
     let val_cls = if accent {
         "text-lg sm:text-xl font-bold text-[#f7931a] font-mono tabular-nums truncate"
@@ -196,13 +197,12 @@ fn StatCard(
     };
 
     view! {
-        <div
-            class=card_cls
-            data-tip=tooltip.unwrap_or("")
-            tabindex=if tooltip.is_some() { "0" } else { "-1" }
-        >
-            <div class="flex items-start justify-between gap-1.5 mb-1">
-                <p class="text-[10px] sm:text-xs text-white/70 uppercase tracking-wider min-w-0">{label}</p>
+        <div class=card_cls>
+            <div class="flex flex-wrap items-start justify-between gap-x-1.5 gap-y-1 mb-1">
+                <div class="inline-flex items-center gap-1">
+                    <p class="text-[10px] sm:text-xs text-white/70 uppercase tracking-wider leading-tight">{label}</p>
+                    <MetricTip tip=tip label=label/>
+                </div>
                 {delta.map(|ds| view! {
                     {move || ds.get().map(|d| {
                         let cls = delta_badge_class(d.direction);
@@ -337,7 +337,8 @@ fn fmt_usd_volume(usd: f64) -> String {
 // Clickable Record cards (semantic buttons, Readings-aligned recessed wells)
 // ---------------------------------------------------------------------------
 
-/// Clickable extreme/record card that opens the block detail modal.
+/// Clickable extreme/record card that opens the block detail modal, with an
+/// independent `?` tooltip trigger via stretched-link layout.
 #[component]
 fn ExtremeCard(
     #[prop(into)] label: &'static str,
@@ -345,7 +346,7 @@ fn ExtremeCard(
     height: u64,
     #[prop(into)] miner: String,
     #[prop(into)] date: String,
-    #[prop(optional, into)] tooltip: Option<&'static str>,
+    tip: MetricTipDef,
 ) -> impl IntoView {
     let height_str = format_number(height);
     let miner_display = if miner.is_empty() {
@@ -353,23 +354,30 @@ fn ExtremeCard(
     } else {
         miner
     };
+    let aria = format!("Inspect {label} — Block #{height_str}");
     view! {
-        <button
-            type="button"
-            class="w-full text-left bg-[#0a1a2e] border border-white/10 rounded-xl p-3 sm:p-4 hover:border-[#f7931a]/50 hover:bg-[#112d4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
-            data-tip=tooltip.unwrap_or("")
-            on:click=move |_| show_block_detail(height)
-        >
-            <div class="flex items-center justify-between mb-1.5">
-                <p class="text-[10px] sm:text-xs text-white/65 uppercase tracking-wider font-medium">{label}</p>
+        <div class="group relative w-full bg-[#0a1a2e] border border-white/10 rounded-xl p-3 sm:p-4 hover:border-[#f7931a]/50 hover:bg-[#112d4a] transition-all">
+            <button
+                type="button"
+                aria-label=aria
+                class="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                on:click=move |_| show_block_detail(height)
+            ></button>
+            <div class="pointer-events-none">
+                <div class="flex items-center justify-between gap-1.5 mb-1.5">
+                    <div class="inline-flex items-center gap-1 min-w-0">
+                        <span class="text-[10px] sm:text-xs text-white/65 uppercase tracking-wider font-medium leading-tight">{label}</span>
+                        <MetricTip tip=tip label=label/>
+                    </div>
+                </div>
+                <p class="text-base sm:text-lg font-bold text-[#f7931a] font-mono tabular-nums truncate mb-2">{value}</p>
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] text-white/80 font-mono tabular-nums truncate">"Block #"{height_str}</span>
+                    <span class="text-[11px] text-[#f7931a]/85 truncate text-right font-medium">{miner_display}</span>
+                </div>
+                <div class="text-[10px] text-white/55 mt-0.5">{date}</div>
             </div>
-            <p class="text-base sm:text-lg font-bold text-[#f7931a] font-mono tabular-nums truncate mb-2">{value}</p>
-            <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] text-white/80 font-mono tabular-nums truncate">"Block #"{height_str}</span>
-                <span class="text-[11px] text-[#f7931a]/85 truncate text-right font-medium">{miner_display}</span>
-            </div>
-            <div class="text-[10px] text-white/55 mt-0.5">{date}</div>
-        </button>
+        </div>
     }
 }
 
@@ -397,23 +405,27 @@ fn OldestDormantCard(rec: OldestDormantRecord) -> impl IntoView {
     };
 
     view! {
-        <button
-            type="button"
-            class="mt-3 sm:mt-4 w-full text-left bg-[#0a1a2e] border border-caution-tint/25 rounded-xl px-3.5 py-3 sm:px-4 sm:py-3.5 hover:border-caution-tint/55 hover:bg-[#112d4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
-            data-tip="Oldest 10y+ dormant coin wake observed in this range (click to inspect transaction)"
-            on:click=move |_| show_tx_detail(&txid)
-        >
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span class="text-[10px] sm:text-xs text-caution-text/85 uppercase tracking-wider font-semibold">"Oldest Dormant Coin"</span>
+        <div class="group relative mt-3 sm:mt-4 w-full bg-[#0a1a2e] border border-caution-tint/25 rounded-xl px-3.5 py-3 sm:px-4 sm:py-3.5 hover:border-caution-tint/55 hover:bg-[#112d4a] transition-all flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+            <button
+                type="button"
+                aria-label="Inspect oldest dormant coin transaction"
+                class="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                on:click=move |_| show_tx_detail(&txid)
+            ></button>
+            <div class="pointer-events-none flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span class="inline-flex items-center gap-1.5">
+                    <span class="text-[10px] sm:text-xs text-caution-text/85 uppercase tracking-wider font-semibold">"Oldest Dormant Coin"</span>
+                    <MetricTip tip=metric_tips::LB_REC_OLDEST_DORMANT label="Oldest Dormant Coin"/>
+                </span>
                 <span class="text-base sm:text-lg font-bold text-caution-text font-mono tabular-nums">{age_str}</span>
             </div>
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
+            <div class="pointer-events-none flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
                 <span class="text-caution-text font-semibold">{val_str}</span>
                 <span class="text-white/75">{origin_str}</span>
                 <span class="text-white/55">{date_str}</span>
                 <span class="text-[11px] text-[#f7931a] font-sans font-medium">"Inspect tx \u{2192}"</span>
             </div>
-        </button>
+        </div>
     }
 }
 
@@ -450,7 +462,6 @@ fn ExtremesSection(
         height: u64,
         miner: String,
         date: String,
-        tooltip: &'static str,
     }
 
     // Ordered with the 7 headline single-block records first so the collapsed
@@ -464,7 +475,6 @@ fn ExtremesSection(
             height: d.largest_block.height,
             miner: d.largest_block.miner.clone(),
             date: fmt_date(d.largest_block.timestamp),
-            tooltip: "Largest single block by serialized byte size (including SegWit witness data)",
         },
         Card {
             label: "Most Transactions",
@@ -473,7 +483,6 @@ fn ExtremesSection(
             height: d.most_txs.height,
             miner: d.most_txs.miner.clone(),
             date: fmt_date(d.most_txs.timestamp),
-            tooltip: "Block with the most transactions",
         },
         Card {
             label: "Highest Fee Block",
@@ -482,16 +491,15 @@ fn ExtremesSection(
             height: d.highest_fee_block.height,
             miner: d.highest_fee_block.miner.clone(),
             date: fmt_date(d.highest_fee_block.timestamp),
-            tooltip: "Block that collected the most total transaction fees",
         },
         Card {
             label: "Peak Median Fee Rate",
             value: fmt_fee_rate(d.peak_fee_rate.value),
-            positive: d.peak_fee_rate.value.is_finite() && d.peak_fee_rate.value > 0.0,
+            positive: d.peak_fee_rate.value.is_finite()
+                && d.peak_fee_rate.value > 0.0,
             height: d.peak_fee_rate.height,
             miner: d.peak_fee_rate.miner.clone(),
             date: fmt_date(d.peak_fee_rate.timestamp),
-            tooltip: "Highest Core vbyte-weighted median fee rate in any single block",
         },
         Card {
             label: "Largest Transaction",
@@ -500,7 +508,6 @@ fn ExtremesSection(
             height: d.largest_tx.height,
             miner: d.largest_tx.miner.clone(),
             date: fmt_date(d.largest_tx.timestamp),
-            tooltip: "Single largest transaction by raw byte size",
         },
         Card {
             label: "Most Outputs",
@@ -509,7 +516,6 @@ fn ExtremesSection(
             height: d.most_outputs.height,
             miner: d.most_outputs.miner.clone(),
             date: fmt_date(d.most_outputs.timestamp),
-            tooltip: "Block that created the most new UTXOs (outputs)",
         },
         Card {
             label: "Highest Value Block",
@@ -521,17 +527,16 @@ fn ExtremesSection(
             height: d.highest_value.height,
             miner: d.highest_value.miner.clone(),
             date: fmt_date(d.highest_value.timestamp),
-            tooltip: "Block with the highest total output value (settlement volume)",
         },
         // Extended / secondary records revealed on expand
         Card {
             label: "Highest Fee Rate (P90)",
             value: fmt_fee_rate(d.peak_p90_fee_rate.value),
-            positive: d.peak_p90_fee_rate.value.is_finite() && d.peak_p90_fee_rate.value > 0.0,
+            positive: d.peak_p90_fee_rate.value.is_finite()
+                && d.peak_p90_fee_rate.value > 0.0,
             height: d.peak_p90_fee_rate.height,
             miner: d.peak_p90_fee_rate.miner.clone(),
             date: fmt_date(d.peak_p90_fee_rate.timestamp),
-            tooltip: "Highest Core vbyte-weighted 90th-percentile fee rate in any single block",
         },
         Card {
             label: "Most Inputs",
@@ -540,7 +545,6 @@ fn ExtremesSection(
             height: d.most_inputs.height,
             miner: d.most_inputs.miner.clone(),
             date: fmt_date(d.most_inputs.timestamp),
-            tooltip: "Block that consumed the most UTXOs (inputs)",
         },
         Card {
             label: "Most RBF",
@@ -549,7 +553,6 @@ fn ExtremesSection(
             height: d.most_rbf.height,
             miner: d.most_rbf.miner.clone(),
             date: fmt_date(d.most_rbf.timestamp),
-            tooltip: "Block with the most Replace-By-Fee signaling transactions",
         },
         Card {
             label: "Most Taproot Outputs",
@@ -558,7 +561,6 @@ fn ExtremesSection(
             height: d.most_taproot.height,
             miner: d.most_taproot.miner.clone(),
             date: fmt_date(d.most_taproot.timestamp),
-            tooltip: "Block that created the most P2TR (Taproot) outputs. Counts outputs created, not inputs spending them",
         },
         Card {
             label: "Most OP_RETURNs",
@@ -567,7 +569,6 @@ fn ExtremesSection(
             height: d.most_op_returns.height,
             miner: d.most_op_returns.miner.clone(),
             date: fmt_date(d.most_op_returns.timestamp),
-            tooltip: "Block with the most OP_RETURN data outputs",
         },
         Card {
             label: "Most Inscriptions",
@@ -576,7 +577,6 @@ fn ExtremesSection(
             height: d.most_inscriptions.height,
             miner: d.most_inscriptions.miner.clone(),
             date: fmt_date(d.most_inscriptions.timestamp),
-            tooltip: "Block with the most Ordinals inscriptions",
         },
         Card {
             label: "Most Runes",
@@ -585,7 +585,6 @@ fn ExtremesSection(
             height: d.most_runes.height,
             miner: d.most_runes.miner.clone(),
             date: fmt_date(d.most_runes.timestamp),
-            tooltip: "Block with the most Runes protocol outputs",
         },
         Card {
             label: "Highest Unclaimed Reward",
@@ -594,7 +593,6 @@ fn ExtremesSection(
             height: d.highest_unclaimed_reward.height,
             miner: d.highest_unclaimed_reward.miner.clone(),
             date: fmt_date(d.highest_unclaimed_reward.timestamp),
-            tooltip: "Block where the miner claimed less than the allowed subsidy plus fees, permanently burning the difference",
         },
         Card {
             label: "Most Sub-1 sat/vB Txs",
@@ -603,7 +601,6 @@ fn ExtremesSection(
             height: d.most_sub1_satvb.height,
             miner: d.most_sub1_satvb.miner.clone(),
             date: fmt_date(d.most_sub1_satvb.timestamp),
-            tooltip: "Block containing the most non-zero-fee transactions paying strictly under 1 sat/vB",
         },
         Card {
             label: "Most Zero-Fee Txs",
@@ -612,7 +609,6 @@ fn ExtremesSection(
             height: d.most_zero_fee.height,
             miner: d.most_zero_fee.miner.clone(),
             date: fmt_date(d.most_zero_fee.timestamp),
-            tooltip: "Block containing the most non-coinbase transactions paying 0 sats in fees",
         },
         Card {
             label: "Highest CoinJoin Block",
@@ -621,7 +617,6 @@ fn ExtremesSection(
             height: d.most_coinjoins.height,
             miner: d.most_coinjoins.miner.clone(),
             date: fmt_date(d.most_coinjoins.timestamp),
-            tooltip: "Block containing the most heuristic-detected equal-output CoinJoin transactions",
         },
         Card {
             label: "Most Dust Outputs",
@@ -630,7 +625,6 @@ fn ExtremesSection(
             height: d.most_dust_outputs.height,
             miner: d.most_dust_outputs.miner.clone(),
             date: fmt_date(d.most_dust_outputs.timestamp),
-            tooltip: "Block creating the most spendable sub-dust outputs (<= 546 sats, excluding OP_RETURN)",
         },
     ];
 
@@ -655,7 +649,10 @@ fn ExtremesSection(
     view! {
         <div class="flex flex-wrap items-end justify-between gap-2 mb-3 pb-2.5 border-b border-[#f7931a]/20">
             <div>
-                <h2 class="text-sm font-bold text-[#f7931a] uppercase tracking-widest">"Notable Records"</h2>
+                <div class="inline-flex items-center gap-1.5">
+                    <h2 class="text-sm font-bold text-[#f7931a] uppercase tracking-widest">"Notable Records"</h2>
+                    <MetricTip tip=metric_tips::LB_NOTABLE_RECORDS label="Notable Records"/>
+                </div>
                 <p class="text-xs text-white/65 mt-0.5">"Single-block extremes in the selected range (click any card to inspect the block)"</p>
             </div>
             {has_more.then(|| view! {
@@ -676,6 +673,7 @@ fn ExtremesSection(
 
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             {spotlight_cards.into_iter().map(|c| {
+                let rec_tip = metric_tips::logbook_record_tip(c.label);
                 view! {
                     <ExtremeCard
                         label=c.label
@@ -683,7 +681,7 @@ fn ExtremesSection(
                         height=c.height
                         miner=c.miner
                         date=c.date
-                        tooltip=c.tooltip
+                        tip=rec_tip
                     />
                 }
             }).collect::<Vec<_>>()}
@@ -696,23 +694,29 @@ fn ExtremesSection(
                     format_number(total_blocks),
                 );
                 view! {
-                    <button
-                        type="button"
-                        class="w-full text-left bg-[#0a1a2e] border border-white/10 rounded-xl p-3 sm:p-4 hover:border-[#f7931a]/50 hover:bg-[#112d4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all cursor-pointer"
-                        data-tip="Blocks with only a coinbase transaction (click to browse recent empty blocks in this range)"
-                        aria-expanded=move || if empty_open.get() { "true" } else { "false" }
-                        on:click=move |_| set_empty_open.update(|v| *v = !*v)
-                    >
-                        <div class="flex items-center justify-between gap-2 mb-1.5">
-                            <p class="text-[10px] sm:text-xs text-white/65 uppercase tracking-wider font-medium">"Empty Blocks"</p>
-                            <span class="text-[10px] text-[#f7931a]/90 font-medium">
-                                {move || if empty_open.get() { "Hide \u{25b4}" } else { "List \u{25be}" }}
-                            </span>
+                    <div class="group relative w-full bg-[#0a1a2e] border border-white/10 rounded-xl p-3 sm:p-4 hover:border-[#f7931a]/50 hover:bg-[#112d4a] transition-all">
+                        <button
+                            type="button"
+                            aria-label="Toggle recent empty blocks list"
+                            class="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 cursor-pointer"
+                            aria-expanded=move || if empty_open.get() { "true" } else { "false" }
+                            on:click=move |_| set_empty_open.update(|v| *v = !*v)
+                        ></button>
+                        <div class="pointer-events-none">
+                            <div class="flex items-center justify-between gap-2 mb-1.5">
+                                <div class="inline-flex items-center gap-1 min-w-0">
+                                    <span class="text-[10px] sm:text-xs text-white/65 uppercase tracking-wider font-medium leading-tight">"Empty Blocks"</span>
+                                    <MetricTip tip=metric_tips::LB_REC_EMPTY_BLOCKS label="Empty Blocks"/>
+                                </div>
+                                <span class="text-[10px] text-[#f7931a]/90 font-medium shrink-0">
+                                    {move || if empty_open.get() { "Hide \u{25b4}" } else { "List \u{25be}" }}
+                                </span>
+                            </div>
+                            <p class="text-base sm:text-lg font-bold text-[#f7931a] font-mono tabular-nums mb-2">{format_number(empty_count)}</p>
+                            <p class="text-[11px] text-white/65 truncate">{pct}</p>
+                            <div class="text-[10px] text-white/50 mt-0.5">"Click to browse recent"</div>
                         </div>
-                        <p class="text-base sm:text-lg font-bold text-[#f7931a] font-mono tabular-nums mb-2">{format_number(empty_count)}</p>
-                        <p class="text-[11px] text-white/65 truncate">{pct}</p>
-                        <div class="text-[10px] text-white/50 mt-0.5">"Click to browse recent"</div>
-                    </button>
+                    </div>
                 }
             })}
 
@@ -721,6 +725,7 @@ fn ExtremesSection(
                 let extras = extra_cards.clone();
                 view! {
                     {extras.into_iter().map(|c| {
+                        let rec_tip = metric_tips::logbook_record_tip(c.label);
                         view! {
                             <ExtremeCard
                                 label=c.label
@@ -728,7 +733,7 @@ fn ExtremesSection(
                                 height=c.height
                                 miner=c.miner
                                 date=c.date
-                                tooltip=c.tooltip
+                                tip=rec_tip
                             />
                         }
                     }).collect::<Vec<_>>()}
@@ -1408,14 +1413,18 @@ pub fn StatsSummaryPage() -> impl IntoView {
                             .unwrap_or_default()
                     }}
                 </p>
-                <span
+                <button
+                    type="button"
+                    aria-label="About Logbook block timestamps"
                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#f7931a]/40 text-[#f7931a]/90 hover:text-[#f7931a] hover:border-[#f7931a]/70 hover:bg-[#f7931a]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-help"
-                    data-tip="Timestamps reflect the actual first and last block mined in this range, not the query boundaries. Bitcoin blocks are mined at irregular intervals so times won\u{2019}t align exactly with midnight."
-                    tabindex="0"
+                    data-tip=metric_tips::LB_ABOUT_DATES.tip_text()
+                    data-tip-href=metric_tips::LB_ABOUT_DATES.href.unwrap_or("")
+                    data-tip-link=metric_tips::LB_ABOUT_DATES.link_label.unwrap_or("")
+                    data-tip-click=""
                 >
                     <span class="text-[11px] font-bold leading-none">"\u{20bf}"</span>
                     <span class="hidden sm:inline text-[10px] font-medium uppercase tracking-wider">"About dates"</span>
-                </span>
+                </button>
                 <Show when=move || is_updating.get()>
                     <span
                         role="status"
@@ -1465,7 +1474,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=blocks_sub
                 delta=d_blocks
                 accent=true
-                tooltip="Total number of blocks mined in this range and average inter-block interval (target: 10:00)"
+                tip=metric_tips::LB_BLOCKS
             />
             <StatCard
                 label="Transactions"
@@ -1473,7 +1482,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=txs_sub
                 delta=d_txs
                 accent=true
-                tooltip="Total confirmed transactions (including one coinbase per block) with average throughput"
+                tip=metric_tips::LB_TRANSACTIONS
             />
             <StatCard
                 label="Total Fees"
@@ -1481,7 +1490,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=total_fees_sub
                 delta=d_total_fees
                 accent=true
-                tooltip="Sum of all transaction fees paid to miners in this range"
+                tip=metric_tips::LB_TOTAL_FEES
             />
             <StatCard
                 label="Avg Fee Rate"
@@ -1489,7 +1498,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=avg_fee_rate_sub
                 delta=d_avg_fee_rate
                 accent=true
-                tooltip="Average of per-block Core vbyte-weighted median fee rates (excluding empty blocks) in sat/vB"
+                tip=metric_tips::LB_AVG_FEE_RATE
             />
             <StatCard
                 label="Output Volume"
@@ -1497,7 +1506,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=total_btc_transferred_sub
                 delta=d_volume
                 accent=true
-                tooltip="Sum of all non-coinbase output values (includes change outputs, so the same BTC can be counted multiple times). Historical USD values each block's volume at that UTC day's BTC/USD close (from Aug 2010)."
+                tip=metric_tips::LB_OUTPUT_VOLUME
             />
             <StatCard
                 label="BTC Price"
@@ -1505,7 +1514,7 @@ pub fn StatsSummaryPage() -> impl IntoView {
                 sub=price_headline_sub
                 delta=price_delta
                 accent=true
-                tooltip="BTC/USD daily UTC close at the end of the range and percentage change since range start"
+                tip=metric_tips::LB_BTC_PRICE
             />
         </div>
 
@@ -1564,70 +1573,42 @@ pub fn StatsSummaryPage() -> impl IntoView {
             }
         >
             <SectionHeader title="Block Space & Fees" subtitle="Block fullness, raw chain growth, and per-block fee economics"/>
-            <StatCard label="Avg Block Size" value=avg_size sub=avg_size_sub delta=d_avg_size
-                tooltip="Average raw block size in megabytes (not weight-adjusted)"/>
-            <StatCard label="Weight Utilization" value=weight_util sub=weight_util_sub delta=d_weight_util
-                tooltip="How full blocks are on average, as % of the 4 MWU consensus limit"/>
-            <StatCard label="Chain Growth" value=chain_growth sub=chain_growth_sub
-                tooltip="Total raw block data added to the chain in this range"/>
-            <StatCard label="Avg Fees / Block" value=avg_fees_per_block_btc sub=avg_fees_per_block_sub
-                tooltip="Total fees divided by block count, paired with the average per-block median absolute tx fee"/>
+            <StatCard label="Avg Block Size" value=avg_size sub=avg_size_sub delta=d_avg_size tip=metric_tips::LB_AVG_BLOCK_SIZE/>
+            <StatCard label="Weight Utilization" value=weight_util sub=weight_util_sub delta=d_weight_util tip=metric_tips::LB_WEIGHT_UTIL/>
+            <StatCard label="Chain Growth" value=chain_growth sub=chain_growth_sub tip=metric_tips::LB_CHAIN_GROWTH/>
+            <StatCard label="Avg Fees / Block" value=avg_fees_per_block_btc sub=avg_fees_per_block_sub tip=metric_tips::LB_AVG_FEES_PER_BLOCK/>
 
             <SectionHeader title="Adoption & UTXO Flow" subtitle="SegWit, Taproot, witness share, RBF signaling, UTXO set changes, and timelocks"/>
-            <StatCard label="SegWit Transactions" value=segwit_pct delta=d_segwit
-                tooltip="Percentage of non-coinbase transactions with at least one SegWit input"/>
-            <StatCard label="Taproot Outputs" value=taproot_outputs sub=taproot_sub delta=d_taproot
-                tooltip="Total P2TR outputs created, with key-path vs. script-path spend counts"/>
-            <StatCard label="Witness Data" value=witness_pct sub=witness_sub
-                tooltip="Witness bytes as percentage of total block size, split between Taproot (v1) and SegWit v0"/>
-            <StatCard label="RBF Usage" value=rbf_pct delta=d_rbf
-                tooltip="Percentage of non-coinbase transactions signaling Replace-By-Fee (nSequence < 0xFFFFFFFE)"/>
-            <StatCard label="Total Inputs" value=total_inputs
-                tooltip="Total transaction inputs consumed (UTXOs spent)"/>
-            <StatCard label="Total Outputs" value=total_outputs
-                tooltip="Total transaction outputs created (new UTXOs)"/>
-            <StatCard label="Net UTXO Change" value=net_utxo_change sub=net_utxo_sub
-                tooltip="Net change in unspent transaction outputs across all spendable script types (outputs created minus inputs spent)"/>
-            <StatCard label="Timelocks & CSV" value=timelocks sub=timelocks_sub
-                tooltip="Transactions with non-zero nLockTime (block height or timestamp) plus inputs using BIP-68 CSV relative timelocks"/>
+            <StatCard label="SegWit Transactions" value=segwit_pct delta=d_segwit tip=metric_tips::LB_SEGWIT_TXS/>
+            <StatCard label="Taproot Outputs" value=taproot_outputs sub=taproot_sub delta=d_taproot tip=metric_tips::LB_TAPROOT_OUTPUTS/>
+            <StatCard label="Witness Data" value=witness_pct sub=witness_sub tip=metric_tips::LB_WITNESS_DATA/>
+            <StatCard label="RBF Usage" value=rbf_pct delta=d_rbf tip=metric_tips::LB_RBF_USAGE/>
+            <StatCard label="Total Inputs" value=total_inputs tip=metric_tips::LB_TOTAL_INPUTS/>
+            <StatCard label="Total Outputs" value=total_outputs tip=metric_tips::LB_TOTAL_OUTPUTS/>
+            <StatCard label="Net UTXO Change" value=net_utxo_change sub=net_utxo_sub tip=metric_tips::LB_NET_UTXO_CHANGE/>
+            <StatCard label="Timelocks & CSV" value=timelocks sub=timelocks_sub tip=metric_tips::LB_TIMELOCKS_CSV/>
 
             <SectionHeader title="Privacy & Script Features" subtitle="Address reuse, CoinJoin heuristics, legacy keys, and ephemeral anchors"/>
-            <StatCard label="Same-TX Address Reuse" value=same_tx_reuse sub=same_tx_reuse_sub delta=d_reuse
-                tooltip="Transactions sending change or funds back to a scriptPubKey already spent in an input of the same transaction"/>
-            <StatCard label="CoinJoin Volume" value=coinjoin_vol sub=coinjoin_sub delta=d_coinjoin
-                tooltip="Heuristic-detected equal-output CoinJoin transactions and their equal-output volume"/>
-            <StatCard label="Uncompressed Pubkeys" value=uncompressed_pubkeys
-                tooltip="Inputs revealing legacy 65-byte uncompressed public keys instead of modern 33-byte compressed keys"/>
-            <StatCard label="P2A Spends" value=p2a_spends
-                tooltip="Inputs spending Pay-to-Anchor (BIP-431 / Core 28+ ephemeral anchor) outputs"/>
+            <StatCard label="Same-TX Address Reuse" value=same_tx_reuse sub=same_tx_reuse_sub delta=d_reuse tip=metric_tips::LB_SAME_TX_REUSE/>
+            <StatCard label="CoinJoin Volume" value=coinjoin_vol sub=coinjoin_sub delta=d_coinjoin tip=metric_tips::LB_COINJOIN_VOLUME/>
+            <StatCard label="Uncompressed Pubkeys" value=uncompressed_pubkeys tip=metric_tips::LB_UNCOMPRESSED_PUBKEYS/>
+            <StatCard label="P2A Spends" value=p2a_spends tip=metric_tips::LB_P2A_SPENDS/>
 
             <SectionHeader title="Embedded Data" subtitle="Non-financial protocols and their share of raw block space"/>
-            <StatCard label="Total Embedded Data" value=total_embedded_data sub=total_embedded_sub
-                tooltip="Combined inscription witness envelopes plus non-coinbase OP_RETURN payload bytes, and their share of raw block data added in this range"/>
-            <StatCard label="Inscriptions" value=inscriptions sub=inscriptions_sub delta=d_inscriptions
-                tooltip="Ordinals inscriptions parsed from Taproot witness script envelopes (OP_FALSE OP_IF 'ord' ... OP_ENDIF), including multi-envelope witnesses"/>
-            <StatCard label="BRC-20" value=brc20 sub=brc20_sub
-                tooltip="BRC-20 token operations (a subset of inscriptions with JSON payload)"/>
-            <StatCard label="Runes" value=runes sub=runes_sub delta=d_runes
-                tooltip="Runes protocol outputs (OP_RETURN OP_13 runestones, active since block 840,000)"/>
-            <StatCard label="OP_RETURN Outputs" value=op_return sub=op_return_sub
-                tooltip="All non-coinbase OP_RETURN outputs across all protocols (Runes + Omni + Counterparty + other data carriers)"/>
-            <StatCard label="Omni Layer" value=omni
-                tooltip="Omni Layer protocol transactions (includes early Tether USDT on Bitcoin)"/>
-            <StatCard label="Counterparty" value=counterparty
-                tooltip="Counterparty protocol transactions (XCP, detected via both cleartext and ARC4-obfuscated CNTRPRTY markers across OP_RETURN and multisig)"/>
-            <StatCard label="Bitcoin Stamps" value=stamps
-                tooltip="Bitcoin Stamps and SRC-20 transactions (bare-multisig STAMP: images and SRC-20 token payloads)"/>
+            <StatCard label="Total Embedded Data" value=total_embedded_data sub=total_embedded_sub tip=metric_tips::LB_TOTAL_EMBEDDED_DATA/>
+            <StatCard label="Inscriptions" value=inscriptions sub=inscriptions_sub delta=d_inscriptions tip=metric_tips::LB_INSCRIPTIONS/>
+            <StatCard label="BRC-20" value=brc20 sub=brc20_sub tip=metric_tips::LB_BRC20/>
+            <StatCard label="Runes" value=runes sub=runes_sub delta=d_runes tip=metric_tips::LB_RUNES/>
+            <StatCard label="OP_RETURN Outputs" value=op_return sub=op_return_sub tip=metric_tips::LB_OP_RETURN_OUTPUTS/>
+            <StatCard label="Omni Layer" value=omni tip=metric_tips::LB_OMNI/>
+            <StatCard label="Counterparty" value=counterparty tip=metric_tips::LB_COUNTERPARTY/>
+            <StatCard label="Bitcoin Stamps" value=stamps tip=metric_tips::LB_STAMPS/>
 
             <SectionHeader title="Mining & Market" subtitle="Pool distribution, merged mining commitments, and range boundary prices"/>
-            <StatCard label="Top Pool" value=top_pool sub=top_pool_sub
-                tooltip="Named mining pool that found the most blocks in this range (OCEAN sub-miners grouped under OCEAN)"/>
-            <StatCard label="Unique Pools" value=pool_count
-                tooltip="Distinct named mining pools identified via payout addresses and coinbase signatures"/>
-            <StatCard label="Merged Mining Share" value=merged_mining_share sub=merged_mining_sub
-                tooltip="Percentage of blocks carrying a coinbase OP_RETURN merged-mining commitment (Rootstock, CoreDAO, exSat, Hathor, or Syscoin)"/>
-            <StatCard label="Boundary Prices" value=boundary_prices sub=boundary_prices_sub
-                tooltip="BTC/USD daily UTC close at the beginning and end of the selected range"/>
+            <StatCard label="Top Pool" value=top_pool sub=top_pool_sub tip=metric_tips::LB_TOP_POOL/>
+            <StatCard label="Unique Pools" value=pool_count tip=metric_tips::LB_UNIQUE_POOLS/>
+            <StatCard label="Merged Mining Share" value=merged_mining_share sub=merged_mining_sub tip=metric_tips::LB_MERGED_MINING/>
+            <StatCard label="Boundary Prices" value=boundary_prices sub=boundary_prices_sub tip=metric_tips::LB_BOUNDARY_PRICES/>
         </div>
     }
 }

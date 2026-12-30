@@ -1278,12 +1278,32 @@
         });
     };
 
+    // Subtle circular `?` tooltip trigger matching Leptos `<MetricTip>` 1:1.
+    function makeTipBtn(label, tipText, href, linkLabel) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btc-tip-btn';
+        btn.setAttribute('aria-label', 'About ' + label);
+        btn.setAttribute('data-tip', tipText);
+        if (href) btn.setAttribute('data-tip-href', href);
+        if (linkLabel) btn.setAttribute('data-tip-link', linkLabel);
+        btn.setAttribute('data-tip-click', '');
+        btn.textContent = '?';
+        return btn;
+    }
+
     // Block detail modal: uses textContent (XSS-safe) instead of innerHTML
-    function bdRow(label, value, cls) {
+    function bdRow(label, value, cls, tipDef) {
         var row = document.createElement('div');
         row.className = 'bd-row';
         var l = document.createElement('span');
-        l.textContent = label;
+        if (tipDef && tipDef.tip) {
+            l.className = 'bd-row-label';
+            l.appendChild(document.createTextNode(label));
+            l.appendChild(makeTipBtn(label.trim(), tipDef.tip, tipDef.href, tipDef.link));
+        } else {
+            l.textContent = label;
+        }
         var v = document.createElement('span');
         v.textContent = value != null ? String(value) : '\u2014';
         if (cls) v.className = cls;
@@ -1457,25 +1477,88 @@
                     : '\u2014';
                 body.appendChild(bdRow('Size', exactBlockSize));
                 if (b.weight != null) {
-                    body.appendChild(bdRow('Virtual Size', Math.ceil(b.weight / 4).toLocaleString() + ' vB'));
+                    body.appendChild(bdRow(
+                        'Virtual Size',
+                        Math.ceil(b.weight / 4).toLocaleString() + ' vB',
+                        null,
+                        {
+                            tip: 'Block weight divided by 4 (rounded up). Every Bitcoin block holds up to 1,000,000 vB (1 vMB).\n\nSegWit & Taproot witness bytes count as 1/4 the virtual size of base bytes.',
+                            href: '/faq#blocks-and-weight',
+                            link: 'Blocks & weight in FAQ \u2192'
+                        }
+                    ));
                 }
-                body.appendChild(bdRow('Weight', b.weight != null ? Number(b.weight).toLocaleString() + ' WU (' + weightUtil + ')' : '\u2014'));
+                body.appendChild(bdRow(
+                    'Weight',
+                    b.weight != null ? Number(b.weight).toLocaleString() + ' WU (' + weightUtil + ')' : '\u2014',
+                    null,
+                    {
+                        tip: 'Consensus block weight out of the 4,000,000 weight-unit (4 MWU) limit. Base bytes count as 4 WU/B; witness bytes count as 1 WU/B.',
+                        href: '/faq#blocks-and-weight',
+                        link: 'Blocks & weight in FAQ \u2192'
+                    }
+                ));
                 body.appendChild(bdRow('Transactions', b.tx_count != null ? b.tx_count.toLocaleString() : '\u2014'));
                 if (b.input_count > 0)
-                    body.appendChild(bdRow('Non-coinbase inputs / outputs', b.input_count.toLocaleString() + ' / ' + (b.output_count || 0).toLocaleString()));
+                    body.appendChild(bdRow(
+                        'Non-coinbase inputs / outputs',
+                        b.input_count.toLocaleString() + ' / ' + (b.output_count || 0).toLocaleString(),
+                        null,
+                        {
+                            tip: 'Inputs spent (existing UTXOs) vs. outputs created (new UTXOs plus OP_RETURN outputs) across user transactions in this block.',
+                            href: '/faq#utxo-management',
+                            link: 'UTXOs in FAQ \u2192'
+                        }
+                    ));
 
                 // -- Reward & Fees --
                 body.appendChild(bdDivider());
                 body.appendChild(bdSection('Reward & Fees'));
-                body.appendChild(bdRow('Block Reward', rewardBtc));
-                body.appendChild(bdRow('  Subsidy (Era ' + (halvings + 1) + ')', subsidyBtc));
+                body.appendChild(bdRow(
+                    'Block Reward',
+                    rewardBtc,
+                    null,
+                    {
+                        tip: 'Maximum reward available to the winning miner: protocol block subsidy plus all transaction fees collected in this block.',
+                        href: '/faq#21-million-supply-cap',
+                        link: 'Supply & halvings in FAQ \u2192'
+                    }
+                ));
+                body.appendChild(bdRow(
+                    '  Subsidy (Era ' + (halvings + 1) + ')',
+                    subsidyBtc,
+                    null,
+                    {
+                        tip: 'New bitcoin issued in this block\'s coinbase transaction. Cuts in half every 210,000 blocks (~4 years) toward the 21,000,000 BTC cap.',
+                        href: '/faq#21-million-supply-cap',
+                        link: 'Halving schedule in FAQ \u2192'
+                    }
+                ));
                 body.appendChild(bdRow('  Fees', feesBtc));
                 body.appendChild(bdRow('Median Fee', b.median_fee != null ? b.median_fee.toLocaleString() + ' sats' : '\u2014'));
                 var feeRate = (b.weighted_median_fee_rate != null && b.weighted_median_fee_rate > 0)
                     ? b.weighted_median_fee_rate
                     : b.median_fee_rate;
-                body.appendChild(bdRow('Median fee rate', feeRate != null ? feeRate.toFixed(1) + ' sat/vB' : '\u2014'));
-                body.appendChild(bdRow('Difficulty', b.difficulty != null ? (b.difficulty / 1e12).toFixed(2) + ' T' : '\u2014'));
+                body.appendChild(bdRow(
+                    'Median fee rate',
+                    feeRate != null ? feeRate.toFixed(1) + ' sat/vB' : '\u2014',
+                    null,
+                    {
+                        tip: 'Median fee rate paid by transactions in this block (vbyte-weighted when available, in sat/vB).',
+                        href: '/faq#what-are-transaction-fees',
+                        link: 'Transaction fees in FAQ \u2192'
+                    }
+                ));
+                body.appendChild(bdRow(
+                    'Difficulty',
+                    b.difficulty != null ? (b.difficulty / 1e12).toFixed(2) + ' T' : '\u2014',
+                    null,
+                    {
+                        tip: 'Mining difficulty for this 2,016-block epoch; finding a valid block takes roughly difficulty \u00d7 2\u00b3\u00b2 double-SHA-256 hashes on average.',
+                        href: '/faq#how-does-bitcoin-mining-work',
+                        link: 'Mining & difficulty in FAQ \u2192'
+                    }
+                ));
 
                 // -- Adoption --
                 var hasAdoption = (b.segwit_spend_count || 0) > 0 || (b.p2tr_count || 0) > 0;
@@ -1483,9 +1566,27 @@
                     body.appendChild(bdDivider());
                     body.appendChild(bdSection('Adoption'));
                     if (b.segwit_spend_count > 0)
-                        body.appendChild(bdRow('SegWit Txs', b.segwit_spend_count.toLocaleString()));
+                        body.appendChild(bdRow(
+                            'SegWit Txs',
+                            b.segwit_spend_count.toLocaleString(),
+                            null,
+                            {
+                                tip: 'Transactions spending at least one SegWit (v0 or Taproot v1) input with discounted witness data.',
+                                href: '/faq#blocks-and-weight',
+                                link: 'SegWit & weight in FAQ \u2192'
+                            }
+                        ));
                     if (b.p2tr_count > 0)
-                        body.appendChild(bdRow('Taproot outputs created', b.p2tr_count.toLocaleString()));
+                        body.appendChild(bdRow(
+                            'Taproot outputs created',
+                            b.p2tr_count.toLocaleString(),
+                            null,
+                            {
+                                tip: 'Number of Pay-to-Taproot (P2TR, bc1p...) outputs created in this block.',
+                                href: '/faq#bitcoin-address-formats',
+                                link: 'Address formats in FAQ \u2192'
+                            }
+                        ));
                 }
 
                 // -- Embedded Data --
@@ -1498,7 +1599,16 @@
                     body.appendChild(bdDivider());
                     body.appendChild(bdSection('Embedded Data'));
                     if (b.op_return_count > 0) {
-                        body.appendChild(bdRow('OP_RETURN', (b.op_return_count).toLocaleString() + ' outputs'));
+                        body.appendChild(bdRow(
+                            'OP_RETURN',
+                            (b.op_return_count).toLocaleString() + ' outputs',
+                            null,
+                            {
+                                tip: 'Provably unspendable data outputs that are never added to the UTXO set (includes Runes, Omni, Counterparty, and text messages).',
+                                href: '/observatory/learn/protocols',
+                                link: 'Protocol Guide \u2192'
+                            }
+                        ));
                         if (b.runes_count > 0)
                             body.appendChild(bdRow('  Runes', b.runes_count.toLocaleString() + ' (' + fmtSize(b.runes_bytes || 0) + ')'));
                         if (b.data_carrier_count > 0)
@@ -1508,7 +1618,16 @@
                         var inscBytes = (b.inscription_envelope_bytes && b.inscription_envelope_bytes > 0)
                             ? b.inscription_envelope_bytes
                             : (b.inscription_bytes || 0);
-                        body.appendChild(bdRow('Inscriptions', b.inscription_count.toLocaleString() + ' (' + fmtSize(inscBytes) + ')'));
+                        body.appendChild(bdRow(
+                            'Inscriptions',
+                            b.inscription_count.toLocaleString() + ' (' + fmtSize(inscBytes) + ')',
+                            null,
+                            {
+                                tip: 'Ordinals inscriptions embedded inside Taproot witness script envelopes.',
+                                href: '/observatory/learn/protocols',
+                                link: 'Protocol Guide \u2192'
+                            }
+                        ));
                     }
                     if (b.brc20_count > 0)
                         body.appendChild(bdRow('  BRC-20', b.brc20_count.toLocaleString()));
@@ -1536,7 +1655,16 @@
 
                 var sigContent = document.createElement('div');
                 sigContent.style.cssText = 'display:none;overflow:hidden';
-                sigContent.appendChild(bdRow('BIP-54 coinbase pattern', bip54 ? '\u2713 Matches' : '\u2717 Does not match'));
+                sigContent.appendChild(bdRow(
+                    'BIP-54 coinbase pattern',
+                    bip54 ? '\u2713 Matches' : '\u2717 Does not match',
+                    null,
+                    {
+                        tip: 'BIP-54 (Consensus Cleanup) proposes setting the coinbase transaction\'s nLockTime to height - 1 and nSequence != 0xFFFFFFFF to prevent duplicate coinbase TXIDs.',
+                        href: '/observatory/horizon',
+                        link: 'Open Horizon (Signaling) \u2192'
+                    }
+                ));
                 sigContent.appendChild(bdCopyRow('Block Version', versionHex, versionHex));
                 body.appendChild(sigContent);
 
@@ -1551,10 +1679,18 @@
                 var ekgHeader = document.createElement('div');
                 ekgHeader.className = 'bd-section';
                 ekgHeader.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+                var onHeartbeatPage = window.location.pathname === '/observatory/heartbeat';
                 var ekgTitle = document.createElement('span');
-                ekgTitle.textContent = 'Heartbeat EKG Anatomy';
+                ekgTitle.style.cssText = 'display:inline-flex;align-items:center;gap:5px;';
+                ekgTitle.appendChild(document.createTextNode('Heartbeat EKG Anatomy'));
+                ekgTitle.appendChild(makeTipBtn(
+                    'Heartbeat EKG Anatomy',
+                    'How this block\'s real metrics shape its waveform spike on Block Heartbeat: P Wave scales with transaction count, R Peak scales with total fees, and T Wave reflects block weight fullness.',
+                    onHeartbeatPage ? null : ('/observatory/heartbeat?block=' + b.height),
+                    onHeartbeatPage ? null : 'View block in Heartbeat \u2192'
+                ));
                 ekgHeader.appendChild(ekgTitle);
-                if (window.location.pathname !== '/observatory/heartbeat') {
+                if (!onHeartbeatPage) {
                     var hbLink = document.createElement('a');
                     hbLink.href = '/observatory/heartbeat?block=' + b.height;
                     hbLink.style.cssText = 'color:#f7931a;font-size:10px;text-transform:none;letter-spacing:normal;font-weight:500;text-decoration:none;opacity:0.85;transition:opacity 0.15s';
@@ -2229,6 +2365,8 @@
                         nsChip.textContent = nsLabels[nsCode] || nsCode;
                         nsChip.style.cssText = 'padding:1px 7px;border-radius:6px;background:rgba(217,99,99,0.16);border:1px dashed rgba(217,99,99,0.50);color:#efa1a1;font-weight:600;cursor:help;';
                         nsChip.setAttribute('data-tip', nsTips[nsCode] || 'Violates Bitcoin Core default IsStandardTx() mempool relay policy while remaining consensus-valid.');
+                        nsChip.setAttribute('data-tip-href', '/observatory/learn/methodology');
+                        nsChip.setAttribute('data-tip-link', 'Lookout methodology \u2192');
                         nsChipWrap.appendChild(nsChip);
                     }
                     addSignalLine(nsBox, 'Policy Violation', nsChipWrap);
@@ -2388,12 +2526,20 @@
             ledger.className = 'txa-ledger';
             var metricsGrid = document.createElement('div');
             metricsGrid.className = 'txa-metrics';
-            var addMetric = function(k, v, sub) {
+            var addMetric = function(k, v, sub, tipDef) {
                 var card = document.createElement('div');
                 card.className = 'txa-metric';
                 var kEl = document.createElement('div');
                 kEl.className = 'txa-metric-k';
-                kEl.textContent = k;
+                if (tipDef && tipDef.tip) {
+                    kEl.style.display = 'inline-flex';
+                    kEl.style.alignItems = 'center';
+                    kEl.style.gap = '5px';
+                    kEl.appendChild(document.createTextNode(k));
+                    kEl.appendChild(makeTipBtn(k, tipDef.tip, tipDef.href, tipDef.link));
+                } else {
+                    kEl.textContent = k;
+                }
                 var vEl = document.createElement('div');
                 vEl.className = 'txa-metric-v';
                 vEl.textContent = v;
@@ -2412,9 +2558,17 @@
             var rawSizeVal = tx.size || (an && an.weight_breakdown ? an.weight_breakdown.total_bytes : null) || null;
 
             if (tx.is_coinbase) {
-                addMetric('Block Reward', fmtBtc(tx.total_output), 'Subsidy + fees');
+                addMetric('Block Reward', fmtBtc(tx.total_output), 'Subsidy + fees', {
+                    tip: 'Actual reward claimed in this block\'s coinbase outputs (up to the protocol block subsidy plus all transaction fees).',
+                    href: '/faq#blocks-and-weight',
+                    link: 'Blocks & coinbase in FAQ \u2192'
+                });
             } else {
-                addMetric('Fee Paid', fmtFeeSats(feeVal), rateVal != null ? fmtRate(rateVal) : 'Fee pending');
+                addMetric('Fee Paid', fmtFeeSats(feeVal), rateVal != null ? fmtRate(rateVal) : 'Fee pending', {
+                    tip: 'Total miner fee (implicit difference between input value and output value) and fee rate in sat/vB.',
+                    href: '/faq#what-are-transaction-fees',
+                    link: 'Transaction fees in FAQ \u2192'
+                });
             }
             var sizeSubParts = [];
             if (weightVal) sizeSubParts.push(Number(weightVal).toLocaleString() + ' WU');
@@ -2422,17 +2576,32 @@
             addMetric(
                 'Virtual Size',
                 vsizeVal ? Number(vsizeVal).toLocaleString() + ' vB' : '--',
-                sizeSubParts.join(' \u00b7 ')
+                sizeSubParts.join(' \u00b7 '),
+                {
+                    tip: 'Consensus weight divided by 4 (rounded up), setting how much of a block\'s 1,000,000 vB limit this transaction uses.',
+                    href: '/faq#blocks-and-weight',
+                    link: 'Weight & vB in FAQ \u2192'
+                }
             );
             addMetric(
                 'LockTime',
                 an ? an.locktime_label : (tx.locktime ? '#' + Number(tx.locktime).toLocaleString() : '0 (None)'),
-                an ? an.locktime_sub : (tx.version != null ? ('v' + tx.version) : '')
+                an ? an.locktime_sub : (tx.version != null ? ('v' + tx.version) : ''),
+                {
+                    tip: 'The transaction cannot be mined until the chain passes this height (< 500,000,000) or Median Time Past timestamp; enforced only when at least one input has nSequence < 0xFFFFFFFF.',
+                    href: '/faq#what-are-timelocks',
+                    link: 'Timelocks in FAQ \u2192'
+                }
             );
             addMetric(
                 'Spend Path',
                 an ? an.primary_spend_path : (tx.is_coinbase ? 'Coinbase' : 'Standard'),
-                an ? an.primary_spend_sub : ((tx.inputs || 0) + ' in \u2192 ' + (tx.outputs || 0) + ' out')
+                an ? an.primary_spend_sub : ((tx.inputs || 0) + ' in \u2192 ' + (tx.outputs || 0) + ' out'),
+                {
+                    tip: 'Primary spending script type used by this transaction\'s inputs (e.g. Native SegWit, Taproot key-path, Tapscript, or multisig).',
+                    href: '/faq#bitcoin-address-formats',
+                    link: 'Address & script types in FAQ \u2192'
+                }
             );
             ledger.appendChild(metricsGrid);
 
@@ -2465,7 +2634,14 @@
             var wTop = document.createElement('div');
             wTop.className = 'txa-weight-top';
             var wTitle = document.createElement('span');
-            wTitle.textContent = 'Base vs Witness Breakdown';
+            wTitle.style.cssText = 'display:inline-flex;align-items:center;gap:5px;';
+            wTitle.appendChild(document.createTextNode('Base vs Witness Breakdown'));
+            wTitle.appendChild(makeTipBtn(
+                'Base vs Witness Breakdown',
+                'Under SegWit and Taproot, base transaction fields count as 4 weight units per byte while signature/script witness data counts as 1 WU/byte (a 75% weight discount).',
+                '/faq#blocks-and-weight',
+                'SegWit & weight in FAQ \u2192'
+            ));
             wTop.appendChild(wTitle);
             if (wData.saved_vb > 0) {
                 var wSave = document.createElement('strong');
@@ -2519,7 +2695,14 @@
             rbfSec.className = 'txa-sec-row';
             var rbfT = document.createElement('span');
             rbfT.className = 'txa-sec-title';
-            rbfT.textContent = 'RBF Replacement Timeline (' + rbf.timeline.length + ' versions)';
+            rbfT.style.cssText = 'display:inline-flex;align-items:center;gap:5px;';
+            rbfT.appendChild(document.createTextNode('RBF Replacement Timeline (' + rbf.timeline.length + ' versions)'));
+            rbfT.appendChild(makeTipBtn(
+                'RBF Replacement Timeline',
+                'Sequence of Replace-By-Fee versions broadcast while unconfirmed, each spending the same input(s) with a higher fee rate to speed up confirmation.',
+                '/faq#stuck-transaction-rbf-cpfp',
+                'RBF & CPFP in FAQ \u2192'
+            ));
             rbfSec.appendChild(rbfT);
             root.appendChild(rbfSec);
 
@@ -2565,7 +2748,14 @@
             linHead.className = 'txa-sec-row';
             var linTitle = document.createElement('span');
             linTitle.className = 'txa-sec-title';
-            linTitle.textContent = 'Mempool Package & Lineage';
+            linTitle.style.cssText = 'display:inline-flex;align-items:center;gap:5px;';
+            linTitle.appendChild(document.createTextNode('Mempool Package & Lineage'));
+            linTitle.appendChild(makeTipBtn(
+                'Mempool Package and Lineage',
+                'Unconfirmed parent/child chain connected to this transaction. Miners evaluate unconfirmed ancestors and CPFP child boosts together by their combined effective fee rate.',
+                '/faq#package-relay-truc-p2a',
+                'Packages, TRUC & P2A in FAQ \u2192'
+            ));
             var linMeta = document.createElement('span');
             linMeta.className = 'txa-chip';
             linMeta.textContent = (lin.ancestor_count || 1) + ' anc \u00b7 ' + (lin.descendant_count || 1) + ' desc \u00b7 ' + Number(pkgVsize).toLocaleString() + ' vB';
@@ -4740,6 +4930,10 @@
             if (t && t.nodeType === 3) t = t.parentElement;
             if (t && t.closest && t.closest('a.btc-tip-link')) {
                 hide();
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    if (typeof window.closeBlockDetail === 'function') window.closeBlockDetail();
+                    if (typeof window.closeTxDetail === 'function') window.closeTxDetail();
+                }
             }
         });
 

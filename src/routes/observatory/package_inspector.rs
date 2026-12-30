@@ -11,6 +11,7 @@ use leptos::prelude::*;
 #[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::*;
 
+use super::metric_tips::{self, MetricTip};
 use crate::stats::lineage::{
     build_dag_layout, export_lineage_csv, export_lineage_dot,
     export_lineage_json, export_lineage_mermaid, format_fee_rate_compact,
@@ -775,12 +776,17 @@ pub(super) fn PackageTreeInspectorModal(
                         <div class="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#081523]">
                             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                                 <div class="flex flex-wrap items-center gap-2 min-w-0">
-                                    <h2 class="text-sm sm:text-[15px] font-semibold tracking-tight text-white">
-                                        "Mempool Package"
-                                    </h2>
+                                    <div class="inline-flex items-center gap-1.5">
+                                        <h2 class="text-sm sm:text-[15px] font-semibold tracking-tight text-white">
+                                            "Mempool Package"
+                                        </h2>
+                                        <MetricTip tip=metric_tips::PKG_INSPECTOR_TITLE label="Mempool Package"/>
+                                    </div>
                                     <span
                                         tabindex="0"
                                         data-tip=shape_tooltip(lin.shape)
+                                        data-tip-href="/faq#package-relay-truc-p2a"
+                                        data-tip-link="Packages, TRUC & P2A in FAQ \u{2192}"
                                         class=format!("px-2 py-0.5 rounded-full border text-[10px] font-medium {}", shape_cls)
                                     >
                                         {shape_text}
@@ -789,6 +795,8 @@ pub(super) fn PackageTreeInspectorModal(
                                         <span
                                             tabindex="0"
                                             data-tip=tip
+                                            data-tip-href="/faq#stuck-transaction-rbf-cpfp"
+                                            data-tip-link="RBF & CPFP in FAQ \u{2192}"
                                             class=format!("px-2 py-0.5 rounded-full border text-[10px] font-medium {}", cls)
                                         >
                                             {label}
@@ -807,6 +815,8 @@ pub(super) fn PackageTreeInspectorModal(
                                     <span
                                         tabindex="0"
                                         data-tip="Fee rate miners see for this transaction after accounting for unconfirmed parents it depends on and any higher-fee child boosting it (CPFP)."
+                                        data-tip-href="/faq#stuck-transaction-rbf-cpfp"
+                                        data-tip-link="RBF & CPFP in FAQ \u{2192}"
                                     >
                                         "Effective "<span class="font-mono text-[11px] text-white font-semibold tabular-nums">{eff_rate_str}</span>
                                     </span>
@@ -893,15 +903,12 @@ pub(super) fn PackageTreeInspectorModal(
 
                                 // Inline Core Default Package Limit Meters (25 txs / 101 kvB)
                                 <div class="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-6 text-[11px]">
-                                    <div
-                                        tabindex="0"
-                                        data-tip="This transaction plus every unconfirmed parent it depends on. All of them must confirm before or alongside it.\n\nBitcoin Core default relay limit: 25 txs / 101 kvB"
-                                        class="space-y-1.5"
-                                    >
+                                    <div class="space-y-1.5">
                                         <div class="flex items-center justify-between gap-2">
                                             <span class="inline-flex items-center gap-1.5 text-white/80 font-semibold uppercase tracking-wider text-[10px]">
                                                 <span class="w-1.5 h-1.5 rounded-full bg-info"></span>
-                                                "Ancestors"
+                                                <span>"Ancestors"</span>
+                                                <MetricTip tip=metric_tips::PKG_ANCESTORS label="Ancestors"/>
                                             </span>
                                             <span class="font-mono text-white/90 tabular-nums">
                                                 {format!(
@@ -919,15 +926,12 @@ pub(super) fn PackageTreeInspectorModal(
                                             ></div>
                                         </div>
                                     </div>
-                                    <div
-                                        tabindex="0"
-                                        data-tip="This transaction plus every unconfirmed child spending its outputs. High-fee descendants can lift this transaction via CPFP.\n\nBitcoin Core default relay limit: 25 txs / 101 kvB"
-                                        class="space-y-1.5"
-                                    >
+                                    <div class="space-y-1.5">
                                         <div class="flex items-center justify-between gap-2">
                                             <span class="inline-flex items-center gap-1.5 text-white/80 font-semibold uppercase tracking-wider text-[10px]">
                                                 <span class="w-1.5 h-1.5 rounded-full bg-safe"></span>
-                                                "Descendants"
+                                                <span>"Descendants"</span>
+                                                <MetricTip tip=metric_tips::PKG_DESCENDANTS label="Descendants"/>
                                             </span>
                                             <span class="font-mono text-white/90 tabular-nums">
                                                 {format!(
@@ -1518,6 +1522,8 @@ pub(super) fn PackageTreeInspectorModal(
                                                     <button
                                                         type="button"
                                                         data-tip="Standalone fee divided by virtual size (sat/vB). Dot color matches the Heartbeat fee band."
+                                                        data-tip-href="/faq#what-are-transaction-fees"
+                                                        data-tip-link="Transaction fees in FAQ \u{2192}"
                                                         class="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                                                         on:click=move |_| {
                                                             if sort_col.get_untracked() == SortCol::FeeRate {
@@ -1540,6 +1546,8 @@ pub(super) fn PackageTreeInspectorModal(
                                                     <span
                                                         tabindex="0"
                                                         data-tip="Combined fee rate of this transaction plus all its unconfirmed ancestors. Miners rank packages by ancestor fee rate."
+                                                        data-tip-href="/faq#package-relay-truc-p2a"
+                                                        data-tip-link="Packages & CPFP in FAQ \u{2192}"
                                                     >
                                                         "Anc Rate"
                                                     </span>
@@ -1547,7 +1555,9 @@ pub(super) fn PackageTreeInspectorModal(
                                                 <th class="px-3 py-2">
                                                     <button
                                                         type="button"
-                                                        data-tip="Virtual size in vbytes (vB). Each Bitcoin block holds up to 1,000,000 vB (4M weight units)."
+                                                        data-tip="Virtual size in virtual bytes (vB). Each Bitcoin block holds up to 1,000,000 vB (4,000,000 weight units)."
+                                                        data-tip-href="/faq#blocks-and-weight"
+                                                        data-tip-link="Weight & vB in FAQ \u{2192}"
                                                         class="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                                                         on:click=move |_| {
                                                             if sort_col.get_untracked() == SortCol::Vsize {

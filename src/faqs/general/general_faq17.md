@@ -10,4 +10,6 @@ every node independently recalculates the mining difficulty: if blocks arrived f
 
 **Network hashrate** estimates the combined SHA-256 guesses per second across all miners (measured in **EH/s**, where `1 EH/s = 10¹⁸ hashes per second`), inferred from the current difficulty and recent block pace. Because finding a block solo is rare for smaller operations, most miners coordinate through **mining pools** that smooth out payouts; pools usually identify themselves via a short tag in each block's coinbase transaction, though short 24-hour pool shares fluctuate naturally due to mining variance.
 
+Occasionally a pool mines an **empty block** (containing only its coinbase reward transaction) seconds after the previous block arrives, hashing on the new tip immediately while its next full block template is still being assembled. Some pools also embed **merged-mining (`AuxPoW`) or hashpower-attestation commitments** in the coinbase to anchor secondary networks alongside Bitcoin blocks.
+
 Explore live pool distribution, hashrate, and historical retargets on the <a href="/observatory/charts/mining">Mining Charts</a> and <a href="/observatory/chart/diff-adjustment">Difficulty Adjustment</a> pages.
