@@ -15,6 +15,12 @@ use leptos_router::hooks::use_query_map;
 
 use super::components::{show_tx_detail, DataLoadError};
 use super::helpers::*;
+use super::metric_tips::{
+    MetricTip, ALMANAC_BLOCKS, ALMANAC_BLOCK_FULLNESS, ALMANAC_COUNTERPARTY,
+    ALMANAC_FEES, ALMANAC_INSCRIPTIONS, ALMANAC_NOTABLE_TXS, ALMANAC_PAGE,
+    ALMANAC_PRICE, ALMANAC_RUNES, ALMANAC_SEGWIT, ALMANAC_STAMPS,
+    ALMANAC_SUBSIDY, ALMANAC_SUPPLY, ALMANAC_TAPROOT, ALMANAC_TXS,
+};
 use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::server_fns::*;
 use crate::stats::types::{calc_supply, AlmanacNotableTx, OnThisDayYear};
@@ -350,7 +356,8 @@ fn YearCard(
                             <button
                                 type="button"
                                 class="hover:text-[#f7931a] underline decoration-white/25 hover:decoration-[#f7931a] underline-offset-2 cursor-pointer transition-colors"
-                                title=format!("Inspect block #{}", format_number(year.first_block))
+                                aria-label=format!("Inspect block #{}", format_number(year.first_block))
+                                data-tip=format!("Inspect block #{}", format_number(year.first_block))
                                 on:click=move |_| super::components::show_block_detail(year.first_block)
                             >
                                 {format!("#{}", format_number(year.first_block))}
@@ -360,7 +367,8 @@ fn YearCard(
                                 <button
                                     type="button"
                                     class="hover:text-[#f7931a] underline decoration-white/25 hover:decoration-[#f7931a] underline-offset-2 cursor-pointer transition-colors"
-                                    title=format!("Inspect block #{}", format_number(year.last_block))
+                                    aria-label=format!("Inspect block #{}", format_number(year.last_block))
+                                    data-tip=format!("Inspect block #{}", format_number(year.last_block))
                                     on:click=move |_| super::components::show_block_detail(year.last_block)
                                 >
                                     {format!("#{}", format_number(year.last_block))}
@@ -424,16 +432,25 @@ fn YearCard(
 
                 // Stats grid: top 4 always visible, last 2 hidden on mobile
                 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3 text-sm">
-                    <div data-tip="Blocks mined on this day (00:00-23:59 UTC)" tabindex="0">
-                        <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Blocks"</p>
+                    <div>
+                        <p class="flex items-center gap-1 text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">
+                            <span>"Blocks"</span>
+                            <MetricTip tip=ALMANAC_BLOCKS label="Blocks mined"/>
+                        </p>
                         <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{format_number(year.block_count)}</p>
                     </div>
-                    <div data-tip="Total transactions this day (includes 1 coinbase per block, early blocks with only coinbase still show a count)" tabindex="0">
-                        <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Txs"</p>
+                    <div>
+                        <p class="flex items-center gap-1 text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">
+                            <span>"Txs"</span>
+                            <MetricTip tip=ALMANAC_TXS label="Transactions"/>
+                        </p>
                         <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{format_compact(year.total_tx)}</p>
                     </div>
-                    <div data-tip="Total miner fees paid this day" tabindex="0">
-                        <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Fees"</p>
+                    <div>
+                        <p class="flex items-center gap-1 text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">
+                            <span>"Fees"</span>
+                            <MetricTip tip=ALMANAC_FEES label="Miner fees"/>
+                        </p>
                         <p
                             class={
                                 if year.block_count > 0
@@ -449,19 +466,28 @@ fn YearCard(
                             {format!("\u{20bf}{:.4}", fees_btc)}
                         </p>
                     </div>
-                    <div data-tip="Daily UTC close BTC/USD price" tabindex="0">
-                        <p class="text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">"Price"</p>
+                    <div>
+                        <p class="flex items-center gap-1 text-[10px] sm:text-[11px] text-white/65 uppercase tracking-wider">
+                            <span>"Price"</span>
+                            <MetricTip tip=ALMANAC_PRICE label="BTC price"/>
+                        </p>
                         <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{price_str}</p>
                         {(!mcap_str.is_empty()).then(|| view! {
                             <p class="text-[10px] font-mono text-white/65 mt-0.5">{mcap_str.clone()}</p>
                         })}
                     </div>
-                    <div class="hidden sm:block" data-tip="Total BTC mined as of this date" tabindex="0">
-                        <p class="text-[11px] text-white/65 uppercase tracking-wider">"Supply"</p>
+                    <div class="hidden sm:block">
+                        <p class="flex items-center gap-1 text-[11px] text-white/65 uppercase tracking-wider">
+                            <span>"Supply"</span>
+                            <MetricTip tip=ALMANAC_SUPPLY label="Scheduled BTC supply"/>
+                        </p>
                         <p class="text-white font-mono font-semibold tabular-nums text-sm sm:text-base mt-0.5">{supply_str}</p>
                     </div>
-                    <div class="hidden sm:block" data-tip="Average block weight as % of 4 MWU limit" tabindex="0">
-                        <p class="text-[11px] text-white/65 uppercase tracking-wider">"Block Fullness"</p>
+                    <div class="hidden sm:block">
+                        <p class="flex items-center gap-1 text-[11px] text-white/65 uppercase tracking-wider">
+                            <span>"Block Fullness"</span>
+                            <MetricTip tip=ALMANAC_BLOCK_FULLNESS label="Block fullness"/>
+                        </p>
                         {
                             let pct = year.avg_weight_util.clamp(0.0, 100.0);
                             view! {
@@ -485,8 +511,8 @@ fn YearCard(
                 </div>
 
                 // Extra metrics row: hidden on mobile
-                <div class="hidden sm:flex flex-wrap gap-x-4 gap-y-1 mt-2.5 pt-2.5 border-t border-white/10 text-xs text-white/65">
-                    <span data-tip="Block reward per block in this era (halves every 210,000 blocks)" tabindex="0">{
+                <div class="hidden sm:flex flex-wrap items-center gap-x-5 gap-y-1.5 mt-2.5 pt-2.5 border-t border-white/10 text-xs text-white/65">
+                    <span class="inline-flex items-center gap-1">{
                         let era = year.last_block / 210_000;
                         let subsidy = 50.0_f64 / 2.0_f64.powi(era as i32);
                         // Subsidy is always 50/2^n so the decimal representation terminates.
@@ -495,44 +521,51 @@ fn YearCard(
                         let formatted = format!("{subsidy:.8}");
                         let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
                         view! {
-                            "Subsidy "
-                            <span class="font-mono font-medium text-white/90">{format!("\u{20bf}{trimmed}")}</span>
+                            <span>"Subsidy"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format!("\u{20bf}{trimmed}")}</span>
+                            <MetricTip tip=ALMANAC_SUBSIDY label="Block subsidy"/>
                         }
                     }</span>
                     {(year.segwit_pct > 0.0).then(|| view! {
-                        <span data-tip="% of non-coinbase transactions using SegWit" tabindex="0">
-                            "SegWit "
-                            <span class="font-mono font-medium text-white/90">{format!("{:.0}%", year.segwit_pct)}</span>
+                        <span class="inline-flex items-center gap-1">
+                            <span>"SegWit"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format!("{:.0}%", year.segwit_pct)}</span>
+                            <MetricTip tip=ALMANAC_SEGWIT label="SegWit share"/>
                         </span>
                     })}
                     {(year.taproot_outputs > 0).then(|| view! {
-                        <span data-tip="P2TR outputs created this day" tabindex="0">
-                            "Taproot "
-                            <span class="font-mono font-medium text-white/90">{format_compact(year.taproot_outputs)}</span>
+                        <span class="inline-flex items-center gap-1">
+                            <span>"Taproot"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format_compact(year.taproot_outputs)}</span>
+                            <MetricTip tip=ALMANAC_TAPROOT label="Taproot outputs"/>
                         </span>
                     })}
                     {(year.total_inscriptions > 0).then(|| view! {
-                        <span data-tip="Ordinals inscriptions embedded in Taproot witness envelopes" tabindex="0">
-                            "Inscriptions "
-                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_inscriptions)}</span>
+                        <span class="inline-flex items-center gap-1">
+                            <span>"Inscriptions"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format_compact(year.total_inscriptions)}</span>
+                            <MetricTip tip=ALMANAC_INSCRIPTIONS label="Ordinals inscriptions"/>
                         </span>
                     })}
                     {(year.total_runes > 0).then(|| view! {
-                        <span data-tip="Runes protocol OP_RETURN outputs on this day" tabindex="0">
-                            "Runes "
-                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_runes)}</span>
+                        <span class="inline-flex items-center gap-1">
+                            <span>"Runes"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format_compact(year.total_runes)}</span>
+                            <MetricTip tip=ALMANAC_RUNES label="Runes outputs"/>
                         </span>
                     })}
                     {(year.total_counterparty > 0).then(|| view! {
-                        <span data-tip="Counterparty protocol transactions (cleartext + ARC4-obfuscated)" tabindex="0">
-                            "Counterparty "
-                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_counterparty)}</span>
+                        <span class="inline-flex items-center gap-1">
+                            <span>"Counterparty"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format_compact(year.total_counterparty)}</span>
+                            <MetricTip tip=ALMANAC_COUNTERPARTY label="Counterparty outputs"/>
                         </span>
                     })}
                     {(year.total_stamps > 0).then(|| view! {
-                        <span data-tip="Bitcoin Stamps & SRC-20 transactions on this day" tabindex="0">
-                            "Stamps "
-                            <span class="font-mono font-medium text-white/90">{format_compact(year.total_stamps)}</span>
+                        <span class="inline-flex items-center gap-1">
+                            <span>"Stamps"</span>
+                            <span class="font-mono font-medium text-white/90 ml-0.5">{format_compact(year.total_stamps)}</span>
+                            <MetricTip tip=ALMANAC_STAMPS label="Bitcoin Stamps"/>
                         </span>
                     })}
                 </div>
@@ -542,7 +575,10 @@ fn YearCard(
                     let txs = year.notable_txs.clone();
                     view! {
                         <div class="mt-2.5 pt-2.5 border-t border-white/10">
-                            <p class="text-[10px] uppercase tracking-wider text-white/65 font-semibold mb-1.5">"Notable Transactions on This Day"</p>
+                            <p class="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-white/65 font-semibold mb-2.5">
+                                <span>"Notable Transactions on This Day"</span>
+                                <MetricTip tip=ALMANAC_NOTABLE_TXS label="Notable Transactions on This Day"/>
+                            </p>
                             <div class="flex flex-wrap gap-1.5">
                                 {txs.into_iter().map(|ntx| {
                                     let (badge_lbl, badge_cls) = almanac_notable_badge(&ntx.notable_type);
@@ -958,6 +994,7 @@ pub fn OnThisDayPage() -> impl IntoView {
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="Almanac"
             description="What happened on this date across every year of Bitcoin \u{b7} All times UTC"
+            tip=ALMANAC_PAGE
         />
 
         // Unified left-aligned date navigation + picker + sort toolbar
@@ -970,7 +1007,7 @@ pub fn OnThisDayPage() -> impl IntoView {
                         aria-label="Previous day"
                         class="text-white/75 hover:text-white cursor-pointer p-1.5 rounded-lg hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         on:click=nav_prev
-                        title="Previous day"
+                        data-tip="Previous day"
                     >
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
@@ -984,7 +1021,7 @@ pub fn OnThisDayPage() -> impl IntoView {
                         aria-label="Next day"
                         class="text-white/75 hover:text-white cursor-pointer p-1.5 rounded-lg hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors"
                         on:click=nav_next
-                        title="Next day"
+                        data-tip="Next day"
                     >
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
@@ -1096,7 +1133,8 @@ pub fn OnThisDayPage() -> impl IntoView {
                                     type="button"
                                     class="text-xs font-semibold text-[#f7931a] hover:text-white bg-[#f7931a]/15 hover:bg-[#f7931a]/25 border border-[#f7931a]/45 hover:border-[#f7931a]/75 px-3.5 py-1.5 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
                                     on:click=go
-                                    title="Jump to selected date"
+                                    aria-label="Go to selected date"
+                                    data-tip="Jump to selected month and day"
                                 >
                                     "Go"
                                 </button>

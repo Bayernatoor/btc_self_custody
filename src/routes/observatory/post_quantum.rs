@@ -325,7 +325,6 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                         <div class="flex items-center gap-2 text-xs text-white/75 min-w-0">
                             <span class="inline-block w-2 h-2 rounded-full bg-info shrink-0" aria-hidden="true"></span>
                             <span class="text-white/90 font-medium">"Experimental PQ script spends:"</span>
-                            <MetricTip tip=CHART_PQ_SPEND_DETECTOR label="Experimental PQ script spends"/>
                             <span class="font-mono tabular-nums text-info-text">
                                 {move || match pq_spend_count.get() {
                                     Some(Ok(n)) if n > 0 => format!("{} detected on chain", thousands(n)),
@@ -333,6 +332,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                                     None => "checking...".to_string(),
                                 }}
                             </span>
+                            <MetricTip tip=CHART_PQ_SPEND_DETECTOR label="Experimental PQ script spends"/>
                         </div>
                         <div class="flex flex-wrap items-center gap-3 sm:gap-4">
                             <a

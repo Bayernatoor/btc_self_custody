@@ -19,6 +19,7 @@ use leptos_router::hooks::use_query_map;
 
 use super::components::{show_block_detail, show_tx_detail};
 use super::helpers::format_number;
+use super::metric_tips::{archives_filter_tip, ARCHIVES_PAGE};
 use crate::stats::hall_of_fame_data::HALL_OF_FAME;
 use crate::stats::types::{HallOfFameEntry, HofCategory};
 
@@ -43,7 +44,6 @@ impl Filter {
         }
     }
 
-    #[allow(dead_code)] // used in #[cfg(feature = "hydrate")] URL sync
     fn slug(self) -> &'static str {
         match self {
             Self::Highlights => "highlights",
@@ -244,6 +244,7 @@ pub fn HallOfFamePage() -> impl IntoView {
         <crate::routes::observatory::shared::ObservatoryPageHeader
             title="The Archives"
             description="Remarkable blocks, transactions, and events that shaped Bitcoin"
+            tip=ARCHIVES_PAGE
         />
 
         // Controls: category pills + search + sort
@@ -253,10 +254,18 @@ pub fn HallOfFamePage() -> impl IntoView {
                     {FILTERS.iter().map(|f| {
                         let f = *f;
                         let is_active = Signal::derive(move || active_filter.get() == f);
+                        let tip = archives_filter_tip(f.slug());
+                        let tip_text = tip.tip_text();
+                        let tip_href = tip.href.unwrap_or("");
+                        let tip_link = tip.link_label.unwrap_or("");
                         view! {
                             <button
                                 type="button"
                                 aria-pressed=move || if is_active.get() { "true" } else { "false" }
+                                aria-description=tip.body
+                                data-tip=tip_text
+                                data-tip-href=tip_href
+                                data-tip-link=tip_link
                                 class=move || if is_active.get() {
                                     "px-3 py-1.5 rounded-full text-xs font-semibold bg-[#f7931a] text-black whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all flex-shrink-0 cursor-pointer"
                                 } else {
@@ -301,7 +310,8 @@ pub fn HallOfFamePage() -> impl IntoView {
                     type="button"
                     on:click=move |_| set_newest_first.update(|v| *v = !*v)
                     class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#0a1a2e] border border-white/15 text-white/85 hover:text-white hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 whitespace-nowrap transition-colors cursor-pointer shrink-0"
-                    title="Toggle chronological order"
+                    aria-label=move || if newest_first.get() { "Sorted newest first; click for oldest first" } else { "Sorted oldest first; click for newest first" }
+                    data-tip="Toggle chronological order (oldest first vs newest first)"
                 >
                     <svg class="w-4 h-4 text-[#f7931a]" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/>
@@ -432,7 +442,8 @@ fn HofEntryCard(
                         <a
                             href=href
                             class="text-[11px] text-white/70 hover:text-[#f7931a] font-mono transition-colors underline decoration-white/20 hover:decoration-[#f7931a] underline-offset-2"
-                            title="View this date in the Almanac"
+                            aria-description="Open this date in the Almanac"
+                            data-tip="Open this date in the Almanac"
                         >{date_display.clone()}</a>
                     }.into_any(),
                     None => view! {
@@ -452,10 +463,13 @@ fn HofEntryCard(
                 // View Block button (opens BlockDetailModal with live DB data)
                 {block_height.map(|height| {
                     let label = format!("Block #{}", format_number(height));
+                    let tip = format!("Inspect block #{}", format_number(height));
                     view! {
                         <button
                             type="button"
                             class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-medium bg-[#f7931a]/15 hover:bg-[#f7931a]/25 text-[#f7931a] border border-[#f7931a]/35 hover:border-[#f7931a]/60 transition-colors cursor-pointer"
+                            aria-description="Inspect block details"
+                            data-tip=tip
                             on:click=move |_| show_block_detail(height)
                         >{label}</button>
                     }
@@ -468,7 +482,8 @@ fn HofEntryCard(
                         <button
                             type="button"
                             class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-info-tint/10 hover:bg-info-tint/20 text-info-text hover:text-white border border-info-tint/25 hover:border-info-tint/50 transition-colors cursor-pointer"
-                            title="Inspect transaction details"
+                            aria-description="Inspect transaction anatomy"
+                            data-tip="Inspect transaction anatomy"
                             on:click=move |_| show_tx_detail(txid)
                         >
                             "TX "{short}

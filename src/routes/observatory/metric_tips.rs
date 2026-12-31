@@ -1598,6 +1598,171 @@ pub fn chart_fact_tip(label: &str) -> Option<MetricTipDef> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Canonical Almanac & Archives tooltips (/observatory/almanac & /observatory/archives)
+// ---------------------------------------------------------------------------
+
+pub const ALMANAC_PAGE: MetricTipDef = MetricTipDef {
+    body: "Compares any UTC calendar date across every year of Bitcoin history from January 3, 2009 to the latest tip, pairing daily chain metrics with curated historical milestones and notable transactions.",
+    meta: Some("All daily windows run 00:00 to 23:59 UTC; click any block height or TX pill to inspect it"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const ALMANAC_BLOCKS: MetricTipDef = MetricTipDef {
+    body: "Total Bitcoin blocks mined during this UTC calendar day (00:00 to 23:59 UTC). At the 10-minute target interval, a typical day produces about 144 blocks.",
+    meta: Some("Day buckets use block header timestamps; daily counts vary naturally with Poisson discovery and hashrate shifts"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_TXS: MetricTipDef = MetricTipDef {
+    body: "Total confirmed transactions across all blocks on this UTC day, including one coinbase reward transaction per block.",
+    meta: Some("Many 2009 blocks held only their coinbase transaction"),
+    href: Some("/faq#what-is-a-bitcoin-transaction"),
+    link_label: Some("Bitcoin transactions in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_FEES: MetricTipDef = MetricTipDef {
+    body: "Total transaction fees claimed by miners across all blocks on this UTC day, in BTC. Color reflects average fees per block, from steel below 0.01 BTC to rose at 1 BTC or more.",
+    meta: Some("Computed as coinbase value minus scheduled subsidy; blocks that underclaimed show fewer fees"),
+    href: Some("/faq#what-are-transaction-fees"),
+    link_label: Some("Transaction fees in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_PRICE: MetricTipDef = MetricTipDef {
+    body: "Daily UTC close BTC/USD price on this date, alongside implied market cap (scheduled supply multiplied by price).",
+    meta: Some("No price before March 2010; March to mid-August 2010 uses approximate monthly figures from early trades"),
+    href: None,
+    link_label: None,
+};
+
+pub const ALMANAC_SUPPLY: MetricTipDef = MetricTipDef {
+    body: "Scheduled cumulative BTC issued from Genesis through the final block of this UTC day.",
+    meta: Some("Calculated from the consensus halving schedule; does not deduct the unspendable Genesis 50 BTC, 100 BTC overwritten by BIP-30 duplicate coinbases, or unclaimed coinbase rewards"),
+    href: Some("/faq#21-million-supply-cap"),
+    link_label: Some("21M supply cap in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_BLOCK_FULLNESS: MetricTipDef = MetricTipDef {
+    body: "Average block weight across blocks mined on this UTC day, expressed as a percentage of the 4,000,000 WU consensus cap.",
+    meta: Some("Pre-SegWit blocks have no witness data, so weight is 4\u{00d7} size and a full 1 MB block reads 100%"),
+    href: Some("/faq#blocks-and-weight"),
+    link_label: Some("Blocks & weight in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_SUBSIDY: MetricTipDef = MetricTipDef {
+    body: "Scheduled new-coin block subsidy in effect at the last block of this UTC day. Starts at 50 BTC and halves every 210,000 blocks (~4 years).",
+    meta: Some("Miners collect transaction fees on top of this subsidy"),
+    href: Some("/faq#21-million-supply-cap"),
+    link_label: Some("21M supply cap in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_SEGWIT: MetricTipDef = MetricTipDef {
+    body: "Percentage of non-coinbase transactions on this UTC day carrying SegWit witness data (covering both SegWit v0 and Taproot spends).",
+    meta: Some("SegWit activated at block #481,824 on Aug 24, 2017"),
+    href: Some("/faq#bitcoin-address-formats"),
+    link_label: Some("Address formats in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_TAPROOT: MetricTipDef = MetricTipDef {
+    body: "Total Taproot (P2TR, bc1p...) outputs created across all blocks on this UTC day.",
+    meta: Some("Taproot activated at block #709,632 on Nov 14, 2021"),
+    href: Some("/faq#bitcoin-address-formats"),
+    link_label: Some("Address formats in FAQ \u{2192}"),
+};
+
+pub const ALMANAC_INSCRIPTIONS: MetricTipDef = MetricTipDef {
+    body: "Ordinals inscriptions detected inside Taproot script-path witness envelopes on this UTC day.",
+    meta: Some("Detected by scanning witness scripts for the Ordinals envelope marker"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const ALMANAC_RUNES: MetricTipDef = MetricTipDef {
+    body: "Runes protocol OP_RETURN outputs detected across blocks on this UTC day.",
+    meta: Some("Runes launched at the fourth halving (block #840,000, Apr 20, 2024)"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const ALMANAC_COUNTERPARTY: MetricTipDef = MetricTipDef {
+    body: "Counterparty protocol OP_RETURN outputs detected on this UTC day, covering both cleartext and ARC4-obfuscated payloads.",
+    meta: Some("Counts detected OP_RETURN outputs rather than bare-multisig Counterparty transactions"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const ALMANAC_STAMPS: MetricTipDef = MetricTipDef {
+    body: "Bitcoin Stamps bare-multisig transactions detected on this UTC day (from block #779,652 onward).",
+    meta: Some("Counts bare-multisig Stamps whose outputs stay in the UTXO set; does not count later P2WSH encodings"),
+    href: Some("/observatory/learn/protocols"),
+    link_label: Some("Protocol Guide \u{2192}"),
+};
+
+pub const ALMANAC_NOTABLE_TXS: MetricTipDef = MetricTipDef {
+    body: "Up to three transactions from the 10 Lookout categories confirmed in this day's blocks. PQ scripts and Tapscript VM spends rank first, followed by dormant coins, non-standard, fee outliers, and the remaining categories by USD value.",
+    meta: Some("Click any transaction pill to inspect its full anatomy"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+pub const ARCHIVES_PAGE: MetricTipDef = MetricTipDef {
+    body: "Curated historical catalog of landmark Bitcoin blocks, transactions, protocol upgrades, on-chain records, and security incidents from Genesis to the present.",
+    meta: Some("Click any Block # or TX pill to open the block or transaction inspector, or any date to open that day in the Almanac"),
+    href: Some("/observatory/learn/methodology"),
+    link_label: Some("Data Methodology \u{2192}"),
+};
+
+/// Canonical tooltip explaining each category filter pill in The Archives.
+pub fn archives_filter_tip(slug: &str) -> MetricTipDef {
+    match slug {
+        "highlights" => MetricTipDef {
+            body: "Curated subset of key turning points in Bitcoin history across all five Archive categories.",
+            meta: Some("Switch to All to browse every cataloged archive entry"),
+            href: None,
+            link_label: None,
+        },
+        "all" => MetricTipDef {
+            body: "Every cataloged entry in The Archives across all five categories, sortable oldest first or newest first.",
+            meta: None,
+            href: None,
+            link_label: None,
+        },
+        "milestones" => MetricTipDef {
+            body: "Key historical moments in Bitcoin: Genesis, the first transaction, Pizza Day, halvings, price and supply milestones, and adoption landmarks.",
+            meta: None,
+            href: None,
+            link_label: None,
+        },
+        "records" => MetricTipDef {
+            body: "On-chain extremes and records: largest blocks and transactions, highest fees, and peak output, inscription, and Taproot-output counts.",
+            meta: None,
+            href: None,
+            link_label: None,
+        },
+        "attacks" => MetricTipDef {
+            body: "Historical exploits, consensus bugs, exchange collapses, and security incidents across Bitcoin's history.",
+            meta: None,
+            href: None,
+            link_label: None,
+        },
+        "protocol" => MetricTipDef {
+            body: "Consensus soft forks, major BIP activations, client releases, metaprotocol launches (Ordinals, Runes), and fork or split events such as SegWit2x and BCH.",
+            meta: None,
+            href: Some("/faq#how-do-bitcoin-soft-forks-work"),
+            link_label: Some("BIPs & soft forks in FAQ \u{2192}"),
+        },
+        "oddities" => MetricTipDef {
+            body: "Consensus quirks, fee blunders, duplicate TXIDs, unspendable coins, and other rare on-chain artifacts.",
+            meta: None,
+            href: None,
+            link_label: None,
+        },
+        _ => ARCHIVES_PAGE,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1744,6 +1909,22 @@ pub(crate) mod tests {
         ("CHART_OVERLAY_PRICE", CHART_OVERLAY_PRICE),
         ("CHART_OVERLAY_CHAIN_SIZE", CHART_OVERLAY_CHAIN_SIZE),
         ("CHART_PQ_SPEND_DETECTOR", CHART_PQ_SPEND_DETECTOR),
+        ("ALMANAC_PAGE", ALMANAC_PAGE),
+        ("ALMANAC_BLOCKS", ALMANAC_BLOCKS),
+        ("ALMANAC_TXS", ALMANAC_TXS),
+        ("ALMANAC_FEES", ALMANAC_FEES),
+        ("ALMANAC_PRICE", ALMANAC_PRICE),
+        ("ALMANAC_SUPPLY", ALMANAC_SUPPLY),
+        ("ALMANAC_BLOCK_FULLNESS", ALMANAC_BLOCK_FULLNESS),
+        ("ALMANAC_SUBSIDY", ALMANAC_SUBSIDY),
+        ("ALMANAC_SEGWIT", ALMANAC_SEGWIT),
+        ("ALMANAC_TAPROOT", ALMANAC_TAPROOT),
+        ("ALMANAC_INSCRIPTIONS", ALMANAC_INSCRIPTIONS),
+        ("ALMANAC_RUNES", ALMANAC_RUNES),
+        ("ALMANAC_COUNTERPARTY", ALMANAC_COUNTERPARTY),
+        ("ALMANAC_STAMPS", ALMANAC_STAMPS),
+        ("ALMANAC_NOTABLE_TXS", ALMANAC_NOTABLE_TXS),
+        ("ARCHIVES_PAGE", ARCHIVES_PAGE),
         ("HORIZON_LOCKIN_PACE", HORIZON_LOCKIN_PACE),
         ("HORIZON_ACTIVATION_HEIGHT", HORIZON_ACTIVATION_HEIGHT),
         ("HORIZON_SIGNALED_BLOCKS", HORIZON_SIGNALED_BLOCKS),
@@ -1989,6 +2170,24 @@ pub(crate) mod tests {
             chart_fact_tip("__unknown__").is_none(),
             "chart_fact_tip must return None for unknown labels"
         );
+        const ARCHIVES_FILTER_SLUGS: &[&str] = &[
+            "highlights",
+            "all",
+            "milestones",
+            "records",
+            "attacks",
+            "protocol",
+            "oddities",
+        ];
+        let fallback_archives = archives_filter_tip("__unknown__");
+        for &slug in ARCHIVES_FILTER_SLUGS {
+            let tip = archives_filter_tip(slug);
+            assert_ne!(
+                tip, fallback_archives,
+                "archives_filter_tip({slug}) hit fallback"
+            );
+            all.push((slug, tip));
+        }
 
         for (name, tip) in all {
             assert!(
