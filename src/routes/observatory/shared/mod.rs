@@ -23,7 +23,8 @@ use leptos::html::Div;
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
-use leptos_use::on_click_outside;
+
+use crate::extras::navbar::on_click_outside_when_open;
 
 // ---------------------------------------------------------------------------
 // Chart memo macro: pure derivation, no timing issues
@@ -539,8 +540,9 @@ pub fn ObservatoryNav() -> impl IntoView {
 
     let (site_menu_open, set_site_menu_open) = signal(false);
     let site_menu_ref = NodeRef::<Div>::new();
-    let _ =
-        on_click_outside(site_menu_ref, move |_| set_site_menu_open.set(false));
+    on_click_outside_when_open(site_menu_ref, site_menu_open, move || {
+        set_site_menu_open.set(false)
+    });
 
     let pages: Vec<(&'static str, &'static str)> = vec![
         ("/observatory", "Readings"),

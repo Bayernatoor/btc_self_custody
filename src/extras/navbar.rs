@@ -1,6 +1,70 @@
 use leptos::html::Div;
 use leptos::prelude::*;
-use leptos_use::on_click_outside;
+
+/// Close a popover or dropdown menu when a pointer interaction lands outside
+/// `target` while `is_open` is true.
+///
+/// Replaces `leptos_use::on_click_outside`, whose iOS workaround calls
+/// `js_sys::Function::default()` (`new Function("")`) — blocked by our strict
+/// CSP (no `'unsafe-eval'`), which aborted WASM hydration on every iOS device.
+/// Capture-phase `"pointerdown"` fires natively on iOS Safari without any
+/// dummy click-bubbling listener.
+pub(crate) fn on_click_outside_when_open(
+    target: NodeRef<Div>,
+    is_open: ReadSignal<bool>,
+    on_outside: impl Fn() + 'static,
+) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::JsCast;
+
+        let cb = Closure::<dyn Fn(leptos::web_sys::Event)>::new(
+            move |ev: leptos::web_sys::Event| {
+                if !is_open.try_get_untracked().unwrap_or(false) {
+                    return;
+                }
+                let Some(el) = target.get_untracked() else {
+                    return;
+                };
+                let el_node: &leptos::web_sys::Node = el.as_ref();
+                let inside = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok())
+                    .is_some_and(|n| el_node.contains(Some(&n)));
+                if !inside {
+                    on_outside();
+                }
+            },
+        );
+        if let Some(doc) = leptos::prelude::window().document() {
+            let _ = doc.add_event_listener_with_callback_and_bool(
+                "pointerdown",
+                cb.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+        let holder = StoredValue::new_local(Some(cb));
+        on_cleanup(move || {
+            let _ = holder.try_update_value(|slot| {
+                if let Some(cb) = slot.take() {
+                    if let Some(doc) = leptos::prelude::window().document() {
+                        let _ = doc
+                            .remove_event_listener_with_callback_and_bool(
+                                "pointerdown",
+                                cb.as_ref().unchecked_ref(),
+                                true,
+                            );
+                    }
+                }
+            });
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = (target, is_open, on_outside);
+    }
+}
 
 #[allow(clippy::redundant_closure)]
 #[component]
@@ -19,8 +83,9 @@ pub fn NavBar() -> impl IntoView {
         p == "/observatory" || p.starts_with("/observatory/")
     });
 
-    let _ =
-        on_click_outside(navbar_menu, move |_event| set_menu_open.set(false));
+    on_click_outside_when_open(navbar_menu, menu_open, move || {
+        set_menu_open.set(false)
+    });
 
     let nav_links: [(&'static str, &'static str); 4] = [
         ("/guides", "Guides"),
@@ -243,5 +308,74 @@ pub fn NavBar() -> impl IntoView {
                 </div>
             </div>
         </nav>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use std::path::Path;
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let entries = std::fs::read_dir(dir).expect("read src dir");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Guard against re-introducing `leptos_use::on_click_outside` or
+    /// `js_sys::Function::default`/`new_*`, which invoke `new Function("")`
+    /// under strict CSP (no `'unsafe-eval'`) and abort WASM hydration on iOS.
+    #[test]
+    fn no_csp_unsafe_eval_function_constructors_in_src() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        assert!(!files.is_empty(), "expected Rust sources under src/");
+
+        // Split tokens and labels so this test file itself never false-positives
+        // while still guarding production code in `navbar.rs`.
+        let forbidden: [(&str, String); 4] = [
+            (
+                "leptos_use on_click_outside",
+                format!("{}{}", "leptos_use::", "on_click_outside"),
+            ),
+            (
+                "js_sys Function default constructor",
+                format!("{}{}", "Function::", "default"),
+            ),
+            (
+                "js_sys Function new_no_args constructor",
+                format!("{}{}", "Function::", "new_no_args"),
+            ),
+            (
+                "js_sys Function new_with_args constructor",
+                format!("{}{}", "Function::", "new_with_args"),
+            ),
+        ];
+
+        for file in files {
+            let content =
+                std::fs::read_to_string(&file).expect("read source file");
+            for (label, needle) in &forbidden {
+                // Skip doc comments so explanatory comments can name the bug.
+                let violation =
+                    content.lines().enumerate().find(|(_, line)| {
+                        let trimmed = line.trim_start();
+                        !trimmed.starts_with("//") && trimmed.contains(needle)
+                    });
+                assert!(
+                    violation.is_none(),
+                    "{} found in {}:{} — violates strict CSP without 'unsafe-eval' on iOS",
+                    label,
+                    file.display(),
+                    violation.map(|(i, _)| i + 1).unwrap_or(0),
+                );
+            }
+        }
     }
 }
