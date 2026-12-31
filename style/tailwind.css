@@ -83,9 +83,10 @@
 
 @layer base {
   /* Compact laptop viewports (e.g. 13-14" HiDPI at 125-150% scaling, 1280x720,
-     1366x768) scale rem to 87.5% (14px at a 16px browser root) so pages match
-     MacBook Pro 14/15" visual density, while leaving phones (<1024px) and
-     larger Retina/desktop displays (>1380px wide and >820px tall) untouched. */
+     1366x768, 1440x900) scale rem to 87.5% (14px at a 16px browser root) so
+     pages match MacBook Pro 14/15" visual density, while leaving phones
+     (<1024px) and larger Retina/desktop displays (>1380px wide and >820px
+     tall) untouched. */
   @media (min-width: 1024px) and (max-width: 1380px),
          (min-width: 1024px) and (max-height: 820px) {
     html {
@@ -1035,6 +1036,41 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
   height: auto !important;
 }
 
+/* Single-Chart card: fill 100% of the monitor in browser fullscreen mode */
+#single-chart-card:fullscreen,
+#single-chart-card:-webkit-full-screen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: none;
+  padding: 1rem 1.5rem;
+  background-color: #0d2137;
+  overflow-y: auto;
+}
+#single-chart-card:fullscreen #single-chart-stage,
+#single-chart-card:-webkit-full-screen #single-chart-stage {
+  flex: 1 1 0%;
+  height: auto !important;
+  min-height: max(15rem, 60vh) !important;
+  max-height: none !important;
+}
+#single-chart-card:fullscreen .sc-rail-toggle,
+#single-chart-card:-webkit-full-screen .sc-rail-toggle {
+  display: none !important;
+}
+@media (max-height: 560px) {
+  #single-chart-card:fullscreen,
+  #single-chart-card:-webkit-full-screen {
+    padding: 0.5rem 0.75rem;
+  }
+  #single-chart-card:fullscreen .sc-fullscreen-hide-short,
+  #single-chart-card:-webkit-full-screen .sc-fullscreen-hide-short {
+    display: none !important;
+  }
+}
+
 /* ── Guides v2 · unified wizard (selector + guide share one shell) ────────── */
 /* Design tokens, tuned to sit on the live site background (#123c64). Most g2
    surfaces are translucent (background-agnostic); these name the recurring
@@ -1622,7 +1658,7 @@ tr.cursor-pointer td[data-tip]:not([data-tip=""]) {
     margin-top: 0;
   }
   #heartbeat-card {
-    height: calc(100dvh - 96px);
+    height: calc(100dvh - 6.25rem);
   }
   .hb-card-topbar,
   .hb-desktop-fee-strip,

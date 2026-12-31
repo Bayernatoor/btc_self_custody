@@ -663,6 +663,7 @@ pub fn ObservatoryJumpBar() -> impl IntoView {
 
         // Portaled Command Palette Modal (escapes ObservatoryPage animate-fadeinone stacking context)
         <Portal>
+            <div id="observatory-jump-portal-root">
             <Show when=move || open.get()>
                 <div
                     class="fixed inset-0 flex items-start justify-center pt-[10vh] sm:pt-[13vh] px-3 sm:px-4 bg-black/70 backdrop-blur-xs"
@@ -804,6 +805,7 @@ pub fn ObservatoryJumpBar() -> impl IntoView {
                     </div>
                 </div>
             </Show>
+            </div>
         </Portal>
     }
 }

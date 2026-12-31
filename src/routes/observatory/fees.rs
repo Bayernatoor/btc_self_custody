@@ -193,7 +193,7 @@ pub fn FeeChartsPage() -> impl IntoView {
                 })
             }}
 
-            <div class="space-y-10">
+            <div class="space-y-6">
                 <ChartCard
                     title="Total Fees per Block"
                     description=chart_desc(range, "Total transaction fees earned by miners in each block", "Average daily transaction fees earned by miners per block")

@@ -1757,42 +1757,74 @@
     };
 
     // Keep portaled Observatory modals and tooltips inside the browser's
-    // Fullscreen Top Layer whenever an element (e.g. `#heartbeat-card`) enters
-    // fullscreen, and restore each wrapper cleanly to its original parent on exit.
-    // Moving the static outer wrapper leaves Leptos `<Show>` markers inside it untouched.
+    // Fullscreen Top Layer whenever an element (e.g. `#heartbeat-card` or
+    // `#single-chart-card`) enters fullscreen, and restore each wrapper cleanly
+    // to its original parent on exit. Moving the static outer wrapper leaves
+    // Leptos `<Show>` markers inside it untouched.
+    //
+    // Track moved elements by direct DOM reference rather than re-querying by
+    // ID on exit: if an SPA route change unmounts the fullscreen host before
+    // `fullscreenchange` fires, the moved overlays become detached from
+    // `document` so `getElementById` would return `null` and lose them forever.
     var FULLSCREEN_OVERLAY_IDS = [
         'observatory-detail-portal-root',
         'observatory-pkg-portal-root',
+        'observatory-jump-portal-root',
         'heartbeat-landmarks-portal-root',
         'btc-tooltip',
     ];
+    var _movedFullscreenOverlays = [];
+    function restoreSingleOverlay(el) {
+        if (!el) return;
+        var origParent = el._fsOrigParent;
+        var origNext = el._fsOrigNext;
+        el._fsOrigParent = null;
+        el._fsOrigNext = null;
+        if (origParent && origParent.isConnected && el.parentNode !== origParent) {
+            if (origNext && origNext.parentNode === origParent) {
+                origParent.insertBefore(el, origNext);
+            } else {
+                origParent.appendChild(el);
+            }
+        } else if (document.body && el.parentNode !== document.body && (!origParent || !origParent.isConnected)) {
+            document.body.appendChild(el);
+        }
+    }
+    window.restoreFullscreenOverlays = function() {
+        if (typeof document === 'undefined' || !document.body) return;
+        var list = _movedFullscreenOverlays.slice();
+        _movedFullscreenOverlays.length = 0;
+        for (var i = 0; i < list.length; i++) {
+            restoreSingleOverlay(list[i]);
+        }
+    };
     function syncFullscreenOverlays() {
         if (typeof document === 'undefined' || !document.body) return;
         var fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
+        if (!fsEl || !fsEl.isConnected || fsEl === document.documentElement || fsEl === document.body) {
+            window.restoreFullscreenOverlays();
+            return;
+        }
+        // If fullscreen switched directly from one host to another, restore any
+        // tracked overlays that belonged to the previous host first.
+        for (var j = _movedFullscreenOverlays.length - 1; j >= 0; j--) {
+            var tracked = _movedFullscreenOverlays[j];
+            if (tracked.parentNode !== fsEl) {
+                _movedFullscreenOverlays.splice(j, 1);
+                restoreSingleOverlay(tracked);
+            }
+        }
         for (var i = 0; i < FULLSCREEN_OVERLAY_IDS.length; i++) {
             var el = document.getElementById(FULLSCREEN_OVERLAY_IDS[i]);
             if (!el) continue;
-            if (fsEl && fsEl !== document.documentElement && fsEl !== document.body) {
-                if (el.parentNode !== fsEl) {
-                    if (!el._fsOrigParent) {
-                        el._fsOrigParent = el.parentNode;
-                        el._fsOrigNext = el.nextSibling;
-                    }
-                    fsEl.appendChild(el);
+            if (el.parentNode !== fsEl) {
+                if (!el._fsOrigParent) {
+                    el._fsOrigParent = el.parentNode;
+                    el._fsOrigNext = el.nextSibling;
                 }
-            } else if (el._fsOrigParent) {
-                var origParent = el._fsOrigParent;
-                var origNext = el._fsOrigNext;
-                el._fsOrigParent = null;
-                el._fsOrigNext = null;
-                if (origParent && origParent.isConnected && el.parentNode !== origParent) {
-                    if (origNext && origNext.parentNode === origParent) {
-                        origParent.insertBefore(el, origNext);
-                    } else {
-                        origParent.appendChild(el);
-                    }
-                } else if (el.parentNode !== document.body && (!origParent || !origParent.isConnected)) {
-                    document.body.appendChild(el);
+                fsEl.appendChild(el);
+                if (_movedFullscreenOverlays.indexOf(el) === -1) {
+                    _movedFullscreenOverlays.push(el);
                 }
             }
         }

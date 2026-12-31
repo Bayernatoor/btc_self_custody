@@ -566,14 +566,16 @@ pub fn ObservatoryNav() -> impl IntoView {
 
     let location = use_location();
 
-    // Check if any chart category or solo chart page is active (shows the Row 2 sub-bar).
+    // Check if any multi-chart category page is active (shows the Row 2 sub-bar).
+    // Solo chart pages (`/observatory/chart/*`) deliberately drop Row 2 so the
+    // chart dominates the viewport; navigation stays one click away via the
+    // breadcrumb switcher, Prev/Next buttons, and left CHARTS drawer.
     let on_charts = Signal::derive({
         let chart_prefixes: Vec<String> =
             charts.iter().map(|(h, _)| h.to_string()).collect();
         move || {
             let path = location.pathname.get();
             chart_prefixes.iter().any(|p| path.starts_with(p))
-                || path.starts_with("/observatory/chart/")
         }
     });
 
@@ -624,7 +626,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                 <div class="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
                     <a
                         href="/"
-                        class="font-title text-[15px] sm:text-xl lg:text-lg xl:text-xl font-medium tracking-wide text-white/95 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg transition-colors leading-none whitespace-nowrap shrink-0"
+                        class="font-title text-[0.9375rem] sm:text-xl lg:text-lg xl:text-xl font-medium tracking-wide text-white/95 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-lg transition-colors leading-none whitespace-nowrap shrink-0"
                     >
                         "We Hodl BTC"
                     </a>
@@ -643,7 +645,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                                 <path d="M18.3 4.8L20.5 9.2" stroke="#ffd199" stroke-width="1.4" stroke-linecap="round"/>
                             </svg>
                         </span>
-                        <span class="font-title text-[15px] sm:text-lg lg:text-base xl:text-lg font-semibold tracking-[0.02em] text-white group-hover:text-[#f7931a] transition-colors leading-none whitespace-nowrap">
+                        <span class="font-title text-[0.9375rem] sm:text-lg lg:text-base xl:text-lg font-semibold tracking-[0.02em] text-white group-hover:text-[#f7931a] transition-colors leading-none whitespace-nowrap">
                             <span class="hidden sm:inline">"The "</span>
                             "Observatory"
                         </span>
@@ -672,9 +674,9 @@ pub fn ObservatoryNav() -> impl IntoView {
                                         path.starts_with(&href_str)
                                     };
                                     if active {
-                                        "inline-flex items-center px-1.5 xl:px-2.5 2xl:px-3 text-xs xl:text-[13px] 2xl:text-[13.5px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
+                                        "inline-flex items-center px-1.5 xl:px-2.5 2xl:px-3 text-xs xl:text-[0.8125rem] 2xl:text-[0.84375rem] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
                                     } else {
-                                        "inline-flex items-center px-1.5 xl:px-2.5 2xl:px-3 text-xs xl:text-[13px] 2xl:text-[13.5px] font-medium text-white/75 hover:text-white border-b-2 border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
+                                        "inline-flex items-center px-1.5 xl:px-2.5 2xl:px-3 text-xs xl:text-[0.8125rem] 2xl:text-[0.84375rem] font-medium text-white/75 hover:text-white border-b-2 border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 focus-visible:ring-inset transition-colors whitespace-nowrap"
                                     }
                                 }
                             >
@@ -690,7 +692,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                     <a
                         href="/observatory/heartbeat"
                         title="Live archival node telemetry: open Block Heartbeat"
-                        class="inline-flex items-center gap-1 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
+                        class="inline-flex items-center gap-1 sm:gap-2 bg-[#0d2137]/80 border border-white/15 hover:border-[#f7931a]/50 rounded-full px-2 sm:px-3 py-1 text-[0.6875rem] sm:text-xs font-mono text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors shrink-0"
                     >
                         <span
                             class=move || if live_ctx.connected.get() {
@@ -894,9 +896,9 @@ pub fn ObservatoryNav() -> impl IntoView {
                                         path.starts_with(&href_str)
                                     };
                                     if active {
-                                        "text-[13px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                        "text-[0.8125rem] font-semibold text-[#f7931a] border-b-2 border-[#f7931a] pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
                                     } else {
-                                        "text-[13px] font-medium text-white/80 hover:text-white border-b-2 border-transparent pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                        "text-[0.8125rem] font-medium text-white/80 hover:text-white border-b-2 border-transparent pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
                                     }
                                 }
                             >
@@ -918,7 +920,7 @@ pub fn ObservatoryNav() -> impl IntoView {
                 class:hidden=move || !on_charts.get()
             >
                 <div class="max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 py-1.5 xl:py-2 flex items-center gap-4 sm:gap-5 overflow-x-auto scrollbar-hide">
-                    <span class="text-[11px] uppercase tracking-[0.12em] font-semibold text-[#a3b5c7] shrink-0">
+                    <span class="text-[0.6875rem] uppercase tracking-[0.12em] font-semibold text-[#a3b5c7] shrink-0">
                         "Charts"
                     </span>
                     {charts.into_iter().map(|(href, label)| {
@@ -928,20 +930,11 @@ pub fn ObservatoryNav() -> impl IntoView {
                                 href=href
                                 class=move || {
                                     let path = location.pathname.get();
-                                    let active = path.starts_with(&href_str)
-                                        || path
-                                            .strip_prefix("/observatory/chart/")
-                                            .map(|s| s.trim_end_matches('/'))
-                                            .and_then(|slug| {
-                                                crate::stats::charts::registry::find(slug)
-                                            })
-                                            .is_some_and(|meta| {
-                                                meta.category.page_path() == href_str
-                                            });
+                                    let active = path.starts_with(&href_str);
                                     if active {
-                                        "text-[13px] font-semibold text-[#f7931a] border-b-2 border-[#f7931a]/75 pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                        "text-[0.8125rem] font-semibold text-[#f7931a] border-b-2 border-[#f7931a]/75 pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
                                     } else {
-                                        "text-[13px] font-medium text-white/75 hover:text-white border-b-2 border-transparent pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
+                                        "text-[0.8125rem] font-medium text-white/75 hover:text-white border-b-2 border-transparent pb-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 rounded-sm transition-colors whitespace-nowrap shrink-0"
                                     }
                                 }
                             >
@@ -1007,7 +1000,7 @@ pub fn ObservatoryPageHeader(
     let segments: Vec<&'static str> = description.split(" \u{b7} ").collect();
     let has_middot = segments.len() > 1;
     view! {
-        <header class="pb-3 mb-4 xl:pb-4 xl:mb-5 border-b border-white/10">
+        <header class="pb-2.5 mb-3.5 xl:pb-3 xl:mb-4 border-b border-white/10">
             <div class="flex items-center gap-2">
                 <h1 class="text-2xl xl:text-3xl font-title font-semibold tracking-wide text-white leading-tight">
                     {title}
@@ -1109,7 +1102,7 @@ pub fn ChartPageSkeleton(#[prop(default = 3)] count: usize) -> impl IntoView {
                 <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-5 lg:p-6">
                     <div class="h-4 w-48 bg-white/5 rounded mb-2"></div>
                     <div class="h-3 w-72 bg-white/5 rounded mb-4"></div>
-                    <div class="h-[320px] sm:h-[360px] lg:h-[clamp(320px,50svh,520px)] flex items-center justify-center">
+                    <div class="h-[340px] sm:h-[390px] lg:h-[clamp(360px,56svh,620px)] flex items-center justify-center">
                         <div class="flex flex-col items-center gap-3">
                             <div class="animate-pulse">
                                 <div class="w-12 h-12 rounded-lg bg-[#f7931a]/10 border border-[#f7931a]/20 flex items-center justify-center">
@@ -1228,7 +1221,7 @@ pub fn ChartPageLayout(
         // Compact toolbar: optional section selector (left) + scale & range controls.
         // `items-start` keeps `ScaleToggle` and any left header aligned with the
         // preset row when `RangeSelector` expands its second-row Custom date picker.
-        <div class="flex flex-wrap items-start justify-between gap-2.5 sm:gap-3 mb-4 xl:mb-5">
+        <div class="flex flex-wrap items-start justify-between gap-2.5 sm:gap-3 mb-3 xl:mb-4">
             {(has_header || !hide_methodology).then(|| view! {
                 <div class=if has_header {
                     "flex items-center min-h-[34px] gap-3 flex-shrink-0"

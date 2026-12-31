@@ -111,7 +111,7 @@ pub fn EmbeddedChartsPage() -> impl IntoView {
                     );
 
                     view! {
-                        <div class="space-y-10">
+                        <div class="space-y-6">
                             // ── Overview ─────────────────────────
                             <SectionHeading id="section-overview" title="Overview" tip=CHARTS_SEC_EMBEDDED_OVERVIEW/>
                             <ChartCard title="Detected Embedded Data, Block Share" description=chart_desc(range, "Share of each block's weight in detected protocol data: what OP_RETURN outputs cost plus inscription witness bytes", "Share of block weight in detected protocol data, totalled over each day") chart_id="chart-all-embedded-share" option=all_embedded_share_option/>

@@ -136,8 +136,8 @@ pub(crate) fn chart_defaults() -> serde_json::Value {
     json!({
         "backgroundColor": "transparent",
         "textStyle": { "color": "#d4d4d4", "fontFamily": "Inter, system-ui, sans-serif" },
-        "grid": { "left": 55, "right": GRID_RIGHT, "top": 50, "bottom": 65, "containLabel": true },
-        "legend": { "textStyle": { "color": "#e8e8e8", "fontSize": 11 }, "top": 25, "left": "center", "type": "scroll" },
+        "grid": { "left": 55, "right": GRID_RIGHT, "top": 44, "bottom": 56, "containLabel": true },
+        "legend": { "textStyle": { "color": "#e8e8e8", "fontSize": 11 }, "top": 18, "left": "center", "type": "scroll" },
         "toolbox": {
             "feature": {
                 "restore": { "title": "Reset zoom" },
@@ -209,8 +209,8 @@ pub(crate) fn data_zoom() -> serde_json::Value {
             "type": "slider",
             "start": 0,
             "end": 100,
-            "height": 24,
-            "bottom": 8,
+            "height": 22,
+            "bottom": 6,
             "backgroundColor": "rgba(9,23,38,0.65)",
             "borderColor": "rgba(255,255,255,0.10)",
             "fillerColor": "rgba(247,147,26,0.14)",

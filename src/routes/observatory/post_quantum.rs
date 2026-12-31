@@ -474,7 +474,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                 id="section-holdings"
                 role="tabpanel"
                 aria-labelledby="pq-tab-holdings"
-                class=move || if active_tab.get() == PqTab::Holdings { "space-y-8" } else { "hidden" }
+                class=move || if active_tab.get() == PqTab::Holdings { "space-y-6" } else { "hidden" }
             >
                 <ChartCard
                     title="Quantum-Exposed BTC Over Time"
@@ -531,7 +531,7 @@ pub fn PostQuantumChartsPage() -> impl IntoView {
                 id="section-flows"
                 role="tabpanel"
                 aria-labelledby="pq-tab-flows"
-                class=move || if active_tab.get() == PqTab::Flows { "space-y-8" } else { "hidden" }
+                class=move || if active_tab.get() == PqTab::Flows { "space-y-6" } else { "hidden" }
             >
                 <ChartCard
                     title="Value Exposed by Construction"

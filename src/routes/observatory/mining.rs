@@ -266,7 +266,7 @@ pub fn MiningChartsPage() -> impl IntoView {
                 });
 
                 view! {
-                    <div class="space-y-10">
+                    <div class="space-y-6">
                         <SectionHeading id="section-difficulty" title="Difficulty" tip=CHARTS_SEC_DIFFICULTY/>
                         <ChartCard title="Difficulty" description=chart_desc(range, "Mining difficulty per block, adjusts every 2,016 blocks (~2 weeks)", "Daily mining difficulty, adjusts every 2,016 blocks (~2 weeks)") chart_id="chart-difficulty" option=diff_option/>
                         <ChartCard title="Hash Rate" description=chart_desc(range, "Estimated hashes per second the network is computing, derived from difficulty", "Estimated daily hash rate, derived from difficulty") chart_id="chart-hash-rate" option=hash_rate_option/>

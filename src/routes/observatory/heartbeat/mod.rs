@@ -1393,7 +1393,7 @@ pub fn HeartbeatPage() -> impl IntoView {
             // Sleek 2-bar terminal layout on desktop (single top header + single
             // unified bottom bar) and compact 2-row top + 1-row controls on mobile,
             // maximizing vertical canvas space on both phones and 13-14" laptops.
-            <div id="heartbeat-card" class="relative bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden flex flex-col max-sm:h-[calc(100dvh-134px)] max-sm:min-h-[400px] sm:h-[calc(100dvh-146px)] lg:h-[calc(100dvh-124px)] xl:h-[calc(100dvh-136px)] sm:min-h-[420px]">
+            <div id="heartbeat-card" class="relative bg-[#0d2137] border border-white/10 rounded-2xl overflow-hidden flex flex-col max-sm:h-[calc(100dvh-8.5rem)] max-sm:min-h-[400px] sm:h-[calc(100dvh-9.25rem)] lg:h-[calc(100dvh-7.5rem)] sm:min-h-[420px]">
                 // Unified top header bar:
                 // - lg+: 1 sleek row (LIVE + height | compact search + Landmarks | Last block + fullscreen)
                 // - <lg: 2 clean rows (status/timer row + compact search/Landmarks row)

@@ -557,7 +557,7 @@ pub fn NetworkChartsPage() -> impl IntoView {
                 })
             }}
 
-            <div class="space-y-10">
+            <div class="space-y-6">
                 // ── Blocks ───────────────────────────────
                 <SectionHeading id="section-blocks" title="Blocks" tip=CHARTS_SEC_BLOCKS/>
                 <ChartCard title="Transaction Count" description=chart_desc(range, "Number of transactions included in each block", "Average number of transactions per block each day") chart_id="chart-txcount" option=tx_option/>

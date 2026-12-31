@@ -53,6 +53,8 @@ extern "C" {
     fn unregister_chart_zoom_handler(chart_id: &str);
     #[wasm_bindgen(js_name = resetChartZoom)]
     fn reset_chart_zoom(chart_id: &str);
+    #[wasm_bindgen(js_name = restoreFullscreenOverlays)]
+    fn restore_fullscreen_overlays();
 }
 
 #[cfg(not(feature = "hydrate"))]
@@ -372,11 +374,17 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         signal::<Option<kpi::ZoomWindow>>(None);
     // Inline category quick-switcher dropdown in the breadcrumb bar.
     let (switcher_open, set_switcher_open) = signal(false);
-    // Collapsing the rail is the lever that actually makes the chart fill a
-    // wide monitor: more height alone still leaves a 16:9 plot. Only applies
-    // from `lg` up, since below that the rail is stacked underneath and costs
-    // the chart no width at all.
-    let (rail_open, set_rail_open) = signal(true);
+    // Default collapsed on desktop (`lg+`) so the single-chart view opens
+    // full-width immediately; below `lg` the panel always stacks underneath.
+    // Prominent header and right-edge cues keep Key facts & Overlays one click
+    // away on wide screens.
+    let (rail_open, set_rail_open) = signal(false);
+    // Browser Fullscreen API support & live state for `#single-chart-card`.
+    // Starts `false` for SSR/hydrate parity and enables on hydrate when supported.
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (fs_supported, set_fs_supported) = signal(false);
+    #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
+    let (is_fullscreen, set_is_fullscreen) = signal(false);
     // Both scales and the comparison live in shared state, so a refresh or a
     // pasted link restores the view rather than resetting to linear with
     // nothing laid over it.
@@ -1091,6 +1099,35 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             );
         }
         let esc_holder = StoredValue::new_local(Some(esc_cb));
+        // Detect standard Fullscreen API support post-hydration (avoids dead
+        // buttons on iOS Safari / legacy webkit-only browsers and keeps
+        // SSR/hydrate DOM identical).
+        Effect::new(move |_| {
+            if let Some(doc) = leptos::prelude::window().document() {
+                let supported = leptos::web_sys::js_sys::Reflect::get(
+                    &doc,
+                    &wasm_bindgen::JsValue::from_str("fullscreenEnabled"),
+                )
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+                let _ = set_fs_supported.try_set(supported);
+            }
+        });
+        let fs_cb = Closure::<dyn Fn()>::new(move || {
+            let active = leptos::prelude::window()
+                .document()
+                .and_then(|doc| doc.fullscreen_element())
+                .is_some_and(|el| el.id() == "single-chart-card");
+            let _ = set_is_fullscreen.try_set(active);
+        });
+        if let Some(doc) = leptos::prelude::window().document() {
+            let _ = doc.add_event_listener_with_callback(
+                "fullscreenchange",
+                fs_cb.as_ref().unchecked_ref(),
+            );
+        }
+        let fs_holder = StoredValue::new_local(Some(fs_cb));
         on_cleanup(move || {
             unregister_chart_zoom_handler(&cid_unreg);
             let _ = holder.try_update_value(|slot| slot.take());
@@ -1104,8 +1141,52 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                     }
                 }
             });
+            let _ = fs_holder.try_update_value(|slot| {
+                if let Some(cb) = slot.take() {
+                    if let Some(doc) = leptos::prelude::window().document() {
+                        let _ = doc.remove_event_listener_with_callback(
+                            "fullscreenchange",
+                            cb.as_ref().unchecked_ref(),
+                        );
+                        // Reparent portaled modals/tooltips back to <body>
+                        // synchronously BEFORE Leptos detaches `#single-chart-card`
+                        // or `exit_fullscreen()` queues an async event.
+                        restore_fullscreen_overlays();
+                        if doc
+                            .fullscreen_element()
+                            .is_some_and(|el| el.id() == "single-chart-card")
+                        {
+                            doc.exit_fullscreen();
+                        }
+                    }
+                }
+            });
         });
     }
+
+    let active_overlay_count = Signal::derive(move || {
+        if !meta.supports_overlays() {
+            return 0usize;
+        }
+        let flags = overlay_flags.get();
+        usize::from(flags.halvings)
+            + usize::from(flags.bip_activations)
+            + usize::from(flags.core_releases)
+            + usize::from(flags.events)
+            + usize::from(state.overlay_price.get())
+            + usize::from(state.overlay_chain_size.get())
+            + usize::from(compare_meta.get().is_some())
+    });
+    let rail_toggle_label_full = if meta.supports_overlays() {
+        "Key facts & Overlays"
+    } else {
+        "Key facts"
+    };
+    let rail_toggle_label_short = if meta.supports_overlays() {
+        "Facts & Overlays"
+    } else {
+        "Key facts"
+    };
 
     let is_zoomed = Signal::derive(move || {
         zoom_window.get().is_some_and(kpi::ZoomWindow::is_active)
@@ -1237,7 +1318,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         <crate::extras::schema::JsonLd data=crumb_ld/>
 
         // Breadcrumb + Category Quick-Switcher + Prev/Next surfing (left) & Quiet Resolution (right)
-        <div class="mb-2.5 lg:mb-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+        <div class="mb-2 lg:mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
                 <div class="flex items-center gap-2 relative min-w-0">
                     <a
@@ -1284,7 +1365,34 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                     </a>
                                 }
                             }).collect_view()}
-                            <div class="mt-1 pt-1 border-t border-white/10">
+                            <div class="mt-1.5 pt-1.5 border-t border-white/10 space-y-1">
+                                <p class="px-2.5 pt-0.5 text-[0.65rem] font-semibold uppercase tracking-wider text-white/55">
+                                    "Categories"
+                                </p>
+                                <div class="flex flex-wrap gap-1 px-1.5 pb-1">
+                                    {[
+                                        ("/observatory/charts/network", "Network", registry::Category::Network),
+                                        ("/observatory/charts/fees", "Fees", registry::Category::Fees),
+                                        ("/observatory/charts/mining", "Mining", registry::Category::Mining),
+                                        ("/observatory/charts/embedded", "Embedded", registry::Category::Embedded),
+                                        ("/observatory/charts/post-quantum", "Post-Quantum", registry::Category::PostQuantum),
+                                    ].into_iter().map(|(href, label, cat)| {
+                                        let is_active = cat == meta.category;
+                                        view! {
+                                            <a
+                                                href=href
+                                                class=if is_active {
+                                                    "px-2 py-0.5 rounded-md text-xs font-semibold bg-[#f7931a]/15 text-[#f7931a] border border-[#f7931a]/35"
+                                                } else {
+                                                    "px-2 py-0.5 rounded-md text-xs font-medium text-white/80 hover:text-white bg-white/[0.05] hover:bg-white/[0.10] border border-white/10 transition-colors"
+                                                }
+                                                on:click=move |_| set_switcher_open.set(false)
+                                            >
+                                                {label}
+                                            </a>
+                                        }
+                                    }).collect_view()}
+                                </div>
                                 <a
                                     href="/observatory/charts/network"
                                     class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#f7931a] hover:bg-white/[0.06] transition-colors"
@@ -1332,43 +1440,29 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
         </div>
 
         <div class=move || if rail_open.get() {
-            "grid grid-cols-1 lg:grid-cols-[1fr_18.5rem] xl:grid-cols-[1fr_20rem] gap-3 lg:gap-4 items-start"
+            "grid grid-cols-1 lg:grid-cols-[1fr_17.5rem] xl:grid-cols-[1fr_19rem] 2xl:grid-cols-[1fr_20rem] gap-3 lg:gap-4 items-start"
         } else {
             "grid grid-cols-1 gap-3 lg:gap-4 items-start"
         }>
             // -- chart column --
-            <div class="bg-[#0d2137] border border-white/10 rounded-2xl p-3.5 sm:p-4 lg:p-5 min-w-0 lg:col-start-1 lg:row-start-1">
-                <div class="flex flex-col gap-2.5 mb-2.5 lg:mb-3">
-                    <div class="flex flex-col gap-2.5 2xl:flex-row 2xl:items-start 2xl:justify-between 2xl:gap-4">
-                        <div class="min-w-0 flex items-start justify-between gap-3">
-                            <div class="min-w-0">
-                                <h1 class="text-lg sm:text-xl xl:text-2xl text-white font-semibold leading-snug">{meta.title}</h1>
-                                <p class="text-sm text-white/85 mt-0.5 leading-snug">{move || {
-                                    if resolved_daily.get() {
-                                        meta.desc_daily
-                                    } else {
-                                        meta.desc_per_block
-                                    }
-                                }}</p>
-                            </div>
-                            <button
-                                type="button"
-                                class="hidden lg:inline-flex 2xl:hidden items-center text-white/80 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/10 shrink-0"
-                                aria-label=move || if rail_open.get() { "Hide side panel" } else { "Show side panel" }
-                                data-tip=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
-                                on:click=move |_| set_rail_open.update(|v| *v = !*v)
-                            >
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
-                                        "M13 5l7 7-7 7M5 5l7 7-7 7"
-                                    } else {
-                                        "M11 19l-7-7 7-7M19 19l-7-7 7-7"
-                                    }/>
-                                </svg>
-                            </button>
+            <div
+                id="single-chart-card"
+                class="bg-[#0d2137] border border-white/10 rounded-2xl p-3 sm:p-4 lg:px-5 lg:py-3.5 min-w-0 lg:col-start-1 lg:row-start-1"
+            >
+                <div class="flex flex-col gap-2 mb-2 lg:mb-2.5 shrink-0">
+                    <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                        <div class="flex-[1_1_20rem] min-w-0">
+                            <h1 class="text-lg sm:text-xl xl:text-[1.375rem] text-white font-semibold leading-snug">{meta.title}</h1>
+                            <p class="sc-fullscreen-hide-short text-xs sm:text-sm text-white/85 mt-0.5 leading-snug">{move || {
+                                if resolved_daily.get() {
+                                    meta.desc_daily
+                                } else {
+                                    meta.desc_per_block
+                                }
+                            }}</p>
                         </div>
 
-                        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 2xl:justify-end">
+                        <div class="flex flex-wrap items-start gap-2 min-w-0 ml-auto justify-end">
                             {meta.supports_log().then(|| view! {
                                 <ScaleSwitch
                                     on=log_scale
@@ -1395,35 +1489,106 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                                 has_daily=meta.has_daily()
                                 show_resolution_badge=false
                             />
+                            // Prominent desktop rail toggle (hidden in fullscreen via CSS)
                             <button
                                 type="button"
-                                class="hidden 2xl:inline-flex items-center text-white/80 hover:text-[#f7931a] transition-colors cursor-pointer p-1 rounded-md hover:bg-white/10"
-                                aria-label=move || if rail_open.get() { "Hide side panel" } else { "Show side panel" }
-                                data-tip=move || if rail_open.get() { "Hide the side panel and widen the chart" } else { "Show the side panel" }
+                                class=move || if rail_open.get() {
+                                    "sc-rail-toggle hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-[#f7931a]/50 text-xs font-medium text-white/85 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                } else {
+                                    "sc-rail-toggle hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#f7931a]/14 hover:bg-[#f7931a]/24 border border-[#f7931a]/50 hover:border-[#f7931a]/80 text-xs font-semibold text-[#f7931a] shadow-[0_0_16px_rgba(247,147,26,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                }
+                                aria-controls="single-chart-rail"
+                                aria-expanded=move || if rail_open.get() { "true" } else { "false" }
+                                data-tip=move || if rail_open.get() {
+                                    "Hide side panel and expand chart to full width"
+                                } else if meta.supports_overlays() {
+                                    "Open Key facts, event markers, and chart overlays"
+                                } else {
+                                    "Open Key facts and related charts"
+                                }
                                 on:click=move |_| set_rail_open.update(|v| *v = !*v)
                             >
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d=move || if rail_open.get() {
-                                        "M13 5l7 7-7 7M5 5l7 7-7 7"
-                                    } else {
-                                        "M11 19l-7-7 7-7M19 19l-7-7 7-7"
-                                    }/>
-                                </svg>
+                                {move || if rail_open.get() {
+                                    view! {
+                                        <span>"Hide panel"</span>
+                                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7"/>
+                                        </svg>
+                                    }.into_any()
+                                } else {
+                                    let count = active_overlay_count.get();
+                                    view! {
+                                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true">
+                                            <rect x="3" y="4" width="18" height="16" rx="2"/>
+                                            <path stroke-linecap="round" d="M15 4v16"/>
+                                        </svg>
+                                        <span class="xl:hidden">{rail_toggle_label_short}</span>
+                                        <span class="hidden xl:inline">{rail_toggle_label_full}</span>
+                                        {(count > 0).then(|| view! {
+                                            <span class="inline-flex items-center justify-center min-w-[1.125rem] h-[1.125rem] px-1 rounded-full bg-[#f7931a] text-[#0d2137] text-[0.65rem] font-bold font-mono tabular-nums leading-none">
+                                                {count}
+                                                <span class="sr-only">" active overlays"</span>
+                                            </span>
+                                        })}
+                                    }.into_any()
+                                }}
+                            </button>
+                            // Native browser fullscreen toggle (revealed post-hydration when supported)
+                            <button
+                                type="button"
+                                class=move || if fs_supported.get() {
+                                    "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-[#f7931a]/55 text-white/80 hover:text-[#f7931a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-colors cursor-pointer shrink-0"
+                                } else {
+                                    "hidden"
+                                }
+                                aria-pressed=move || if is_fullscreen.get() { "true" } else { "false" }
+                                aria-label="Fullscreen chart"
+                                data-tip=move || if is_fullscreen.get() { "Exit fullscreen (Esc)" } else { "Expand chart to full monitor" }
+                                on:click=move |_| {
+                                    #[cfg(feature = "hydrate")]
+                                    {
+                                        let doc = leptos::prelude::document();
+                                        if doc.fullscreen_element().is_some() {
+                                            doc.exit_fullscreen();
+                                        } else if let Some(el) = doc.get_element_by_id("single-chart-card") {
+                                            let _ = el.request_fullscreen();
+                                        }
+                                    }
+                                }
+                            >
+                                {move || if is_fullscreen.get() {
+                                    view! {
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 9V4.5M9 9H4.5M9 9 3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5 5.25 5.25"/>
+                                        </svg>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/>
+                                        </svg>
+                                    }.into_any()
+                                }}
                             </button>
                         </div>
                     </div>
 
                     // Hero stat readout: Latest reading + delta + historical percentile
-                    <HeroStatReadout
-                        kpis=kpis
-                        unit=active_unit
-                        reports_change=meta.reports_change()
-                        range=range
-                        is_zoomed=is_zoomed
-                    />
+                    <div class="sc-fullscreen-hide-short">
+                        <HeroStatReadout
+                            kpis=kpis
+                            unit=active_unit
+                            reports_change=meta.reports_change()
+                            range=range
+                            is_zoomed=is_zoomed
+                        />
+                    </div>
                 </div>
 
-                <div class="relative w-full h-[58svh] min-h-[300px] max-h-[520px] sm:h-[60svh] sm:max-h-[600px] lg:h-[calc(100svh-18rem)] lg:min-h-[340px] lg:max-h-[880px]">
+                <div
+                    id="single-chart-stage"
+                    class="relative w-full h-[62svh] min-h-[320px] max-h-[560px] sm:h-[64svh] sm:max-h-[640px] lg:h-[calc(100svh-17.5rem)] lg:min-h-[420px] lg:max-h-[1060px]"
+                >
                     <Chart id=cid.clone() option=option class="w-full h-full".to_string()/>
                     <Show when=move || daily_gap.get()>
                         <div class="absolute inset-0 flex items-center justify-center bg-[#0d2137] rounded-xl px-6">
@@ -1466,7 +1631,7 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 </div>
 
                 // Above-the-fold bottom action strip: MA smoothing + chart controls (left) & Exports/Share (right)
-                <div class="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+                <div class="sc-fullscreen-hide-short mt-2.5 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
                     <div class="flex flex-wrap items-center gap-3">
                         {meta.supports_ma_toggle().then(|| view! {
                             <Show when=move || !daily_gap.get()>
@@ -1679,11 +1844,15 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
             </div>
 
             // -- right sticky rail --
-            <aside class=move || if rail_open.get() {
-                "space-y-3.5 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-20"
-            } else {
-                "space-y-3.5 lg:hidden"
-            }>
+            <aside
+                id="single-chart-rail"
+                tabindex="-1"
+                class=move || if rail_open.get() {
+                    "space-y-3.5 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-[4.25rem] focus:outline-none"
+                } else {
+                    "space-y-3.5 lg:hidden focus:outline-none"
+                }
+            >
                 <RailSection
                     title="Key facts"
                     tip=CHART_KEY_FACTS
@@ -1814,6 +1983,61 @@ fn ChartView(meta: &'static ChartMeta) -> impl IntoView {
                 </div>
             })
         }
+        // Symmetric right-edge pull-tab on wide displays (`xl+`) when the side
+        // panel is collapsed, mirroring the left `CHARTS` drawer tab so Key
+        // facts & Overlays stay unmistakably discoverable on large monitors.
+        <button
+            type="button"
+            class=move || if rail_open.get() {
+                "hidden"
+            } else {
+                "fixed right-0 top-1/3 -translate-y-1/4 h-[20vh] min-h-[7rem] w-8 hidden xl:flex flex-col items-center justify-center gap-2 bg-[#0d2137] border-[3px] border-r-0 border-[#f7931a]/70 hover:border-[#f4a949] rounded-l-lg cursor-pointer hover:bg-[#143050] hover:w-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f7931a]/70 transition-all group shadow-lg shadow-black/30 z-20"
+            }
+            aria-controls="single-chart-rail"
+            aria-expanded=move || if rail_open.get() { "true" } else { "false" }
+            aria-label=if meta.supports_overlays() {
+                "Open Key facts and Overlays panel"
+            } else {
+                "Open Key facts panel"
+            }
+            data-tip=if meta.supports_overlays() {
+                "Open Key facts, event markers, and chart overlays"
+            } else {
+                "Open Key facts and related charts"
+            }
+            on:click=move |_| {
+                set_rail_open.set(true);
+                #[cfg(feature = "hydrate")]
+                {
+                    use wasm_bindgen::JsCast;
+                    leptos::prelude::request_animation_frame(move || {
+                        if let Some(el) = leptos::prelude::document()
+                            .get_element_by_id("single-chart-rail")
+                        {
+                            if let Ok(html_el) =
+                                el.dyn_into::<leptos::web_sys::HtmlElement>()
+                            {
+                                let _ = html_el.focus();
+                            }
+                        }
+                    });
+                }
+            }
+        >
+            <svg class="w-4 h-4 text-[#f7931a]/85 group-hover:text-[#f4a949] transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <path stroke-linecap="round" d="M15 4v16"/>
+            </svg>
+            <span
+                class="text-[0.625rem] font-bold tracking-[0.18em] uppercase text-[#f7931a]/85 group-hover:text-[#f4a949] transition-colors whitespace-nowrap"
+                style="writing-mode: vertical-rl"
+            >
+                "Key facts"
+            </span>
+            {move || (active_overlay_count.get() > 0).then(|| view! {
+                <span class="w-2 h-2 rounded-full bg-[#f7931a] shadow-[0_0_8px_rgba(247,147,26,0.85)] shrink-0"></span>
+            })}
+        </button>
         <super::shared::ChartDrawer hide_on_mobile=true/>
     }
 }
@@ -1841,7 +2065,7 @@ fn ScaleSwitch(
 ) -> impl IntoView {
     let cls = move |active: bool| segmented_button(active);
     view! {
-        <div class="flex items-center gap-2.5 mt-0.5">
+        <div class="flex items-center gap-2.5">
             {explain.then(|| view! {
                 <MetricTip tip=CHART_LOG_SCALE label="Linear vs logarithmic scale"/>
             })}

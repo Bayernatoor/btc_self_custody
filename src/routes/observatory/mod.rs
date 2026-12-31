@@ -183,12 +183,13 @@ pub fn ObservatoryPage() -> impl IntoView {
                 // Full symmetric width on phones (ChartDrawer tab hides `< sm`
                 // on single-chart routes where the breadcrumb switcher and
                 // Prev/Next handle chart navigation); reserve left gutter from
-                // `sm` up for the fixed `left-0` CHARTS drawer tab.
-                "max-w-none mx-auto px-2.5 sm:pl-11 sm:pr-4 lg:pl-12 lg:pr-5 pt-2.5 sm:pt-3.5 pb-12"
+                // `sm` up for the fixed `left-0` CHARTS drawer tab, and right
+                // gutter from `xl` up for the symmetric KEY FACTS pull-tab.
+                "max-w-none mx-auto px-2.5 sm:pl-11 sm:pr-4 lg:pl-12 lg:pr-5 xl:pr-12 pt-2 sm:pt-2.5 pb-10"
             } else if on_chart_section.get() {
-                "max-w-[1750px] mx-auto pl-7 pr-3 sm:pl-11 sm:pr-4 lg:pl-11 lg:pr-8 xl:pl-12 pt-3.5 xl:pt-5 pb-20 xl:pb-24"
+                "max-w-[1750px] mx-auto pl-7 pr-3 sm:pl-11 sm:pr-4 lg:pl-11 lg:pr-8 xl:pl-12 pt-3 xl:pt-4 pb-20 xl:pb-24"
             } else if on_heartbeat.get() {
-                "hb-obs-section max-w-[1750px] mx-auto px-3 sm:px-4 xl:px-5 2xl:px-8 pt-2.5 sm:pt-3 pb-12 sm:pb-16"
+                "hb-obs-section max-w-[1750px] mx-auto px-2.5 sm:px-3.5 lg:px-4 pt-2 sm:pt-2.5 pb-12 sm:pb-16"
             } else {
                 "max-w-[1750px] mx-auto px-3 sm:px-4 lg:px-8 pt-3.5 xl:pt-5 pb-12 xl:pb-20"
             }

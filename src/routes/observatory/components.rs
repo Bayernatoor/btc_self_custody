@@ -232,7 +232,7 @@ pub fn SectionHeading(
     // pages use the bare form and are left exactly as they were.
     if lede.is_none() && stamp.is_none() {
         return view! {
-            <h2 id=id class="scroll-mt-32 lg:scroll-mt-28 text-base text-white/60 font-semibold pt-4 first:pt-0 flex items-center gap-2">
+            <h2 id=id class="scroll-mt-32 lg:scroll-mt-28 text-base text-white/60 font-semibold pt-4 first:pt-0 mb-3 flex items-center gap-2">
                 <span>{title}</span>
                 {tip.map(|t| view! {
                     <super::metric_tips::MetricTip tip=t label=tip_label/>
@@ -305,8 +305,8 @@ pub fn ChartCard(
     let range = state.range;
     view! {
         // Normal inline card (`scroll-mt-*` clears the sticky Observatory top bar + Charts sub-bar)
-        <div id=format!("card-{}", chart_id) class="scroll-mt-32 lg:scroll-mt-28 bg-[#0d2137] border border-white/10 rounded-2xl p-4 xl:p-6">
-            <div class="flex items-start justify-between gap-3 mb-3 xl:mb-4">
+        <div id=format!("card-{}", chart_id) class="scroll-mt-32 lg:scroll-mt-28 bg-[#0d2137] border border-white/10 rounded-2xl p-4 xl:p-5">
+            <div class="flex items-start justify-between gap-3 mb-2.5 xl:mb-3">
                 // `min-w-0 flex-1` or the icon row squeezes this column: a flex
                 // item will not shrink past its content width without it, so
                 // the title wrapped to one word per line on a phone.
@@ -484,7 +484,7 @@ pub fn ChartCard(
                     </div>
                 </Show>
             })}
-            <div class="h-[320px] sm:h-[360px] lg:h-[clamp(320px,50svh,520px)] relative">
+            <div class="h-[340px] sm:h-[390px] lg:h-[clamp(360px,56svh,620px)] relative">
                 <Chart id=chart_id.clone() option=option class="w-full h-full".to_string()/>
                 // Show loading skeleton when chart data is empty or range is transitioning
                 <Show when=move || option.get().is_empty() || loading.get()>
