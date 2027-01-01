@@ -1727,6 +1727,12 @@ impl BitcoinRpc {
     /// the default 30s client timeout over WireGuard or remote SSH tunnels.
     const VERBOSE_MEMPOOL_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
+    /// Extended request timeout for `getblock` verbosity 2 and 3, which return
+    /// ~15-50 MB of uncompressed JSON for modern 4 MWU blocks and routinely
+    /// exceed the default 30s client timeout over WireGuard / SSH tunnels or
+    /// concurrent catch-up load.
+    const VERBOSE_BLOCK_RPC_TIMEOUT: Duration = Duration::from_secs(120);
+
     /// Offload JSON deserialization above 256 KiB (`getblock` v2/v3,
     /// `getrawmempool`) onto Tokio's blocking pool so multi-megabyte parses
     /// never starve Axum request workers on the 2-vCPU droplet.
@@ -1964,19 +1970,20 @@ impl BitcoinRpc {
         unreachable!("loop returns on attempt 1")
     }
 
-    async fn send_rpc_bytes(
-        &self,
-        method: &str,
-        body: &Value,
-    ) -> Result<Vec<u8>, StatsError> {
-        self.send_rpc_bytes_with_limit(method, body, None).await
-    }
-
     /// Send a JSON-RPC 1.0 request to Bitcoin Core.
     async fn call(
         &self,
         method: &str,
         params: &[Value],
+    ) -> Result<Value, StatsError> {
+        self.call_with_timeout(method, params, None).await
+    }
+
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: &[Value],
+        timeout_override: Option<Duration>,
     ) -> Result<Value, StatsError> {
         let body = json!({
             "jsonrpc": "1.0",
@@ -1985,7 +1992,9 @@ impl BitcoinRpc {
             "params": params,
         });
 
-        let bytes = self.send_rpc_bytes(method, &body).await?;
+        let bytes = self
+            .send_rpc_bytes_with_options(method, &body, None, timeout_override)
+            .await?;
         let mut result: Value = Self::parse_json_bytes(bytes).await?;
 
         if let Some(error) = result.get("error") {
@@ -2221,7 +2230,14 @@ impl BitcoinRpc {
         &self,
         hash: &str,
     ) -> Result<Block, StatsError> {
-        let result = self.call("getblock", &[json!(hash), json!(2)]).await?;
+        let timeout = self.request_timeout.max(Self::VERBOSE_BLOCK_RPC_TIMEOUT);
+        let result = self
+            .call_with_timeout(
+                "getblock",
+                &[json!(hash), json!(2)],
+                Some(timeout),
+            )
+            .await?;
         Ok(Self::parse_block_value(&result))
     }
 
@@ -3380,8 +3396,13 @@ impl BitcoinRpc {
         height: u64,
     ) -> Result<super::typed_block_v3::ParsedLiveBlockV3, StatsError> {
         let hash = self.get_block_hash_fresh(height).await?;
+        let timeout = self.request_timeout.max(Self::VERBOSE_BLOCK_RPC_TIMEOUT);
         let raw: super::typed_block_v3::RawBlockV3 = self
-            .call_typed("getblock", &[json!(&hash), json!(3)])
+            .call_typed_with_timeout(
+                "getblock",
+                &[json!(&hash), json!(3)],
+                Some(timeout),
+            )
             .await?;
         let hash_for_parse = hash.clone();
         let parsed = tokio::task::spawn_blocking(move || {
@@ -3407,8 +3428,13 @@ impl BitcoinRpc {
         &self,
         hash: &str,
     ) -> Result<super::typed_block_v3::ParsedLiveBlockV3, StatsError> {
+        let timeout = self.request_timeout.max(Self::VERBOSE_BLOCK_RPC_TIMEOUT);
         let raw: super::typed_block_v3::RawBlockV3 = self
-            .call_typed("getblock", &[json!(hash), json!(3)])
+            .call_typed_with_timeout(
+                "getblock",
+                &[json!(hash), json!(3)],
+                Some(timeout),
+            )
             .await?;
         let expected_hash = hash.to_string();
         tokio::task::spawn_blocking(move || {
@@ -3435,7 +3461,14 @@ impl BitcoinRpc {
         if let Some(block) = self.block_data_cache.get(&hash) {
             return Ok((block, None));
         }
-        let raw = self.call("getblock", &[json!(&hash), json!(2)]).await?;
+        let timeout = self.request_timeout.max(Self::VERBOSE_BLOCK_RPC_TIMEOUT);
+        let raw = self
+            .call_with_timeout(
+                "getblock",
+                &[json!(&hash), json!(2)],
+                Some(timeout),
+            )
+            .await?;
         let (block, seed) = Self::parse_polled_block_json(&raw, height, &hash)?;
         self.block_data_cache.put(hash, block.clone());
         Ok((block, Some(seed)))
@@ -4037,7 +4070,13 @@ impl BitcoinRpc {
         &self,
         hash: &str,
     ) -> Result<serde_json::Value, StatsError> {
-        self.call("getblock", &[json!(hash), json!(3)]).await
+        let timeout = self.request_timeout.max(Self::VERBOSE_BLOCK_RPC_TIMEOUT);
+        self.call_with_timeout(
+            "getblock",
+            &[json!(hash), json!(3)],
+            Some(timeout),
+        )
+        .await
     }
 
     /// Fetch raw serialized block hex (`getblock(hash, 0)`). Used by node-backed
@@ -5705,6 +5744,56 @@ mod raw_parity {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].vsize, 200);
         assert_eq!(entries[0].fee, 1000);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn verbose_block_uses_extended_timeout_past_default_client_budget() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hash = "00".repeat(32);
+        let hash_srv = hash.clone();
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // Serve two delayed verbose getblock requests (v2 then v3).
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(160)).await;
+                    let body = format!(
+                        r#"{{"result":{{"hash":"{hash_srv}","height":982451,"time":1798700000,"nTx":1,"size":285,"weight":1140,"difficulty":1.0,"version":536870912,"tx":[{{"txid":"{}","size":204,"vsize":204,"weight":816,"version":2,"locktime":0,"vin":[{{"coinbase":"03f3fd0e"}}],"vout":[{{"value":3.125,"n":0,"scriptPubKey":{{"hex":"5120{}","type":"witness_v1_taproot"}}}}]}}]}},"error":null,"id":"bitcoin_stats"}}"#,
+                        "11".repeat(32),
+                        "22".repeat(32),
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            }
+        });
+
+        let rpc = BitcoinRpc::with_timeout(
+            format!("http://{addr}"),
+            String::new(),
+            String::new(),
+            Duration::from_millis(80),
+        );
+        let blk_v2 = rpc.get_block_fresh(&hash).await.expect(
+            "getblock verbosity 2 should survive past default 80ms client timeout",
+        );
+        assert_eq!(blk_v2.height, 982451);
+
+        let parsed_v3 = rpc.fetch_parsed_block_v3_by_hash(&hash).await.expect(
+            "getblock verbosity 3 should survive past default 80ms client timeout",
+        );
+        assert_eq!(parsed_v3.block.height, 982451);
         server.await.unwrap();
     }
 }

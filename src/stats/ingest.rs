@@ -30,12 +30,18 @@ pub(crate) use poll_chain::PollChain;
 /// don't want to fire dozens of spikes at connected clients at once.
 const MAX_POLLER_BROADCAST: usize = 3;
 
-/// Number of concurrent RPC fetch tasks. Env: `BITCOIN_STATS_RPC_CONCURRENCY` (default: 8).
+/// Number of concurrent RPC fetch tasks. Env: `BITCOIN_STATS_RPC_CONCURRENCY` (default: 4).
+///
+/// Defaults to 4 to match Bitcoin Core's default `rpcthreads=4`: launching 8+
+/// concurrent verbosity-2/3 `getblock` calls (~15-50 MB JSON each) queues up
+/// behind Core's worker pool and saturates remote/tunneled links until every
+/// in-flight request times out together.
 fn concurrency() -> usize {
     std::env::var("BITCOIN_STATS_RPC_CONCURRENCY")
         .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8)
+        .and_then(|s| s.parse::<usize>().ok())
+        .map(|n| n.max(1))
+        .unwrap_or(4)
 }
 /// Number of blocks to fetch before writing a batch to the database.
 /// Keeps the DB lock held briefly so API queries are not starved.
@@ -167,6 +173,36 @@ fn initial_start_height(
     }
 }
 
+/// Keep only the contiguous ascending prefix starting at `start` so a failed
+/// mid-batch RPC fetch never inserts later heights and strands a permanent gap
+/// below `db_max`. Returns `(contiguous_prefix, first_missing_height)`.
+fn contiguous_prefix<T, F>(
+    start: u64,
+    expected_end: u64,
+    sorted: Vec<T>,
+    height_of: F,
+) -> (Vec<T>, Option<u64>)
+where
+    F: Fn(&T) -> u64,
+{
+    let mut expected = start;
+    let mut prefix = Vec::with_capacity(sorted.len());
+    for item in sorted {
+        let h = height_of(&item);
+        if h == expected {
+            prefix.push(item);
+            expected = expected.saturating_add(1);
+        } else if h > expected {
+            return (prefix, Some(expected));
+        }
+    }
+    if expected <= expected_end {
+        (prefix, Some(expected))
+    } else {
+        (prefix, None)
+    }
+}
+
 /// Background: check for new blocks and ingest them. Runs every 15 seconds.
 /// A fresh tip identity can change even when the DB maximum height does not.
 pub(crate) async fn poll_new_blocks(
@@ -233,13 +269,20 @@ pub(crate) async fn poll_new_blocks(
     }
 
     let start = db_max + 1;
-    let count = tip - start + 1;
-    tracing::info!("Poll: ingesting {count} new blocks ({start} -> {tip})");
+    let batch_end = tip.min(start.saturating_add(DB_BATCH_SIZE as u64 - 1));
+    let count = batch_end - start + 1;
+    if batch_end < tip {
+        tracing::info!(
+            "Poll: ingesting {count} catch-up blocks ({start} -> {batch_end}, tip {tip})"
+        );
+    } else {
+        tracing::info!("Poll: ingesting {count} new blocks ({start} -> {tip})");
+    }
 
-    let live_batch = count <= MAX_POLLER_BROADCAST as u64;
+    let live_batch = (tip - start + 1) <= MAX_POLLER_BROADCAST as u64;
     let results: Vec<
         Result<(Block, Option<super::typed_block_v3::ParsedLiveBlockV3>), _>,
-    > = stream::iter(start..=tip)
+    > = stream::iter(start..=batch_end)
         .map(|height| async move {
             if live_batch {
                 let mut parsed = rpc.fetch_polled_block_v3(height).await?;
@@ -267,8 +310,17 @@ pub(crate) async fn poll_new_blocks(
         }
     }
     fetched.sort_by_key(|(b, _)| b.height);
+    let (fetched, first_gap) =
+        contiguous_prefix(start, batch_end, fetched, |(b, _)| b.height);
+    if let Some(gap_h) = first_gap {
+        tracing::warn!(
+            "Poll: height #{gap_h} missing from fetch batch ({start}..={batch_end}); committing only {} contiguous block(s) to prevent height gap",
+            fetched.len()
+        );
+    }
     let ingested_count = fetched.len();
     let first_height = fetched.first().map(|(b, _)| b.height);
+    let last_ingested = fetched.last().map(|(b, _)| b.height);
     let live_price = state.price_cache.get(&()).map(|p| p.usd).unwrap_or(0.0);
 
     // Split live-tip single-pass v3 blocks from large catch-up batches.
@@ -372,7 +424,9 @@ pub(crate) async fn poll_new_blocks(
         }
     }
 
-    tracing::info!("Poll: ingested {ingested_count} blocks up to {tip}");
+    if let Some(max_h) = last_ingested {
+        tracing::info!("Poll: ingested {ingested_count} blocks up to {max_h}");
+    }
 
     if !live_batch {
         tracing::info!(
@@ -1063,5 +1117,29 @@ mod tests {
             "a database already at the tip returns a start above it, which \
              run() treats as up to date"
         );
+    }
+
+    #[test]
+    fn contiguous_prefix_truncates_before_first_missing_height() {
+        let (ok, gap) =
+            contiguous_prefix(100, 102, vec![100, 101, 102], |&h| h);
+        assert_eq!(ok, vec![100, 101, 102]);
+        assert_eq!(gap, None);
+
+        // Missing first height drops the entire batch so db_max never leaps past it.
+        let (ok, gap) = contiguous_prefix(100, 102, vec![101, 102], |&h| h);
+        assert!(ok.is_empty());
+        assert_eq!(gap, Some(100));
+
+        // Missing middle height keeps only the contiguous prefix before the hole.
+        let (ok, gap) =
+            contiguous_prefix(100, 103, vec![100, 101, 103], |&h| h);
+        assert_eq!(ok, vec![100, 101]);
+        assert_eq!(gap, Some(102));
+
+        // Missing tail height reports the trailing gap while keeping the prefix.
+        let (ok, gap) = contiguous_prefix(100, 102, vec![100, 101], |&h| h);
+        assert_eq!(ok, vec![100, 101]);
+        assert_eq!(gap, Some(102));
     }
 }

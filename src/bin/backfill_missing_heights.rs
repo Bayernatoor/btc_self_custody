@@ -21,7 +21,12 @@
 //! main server is up: `db::insert_blocks` uses `INSERT OR IGNORE`, and
 //! SQLite WAL mode allows the concurrent reader/writer.
 
+use std::time::Duration;
+
 use we_hodl_btc::stats::{config::StatsConfig, db, rpc::BitcoinRpc};
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_ATTEMPTS: u32 = 3;
 
 #[tokio::main]
 async fn main() {
@@ -37,8 +42,27 @@ async fn main() {
     let config = StatsConfig::load()
         .expect("BITCOIN_STATS_RPC_URL must be set (see StatsConfig::load)");
     let pool = db::open_pool(&config.db_path, 4).expect("open SQLite pool");
-    let rpc =
-        BitcoinRpc::new(config.rpc_url, config.rpc_user, config.rpc_password);
+    let rpc = BitcoinRpc::with_timeout(
+        config.rpc_url,
+        config.rpc_user,
+        config.rpc_password,
+        RPC_TIMEOUT,
+    );
+
+    // Fast preflight so an unreachable node/tunnel fails immediately instead of
+    // hanging across every missing height.
+    match rpc.get_blockchain_info_fresh().await {
+        Ok(info) => {
+            println!(
+                "Connected to node ({}, tip #{}).",
+                info.chain, info.blocks
+            );
+        }
+        Err(e) => {
+            eprintln!("RPC preflight failed (getblockchaininfo): {e}");
+            std::process::exit(1);
+        }
+    }
 
     let missing = find_missing_heights(&pool);
     if missing.is_empty() {
@@ -56,8 +80,29 @@ async fn main() {
     let mut filled = 0usize;
     let mut failed = 0usize;
     for (idx, height) in missing.iter().enumerate() {
-        match rpc.fetch_block_by_height(*height).await {
-            Ok(block) => {
+        let mut last_err = None;
+        let mut fetched = None;
+        for attempt in 1..=MAX_ATTEMPTS {
+            match rpc.fetch_block_by_height(*height).await {
+                Ok(block) => {
+                    fetched = Some(block);
+                    break;
+                }
+                Err(e) => {
+                    if attempt < MAX_ATTEMPTS {
+                        let backoff = Duration::from_secs(u64::from(attempt));
+                        eprintln!(
+                            "  height {height}: attempt {attempt}/{MAX_ATTEMPTS} failed ({e}); retrying in {}s...",
+                            backoff.as_secs()
+                        );
+                        tokio::time::sleep(backoff).await;
+                    }
+                    last_err = Some(e);
+                }
+            }
+        }
+        match fetched {
+            Some(block) => {
                 let conn = pool.get().expect("DB connection");
                 match db::insert_blocks(&conn, &[block]) {
                     Ok(()) => {
@@ -69,8 +114,11 @@ async fn main() {
                     }
                 }
             }
-            Err(e) => {
-                eprintln!("  height {height}: RPC fetch failed: {e}");
+            None => {
+                eprintln!(
+                    "  height {height}: RPC fetch failed after {MAX_ATTEMPTS} attempts: {}",
+                    last_err.unwrap()
+                );
                 failed += 1;
             }
         }
